@@ -223,6 +223,14 @@ class ImageViewEncoder(nn.Module):
     ) -> dict[str, Tensor]:
         output = {}
         for index, view in enumerate(self.views):
+            if f"__skip_image:{view}" in metadata:
+                output[view] = self.view_embedding.new_zeros(
+                    (
+                        *metadata["attention_valid_mask"].shape,
+                        self.view_embedding.size(1),
+                    )
+                )
+                continue
             images = inputs[f"__image:{view}"]
             valid = metadata[f"__image_mask:{view}"].bool()
             encoded = self.encoder(

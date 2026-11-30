@@ -1,0 +1,35 @@
+"""Seed values reused when advancing a temporal generation window."""
+
+import torch
+from torch import Tensor
+
+from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
+
+HISTORY_MEMORY = "__observed_history"
+
+
+def held_seed_values(
+    names: tuple[str, ...], features: dict[str, Tensor], metadata: dict[str, Tensor]
+) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+    values, masks = {}, {}
+    if not names:
+        return values, masks
+    valid = metadata["attention_valid_mask"]
+    rows = torch.arange(valid.size(0), device=valid.device)
+    positions = torch.arange(valid.size(1), device=valid.device)
+    for name in names:
+        key = name if name in features else f"__image:{name}"
+        observed = valid
+        mask_key = f"__image_mask:{name}"
+        if key != name:
+            observed = valid & metadata[mask_key].any(dim=-1)
+        last = positions.masked_fill(~observed, -1).amax(dim=1).clamp_min(0)
+        values[key] = features[key][rows, last].unsqueeze(1)
+        if key != name:
+            masks[mask_key] = (
+                metadata[mask_key][rows, last] & observed.any(dim=1, keepdim=True)
+            ).unsqueeze(1)
+            cache_key = IMAGE_CACHE_PREFIX + name
+            if cache_key in metadata:
+                masks[cache_key] = metadata[cache_key][rows, last].unsqueeze(1)
+    return values, masks

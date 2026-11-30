@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from functools import cached_property
 from typing import Any, Literal, Optional
 
@@ -31,6 +32,25 @@ from sequifier.config.prediction_config import PredictionDistributionConfig
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.special_tokens import SPECIAL_TOKEN_NAMES
 from sequifier.typechecking import beartype
+
+GenerationInput = Literal["prediction", "hold_last", "observed_history"]
+
+
+def validate_generation_inputs(
+    inputs: Collection[str],
+    targets: Collection[str],
+    behaviors: Mapping[str, GenerationInput],
+) -> None:
+    missing = {
+        name
+        for name in inputs
+        if behaviors.get(name, "prediction") == "prediction" and name not in targets
+    }
+    if missing:
+        raise ValueError(
+            f"Prediction feedback requires matching targets. Missing targets: {sorted(missing)}. "
+            "Set hold_last or observed_history for observed inputs."
+        )
 
 
 @beartype
@@ -79,6 +99,7 @@ class ModelInterfaceSpecModel(ConfigModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     input_columns: list[str] = Field(default_factory=list)
+    generation_inputs: dict[str, GenerationInput] = Field(default_factory=dict)
     prediction_distributions: dict[str, PredictionDistributionConfig] = Field(
         default_factory=dict
     )
@@ -159,7 +180,19 @@ class ModelInterfaceSpecModel(ConfigModel):
         if self.prediction_distributions.keys() - set(self.target_columns):
             raise ValueError("prediction_distributions must name model targets")
         input_columns = set(self.input_columns)
-        if image_targets := set(self.target_columns) & image_views(self.ingestion):
+        views = image_views(self.ingestion)
+        if unknown := self.generation_inputs.keys() - (input_columns | views):
+            raise ValueError(f"Unknown generation_inputs: {sorted(unknown)}")
+        if self.generation_inputs.keys() & input_columns & views:
+            raise ValueError(
+                "generation_inputs names must distinguish image views and columns"
+            )
+        for name, behavior in self.generation_inputs.items():
+            if behavior == "prediction" and name not in self.target_columns:
+                raise ValueError(
+                    f"{name}: prediction feedback requires a matching target"
+                )
+        if image_targets := set(self.target_columns) & views:
             raise ValueError(
                 f"Image views cannot be target columns: {sorted(image_targets)}"
             )

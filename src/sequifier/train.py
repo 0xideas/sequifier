@@ -140,6 +140,20 @@ def infer_with_embedding_model(
     return np.concatenate(outputs, axis=0)
 
 
+def infer_observed_memory(model, features, metadata, device, column_data_types):
+    route = model.network.resolve_interface(model.interface_name)
+    batches = []
+    with torch.no_grad():
+        for inputs, masks in _tensor_batches(
+            model, features, metadata, device, column_data_types
+        ):
+            memory = route.observed_memory(inputs, masks)
+            if memory.element_size() < 4:
+                memory = memory.float()
+            batches.append(memory.cpu().numpy())
+    return np.concatenate(batches)
+
+
 @beartype
 def infer_with_generative_model(
     model: LoadedInferenceModel,

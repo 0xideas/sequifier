@@ -196,9 +196,13 @@ Consequently, `sample_from_distribution_columns` must not include a target from
 an autoregressive transformer branch. External sampling remains available for
 ordinary decoder branches.
 
-Autoregressive inference requires a forward-looking generative model, prediction length
-`1`, and a prediction for each temporal input used on the next step. Additional
-targets can be reported. For each depth layout, the forecast appends one frame
+Autoregressive inference requires a forward-looking generative model,
+`target_offset: 1` and `prediction_length: 1`. PT and ONNX forecasts use the
+model interface's `generation_inputs` settings. Each temporal input defaults
+to prediction feedback and requires a matching target. Columns and image
+views can instead hold their last observed value or condition every step on
+the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
+Additional targets can be reported. For each depth layout, the forecast appends one frame
 of child values and uses predicted occupancy to mark its valid slots. Static
 conditioning stays fixed. A static readout appears on the final generated row
 of each seed window.

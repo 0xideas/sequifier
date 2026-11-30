@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from sequifier.config.components import BERTSpecModel, NextOccurrenceConfigModel
+from sequifier.config.model_interface import validate_generation_inputs
 from sequifier.config.naming import ConfigModel
 
 # The loss service passes either a vector of class logits and an integer label,
@@ -137,19 +138,15 @@ class AutoregressiveGeneration(ConfigModel):
             raise ValueError(
                 f"{source}: autoregressive generation requires prediction_length=1"
             )
-        if (
-            interface.depth_layouts
-            or interface.image_sources
-            or interface.static_target_columns
-        ):
+        if interface.depth_layouts or interface.static_target_columns:
             raise ValueError(
-                f"{source}: autoregressive generation requires scalar temporal inputs and targets"
+                f"{source}: autoregressive generation requires scalar temporal columns"
             )
-        missing = set(interface.input_columns).difference(interface.target_columns)
-        if missing:
-            raise ValueError(
-                f"{source}: autoregressive inputs require matching targets: {sorted(missing)}"
-            )
+        validate_generation_inputs(
+            set(interface.input_columns) | interface.feature_selection.images,
+            interface.target_columns,
+            interface.generation_inputs,
+        )
 
 
 class SupervisedLearningConfig(ConfigModel):

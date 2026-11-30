@@ -289,6 +289,8 @@ def _build_composable_network(
                 interface.input_columns
             ),
             input_columns=tuple(interface.input_columns),
+            generation_inputs=interface.generation_inputs,
+            image_views=tuple(sorted(interface.feature_selection.images)),
             input_n_classes=interface.n_classes,
         )
         from sequifier.model.prediction_distribution import PredictionScales

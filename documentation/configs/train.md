@@ -369,11 +369,34 @@ criteria and weights. An explicit `steps: 1` scores only the next item at the
 right edge. Omitting the block uses ordinary supervised training.
 
 Use a causal objective, `model.execution.target_offset: 1`, and an interface
-with `decoder.prediction_length: 1`. Every temporal input must be a scalar real
-or categorical column with a matching target. Additional scalar temporal targets
-can contribute loss. Static conditioning is carried through the rollout. Real
-predictions retain gradients across steps. Categorical feedback uses the most
-likely class, mapped to its input vocabulary ID.
+with `decoder.prediction_length: 1`. Temporal columns are scalar real or
+categorical values. Additional scalar targets can contribute loss, and static
+conditioning stays fixed. Set `model.interfaces.<name>.generation_inputs` to
+choose how each column or temporal image view participates.
+
+| Behavior | Input available during generation |
+| --- | --- |
+| `prediction` (default) | Append the preceding prediction. The input must also be a target. Real feedback retains gradients across steps. Categorical feedback uses the most likely class mapped to its input vocabulary ID. |
+| `hold_last` | Append the last observed value on every step. For an image view, use the last seed item containing frames and carry its frame-slot mask with it. A view with no observed frames stays masked. |
+| `observed_history` | Encode the selected seed observations together once. Their ordered, padding-masked tokens are added to the rolling input representation before the backbone at every step. |
+
+For example, a PushT interface can forecast chronological actions from episode
+rows using `context_length: 2` and the following interface fields. Its ingestion
+must consume the four numeric columns and the `camera` image view.
+
+```yaml
+input_columns: [agent_x, agent_y, action_x, action_y]
+target_columns: [action_x, action_y]
+generation_inputs:
+  camera: observed_history
+  agent_x: observed_history
+  agent_y: observed_history
+```
+
+With `steps: 16`, the two observed frames and pusher positions condition all
+16 action pairs. At each step the model feeds back its own x/y action, and
+the corresponding later episode row supplies the x/y loss labels. A stored
+window of 18 rows accommodates the two-item seed and 16 labels.
 
 Each seed needs at least one observed item and a complete horizon in the same
 target split. The stored window width must be at least

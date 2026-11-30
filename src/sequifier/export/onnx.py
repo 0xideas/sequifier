@@ -24,6 +24,7 @@ from sequifier.model.execution_schema import (
     EXECUTION_SCHEMA_KEY,
     ExecutionSchema,
 )
+from sequifier.model.generation import HISTORY_MEMORY
 from sequifier.model.layers import SelfAttention
 from sequifier.runtime.random_state import RandomStateManager
 
@@ -34,18 +35,26 @@ class _OnnxWrapper(nn.Module):
         self.model = model
         self.schema = schema
         self.interface_name = interface_name
+        self.exports_history = interface_name is not None and bool(
+            model.resolve_interface(interface_name).observed_inputs
+        )
 
     def forward(self, *values: Tensor):
         features, metadata = self.schema.bind(values)
         if self.interface_name is None:
             return self.model(features, metadata)
         route = self.model.resolve_interface(self.interface_name)
+        if self.exports_history:
+            memory = route.observed_memory(features, metadata)
+            metadata[HISTORY_MEMORY] = (
+                memory.float() if memory.element_size() < 4 else memory
+            )
         representation = self.model.encode(
             features, metadata, interface_name=self.interface_name
         )
         logits = route.decode(representation)
         prediction_positions = slice(-route.prediction_length, None)
-        return tuple(
+        outputs = tuple(
             (
                 torch.log_softmax(
                     logits[item["key"]][:, prediction_positions].float(),
@@ -56,6 +65,7 @@ class _OnnxWrapper(nn.Module):
             ).transpose(0, 1)
             for item in self.schema.outputs
         )
+        return (*outputs, metadata[HISTORY_MEMORY]) if self.exports_history else outputs
 
 
 def validate_graph_contract(graph, schema):
@@ -392,6 +402,10 @@ class OnnxModelExporter:
             ) as directory:
                 staged = Path(directory) / destination.name
                 batch = torch.export.Dim("batch", min=1)
+                exports_history = (
+                    isinstance(wrapper, _OnnxWrapper) and wrapper.exports_history
+                )
+                output_names = [item["name"] for item in schema.outputs]
                 torch.onnx.export(
                     wrapper,
                     inputs,
@@ -403,9 +417,15 @@ class OnnxModelExporter:
                     optimize=False,
                     dynamic_shapes={"values": tuple({0: batch} for _ in inputs)},
                     input_names=[item.name for item in schema.inputs],
-                    output_names=[item["name"] for item in schema.outputs],
+                    output_names=output_names
+                    + ([HISTORY_MEMORY] if exports_history else []),
                 )
                 graph = onnx.load(staged, load_external_data=False)
+                if exports_history:
+                    # Keep a typed cut point for cached generation. The public graph
+                    # still accepts an ordinary seed window for a one-step forecast.
+                    graph.graph.value_info.append(graph.graph.output[-1])
+                    del graph.graph.output[-1]
                 # Materialize resolved output widths in the portable metadata.
                 for value, descriptor in zip(graph.graph.output, schema.outputs):
                     dims = value.type.tensor_type.shape.dim
@@ -493,6 +513,8 @@ class OnnxModelExporter:
                     reference = (
                         (reference,) if isinstance(reference, Tensor) else reference
                     )
+                    if exports_history:
+                        reference = reference[:-1]
                     for expected, actual in zip(reference, outputs, strict=True):
                         reference_value = expected.detach().numpy()
                         matches = reference_value.shape == actual.shape and (
