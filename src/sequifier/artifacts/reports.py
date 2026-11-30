@@ -197,10 +197,21 @@ def publish_run_report(report, config):
     """Publish the configured report and the model-scoped discovery copy."""
     destination = Path(config.outputs.report_path).resolve()
     manifest = run_manifest_path(config)
-    report = {
-        **report,
-        "export_checksums": {path: file_checksum(path) for path in report["exports"]},
-    }
+    report = dict(report)
+    parent = getattr(config, "parent", config)
+    selection = report.pop("input_selection", None)
+    if getattr(parent, "_command_identity", None):
+        from sequifier.planning.training import publication_observations
+
+        saved = publication_observations(parent, report, selection)
+        report["computation"] = saved
+        report["export_checksums"] = {
+            path: saved["outputs"][path]["sha256"] for path in report["exports"]
+        }
+    else:
+        report["export_checksums"] = {
+            path: file_checksum(path) for path in report["exports"]
+        }
     write_json_atomic(destination, report)
     if manifest != destination:
         write_json_atomic(manifest, report)

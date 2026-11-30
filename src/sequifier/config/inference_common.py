@@ -216,19 +216,24 @@ class ResolvedInferenceModel:
     interface_name: str | None
     artifact: ModelArtifact | None = None
     onnx_schema: ExecutionSchema | None = None
+    external_files: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path, *, interface_name, task):
         from sequifier.artifacts.model_artifact import read_execution_artifact
 
         artifact = schema = None
+        external_files = ()
         if path.lower().endswith(".pt"):
             artifact = read_execution_artifact(path)
             values = artifact.model_config.values
         elif path.lower().endswith(".onnx"):
             import onnx
 
-            from sequifier.export.onnx import validate_graph_contract
+            from sequifier.export.onnx import (
+                external_tensor_files,
+                validate_graph_contract,
+            )
             from sequifier.model.execution_schema import (
                 EXECUTION_SCHEMA_KEY,
                 MODEL_CONFIG_KEY,
@@ -237,6 +242,7 @@ class ResolvedInferenceModel:
             )
 
             graph = onnx.load(path, load_external_data=False)
+            external_files = external_tensor_files(path, graph)
             properties = {item.key: item.value for item in graph.metadata_props}
             if (task == "policy") != (POLICY_GRAPH_KEY in properties):
                 raise ValueError(
@@ -278,4 +284,4 @@ class ResolvedInferenceModel:
             execution, interface_name = resolve_inference_model(
                 values, interface_name=interface_name, task=task
             )
-        return cls(path, execution, interface_name, artifact, schema)
+        return cls(path, execution, interface_name, artifact, schema, external_files)

@@ -179,6 +179,50 @@ def _prepare_plan(config, groups, revision, state, completed):
     return manifest, last_data_phase
 
 
+def learning_plan_identity(config, *, for_resume=False):
+    plan_identity = training_plan_identity(config, for_resume=for_resume)
+    if config._rollout_plan is not None:
+        from sequifier.fingerprints import fingerprint
+
+        authored = config._rollout_plan.model_dump(
+            mode="json", exclude={"run": {"recovery", "retrain"}}
+        )
+        if authored["run"]["execution"].get("distribution") is None:
+            authored["run"]["execution"].pop("distribution", None)
+        if for_resume:
+            from sequifier.artifacts.resume import normalize_phases, normalize_run
+
+            # Deferred source layouts have not been opened yet.
+            normalize_run(authored, folder_inputs=True)
+            normalize_phases([authored["phases"][name] for name in authored["plan"]])
+        plan_identity = fingerprint(
+            {"resolved_prefix": plan_identity, "authored_plan": authored}
+        )
+    return plan_identity
+
+
+def validate_learning_resume(config, state, plan_identity, resume_identity, budgets):
+    same_command = state.get("command_identity") and (
+        state["command_identity"] == config._command_identity
+    )
+    if "resume_identity" in state:
+        from sequifier.artifacts.resume import validate_budget_changes
+
+        if not same_command and state["resume_identity"] != resume_identity:
+            raise ValueError("learning run checkpoint differs from the requested plan")
+        completed = state["completed"]
+        active_index = len(completed)
+        if completed and completed[-1]["result"]["stop_scope"] == "end_plan":
+            active_index = None
+        # The native checkpoint verifies the active phase's exact progress.
+        validate_budget_changes(state["phase_budgets"], budgets, active_index)
+    elif not same_command and state.get("plan") != plan_identity:
+        raise ValueError(
+            "Cannot verify changes against this legacy mixed-plan digest. "
+            "Resume with its original settings and save a new checkpoint first."
+        )
+
+
 def _run_learning_plan(config, prepared, environment):
     from sequifier.training.distributed_strategy import on_writer, strategy_for
 
@@ -188,6 +232,7 @@ def _run_learning_plan(config, prepared, environment):
     checkpoint = checkpoint_path(config)
     state = {
         "artifact_type": "sequifier_learning_run",
+        "command_identity": getattr(config, "_command_identity", None),
         "format_version": ContractVersions.LEARNING_RUN_STATE,
         "completed": [],
         "active": None,
@@ -221,46 +266,14 @@ def _run_learning_plan(config, prepared, environment):
         )
     ]
     config.training_plan = [phase for group in groups for phase in group.phases]
-    plan_identity = training_plan_identity(config)
-    resume_identity = training_plan_identity(config, for_resume=True)
+    plan_identity = learning_plan_identity(config)
+    resume_identity = learning_plan_identity(config, for_resume=True)
     if config._rollout_plan is not None:
-        from sequifier.artifacts.resume import normalize_phases, normalize_run
-        from sequifier.fingerprints import fingerprint
-
         groups.extend(PendingGroup.planned(config, len(config.training_plan)))
-        authored = config._rollout_plan.model_dump(
-            mode="json", exclude={"run": {"recovery", "retrain"}}
-        )
-        if authored["run"]["execution"].get("distribution") is None:
-            authored["run"]["execution"].pop("distribution", None)
-        plan_identity = fingerprint(
-            {"resolved_prefix": plan_identity, "authored_plan": authored}
-        )
-        # Deferred source layouts have not been opened yet. Keep folder-loading
-        # mode contractual there until their physical storage is known.
-        normalize_run(authored, folder_inputs=True)
-        normalize_phases([authored["phases"][name] for name in authored["plan"]])
-        resume_identity = fingerprint(
-            {"resolved_prefix": resume_identity, "authored_plan": authored}
-        )
     phases = [phase for group in groups for phase in group.phases]
     budgets = [phase.budget.model_dump() for phase in phases]
-    if resuming and "resume_identity" in state:
-        from sequifier.artifacts.resume import validate_budget_changes
-
-        if state["resume_identity"] != resume_identity:
-            raise ValueError("learning run checkpoint differs from the requested plan")
-        completed = state["completed"]
-        active_index = len(completed)
-        if completed and completed[-1]["result"]["stop_scope"] == "end_plan":
-            active_index = None
-        # The native checkpoint verifies the active phase's exact progress.
-        validate_budget_changes(state["phase_budgets"], budgets, active_index)
-    elif resuming and state.get("plan") != plan_identity:
-        raise ValueError(
-            "Cannot verify changes against this legacy mixed-plan digest. "
-            "Resume with its original settings and save a new checkpoint first."
-        )
+    if resuming:
+        validate_learning_resume(config, state, plan_identity, resume_identity, budgets)
     state["resume_identity"] = resume_identity
     state["phase_budgets"] = budgets
     state["plan"] = plan_identity
@@ -300,6 +313,7 @@ def _run_learning_plan(config, prepared, environment):
     if resuming:
         manifest.validate(state["dependencies"])
     state["dependencies"] = manifest.identity
+    state["input_selection"] = manifest.selection()
     for recorded in state.get("deferred_dependencies", {}).values():
         saved_inputs = DependencyManifest()
         saved_inputs.include(recorded)
@@ -525,6 +539,7 @@ def _run_learning_plan(config, prepared, environment):
             resume=resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
+            input_selection=manifest.selection(),
             source_provenance={
                 **manifest.identity,
                 **{

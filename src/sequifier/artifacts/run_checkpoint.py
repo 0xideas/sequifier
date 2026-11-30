@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +124,7 @@ class RunCheckpoint:
     integration_state: IntegrationState
     training_config: Any
     dependencies: dict[str, str]
+    input_selection: dict = field(default_factory=dict)
 
     def validate(self) -> None:
         require_contract_version(
@@ -167,6 +168,8 @@ class RunCheckpoint:
             "initialization_policy_version": ContractVersions.INITIALIZATION_POLICY,
             "initialization_seed_derivation_version": ContractVersions.INITIALIZATION_SEED_DERIVATION,
             "dependencies": self.dependencies,
+            "input_selection": self.input_selection,
+            "command_identity": self.training_config._command_identity,
             "training_config": self.training_config.model_dump(mode="python"),
         }
         return checkpoint_envelope(
@@ -215,6 +218,7 @@ class RunCheckpoint:
             ),
             training_config=training_config,
             dependencies=dict(payload["dependencies"]),
+            input_selection=payload.get("input_selection", {}),
         )
         checkpoint.validate()
         require_phase_boundary(envelope, checkpoint.phase_boundary())
@@ -319,6 +323,21 @@ def select_run_checkpoint(path: Path, resume) -> Path | None:
     return None
 
 
+def load_checkpoint_for_plan(path, *, allow_damaged=False):
+    """Read checkpoint metadata without copying tensor storage on modern archives."""
+    from pickle import UnpicklingError
+    from zipfile import is_zipfile
+
+    try:
+        return torch.load(
+            path, map_location="cpu", weights_only=False, mmap=is_zipfile(path)
+        )
+    except (EOFError, UnpicklingError, RuntimeError, IndexError):
+        if allow_damaged:
+            return None
+        raise
+
+
 def read_resume_seed(run) -> int | None:
     """Read the saved run seed before resolving seed-dependent inputs."""
     from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
@@ -329,7 +348,31 @@ def read_resume_seed(run) -> int | None:
     )
     if path is None:
         return None
-    envelope = torch.load(path, map_location="cpu", weights_only=False)
+    import json
+
+    from sequifier.fingerprints import file_stamp
+    from sequifier.io.output_paths import run_manifest_path
+    from sequifier.planning.artifacts import read_record
+
+    try:
+        manifest = read_record(run_manifest_path(run)) or {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        manifest = {}
+    publication = manifest.get("computation", {})
+    if (
+        manifest.get("checkpoint_path") == str(path)
+        and publication.get("checkpoint") == file_stamp(path)
+        and isinstance(publication.get("seed"), int)
+    ):
+        return publication["seed"]
+    owned = manifest.get("checkpoint_path") == str(path) and isinstance(
+        publication.get("seed"), int
+    )
+    envelope = load_checkpoint_for_plan(
+        path, allow_damaged=owned and resume.policy != "required"
+    )
+    if envelope is None:
+        return publication["seed"]
     validate_checkpoint_envelope(envelope)
     recovery = envelope["recovery"]
     if envelope["recovery_type"] == "supervised":

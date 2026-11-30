@@ -60,11 +60,15 @@ def _validate_plan(config, current, saved, payload):
         active,
         progress,
     )
-    if "resume_identity" in saved:
+    same_command = payload.get("command_identity") and (
+        payload["command_identity"] == config.parent._command_identity
+    )
+    # The planner reconciles publication-only changes separately.
+    if not same_command and "resume_identity" in saved:
         require_equal(
             current["resume_identity"], saved["resume_identity"], "resume.plan"
         )
-    elif saved["resolved_run"] != current["resolved_run"]:
+    elif not same_command and saved["resolved_run"] != current["resolved_run"]:
         # Legacy checkpoints store the local phases but only a hash of the parent.
         # Reconstruct that hash with the saved phases before relaxing their fields.
         phases = [phase_contract(p) for p in config.parent.training_plan]
@@ -104,6 +108,8 @@ class RunCheckpoint:
     continuation: OptimizerContinuation | None = None
     stopped: bool = False
     run_id: str = field(default_factory=new_run_id)
+    command_identity: str | None = None
+    input_selection: dict = field(default_factory=dict)
 
     @property
     def phase_index(self):
@@ -155,8 +161,17 @@ class RunCheckpoint:
                 **{
                     f.name: payload[f.name]
                     for f in fields(cls)
-                    if f.name not in {"representation", "completed", "metric_positions"}
+                    if f.name
+                    not in {
+                        "representation",
+                        "completed",
+                        "metric_positions",
+                        "command_identity",
+                        "input_selection",
+                    }
                 },
+                command_identity=payload.get("command_identity"),
+                input_selection=payload.get("input_selection", {}),
                 metric_positions=payload.get("metric_positions", {}),
                 representation=ActorRepresentation(
                     ModelArtifact.from_state_dict(envelope["model"]).model_config,

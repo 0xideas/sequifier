@@ -19,6 +19,18 @@ class DependencyManifest:
     def protected_paths(self):
         return self.roots | {Path(path) for path in self.identity}
 
+    def selection(self):
+        return {
+            "links": {
+                str(path): str(target)
+                for path, target in self._paths.items()
+                if path != target
+            },
+            "media": {
+                str(path.resolve()): list(names) for path, names in self._media.items()
+            },
+        }
+
     def _record(self, path, resolved, checksum):
         if self._paths.setdefault(path, resolved) != resolved:
             raise ValueError(f"Training dependency moved: {path}")

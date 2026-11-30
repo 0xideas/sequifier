@@ -237,6 +237,7 @@ class TrainingEngine:
                 run.context,
                 run.state.phase_commits,
                 resume=run.config.run.recovery.resume,
+                input_selection=run.dependencies.selection(),
                 source_provenance=run.dependencies.identity,
                 status=status,
                 completion_reason=result.completion_reason,

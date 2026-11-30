@@ -365,6 +365,8 @@ def execute_policy(
             capture_rng_state(strategy.device),
             completed=CommittedPhases(config.phases, config.phase_offset),
             run_id=identity.run_id,
+            command_identity=config.parent._command_identity,
+            input_selection=dependencies.selection(),
         )
     from sequifier.rl.metrics import PolicyMetrics
 
@@ -616,6 +618,7 @@ def execute_policy(
             plan=plan,
             plan_fingerprint=fingerprint(plan),
             representation_fingerprint=representation.identity,
+            input_selection=dependencies.selection(),
             source_provenance=data_identity,
             reference_provenance=recovery.reference_contract,
             initialization=recovery.initialization,

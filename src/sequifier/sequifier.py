@@ -43,7 +43,7 @@ def build_args_config(args: Any) -> dict[str, Any]:
     args_config = {
         k: v
         for k, v in vars(args).items()
-        if v is not None and k not in ["command", "config_path"]
+        if v is not None and k not in ["command", "config_path", "plan_command"]
     }
     if "selected_columns" in args_config:
         if (
@@ -175,6 +175,17 @@ def setup_parser() -> ArgumentParser:
         help="Path to the project root directory.",
     )
 
+    plan = subparsers.add_parser(
+        "plan", help="Preview the work a command would perform"
+    )
+    steps = plan.add_subparsers(dest="plan_command", required=True)
+    for name, parent in (
+        ("preprocess", parser_preprocess),
+        ("train", parser_train),
+        ("infer", parser_infer),
+    ):
+        steps.add_parser(name, parents=[parent], add_help=False)
+
     return parser
 
 
@@ -193,7 +204,14 @@ def main() -> None:
     if args.command != "hyperparameter-search":
         args_config = build_args_config(args)
 
-        if args.command == "make":
+        if args.command == "plan":
+            if args.plan_command == "preprocess":
+                preprocess(args, args_config, preview=True)
+            elif args.plan_command == "train":
+                train(args, args_config, preview=True)
+            else:
+                infer(args, args_config, preview=True)
+        elif args.command == "make":
             make(args)
         elif args.command == "preprocess":
             preprocess(args, args_config)

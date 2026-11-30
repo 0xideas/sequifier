@@ -266,6 +266,7 @@ class CheckpointService:
                 loader_state=loader_state,
                 integration_state=IntegrationState(values=integration_state),
                 dependencies=run.dependencies.identity,
+                input_selection=run.dependencies.selection(),
                 training_config=run.config.model_copy(
                     update={"training_plan": list(run.plan.phases)}
                 ),

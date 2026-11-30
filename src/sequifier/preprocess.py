@@ -441,11 +441,18 @@ def _resolve_pt_extraction_type(column_data_types: dict[str, str]) -> Any:
 
 
 @beartype
-def preprocess(args: Any, args_config: dict[str, Any]) -> None:
+def preprocess(
+    args: Any, args_config: dict[str, Any], *, preview: bool = False
+) -> None:
     """Load preprocessing config and run preprocessing."""
-    logger.info("--- Starting Preprocessing ---")
+    from sequifier.planning.preprocessing import reconcile
+
     config_path = args.config_path or "configs/preprocess.yaml"
     config = load_preprocessor_config(config_path, args_config)
+    reconcile(config, _execute_preprocessing, preview=preview)
+
+
+def _execute_preprocessing(config):
     from sequifier.config.preprocess_config import (
         ExportMetadataConfig,
         PrepareInferenceConfig,
@@ -952,27 +959,26 @@ class Preprocessor:
             return
         self._run_table(self.config, indexed_writer, indexed_prediction)
 
-    def table_input_paths(self):
+    def raw_table_files(self):
         config = self.config
         source = Path(config.preprocessing_data_path)
-        files = (
-            [source]
-            if source.is_file()
-            else [
-                Path(path)
-                for path in _folder_input_files(
-                    str(source),
-                    config.read_format,
-                    config.static_data_path,
-                    # A published store may sit under its raw input folder.
-                    exclude_directory=(
-                        Path(config.project_root) / config.indexed_output_path
-                    ).resolve()
-                    if config.indexed_output_path
-                    else None,
-                )
-            ]
+        if source.is_file():
+            return [str(source)]
+        published = config._published_directory
+        if published is None and config.indexed_output_path:
+            published = (
+                Path(config.project_root) / config.indexed_output_path
+            ).resolve()
+        return _folder_input_files(
+            str(source),
+            config.read_format,
+            config.static_data_path,
+            exclude_directory=published,
         )
+
+    def table_input_paths(self):
+        config = self.config
+        files = list(map(Path, self.raw_table_files()))
         if config.static_data_path:
             files.append(Path(config.static_data_path))
         return files
@@ -1056,14 +1062,7 @@ class Preprocessor:
         from sequifier.io.values import domain_scalar
 
         config = self.config
-        path = Path(config.preprocessing_data_path)
-        files = (
-            [path]
-            if path.is_file()
-            else _folder_input_files(
-                str(path), config.read_format, config.static_data_path
-            )
-        )
+        files = self.raw_table_files()
         reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
         sources = []
         for file in files:
@@ -1109,14 +1108,7 @@ class Preprocessor:
         fractions = _require_split_ratios(config.split_ratios)
         content = {}
         if len(fractions) > 1:
-            path = Path(config.preprocessing_data_path)
-            files = (
-                [str(path)]
-                if path.is_file()
-                else _folder_input_files(
-                    str(path), config.read_format, config.static_data_path
-                )
-            )
+            files = self.raw_table_files()
             scans = [
                 pl.scan_parquet(name)
                 if config.read_format == "parquet"
@@ -1215,15 +1207,7 @@ class Preprocessor:
             or config.indexed_passthrough
         ):
             if selected_columns is None:
-                source_file = (
-                    config.preprocessing_data_path
-                    if os.path.isfile(config.preprocessing_data_path)
-                    else _folder_input_files(
-                        config.preprocessing_data_path,
-                        config.read_format,
-                        config.static_data_path,
-                    )[0]
-                )
+                source_file = self.raw_table_files()[0]
                 source_columns = (
                     pq.read_schema(source_file).names
                     if config.read_format == "parquet"
@@ -1428,11 +1412,7 @@ class Preprocessor:
 
     def _process_folder(self, selected_columns):
         config = self.config
-        files_to_process = _folder_input_files(
-            config.preprocessing_data_path,
-            config.read_format,
-            config.static_data_path if config.static_data_path else None,
-        )
+        files_to_process = self.raw_table_files()
         self.has_sample_positions = _input_has_sample_positions(
             files_to_process, config.read_format, config.curriculum_column
         )
@@ -1541,15 +1521,7 @@ class Preprocessor:
         if not self.config.image_sources and self.config.preconditioning_image is None:
             return {"time_alignment_column": self.config.time_alignment_column}
         if self.config.depth_layouts:
-            files = (
-                [self.config.preprocessing_data_path]
-                if os.path.isfile(self.config.preprocessing_data_path)
-                else _folder_input_files(
-                    self.config.preprocessing_data_path,
-                    self.config.read_format,
-                    self.config.static_data_path,
-                )
-            )
+            files = self.raw_table_files()
             positions_by_sequence: dict[int, set[int]] = {}
             rows_read = 0
             for file in files:
@@ -1591,11 +1563,7 @@ class Preprocessor:
                 )
             )
         else:
-            files = _folder_input_files(
-                self.config.preprocessing_data_path,
-                self.config.read_format,
-                self.config.static_data_path,
-            )
+            files = self.raw_table_files()
             _, summaries, _ = _audit_folder_sequence_summaries(
                 files, self.config.read_format, self.config.max_rows, num_workers=1
             )
@@ -1605,15 +1573,7 @@ class Preprocessor:
         time_mode = None
         time_index_path = None
         if self.config.time_alignment_column is not None:
-            files = (
-                [self.config.preprocessing_data_path]
-                if os.path.isfile(self.config.preprocessing_data_path)
-                else _folder_input_files(
-                    self.config.preprocessing_data_path,
-                    self.config.read_format,
-                    self.config.static_data_path,
-                )
-            )
+            files = self.raw_table_files()
             rows_read = 0
             values_by_sequence: dict[int, dict[int, int]] = {}
             for file in files:
@@ -1728,15 +1688,7 @@ class Preprocessor:
                 raise ValueError(
                     f"Static column {column!r} must contain finite, non-null values"
                 )
-        source_files = (
-            [self.config.preprocessing_data_path]
-            if os.path.isfile(self.config.preprocessing_data_path)
-            else _folder_input_files(
-                self.config.preprocessing_data_path,
-                self.config.read_format,
-                self.config.static_data_path if self.config.static_data_path else None,
-            )
-        )
+        source_files = self.raw_table_files()
         sequence_ids: set[int] = set()
         for source in source_files:
             scan = (

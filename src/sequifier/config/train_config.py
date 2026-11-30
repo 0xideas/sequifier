@@ -514,6 +514,7 @@ def resolve_phases(authored_phases, sources, *, seed: int):
 class ResolvedSequifierConfig(ConfigModel):
     """Compiled run, model, source, phase, and publication records."""
 
+    _command_identity: str | None = PrivateAttr(default=None)
     _rollout_plan: Any = PrivateAttr(default=None)
     _random_seed_inputs: tuple | None = PrivateAttr(default=None)
     _prepared_inputs: Any = PrivateAttr(default=None)
@@ -1213,9 +1214,9 @@ def _inline_metadata(
 
 
 @beartype
-def load_train_config_with_source(
+def load_training_request(
     config_path: str, args_config: dict[str, Any], skip_metadata: bool
-) -> LoadedTrainConfig:
+):
     from sequifier.config.composition import load_composed_yaml_config
     from sequifier.helpers import try_catch_excess_keys
 
@@ -1241,7 +1242,6 @@ def load_train_config_with_source(
         raise ValueError(f"Unsupported training CLI overrides: {sorted(args)}")
 
     authored = try_catch_excess_keys(config_path, SequifierConfig, raw)
-    from sequifier.config.training_resolution import resolve_training_run
 
     metadata_by_part: dict[str, DatasetMetadata] = {}
     if skip_metadata:
@@ -1266,6 +1266,22 @@ def load_train_config_with_source(
             raise ValueError(
                 "skip_metadata with multiple parts requires metadata_by_part"
             )
+
+    return authored, metadata_by_part
+
+
+@beartype
+def load_train_config_with_source(
+    config_path: str, args_config: dict[str, Any], skip_metadata: bool
+) -> LoadedTrainConfig:
+    authored, metadata_by_part = load_training_request(
+        config_path, args_config, skip_metadata
+    )
+    return resolve_training_request(authored, metadata_by_part, skip_metadata)
+
+
+def resolve_training_request(authored, metadata_by_part, skip_metadata):
+    from sequifier.config.training_resolution import resolve_training_run
 
     resolved = resolve_training_run(
         authored,

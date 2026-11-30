@@ -33,6 +33,8 @@ from sequifier.helpers import (
 )
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
+    needs_part,
+    note_output_part,
     probability_table,
     rollout_journal,
 )
@@ -153,9 +155,10 @@ def load_onnx_target_decoder_ids(
 
 
 @beartype
-def infer(args: Any, args_config: dict[str, Any]) -> None:
+def infer(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
     """Load inference config and dispatch the worker."""
-    logger.info("--- Starting Inference ---")
+    if not preview:
+        logger.info("--- Starting Inference ---")
     config_path = (
         args.config_path if args.config_path is not None else "configs/infer.yaml"
     )
@@ -163,7 +166,11 @@ def infer(args: Any, args_config: dict[str, Any]) -> None:
     skip_metadata = args_config.get("skip_metadata", False)
     with ExitStack() as stack:
         config = load_inferer_config(
-            config_path, args_config, skip_metadata, workspace_stack=stack
+            config_path,
+            args_config,
+            skip_metadata,
+            workspace_stack=stack,
+            preview=preview,
         )
         if config is not None:
             bind_inference_inputs(config)
@@ -628,6 +635,8 @@ def infer_worker(
         ]
 
     for model in config._models:
+        if not needs_part(config, Path(model.path).stem):
+            continue
         if indexed:
             dataset = _indexed_inference_batches(config)
         elif is_folder_input:
@@ -834,6 +843,7 @@ def inference_output_path(
     )
     if config is not None:
         config.validate_output_destination(destination, label=label)
+    note_output_part(destination, model_id, data_id)
     destination.parent.mkdir(parents=True, exist_ok=True)
     return str(destination)
 
@@ -902,6 +912,8 @@ def infer_embedding(
     if data_path is None:
         raise ValueError("data_path must be provided or resolved from metadata")
     for data_id, data in enumerate(dataset):
+        if not needs_part(config, model_id, data_id):
+            continue
         prediction_length = inferer.prediction_length
         windowed = _windowed_inference_batch(config, data, column_data_types)
         if windowed.sequence_ids.numel() == 0:
@@ -1036,6 +1048,8 @@ def infer_generative(
     if data_path is None:
         raise ValueError("data_path must be provided or resolved from metadata")
     for data_id, data in enumerate(dataset):
+        if not needs_part(config, model_id, data_id):
+            continue
         if config.autoregressive_generation and isinstance(data, pl.DataFrame):
             data = _autoregressive_seed_dataframe(config, data)
         windowed = _windowed_inference_batch(config, data, column_data_types)
