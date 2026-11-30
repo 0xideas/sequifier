@@ -859,6 +859,44 @@ class IndexedImageStore:
     def __init__(self, view, sources, prefix):
         self.view, self.sources, self.prefix = view, sources, prefix
 
+    def _gather_frames(self, fields, sequence_ids, positions, valid):
+        rows, steps = valid.nonzero(as_tuple=True)
+        requests = {}
+        for row, step, sequence, position in zip(
+            rows.tolist(),
+            steps.tolist(),
+            sequence_ids[rows].tolist(),
+            positions[rows, steps].tolist(),
+            strict=True,
+        ):
+            record = self.view.dataset["sequences"][str(sequence)]
+            index = position - record["position"]
+            if not 0 <= index < record["length"]:
+                raise ValueError(
+                    f"Invalid indexed position {position} for sequence {sequence}"
+                )
+            group = bisect_right(record["offsets"], index) - 1
+            groups = requests.setdefault(sequence, {})
+            offset = index - record["offsets"][group]
+            groups.setdefault(group, []).append((row, step, offset))
+
+        for sequence, groups in requests.items():
+            path = (
+                self.view.root / self.view.dataset["sequences"][str(sequence)]["path"]
+            )
+            with pq.ParquetFile(path) as file:
+                for group, requests_in_group in groups.items():
+                    batch_rows, batch_steps, offsets = zip(*requests_in_group)
+                    table = file.read_row_group(group, columns=list(fields))
+                    table = table.take(pa.array(offsets, type=pa.int64()))
+                    for name, tensor in fields.items():
+                        # A fixed-size array checks each stored dimension and exposes
+                        # dense pixels or masks to NumPy without Python pixel lists.
+                        dtype = pl.UInt8 if tensor.dtype == torch.uint8 else pl.Boolean
+                        shape = tuple(tensor.shape[2:])
+                        values = pl.from_arrow(table[name]).cast(pl.Array(dtype, shape))
+                        tensor.numpy()[batch_rows, batch_steps] = values.to_numpy()
+
     def gather(self, sequence_ids, positions, valid):
         inputs, masks = {}, {}
         for name, source in self.sources.items():
@@ -869,20 +907,7 @@ class IndexedImageStore:
             masks[f"__image_mask:{name}"] = torch.zeros(shape, dtype=torch.bool)
         fields = {**inputs, **masks}
         if fields:
-            for row, sequence in enumerate(sequence_ids.tolist()):
-                steps = valid[row].nonzero().flatten()
-                if not len(steps):
-                    continue
-                items = positions[row, steps]
-                first, last = int(items.min()), int(items.max())
-                frame = self.view.read(sequence, first, last + 1, list(fields))
-                for name, tensor in fields.items():
-                    values = torch.as_tensor(frame[name].to_list(), dtype=tensor.dtype)
-                    if values.shape != (last - first + 1, *tensor.shape[2:]):
-                        raise ValueError(
-                            f"{name}: invalid indexed media shape for sequence {sequence}"
-                        )
-                    tensor[row, steps] = values[items - first]
+            self._gather_frames(fields, sequence_ids, positions, valid)
         if self.prefix is not None:
             ids = sequence_ids.tolist()
             rows = (
