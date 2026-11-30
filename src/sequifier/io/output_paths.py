@@ -4,6 +4,10 @@ import re
 from pathlib import Path
 
 
+def inference_part_path(base: Path, part: int) -> Path:
+    return base.with_name(f"{base.stem}-part-{part:03d}{base.suffix}")
+
+
 def unique_paths(paths, message):
     paths = [Path(path).resolve() for path in paths]
     if len(set(paths)) != len(paths):

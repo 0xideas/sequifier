@@ -13,7 +13,10 @@ from sequifier.config.column_names import validate_column_names
 from sequifier.config.command_ownership import InferenceRunSettings
 from sequifier.config.naming import ConfigModel
 from sequifier.helpers import normalize_path
-from sequifier.io.output_paths import validate_inference_destination
+from sequifier.io.output_paths import (
+    inference_part_path,
+    validate_inference_destination,
+)
 
 if TYPE_CHECKING:
     from sequifier.artifacts.model_artifact import ModelArtifact
@@ -117,7 +120,9 @@ class InferenceExecutionConfig(ConfigModel):
             for destination in destinations:
                 self.validate_output_destination(destination, label="rollout output")
         elif self.output_path is not None:
-            destination = Path(self.project_root) / self.output_path
+            destination = inference_part_path(
+                Path(self.project_root) / self.output_path, 0
+            )
             self.validate_output_destination(destination, label="output_path")
         return self
 

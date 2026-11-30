@@ -39,7 +39,11 @@ from sequifier.io.inference_workspace import (
     rollout_journal,
 )
 from sequifier.io.inference_workspace import write_inference_data as write_data
-from sequifier.io.output_paths import require_file_destinations, unique_paths
+from sequifier.io.output_paths import (
+    inference_part_path,
+    require_file_destinations,
+    unique_paths,
+)
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
@@ -805,11 +809,7 @@ def _inference_destination(
     output_path: str | None = None,
 ) -> tuple[Path, str]:
     if output_path is not None and artifact_type in {"predictions", "embeddings"}:
-        destination = Path(project_root) / output_path
-        if data_id:
-            destination = destination.with_name(
-                f"{destination.stem}-part-{data_id:03d}{destination.suffix}"
-            )
+        destination = inference_part_path(Path(project_root) / output_path, data_id)
         label = "output_path"
     else:
         output_dir = Path(project_root) / "outputs" / artifact_type / model_id

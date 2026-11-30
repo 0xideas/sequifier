@@ -183,8 +183,9 @@ labels as column names. Policy predictions additionally include
 probabilities remain conditional on the selected preceding actions.
 
 All inference routes accept `output.path` for one model. A relative path resolves
-under `run.project_root`. An absolute path is used directly. It overrides the first
-prediction/embedding file; later chunks append `-part-NNN` to its stem. Probability
+under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
+`-part-NNN` to the stem. For example, `actions.csv` produces `actions-part-000.csv`
+and, when needed, `actions-part-001.csv` and subsequent parts. Probability
 files keep their canonical target-specific destinations. Policy prediction writes
 up to 256 decisions per part, the same chunk size as indexed forecast windows.
 Every categorical probability part follows its prediction part’s row order.
