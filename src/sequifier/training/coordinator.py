@@ -400,6 +400,9 @@ def _run_learning_plan(config, prepared, environment):
             expected = state.setdefault("deferred_dependencies", {}).setdefault(
                 str(group.index), inputs.identity
             )
+            state.setdefault("deferred_validation_only", {})[str(group.index)] = sorted(
+                inputs.validation_only
+            )
             inputs.validate(expected)
             inputs.revalidate()
             validate_training_destinations(
@@ -531,6 +534,14 @@ def _run_learning_plan(config, prepared, environment):
             .get("actor_initialization", {"path": config.initialize_from})
         )
         prepared.close()
+        selection = manifest.selection()
+        validation_only = set(manifest.validation_only)
+        consumed = manifest.identity.keys() - validation_only
+        for key, files in state.get("deferred_dependencies", {}).items():
+            checked = set(state.get("deferred_validation_only", {}).get(key, ()))
+            validation_only.update(checked)
+            consumed.update(files.keys() - checked)
+        selection["validation_only"] = sorted(validation_only - consumed)
         manifest_report = run_report(
             config.outputs,
             checkpoint,
@@ -539,7 +550,7 @@ def _run_learning_plan(config, prepared, environment):
             resume=resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            input_selection=manifest.selection(),
+            input_selection=selection,
             source_provenance={
                 **manifest.identity,
                 **{

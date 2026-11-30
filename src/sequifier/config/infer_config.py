@@ -449,9 +449,11 @@ def load_inferer_config(
     config = _resolve_inference_request(public_request, skip_metadata, config_path)
     if preview and workspace is not None:
         assert workspace.decision is not None
-        from sequifier.planning.inference import describe_inference
+        from sequifier.planning.inference import show_inference_preview
 
-        describe_inference(config, workspace.decision, workspace.repair).show("infer")
+        show_inference_preview(
+            config, workspace.decision, workspace.repair, workspace.previous_outputs
+        )
         return None
     return config
 

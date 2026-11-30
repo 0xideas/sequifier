@@ -229,6 +229,19 @@ Training can start fresh after input changes, continue from a compatible checkpo
 
 A random seed is retained across retries of the same computation. To request another replicate, pass a different integer with `--seed`, or use `run.retrain: true` for a fresh training run. Give a replicate its own model name or output destination to keep both results.
 
+### Finding downstream consumers
+
+Use `--affected-by` with a file or a dataset directory. Paths are relative to the project root, which defaults to the current directory.
+
+```console
+sequifier plan --affected-by data/events.csv
+sequifier plan --affected-by models/forecast.pt --project-root ./experiment
+```
+
+The query rebuilds an in-memory index from preprocessing receipts, indexed dataset manifests, training discovery reports and their standard fallback copies, and inference journals under the project root. It groups files by run and follows the recorded file path and fingerprint through to downstream consumers. Querying a prediction file also shows the model generation used to produce it. A changed or missing input is flagged beside its direct consumer. Use the corresponding command-specific plan to determine whether that consumer needs to run.
+
+A replacement preview names the destination and offers an impact query when it finds consumers. Older indexed runs that lack split-selection information are marked as uncertain on split queries. Results cover the records available in the project, including their references to external inputs.
+
 ## Key Features
 
 ### Optimisation Objectives

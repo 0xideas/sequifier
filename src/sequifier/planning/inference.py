@@ -6,7 +6,7 @@ from sequifier.helpers import normalize_path
 from sequifier.planning.artifacts import Decision, brief
 
 
-def describe_inference(config, decision, missing=()):
+def show_inference_preview(config, decision, missing=(), previous_outputs=()):
     from sequifier.infer import _inference_destination
 
     source = config.data_path
@@ -48,4 +48,9 @@ def describe_inference(config, decision, missing=()):
         details.append(f"Outputs by input part, starting at {brief(outputs)}")
     else:
         details.append(f"Output {brief(outputs)}")
-    return Decision(decision.action, decision.reason, tuple(details))
+    Decision(decision.action, decision.reason, tuple(details)).show("infer")
+    from sequifier.planning.dependencies import publication_notice
+
+    publication_notice(
+        config.project_root, outputs, recorded=missing, possible=previous_outputs
+    )

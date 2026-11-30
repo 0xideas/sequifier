@@ -64,7 +64,7 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
     config = resolve_training_request(authored, metadata, args.skip_metadata).resolved
     config._command_identity = identity
     if preview:
-        training_plan(config).decision.show("train")
+        training_plan(config).show_preview(config)
     else:
         run_training(config)
 

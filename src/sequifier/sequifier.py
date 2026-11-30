@@ -178,7 +178,16 @@ def setup_parser() -> ArgumentParser:
     plan = subparsers.add_parser(
         "plan", help="Preview the work a command would perform"
     )
-    steps = plan.add_subparsers(dest="plan_command", required=True)
+    plan.add_argument(
+        "--affected-by",
+        metavar="PATH",
+        help="Show recorded consumers of a file or directory",
+    )
+    plan.add_argument(
+        "--project-root",
+        help="Project to inspect with --affected-by (default: current directory)",
+    )
+    steps = plan.add_subparsers(dest="plan_command")
     for name, parent in (
         ("preprocess", parser_preprocess),
         ("train", parser_train),
@@ -196,6 +205,25 @@ def main() -> None:
     """
     parser = setup_parser()
     args = parser.parse_args()
+
+    if args.command == "plan":
+        if args.plan_command is None and args.affected_by is not None:
+            from sequifier.planning.dependencies import DependencyIndex
+
+            try:
+                index = DependencyIndex(args.project_root or ".")
+            except ValueError as error:
+                parser.error(str(error))
+            index.show(args.affected_by)
+            return
+        if (
+            args.plan_command is None
+            or args.affected_by is not None
+            or args.project_root is not None
+        ):
+            parser.error(
+                "use plan {preprocess,train,infer} or plan --affected-by PATH [--project-root ROOT]"
+            )
 
     if args.command == "docs":
         docs(args.topic)

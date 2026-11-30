@@ -13,6 +13,7 @@ class DependencyManifest:
         self.roots: set[Path] = set()
         self._media: dict[Path, tuple[str, ...]] = {}
         self._paths: dict[Path, Path] = {}
+        self.validation_only: set[str] = set()
         self._embedded_references: set[str] = set()
 
     @property
@@ -21,6 +22,7 @@ class DependencyManifest:
 
     def selection(self):
         return {
+            "validation_only": sorted(self.validation_only),
             "links": {
                 str(path): str(target)
                 for path, target in self._paths.items()
@@ -31,18 +33,23 @@ class DependencyManifest:
             },
         }
 
-    def _record(self, path, resolved, checksum):
+    def _record(self, path, resolved, checksum, *, validation_only=False):
+        name = str(resolved)
+        if validation_only and name not in self.identity:
+            self.validation_only.add(name)
+        elif not validation_only:
+            self.validation_only.discard(name)
         if self._paths.setdefault(path, resolved) != resolved:
             raise ValueError(f"Training dependency moved: {path}")
         if self.identity.setdefault(str(resolved), checksum) != checksum:
             raise ValueError(f"Training dependency changed during preparation: {path}")
 
-    def add(self, path, checksum=None):
+    def add(self, path, checksum=None, *, validation_only=False):
         path = Path(path).absolute()
         resolved = path.resolve()
         if checksum is None:
             checksum = self.identity.get(str(resolved)) or file_checksum(resolved)
-        self._record(path, resolved, checksum)
+        self._record(path, resolved, checksum, validation_only=validation_only)
         return checksum
 
     def read_json(self, path: Path):
@@ -59,7 +66,12 @@ class DependencyManifest:
         for path in paths:
             path = Path(path).absolute()
             resolved = other._paths[path]
-            self._record(path, resolved, other.identity[str(resolved)])
+            self._record(
+                path,
+                resolved,
+                other.identity[str(resolved)],
+                validation_only=str(resolved) in other.validation_only,
+            )
 
     def add_reference(self, path, checkpoint_checksum):
         resolved = str(path.resolve())
@@ -90,7 +102,11 @@ class DependencyManifest:
             validate_persisted_metadata_versions(metadata)
             files = tuple(path / shard["path"] for shard in metadata["batch_files"])
         elif form == "indexed":
-            self.include(IndexedView.load(path).verify(include_media=include_media))
+            view = IndexedView.load(path)
+            verified = view.verify(include_media=include_media)
+            checked = view.validation_only_files()
+            for file, checksum in verified.items():
+                self.add(file, checksum, validation_only=file in checked)
             return (path,)
         else:
             files = (path,)

@@ -172,7 +172,11 @@ def publication_observations(config, report, selection):
 
     previous = report.get("computation", {})
     if selection is None:
-        selection = {k: previous[k] for k in ("media", "links") if k in previous}
+        selection = {
+            k: previous[k]
+            for k in ("media", "links", "validation_only")
+            if k in previous
+        }
     auxiliary = auxiliary_outputs(report)
     outputs = [
         *auxiliary,
@@ -308,6 +312,38 @@ class TrainingPlan:
     exports: tuple[Path, ...] = ()
     auxiliary: tuple[Path, ...] = ()
     phases: bool = False
+    changed_publications: tuple[Path, ...] = ()
+
+    def show_preview(self, config):
+        from sequifier.planning.dependencies import publication_notice
+
+        self.decision.show("train")
+        if self.decision.action == "skip":
+            return
+        if self.report is None:
+            checkpoint = checkpoint_path(config)
+            previous = load_report(config, checkpoint)
+            possible = []
+            if config.run_mode == "supervised" and "source_epoch" in previous:
+                # Epoch-named exports depend on where the new run finishes.
+                possible = requested_exports(config, previous)
+            publication_notice(
+                config.project_root,
+                [
+                    Path(config.outputs.model_path),
+                    *policy_graph_paths(config).values(),
+                    checkpoint,
+                ],
+                possible=possible,
+            )
+        else:
+            paths = [*self.exports, *self.auxiliary, *self.changed_publications]
+            recorded = [
+                *self.report["exports"],
+                *self.auxiliary,
+                *self.changed_publications,
+            ]
+            publication_notice(config.project_root, paths, recorded=recorded)
 
 
 def read_checkpoint(path, *, allow_damaged=False):
@@ -492,6 +528,7 @@ def publication_plan(config, report, changed_auxiliary):
             tuple(missing),
             tuple(map(Path, changed_auxiliary)),
             bool(changed_phases),
+            tuple([*changed_phases, *stale_reports]),
         )
     return TrainingPlan(Decision("skip"))
 

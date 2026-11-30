@@ -42,7 +42,7 @@ def destination(config):
     return root / "configs/metadata_configs" / f"{window_name(config)}.json"
 
 
-def input_files(config):
+def input_files(config, validation_only=None):
     from sequifier.io.images import media_files
     from sequifier.io.prepare_inference import is_sequence_input
     from sequifier.preprocess import Preprocessor, _folder_input_files
@@ -52,7 +52,10 @@ def input_files(config):
         return [root / config.model_path]
     files = []
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
-        files.extend(config.resolved_source().dependencies.identity)
+        dependencies = config.resolved_source().dependencies
+        files.extend(dependencies.identity)
+        if validation_only is not None:
+            validation_only.update(dependencies.validation_only)
         if config.initialize_from:
             files.append(root / config.initialize_from)
     else:
@@ -302,8 +305,9 @@ def reconcile(config, execute, *, preview):
                 reproducibility.seed = saved["seed"]
         # Split and action declaration order affects the stored representation.
         signature = fingerprint(json.dumps(settings))
+        validation_only = set()
         with reuse_checksums(saved.get("inputs")):
-            inputs = observe(input_files(config), saved.get("inputs"))
+            inputs = observe(input_files(config, validation_only), saved.get("inputs"))
         if absent := [name for name, digest in inputs.items() if not digest]:
             raise FileNotFoundError(f"Missing preprocessing input: {brief(absent)}")
         decision = preprocessing_decision(
@@ -322,8 +326,17 @@ def reconcile(config, execute, *, preview):
         )
         decision.show("preprocess")
         if preview:
+            from sequifier.planning.dependencies import publication_notice
+
+            publication_notice(
+                config.run.project_root,
+                [dest],
+                members=owned,
+                recorded=[dest] if saved.get("outputs") else [],
+            )
             return
         record = {
+            "validation_only": sorted(validation_only),
             "settings": signature,
             "seed": reproducibility.seed if reproducibility else None,
             "inputs": inputs,

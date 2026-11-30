@@ -87,6 +87,7 @@ class InferenceWorkspace:
         self.previous = previous
         self.repair = set()
         self.decision: Decision | None = None
+        self.previous_outputs = ()
         self.pending_parts: set[tuple[str, int]] | None = None
         self.parts = {}
 
@@ -217,6 +218,7 @@ def _plan_inference(request, primary, directory, identity):
             ContractVersions.INFERENCE_WORKSPACE,
         )
     previous = None
+    previous_outputs = ()
     reason = "no previous execution"
     if record is not None:
         if record["request"] != identity:
@@ -234,6 +236,12 @@ def _plan_inference(request, primary, directory, identity):
             reason = f"input changed: {brief(changes)}" if changes else ""
         if reason:
             previous = InferenceWorkspace(directory, record).work
+            previous_request = record["request"]
+            if "rollout" not in identity and all(
+                previous_request.get(k) == identity.get(k)
+                for k in ("task", "artifact", "output")
+            ):
+                previous_outputs = record.get("outputs", ())
             if record["state"] != "complete" and (previous / "reset.json").exists():
                 raise RuntimeError(
                     f"Finish the interrupted rollout at {primary} before replacing it"
@@ -248,6 +256,7 @@ def _plan_inference(request, primary, directory, identity):
             "seed": request.run.reproducibility.seed,
         }
     work = InferenceWorkspace(directory, record, previous)
+    work.previous_outputs = previous_outputs
     decision = Decision("run " + request.task, reason or "interrupted execution")
     if record["state"] in {"complete", "ready"}:
         missing = work.missing_outputs()
@@ -305,8 +314,15 @@ def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
         work, decision = _plan_inference(request, primary, directory, identity)
         record = work.record
         if preview:
+            from sequifier.planning.dependencies import publication_notice
+
             if decision.action in {"skip", "publish"}:
                 decision.show("infer")
+                if decision.action == "publish":
+                    missing = work.missing_outputs()
+                    publication_notice(
+                        request.run.project_root, missing, recorded=missing
+                    )
                 yield None
             else:
                 work.decision = decision
@@ -406,9 +422,13 @@ def bind_inference_inputs(config):
             inputs.extend(model.external_files)
         if model := getattr(config, "_model", None):
             inputs.extend(model.external_files)
+        source = getattr(config, "_prepared_source", None)
+        checked = set(source.dependencies.validation_only) if source else set()
         metadata = getattr(config, "dataset_metadata", None)
         if indexed := getattr(config, "_indexed_view", None):
             metadata = indexed.metadata()
+            checked.update(str(p) for p in indexed.validation_only_files())
+        work.record["validation_only"] = sorted(checked)
         if metadata:
             for source in metadata.image_sources.values():
                 paths = (
