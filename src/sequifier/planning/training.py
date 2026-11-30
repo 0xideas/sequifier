@@ -259,31 +259,32 @@ def requested_exports(config, report):
     return paths
 
 
-def legacy_matches(config, envelope):
+def checkpoint_mismatch(config, envelope):
     kind = envelope["recovery_type"]
     if kind == "supervised":
+        from sequifier.artifacts.dependencies import supervised_dependencies
         from sequifier.artifacts.run_checkpoint import RunCheckpoint
         from sequifier.training.checkpoint_service import CheckpointCompatibility
         from sequifier.training.runtime import PreparedSupervisedGroup
 
         if config.run_mode != "supervised":
-            return False
+            return "checkpoint settings differ"
         saved = RunCheckpoint.from_state_dict(envelope)
         current = PreparedSupervisedGroup.compile(config).config
-        compatibility = CheckpointCompatibility()
-        return not compatibility._mismatches(
-            compatibility._resume_settings(
-                saved.training_config, model_config=saved.model.model_config.values
-            ),
-            compatibility._resume_settings(current),
-        )
+        dependencies = supervised_dependencies(config)
+        try:
+            CheckpointCompatibility().validate_for_restore(saved, current, dependencies)
+        except ValueError as error:
+            return str(error)
+        return None
     if kind == "policy" and config.run_mode == "policy":
         from sequifier.config.training_resolution import policy_run_config
         from sequifier.rl.learner import _plan_contract
 
-        return envelope["recovery"]["plan"] == _plan_contract(
+        if envelope["recovery"]["plan"] == _plan_contract(
             policy_run_config(config, config.training_plan)
-        )
+        ):
+            return None
     if kind == "learning" and config.run_mode == "coordinated":
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
         from sequifier.runtime.plan import continuation_groups
@@ -301,8 +302,9 @@ def legacy_matches(config, envelope):
             compiled = config.model_copy(
                 update={"training_plan": [p for group in groups for p in group.phases]}
             )
-            return envelope["recovery"]["plan"] == learning_plan_identity(compiled)
-    return False
+            if envelope["recovery"]["plan"] == learning_plan_identity(compiled):
+                return None
+    return "checkpoint settings differ"
 
 
 @dataclass
@@ -415,11 +417,17 @@ def training_plan(config):
     changed = changed_dependencies(dependencies, {**selection, **saved})
     if changed:
         return fresh(f"training input changed: {brief(changed)}")
-    if identity is not None:
-        if identity != config._command_identity:
+    if identity is None or identity != config._command_identity:
+        # Automatic reuse follows the authored command. An explicitly required
+        # supervised checkpoint can move with its compatible resolved inputs.
+        if identity is not None and (
+            resume.policy != "required" or config.run_mode != "supervised"
+        ):
             return fresh("training settings changed")
-    elif not legacy_matches(config, envelope):
-        return fresh("checkpoint settings differ")
+        if envelope is None:
+            envelope = read_checkpoint(checkpoint)
+        if reason := checkpoint_mismatch(config, envelope):
+            return fresh(reason)
 
     if not report:
         completed = len(records)
