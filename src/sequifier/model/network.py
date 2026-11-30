@@ -62,6 +62,12 @@ class DecodeRequest:
 
 
 @dataclass(frozen=True)
+class GenerationRequest:
+    steps: int
+    decoder_ids: dict[str, Tensor]
+
+
+@dataclass(frozen=True)
 class TracedModelOutput:
     output: ModelOutput
     captures: dict[str, Tensor] = field(default_factory=dict)
@@ -518,6 +524,65 @@ class ComposableTransformerNetwork(nn.Module):
             trace=trace,
         )
 
+    def _generate(
+        self,
+        route: ModelInterfaceModule,
+        features: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        generation: GenerationRequest,
+        interface_name: str | None,
+        trace: TraceContext | None,
+    ) -> tuple[dict[str, Tensor], dict[str, tuple[Tensor, ...]]]:
+        """Decode the right edge and feed it into the next context, retaining gradients."""
+        request = DecodeRequest(positions=slice(-1, None))
+        outputs = []
+        auxiliary = []
+        for step in range(generation.steps):
+            hidden = self.encode(
+                features, metadata, interface_name=interface_name, trace=trace
+            )
+            logits, components = route.decode_with_auxiliary(
+                hidden, request, trace=trace
+            )
+            outputs.append(logits)
+            auxiliary.append(components)
+            if step + 1 == generation.steps:
+                break
+
+            features = features.copy()
+            for name in route.input_columns:
+                value = logits[name]
+                generated = (
+                    generation.decoder_ids[name][value.argmax(dim=-1)]
+                    if name in generation.decoder_ids
+                    else value.squeeze(-1)
+                )
+                history = features[name]
+                features[name] = torch.cat(
+                    (history[:, 1:], generated.to(history.dtype)), dim=1
+                )
+            mask = metadata["attention_valid_mask"]
+            metadata = {
+                **metadata,
+                "attention_valid_mask": torch.cat(
+                    (mask[:, 1:], torch.ones_like(mask[:, -1:])), dim=1
+                ),
+            }
+
+        return (
+            {
+                name: torch.cat([step[name] for step in outputs], dim=1)
+                for name in outputs[0]
+            },
+            {
+                name: tuple(
+                    torch.cat(parts, dim=1)
+                    for parts in zip(*(step[name] for step in auxiliary))
+                )
+                for name in auxiliary[0]
+            },
+        )
+
     @conditional_beartype
     def forward(
         self,
@@ -529,24 +594,32 @@ class ComposableTransformerNetwork(nn.Module):
         interface_name: str | None = None,
         trace: TraceContext | None = None,
         include_regularization: bool = False,
+        generation: GenerationRequest | None = None,
     ) -> ModelOutput:
         if trace is None:
             trace = active_trace_context()
         if trace is not None and not trace.forward_context.metadata:
             trace.forward_context.metadata.update(metadata)
         route = self.resolve_interface(interface_name)
-        representation = self.encode(
-            features, metadata, interface_name=interface_name, trace=trace
-        )
-        logits, auxiliary_logits = route.decode_with_auxiliary(
-            representation,
-            teacher_targets=teacher_targets,
-            teacher_valid_mask=teacher_valid_mask,
-            trace=trace,
-        )
+        if generation is None:
+            representation = self.encode(
+                features, metadata, interface_name=interface_name, trace=trace
+            )
+            logits, auxiliary_logits = route.decode_with_auxiliary(
+                representation,
+                teacher_targets=teacher_targets,
+                teacher_valid_mask=teacher_valid_mask,
+                trace=trace,
+            )
+            positions = slice(-route.prediction_length, None)
+        else:
+            logits, auxiliary_logits = self._generate(
+                route, features, metadata, generation, interface_name, trace
+            )
+            positions = slice(None)
         return ModelOutput(
             logits=logits,
-            prediction_positions=slice(-route.prediction_length, None),
+            prediction_positions=positions,
             auxiliary_logits=auxiliary_logits,
             regularization=self.regularization_loss(interface_name)
             if include_regularization

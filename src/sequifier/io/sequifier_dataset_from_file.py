@@ -26,6 +26,7 @@ class SequifierDatasetFromFile(WindowDataset):
             config.storage_layout,
             config.window_view,
             configured_window_stride(config),
+            config.generation_steps,
         )
         if config.read_format == "pt":
             from sequifier.io.pt_payload import load_pt_payload
@@ -59,10 +60,10 @@ class SequifierDatasetFromFile(WindowDataset):
             )
         self.chunk = WindowChunk.from_payload(payload, config, sampling_plan, data_path)
         self.sample_order = self.chunk.sample_order()
-        samples = len(self.chunk.sample_index)
-        if not samples:
+        self.sample_count = len(self.chunk.sample_index)
+        if not self.sample_count:
             raise ValueError("No usable model windows were found in the dataset.")
-        self.target_samples = len(range(self.rank, samples, self.world_size))
+        self.target_samples = len(range(self.rank, self.sample_count, self.world_size))
         for mask in self.chunk.depth_valid_masks.values():
             mask.share_memory_()
         if config.device.startswith("cuda"):
@@ -70,7 +71,7 @@ class SequifierDatasetFromFile(WindowDataset):
                 name: tensor.pin_memory()
                 for name, tensor in self.chunk.sequences.items()
             }
-        logger.info(f"Dataset loaded with {samples} samples.")
+        logger.info(f"Dataset loaded with {self.sample_count} samples.")
 
     def __iter__(self):
         indices = self.sample_order.indices_for_epoch(

@@ -31,7 +31,7 @@ from sequifier.io.sample_order import (
 from sequifier.io.static_features import table_for_config
 from sequifier.io.window_sampling import (
     build_window_batch,
-    target_valid_from_offsets,
+    index_from_coordinates,
     temporal_columns,
     validate_split_bounds_available,
 )
@@ -62,13 +62,12 @@ class WindowChunk:
             validate_stored_window_width(
                 tensor, sampling_plan.resolved_view.storage.window_length
             )
-        sample_index = sampling_plan.build_index(
+        sample_index = index_from_coordinates(
+            sampling_plan,
             payload.left_pad_lengths,
-            target_valid_from_offsets(
-                payload.left_pad_lengths,
-                payload.start_item_positions,
-                payload.split_start_item_positions,
-            ),
+            payload.start_item_positions,
+            payload.split_start_item_positions,
+            payload.split_end_item_positions,
         )
         return cls(
             sequences={
@@ -99,6 +98,7 @@ class WindowChunk:
 
 
 class WindowDataset(IterableDataset):
+    sample_count: int
     target_samples: int
 
     def __init__(
@@ -235,6 +235,7 @@ class LazyWindowDataset(WindowDataset, Generic[ChunkKey]):
         self.chunks = [chunk for chunk in chunks if chunk.samples > 0]
         if not self.chunks:
             raise ValueError("No usable model windows were found in the dataset.")
+        self.sample_count = sum(chunk.samples for chunk in self.chunks)
         self.target_samples = max(
             sum(chunk.samples for chunk in self.chunks[rank :: self.world_size])
             for rank in range(self.world_size)

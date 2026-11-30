@@ -771,7 +771,7 @@ class WindowIndex:
 
     def chunks(self, *, coordinates_only=False):
         if self.stored and self.count:
-            columns = ["pad", "start", "low"] if coordinates_only else None
+            columns = ["pad", "start", "low", "high"] if coordinates_only else None
             with pq.ParquetFile(self.view.root / self.view.view["windows"]) as index:
                 for group in range(index.num_row_groups):
                     yield index.read_row_group(group, columns=columns).to_pylist()

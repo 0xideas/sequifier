@@ -125,7 +125,35 @@ class EventObjective(NextOccurrenceConfigModel):
     type: Literal["next_occurrence"]
 
 
+class AutoregressiveGeneration(ConfigModel):
+    steps: int = Field(strict=True, gt=0)
+
+    def validate_interface(self, interface, source: str) -> None:
+        if interface.window_view.target_offset != 1:
+            raise ValueError(
+                f"{source}: autoregressive generation requires target_offset=1"
+            )
+        if interface.decoder.prediction_length != 1:
+            raise ValueError(
+                f"{source}: autoregressive generation requires prediction_length=1"
+            )
+        if (
+            interface.depth_layouts
+            or interface.image_sources
+            or interface.static_target_columns
+        ):
+            raise ValueError(
+                f"{source}: autoregressive generation requires scalar temporal inputs and targets"
+            )
+        missing = set(interface.input_columns).difference(interface.target_columns)
+        if missing:
+            raise ValueError(
+                f"{source}: autoregressive inputs require matching targets: {sorted(missing)}"
+            )
+
+
 class SupervisedLearningConfig(ConfigModel):
+    autoregressive_generation: AutoregressiveGeneration | None = None
     datasets: dict[str, DatasetLearningConfig] = Field(default_factory=dict)
     objective: (
         Annotated[
@@ -135,6 +163,14 @@ class SupervisedLearningConfig(ConfigModel):
         | None
     ) = None
     window_stride: int | None = Field(default=None, gt=0)
+
+    @property
+    def generation_steps(self) -> int | None:
+        return (
+            self.autoregressive_generation.steps
+            if self.autoregressive_generation
+            else None
+        )
 
     def objective_name(self, prediction_view: str) -> str:
         if self.objective is not None:

@@ -7,7 +7,7 @@ from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.pt_payload import load_pt_payload, tabular_tensor_batch
 from sequifier.io.sample_order import curriculum_columns
 from sequifier.io.window_dataset import WindowChunk
-from sequifier.io.window_sampling import target_valid_from_offsets, temporal_columns
+from sequifier.io.window_sampling import index_from_coordinates, temporal_columns
 
 
 class PtShardReader:
@@ -26,17 +26,19 @@ class PtShardReader:
                 "PT folder depth layouts are incompatible with the selected interface"
             )
 
-    def read_valid_from(self, file_path):
+    def read_index(self, file_path):
         payload = load_pt_payload(
             file_path,
             layouts=self.depth_layouts,
             n_classes=self.payload_n_classes,
         )
-        return target_valid_from_offsets(
+        return index_from_coordinates(
+            self.sampling_plan,
             payload.left_pad_lengths,
             payload.start_item_positions,
             payload.split_start_item_positions,
-        ).tolist()
+            payload.split_end_item_positions,
+        )
 
     def read(self, file_path: str) -> WindowChunk:
         payload = load_pt_payload(
@@ -58,25 +60,22 @@ class ParquetShardReader:
             for col, dtype in config.column_data_types.items()
         }
 
-    def read_valid_from(self, file_path):
-        return (
+    def read_index(self, file_path):
+        columns = [
+            "leftPadLength",
+            "startItemPosition",
+            "splitStartItemPosition",
+            "splitEndItemPosition",
+        ]
+        coords = (
             pl.scan_parquet(file_path)
             .group_by(["sequenceId", "subsequenceId"])
-            .agg(
-                pl.col("leftPadLength").first(),
-                pl.col("startItemPosition").first(),
-                pl.col("splitStartItemPosition").first(),
-            )
-            .select(
-                pl.max_horizontal(
-                    "leftPadLength",
-                    pl.col("splitStartItemPosition") - pl.col("startItemPosition"),
-                ).alias("targetValidFrom")
-            )
+            .agg(pl.col(columns).first())
+            .select(pl.col(columns).cast(pl.Int64))
             .collect()
-            .get_column("targetValidFrom")
-            .to_list()
+            .to_torch()
         )
+        return index_from_coordinates(self.sampling_plan, *coords.unbind(dim=1))
 
     def read(self, file_path: str) -> WindowChunk:
         payload = tabular_tensor_batch(

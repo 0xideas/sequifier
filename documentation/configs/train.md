@@ -347,6 +347,42 @@ phase, and its values must exist in that dataset's preprocessing metadata.
 Different phases may select different triggers. These settings define training
 and evaluation targets; they are not needed to execute an exported model.
 
+## Autoregressive generation during supervised training
+
+Set the horizon under the supervised phase's learning settings.
+
+```yaml
+learning:
+  autoregressive_generation:
+    steps: 3
+  datasets:
+    events:
+      losses:
+        value: {criterion: MSELoss}
+```
+
+With a seed ending at position `t`, the model predicts `t+1`, appends that
+prediction to the sliding context, and repeats through `t+3`. Training and
+validation score each generated step against the recorded target at that position.
+The loss averages over valid sample-step pairs using the configured target
+criteria and weights. An explicit `steps: 1` scores only the next item at the
+right edge. Omitting the block uses ordinary supervised training.
+
+Use a causal objective, `model.execution.target_offset: 1`, and an interface
+with `decoder.prediction_length: 1`. Every temporal input must be a scalar real
+or categorical column with a matching target. Additional scalar temporal targets
+can contribute loss. Static conditioning is carried through the rollout. Real
+predictions retain gradients across steps. Categorical feedback uses the most
+likely class, mapped to its input vocabulary ID.
+
+Each seed needs at least one observed item and a complete horizon in the same
+target split. The stored window width must be at least
+`context_length + max(max_target_offset, steps)`. For example, a context of 48,
+a stored maximum offset of 1 and three generation steps require 51 rows. A null
+inner `window_stride` selects the rightmost eligible seed per stored window.
+A positive stride selects eligible seeds on the right-aligned stride grid.
+Increasing the horizon can reduce the number of eligible seeds.
+
 ## Ownership and resolution
 
 - `run` owns execution resources, reproducibility, recovery, logging, outputs and export.
