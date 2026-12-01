@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from os import link
 from pathlib import Path
-from shutil import copyfile
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 import torch
 
@@ -43,11 +40,10 @@ from sequifier.artifacts.run_checkpoint import (
     checkpoint_path,
     select_run_checkpoint,
     training_plan_identity,
+    write_checkpoint_files,
 )
 from sequifier.config.components import ResumeConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum
-from sequifier.io.atomic import atomic_path, atomic_save
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -126,15 +122,6 @@ def execute_policy_plan(config, environment):
             native = policy_run_config(config, config.training_plan)
             return execute_policy(native, prepared, environment=environment)
         return _run_learning_plan(config, prepared, environment)
-
-
-def _snapshot_recovery(source, destination):
-    """Pin an atomic native checkpoint without depending on its rolling path."""
-    with atomic_path(destination, durable=True) as temporary:
-        try:
-            link(source, temporary)
-        except OSError:
-            copyfile(source, temporary)
 
 
 def _prepare_plan(config, groups, revision, state, completed):
@@ -248,6 +235,12 @@ def _run_learning_plan(config, prepared, environment):
             selected_checkpoint, map_location="cpu", weights_only=False
         )
         state = recovery_payload(envelope, "learning")
+        if (
+            state.get("format_version")
+            == ContractVersions.LEARNING_RUN_STATE_EXTERNAL_NATIVE
+        ):
+            # A legacy active group is loaded from its checksummed native file below.
+            state["format_version"] = ContractVersions.LEARNING_RUN_STATE
         require_contract_version(
             "learning run coordinator state",
             state.get("format_version"),
@@ -355,7 +348,7 @@ def _run_learning_plan(config, prepared, environment):
 
     selected_path, selected_model = None, None
 
-    def save_boundary():
+    def save_boundary(phase_path=None, native=None):
         nonlocal selected_path, selected_model
         if not writer:
             return
@@ -365,12 +358,12 @@ def _run_learning_plan(config, prepared, environment):
                 read_execution_artifact(selected) if selected is not None else None
             )
             selected_path = selected
-        atomic_save(
-            checkpoint,
+        write_checkpoint_files(
             checkpoint_envelope(
                 "learning",
                 {
                     **state,
+                    **({"native_checkpoint": native} if native is not None else {}),
                     "completed": completed.records(),
                     "metric_positions": {
                         path.name: path.stat().st_size
@@ -382,6 +375,8 @@ def _run_learning_plan(config, prepared, environment):
                 selected_model,
                 boundary=boundary(),
             ),
+            phase_path or checkpoint,
+            checkpoint,
         )
 
     def run_group(transition):
@@ -415,7 +410,6 @@ def _run_learning_plan(config, prepared, environment):
                 group=True,
             )
         index = group.index
-        native_checkpoint = group.checkpoint
         manifest.revalidate()
         if index:
             incoming = completed[index - 1]
@@ -435,16 +429,15 @@ def _run_learning_plan(config, prepared, environment):
             state["active"] = active
             save_boundary()
         prior = active["recovery"]
-        if prior is not None:
+        native = state.pop("native_checkpoint", None)
+        if prior is not None and native is None:
+            # Previously the parent pinned a separate native checkpoint by checksum.
             verify_artifact(
                 prior["path"], prior["sha256"], "Active phase recovery changed"
             )
-            if writer:
-                _snapshot_recovery(prior["path"], native_checkpoint)
-            strategy.barrier()
+            native = torch.load(prior["path"], map_location="cpu", weights_only=False)
 
-        def save_progress(path, commit: PhaseCommit | None):
-            previous = active["recovery"]
+        def save_progress(path, commit: PhaseCommit | None, payload):
             if commit is not None:
                 completed.append(commit)
             if len(completed) == index + len(group.phases) or (
@@ -452,18 +445,9 @@ def _run_learning_plan(config, prepared, environment):
             ):
                 state["active"] = None
             else:
-                recovery_path = native_checkpoint.with_name(
-                    f"{uuid4().hex}.recovery.pt"
-                )
-                _snapshot_recovery(path, recovery_path)
                 active["phase_index"] = len(completed)
-                active["recovery"] = {
-                    "path": str(recovery_path),
-                    "sha256": file_checksum(recovery_path),
-                }
-            save_boundary()
-            if previous is not None:
-                Path(previous["path"]).unlink(missing_ok=True)
+                active["recovery"] = {"path": str(path)}
+            save_boundary(path, payload if state["active"] is not None else None)
 
         group_offset = progress_after(
             completed[:index],
@@ -476,7 +460,9 @@ def _run_learning_plan(config, prepared, environment):
             artifact_before(index),
             prior is not None,
             identity,
-            PhasePublication(save_progress, global_step_offset=group_offset),
+            PhasePublication(
+                save_progress, global_step_offset=group_offset, native_resume=native
+            ),
             revision or {},
             environment,
             previous_commit=completed[index - 1] if index else None,

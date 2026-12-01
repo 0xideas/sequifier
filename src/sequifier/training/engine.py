@@ -287,7 +287,7 @@ class TrainingEngine:
             return PhaseCommit.stage(
                 artifacts,
                 result,
-                checkpoint_path=run.checkpoints.store.latest_path,
+                checkpoint_path=run.checkpoints.store.path_for(None, state.phase_index),
                 model=build_model_artifact(
                     run.network, run.config, state_dict=selected.require_weights()
                 ),

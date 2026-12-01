@@ -237,6 +237,7 @@ def execute_policy(
         plan,
         run_id=identity.run_id if identity is not None else None,
         previous_commit=previous_commit,
+        envelope=publication.native_resume,
     )
     resuming = recovery is not None
     terminal = recovery is not None and (
@@ -385,7 +386,16 @@ def execute_policy(
         raise ValueError("Single-process policy recovery requires world size one")
     restore_rng_state(strategy.device, random)
 
+    from sequifier.io.output_paths import phase_checkpoint_path
+
+    def phase_path(phase):
+        return phase_checkpoint_path(config.project_root, config.model_name, phase.name)
+
     def save_checkpoint(state=None, *, commit=None):
+        phase = config.phases[
+            recovery.phase_index if commit is None else recovery.phase_index - 1
+        ]
+        destination = phase_path(phase)
         random = capture_rng_state(strategy.device)
         if strategy.world_size > 1:
             random = {"ranks": strategy.gather_for_writer(random)}
@@ -393,8 +403,8 @@ def execute_policy(
         def publish():
             assert metrics is not None
             recovery.metric_positions = metrics.writer.checkpoint_positions()
-            recovery.save(checkpoint, strategy.device, state, random=random)
-            publication.after_checkpoint(checkpoint, commit)
+            payload = recovery.payload(strategy.device, state, random=random)
+            publication.checkpoint(payload, destination, checkpoint, commit)
 
         on_writer(strategy, publish)
 
@@ -562,22 +572,24 @@ def execute_policy(
         actor = execution.actor
         commit = on_writer(
             strategy,
-            lambda: recovery.finish_phase(execution, position, evaluation, checkpoint),
+            lambda: recovery.finish_phase(
+                execution, position, evaluation, phase_path(transition.phase)
+            ),
         )
         save_checkpoint(commit=commit)
-        if not writer:
-            # Read the durable, consolidated generation from shared storage.
-            from sequifier.artifacts.checkpoint_envelope import recovery_payload
-
-            payload = recovery_payload(
-                torch.load(checkpoint, map_location="cpu", weights_only=False), "policy"
+        if strategy.world_size > 1:
+            continuation = strategy.broadcast(
+                (recovery.incoming_actor, recovery.continuation, recovery.stopped)
+                if writer
+                else None
             )
-            recovery.completed.append(commit)
-            recovery.incoming_actor = payload["incoming_actor"]
-            recovery.continuation = payload["continuation"]
-            recovery.stopped = payload["stopped"]
-            recovery.phase_state = None
-            actor.network.load_state_dict(recovery.incoming_actor)
+            if not writer:
+                recovery.completed.append(commit)
+                recovery.incoming_actor, recovery.continuation, recovery.stopped = (
+                    continuation
+                )
+                recovery.phase_state = None
+                actor.network.load_state_dict(recovery.incoming_actor)
         if publication.standalone and transition.index == last_data_phase:
             release_phase_data()
 

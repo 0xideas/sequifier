@@ -869,9 +869,11 @@ def configure_logger(
             level="INFO",
         )
 
-    names: tuple[str | None, ...] = dataset_names or (None,)
+    names: tuple[str | None, ...] = (
+        (None, *dataset_names) if len(dataset_names) > 1 else (None,)
+    )
     for dataset_name in names:
-        dataset_suffix = f"-{dataset_name}" if len(names) > 1 else ""
+        dataset_suffix = f"-{dataset_name}" if dataset_name is not None else ""
         rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
         path = (
             model_log_directory(project_root, model_name)
@@ -882,7 +884,10 @@ def configure_logger(
             str(path),
             # Preflight also runs for completed checkpoints. Keep its diagnostics
             # on the console without appending to a finished training log.
-            filter=lambda record: not record["extra"].get("training_preflight", False),
+            filter=lambda record, dataset=dataset_name: (
+                not record["extra"].get("training_preflight", False)
+                and (len(names) == 1 or record["extra"].get("dataset") == dataset)
+            ),
             level="DEBUG",
             format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {message}",
             enqueue=True,

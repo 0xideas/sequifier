@@ -18,7 +18,6 @@ from sequifier.artifacts.reports import PhaseResult
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
 from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.io.atomic import atomic_save
 from sequifier.rl.checkpoint import phase_actor_path, policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
@@ -129,13 +128,15 @@ class RunCheckpoint:
         *,
         run_id=None,
         previous_commit=None,
+        envelope=None,
     ):
-        path = select_run_checkpoint(
-            Path(config.resume.checkpoint_path or path), config.resume
-        )
-        if path is None:
-            return None
-        envelope = torch.load(path, map_location="cpu", weights_only=False)
+        if envelope is None:
+            path = select_run_checkpoint(
+                Path(config.resume.checkpoint_path or path), config.resume
+            )
+            if path is None:
+                return None
+            envelope = torch.load(path, map_location="cpu", weights_only=False)
         payload = recovery_payload(envelope, "policy")
         require_contract_version(
             "policy recovery",
@@ -155,7 +156,6 @@ class RunCheckpoint:
                 config.phases,
                 payload["completed"],
                 offset=config.phase_offset,
-                checkpoint_path=config.checkpoint_path,
             )
             checkpoint = cls(
                 **{
@@ -352,8 +352,8 @@ class RunCheckpoint:
             active=active,
         )
 
-    def save(self, path, device, state=None, *, random=None):
-        """Atomically commit the run and its algorithm-owned recovery state."""
+    def payload(self, device, state=None, *, random=None):
+        """Capture the run and its algorithm-owned recovery state."""
         self.random = random if random is not None else capture_rng_state(device)
         self.phase_state = state
         model = ModelArtifact(
@@ -362,25 +362,22 @@ class RunCheckpoint:
             state["networks"]["actor"] if state else self.incoming_actor,
             ModelArtifactMetadata(),
         )
-        atomic_save(
-            path,
-            checkpoint_envelope(
-                "policy",
-                {
-                    "artifact_type": "sequifier_policy_run",
-                    "format_version": ContractVersions.POLICY_RECOVERY,
-                    **{
-                        f.name: vars(self)[f.name]
-                        for f in fields(self)
-                        if f.name not in {"representation", "completed"}
-                    },
-                    "interface": self.representation.interface,
-                    "representation_fingerprint": self.representation.identity,
-                    "completed": self.completed.records(),
+        return checkpoint_envelope(
+            "policy",
+            {
+                "artifact_type": "sequifier_policy_run",
+                "format_version": ContractVersions.POLICY_RECOVERY,
+                **{
+                    f.name: vars(self)[f.name]
+                    for f in fields(self)
+                    if f.name not in {"representation", "completed"}
                 },
-                model,
-                boundary=self.phase_boundary(),
-            ),
+                "interface": self.representation.interface,
+                "representation_fingerprint": self.representation.identity,
+                "completed": self.completed.records(),
+            },
+            model,
+            boundary=self.phase_boundary(),
         )
 
     def finish_phase(

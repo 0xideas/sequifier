@@ -325,7 +325,7 @@ def objective(
         prune_path.unlink(missing_ok=True)
 
     report_path = Path(config.run.project_root) / (
-        run_config.run.outputs.report_path or f"outputs/training/{run_name}/report.json"
+        run_config.run.outputs.report_path or f"checkpoints/{run_name}.json"
     )
     report = json.loads(report_path.read_text())
     phases = report["phases"]

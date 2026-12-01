@@ -208,16 +208,24 @@ def publish_phase_commits(commits: Iterable[PhaseCommit]) -> None:
 class PhasePublication:
     """Publish once the checkpoint that owns a phase boundary is durable."""
 
-    save_parent: Callable[[Path, PhaseCommit | None], None] | None = None
+    save_parent: Callable[[Path, PhaseCommit | None, dict], None] | None = None
     global_step_offset: int = 0
+    native_resume: dict | None = None
 
     @property
     def standalone(self) -> bool:
         return self.save_parent is None
 
+    def checkpoint(self, payload, path: Path, latest: Path, commit: PhaseCommit | None):
+        from sequifier.artifacts.run_checkpoint import write_checkpoint_files
+
+        if self.save_parent is None:
+            write_checkpoint_files(payload, path, latest)
+        else:
+            self.save_parent(path, commit, payload)
+        self.after_checkpoint(path, commit)
+
     def after_checkpoint(self, path: Path, commit: PhaseCommit | None):
-        if self.save_parent is not None:
-            self.save_parent(path, commit)
         if commit is not None:
             commit.publish()
 

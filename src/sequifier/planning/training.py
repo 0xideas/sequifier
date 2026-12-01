@@ -61,8 +61,10 @@ def completed_request(run, identity, *, preview):
         return False
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
-    with nullcontext() if preview else training_lock(
-        checkpoint_path(run, resume=run.recovery.resume)
+    with (
+        nullcontext()
+        if preview
+        else training_lock(checkpoint_path(run, resume=run.recovery.resume))
     ):
         report = load_report(run, checkpoint)
         saved = report.get("computation", {})
@@ -134,13 +136,15 @@ def outdated_reports(config, report):
 
 
 def report_paths(config):
-    return list(
-        dict.fromkeys([Path(config.outputs.report_path), run_manifest_path(config)])
-    )
+    return [Path(config.outputs.report_path)]
 
 
 def load_report(config, checkpoint):
-    for path in [*report_paths(config), checkpoint.parent / "manifest.json"]:
+    for path in [
+        *report_paths(config),
+        run_manifest_path(config),
+        checkpoint.parent / "manifest.json",
+    ]:
         try:
             report = read_record(path)
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -300,12 +304,16 @@ def checkpoint_mismatch(config, envelope):
             learning_plan_identity,
             validate_learning_resume,
         )
-        from sequifier.training.phase_runners import compile_phase_group
+        from sequifier.training.phase_runners import (
+            PolicyPhaseGroup,
+            SupervisedPhaseGroup,
+            compile_phase_group,
+        )
         from sequifier.training.rollout_sources import PendingGroup
 
         prepared = PreparedTrainingInputs.for_run(config)
         with prepared.run_scope():
-            groups = [
+            groups: list[PolicyPhaseGroup | SupervisedPhaseGroup | PendingGroup] = [
                 compile_phase_group(config, phases, index, prepared)
                 for index, phases in continuation_groups(
                     config.training_plan, group_supervised=True
