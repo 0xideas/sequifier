@@ -28,7 +28,11 @@ def trajectory_seed_context(seed, execution):
 
 
 def source_episodes(
-    source: SequenceSourceConfig | ResolvedSequenceSource, policy: PolicyEpisodeSpec
+    source: SequenceSourceConfig | ResolvedSequenceSource,
+    policy: PolicyEpisodeSpec,
+    *,
+    directory=None,
+    consistent=(),
 ):
     resolved: ResolvedSequenceSource = (
         resolve_source(source) if isinstance(source, SequenceSourceConfig) else source
@@ -37,4 +41,4 @@ def source_episodes(
     policy.validate_source_units(source_config.units)
     provenance = (resolved.manifest or {}).get("provenance", {})
     policy.validate_source_units(provenance.get("policy_binding", {}).get("units"))
-    return table_episodes(resolved, policy)
+    return table_episodes(resolved, policy, directory=directory, consistent=consistent)

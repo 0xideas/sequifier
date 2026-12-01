@@ -1,10 +1,11 @@
 """Prepare indexed training views from canonical policy demonstrations."""
 
 import json
-from dataclasses import replace
-from functools import cache
+from dataclasses import asdict, replace
 from itertools import pairwise
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
 
 import polars as pl
 import pyarrow as pa
@@ -16,16 +17,18 @@ from sequifier.config.depth_layout import (
 )
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
 from sequifier.config.splits import validate_disjoint_roles
-from sequifier.io.atomic import atomic_path
-from sequifier.io.episode_corpus import EpisodeCorpus
-from sequifier.io.feature_fitting import (
-    FeatureStatistics,
-    FittedColumns,
-    FittingRules,
-    cast_input_columns,
-)
+from sequifier.io.atomic import atomic_path, write_json_atomic
+from sequifier.io.feature_fitting import FeatureStatistics, FittedColumns, FittingRules
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
-from sequifier.io.policy_dataset import EpisodeDecisions, episode_split_assignments
+from sequifier.io.policy_dataset import assign_policy_splits
+from sequifier.io.policy_preprocessing import (
+    AuditEpisode,
+    EncodeEpisode,
+    EpisodeAudit,
+    PolicyFit,
+    _action_features,
+    episode_results,
+)
 from sequifier.io.preprocessing_workspace import (
     indexed_preparation,
     preprocessing_workspace,
@@ -34,18 +37,11 @@ from sequifier.io.sample_order import curriculum_columns, curriculum_storage_col
 from sequifier.io.sequence import (
     DOMAIN_OBSERVATIONS,
     DOMAIN_STATIC,
-    seed_metadata,
-    with_domain_record,
+    register_sequence_name,
 )
-from sequifier.io.window_placement import (
-    SplitWindowPlan,
-    cutoff_intervals,
-    split_intervals,
-)
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
-from sequifier.trajectory.export import episode_table
+from sequifier.io.window_placement import SplitWindowPlan
+from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
-from sequifier.trajectory.table_schema import cast_episode_table
 from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS, scan_tables
 
 
@@ -98,17 +94,12 @@ def prepare_policy(config):
         destination, indexed=True, resume=not config.reprocess
     ) as work:
         resolved, original = _preparation_inputs(config)
-        exclusions = (
-            {}
-            if "execution" in config.run.model_fields_set
-            else {"run": {"execution": True}}
-        )
         config, identity = indexed_preparation(
             config,
             destination,
             work,
             resolved.dependencies.identity,
-            exclude_settings=exclusions,
+            exclude_settings=config.execution_exclusion(),
             action_order=list(config.policy_binding.actions),
             feedback_order=list(config.policy_binding.feedback),
         )
@@ -120,10 +111,7 @@ def prepare_policy(config):
 
 def _prepare_policy(config, writer, resolved, original, identity):
     from sequifier.preprocess import (
-        SPLIT_VALUE_COLUMN,
-        _add_normalized_split_column,
         _normalize_cardinality_config,
-        _normalized_split_cutoffs,
         _validate_cardinality_columns,
         _validate_declared_column_roles,
         load_precomputed_id_maps,
@@ -254,23 +242,8 @@ def _prepare_policy(config, writer, resolved, original, identity):
         policy = policy.model_copy(
             update={"context_length": max(config.window_lengths)}
         )
-    source_episodes = EpisodeCorpus([resolved], policy).view()
-    decisions = EpisodeDecisions(source_episodes, policy)
     plan = SplitWindowPlan.from_settings(config, arrivals=True)
-    fractions = plan.ratios
     split_count = len(config.splits)
-    assigned = {}
-    if config.split_method == "between_sequence":
-        assigned = dict(
-            enumerate(
-                episode_split_assignments(
-                    decisions,
-                    list(fractions),
-                    config.run.reproducibility.seed,
-                    group_identical=True,
-                )
-            )
-        )
     observations, static = policy.observation_columns, policy.static_columns
     static = [name for name in static if name != PREFIX_IMAGE]
     if missing := media_inputs - set(observations):
@@ -293,23 +266,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
         aliases=resolved.declaration.action_columns
         or (resolved.manifest or {}).get("action_columns"),
     )
-    episodes = decisions.episodes
-    schema_path = writer.workspace / "episode-schema.arrow"
-    if schema_path.exists():
-        schema = pa.ipc.read_schema(pa.BufferReader(schema_path.read_bytes()))
-    else:
-        schema = None
-        for index, episode in enumerate(source_episodes):
-            current = episode_table(index, episode, layout, policy).schema
-            schema = (
-                current
-                if schema is None
-                else pa.unify_schemas([schema, current], promote_options="permissive")
-            )
-        if schema is None or not len(episodes):
-            raise ValueError("Policy preparation requires eligible episodes")
-        with atomic_path(schema_path) as temporary:
-            temporary.write_bytes(schema.serialize().to_pybytes())
     action_columns = layout.actions
     actions = list(action_columns.values())
     # Dedicated feedback names alias the action on the same observation row.
@@ -350,25 +306,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
     curriculum = curriculum_columns(config.curriculum_column)
     stored_curriculum = [curriculum_storage_column(name) for name in curriculum]
     derived = ["__policy_return"] if policy.return_conditioned else []
-    # Transition scalars already have domain values in the canonical table.
-    auxiliary = [
-        name
-        for name in config.indexed_passthrough
-        if name not in (REWARD_COLUMN, *TRANSITION_FLAGS)
-        and not (name == "__collection" and name in schema.names)
-    ]
-    reserved = {
-        *columns,
-        *derived,
-        *schema.names,
-        policy.raw_mask_column,
-        DOMAIN_STATIC,
-        DOMAIN_OBSERVATIONS,
-    }
-    if collisions := reserved.intersection(auxiliary):
-        raise ValueError(
-            f"Indexed passthrough overlaps policy fields: {sorted(collisions)}"
-        )
     if len(columns) != len(set(columns)):
         raise ValueError(
             "Policy inputs, derived histories, and targets must have distinct names"
@@ -406,62 +343,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
             "use_precomputed_maps differs from the original preprocessing metadata"
         )
 
-    if collisions := set(feedback) & set(schema.names):
-        raise ValueError(
-            f"Action columns collide with recorded fields: {sorted(collisions)}"
-        )
-
-    cutoffs = _normalized_split_cutoffs(config.split_values)
-
-    @cache
-    def episode_bounds(index):
-        if cutoffs is None:
-            return None
-        episode = episodes[index]
-        column = config.split_column
-        if column in episode.observations:
-            frame = pl.DataFrame({column: episode.observations[column]})
-        elif column in episode.static_inputs:
-            frame = pl.DataFrame(
-                {column: [episode.static_inputs[column]] * (len(episode.actions) + 1)}
-            )
-        else:
-            frame = episodes.source(index).source_columns(episode.positions, [column])
-        values = _add_normalized_split_column(
-            frame, column, config.split_values, episode.episode_id
-        )[SPLIT_VALUE_COLUMN]
-        if values.null_count():
-            raise ValueError("split_column must contain a value for every observation")
-        return cutoff_intervals(values.to_numpy(), cutoffs)
-
-    if config.split_method == "within_sequence":
-        plan.validate_training_share(fractions)
-    else:
-        counts = [0] * split_count
-        for index in range(len(episodes)):
-            if config.split_method == "between_sequence":
-                counts[assigned[index]] += episodes.metadata(index).length
-            else:
-                bounds = episode_bounds(index)
-                assert bounds is not None
-                for split, (low, high) in enumerate(bounds):
-                    counts[split] += high - low
-        plan.validate_training_share(counts)
-
-    def episode_rows(index):
-        episode = episodes[index]
-        table = episode_table(decisions.sequence_ids[index], episode, layout, policy)
-        return _action_features(
-            pl.from_arrow(cast_episode_table(table, schema)),
-            policy,
-            action_columns,
-        )
-
-    raw_schema = _action_features(
-        pl.from_arrow(schema.empty_table()), policy, action_columns
-    ).schema
-    fit_path = writer.workspace / "feature-fit.json"
-    # A supervised feature contract may predate the policy targets and feedback.
     fit_columns = (
         columns
         if frozen is None
@@ -471,216 +352,115 @@ def _prepare_policy(config, writer, resolved, original, identity):
             if name not in frozen.column_data_types
         ]
     )
-    metadata = dict(frozen) if frozen is not None else {}
-    if frozen is None and fit_path.exists():
-        metadata = json.loads(fit_path.read_text())
-        metadata["id_maps"] = {
-            name: dict(pairs) for name, pairs in metadata["id_maps"].items()
-        }
-    elif fit_columns:
-        declared_maps = policy.categorical_id_maps()
-        mappings = {
-            name: declared_maps[action]
-            for action, name in action_columns.items()
-            if action in declared_maps
-        }
-        mappings.update(
-            {name: declared_maps[name] for name in feedback if name in declared_maps}
-        )
-        mappings.update(precomputed)
-        rules = FittingRules(
-            precomputed={
-                name: mappings[name] for name in fit_columns if name in mappings
-            },
-            cardinality=cardinality if frozen is None else {},
-            categorical=categorical,
-            real=real,
-        )
-        features_fit = FeatureStatistics()
-        for index in range(len(episodes)):
-            if not config.normalize_on_all_data and assigned.get(index, 0) != 0:
-                continue
-            rows = episode_rows(index)
-            length = decisions.lengths[index] + 1
-            if not config.normalize_on_all_data and index not in assigned:
-                bounds = episode_bounds(index) or split_intervals(
-                    len(episodes[index].actions) + 1, fractions
-                )
-                length = min(length, bounds[0][1])
-            rows = rows.head(length)
-            if rows.is_empty():
-                continue
-            for frame, selected in (
-                (rows.filter(~pl.col(layout.mask_column)), features),
-                (rows.slice(1), actions + feedback),
-                (rows, [INCOMING_ACTION_PRESENT]),
-                (rows.head(1), static),
-            ):
-                selected = [name for name in selected if name in fit_columns]
-                for name in selected:
-                    if layouts.is_deep_column(name):
-                        mask_key = depth_mask_metadata_key(
-                            layouts.column_to_layout[name]
-                        )
-                        column = frame[name]
-                        depth_layout = layouts.layout_for_column(name)
-                        values = _valid_depth_values(
-                            column, frame[mask_key].to_list(), depth_layout
-                        )
-                        feature = pl.Series(
-                            name, values, dtype=column.dtype.inner
-                        ).to_frame()
-                    elif frame[name].dtype.is_nested():
-                        raise ValueError(
-                            f"{name}: structured features require depth_layouts or metadata_config_path"
-                        )
-                    else:
-                        feature = frame.select(name)
-                    features_fit.observe(
-                        cast_input_columns(
-                            feature,
-                            [name],
-                            {name: types[name]} if name in types else None,
-                        ),
-                        [name],
-                        rules,
-                    )
-        maps, stats = features_fit.finish(rules)
-        newly_fitted = FittedColumns.resolve(
-            fit_columns,
-            maps,
-            stats,
-            raw_schema,
-            types={
-                name: types.get(name, "Int64" if name in maps else "Float32")
-                for name in fit_columns
-            },
-        )
-        for field, values in newly_fitted.metadata(for_resume=True).items():
-            metadata[field] = {**metadata.get(field, {}), **values}
-        if frozen is None:
-            # Preserve numeric categorical keys across the JSON round trip.
-            checkpoint = {
-                **metadata,
-                "id_maps": {
-                    name: list(mapping.items()) for name, mapping in maps.items()
-                },
-            }
-            with atomic_path(fit_path) as temporary:
-                temporary.write_text(json.dumps(checkpoint))
-    stored = columns + [
-        name
-        for name in derived
-        if name in metadata["column_data_types"] and name not in columns
-    ]
-    fitted = FittedColumns.from_metadata(
-        stored, metadata, categorical=categorical, real=real
+    declared_maps = policy.categorical_id_maps()
+    mappings = {
+        name: declared_maps[action]
+        for action, name in action_columns.items()
+        if action in declared_maps
+    }
+    mappings.update(
+        {name: declared_maps[name] for name in feedback if name in declared_maps}
     )
+    mappings.update(precomputed)
+    rules = FittingRules(
+        precomputed={name: mappings[name] for name in fit_columns if name in mappings},
+        cardinality=cardinality if frozen is None else {},
+        categorical=categorical,
+        real=real,
+    )
+    with TemporaryDirectory(dir=writer.workspace) as directory:
+        sources = source_episodes(
+            resolved,
+            policy,
+            directory=Path(directory),
+            consistent=(set(features + static) - types.keys()),
+        )
+        if not sources:
+            raise ValueError("Policy preparation requires eligible episodes")
+        source_types = _source_types(sources[0], features, static)
+        fit = PolicyFit(
+            policy,
+            layout,
+            layouts,
+            features,
+            actions,
+            feedback,
+            static,
+            fit_columns,
+            types,
+            rules,
+            plan,
+            config.normalize_on_all_data,
+            source_types,
+        )
+        audits, schema, fitted_values = _audit_and_fit(
+            config, writer.workspace, sources, fit
+        )
+        metadata = dict(frozen) if frozen is not None else {}
+        for field, values in fitted_values.items():
+            metadata[field] = {**metadata.get(field, {}), **values}
+        raw_schema = _action_features(
+            pl.from_arrow(schema.empty_table()), policy, action_columns
+        ).schema
+        # Transition scalars already have domain values in the canonical table.
+        auxiliary = [
+            name
+            for name in config.indexed_passthrough
+            if name not in (REWARD_COLUMN, *TRANSITION_FLAGS)
+            and not (name == "__collection" and name in schema.names)
+        ]
+        reserved = {
+            *columns,
+            *derived,
+            *schema.names,
+            policy.raw_mask_column,
+            DOMAIN_STATIC,
+            DOMAIN_OBSERVATIONS,
+        }
+        if collisions := reserved.intersection(auxiliary):
+            raise ValueError(
+                f"Indexed passthrough overlaps policy fields: {sorted(collisions)}"
+            )
+        if collisions := set(feedback) & set(schema.names):
+            raise ValueError(
+                f"Action columns collide with recorded fields: {sorted(collisions)}"
+            )
+        stored = columns + [
+            name
+            for name in derived
+            if name in metadata["column_data_types"] and name not in columns
+        ]
+        fitted = FittedColumns.from_metadata(
+            stored, metadata, categorical=categorical, real=real
+        )
 
-    transforms = {}
-    for name in columns:
-        dtype = raw_schema[name]
-        if layouts.is_deep_column(name):
-            if not isinstance(dtype, (pl.List, pl.Array)):
-                raise ValueError(f"{name}: depth values require a list or array")
-            dtype = dtype.inner
-        transforms[name] = fitted.column_transform(name, dtype, normalize, cardinality)
-    static_rows = []
+        transforms = {}
+        for name in columns:
+            dtype = raw_schema[name]
+            if layouts.is_deep_column(name):
+                if not isinstance(dtype, (pl.List, pl.Array)):
+                    raise ValueError(f"{name}: depth values require a list or array")
+                dtype = dtype.inner
+            transforms[name] = fitted.column_transform(
+                name, dtype, normalize, cardinality
+            )
+        static_payload = [*static, *([PREFIX_IMAGE] if prefix else [])]
+        encoder = EncodeEpisode(
+            fit,
+            schema,
+            fitted,
+            transforms,
+            auxiliary,
+            curriculum,
+            stored_curriculum,
+            static_payload,
+            writer.workspace,
+        )
+        has_mask = _encode_and_register(config, writer, sources, audits, encoder)
     mask_column = layout.mask_column
-    has_mask = bool(policy.raw_mask_column or resolved.declaration.mask_column)
-    static_payload = [*static, *([PREFIX_IMAGE] if prefix else [])]
-    for index in range(len(episodes)):
-        record = episodes.metadata(index)
-        episode_id = record.episode_id
-        sequence_id = decisions.sequence_ids[index]
-        checkpoint = writer.item_checkpoint(sequence_id)
-        static_path = writer.workspace / f"static-{sequence_id}.parquet"
-        episode = episodes[index]
-        seed = seed_metadata(episode.context)
-        if checkpoint.is_file():
-            if static_payload:
-                static_rows.append(pl.read_parquet(static_path))
-            rows = pl.read_parquet(
-                checkpoint, columns=["sequenceId", "itemPosition", mask_column]
-            )
-        else:
-            rows = episode_rows(index)
-            extra_columns = list(dict.fromkeys([*auxiliary, *curriculum]))
-            if extra_columns:
-                extra = episodes.source(index).source_columns(
-                    episode.positions, extra_columns
-                )
-                for name in curriculum:
-                    if not extra[name].dtype.is_integer() or extra[name].null_count():
-                        raise ValueError(
-                            f"curriculum_column {name!r} requires non-null integers"
-                        )
-                extra = extra.select(
-                    *auxiliary,
-                    *(
-                        pl.col(name).cast(pl.Int64).alias(stored_name)
-                        for name, stored_name in zip(
-                            curriculum, stored_curriculum, strict=True
-                        )
-                    ),
-                )
-                rows = rows.hstack(extra)
-            rows = with_domain_record(
-                rows, [*features, *action_columns.values()], DOMAIN_OBSERVATIONS
-            )
-            rows = with_domain_record(rows, static, DOMAIN_STATIC)
-            rows = rows.with_columns(
-                pl.col(name).fill_null(value)
-                for name, value in policy.initial_inputs.items()
-                if name in actions + feedback
-            )
-            rows = rows.with_columns(
-                _encoded_observation(rows, name, layouts, transform)
-                for name, transform in transforms.items()
-            )
-            rows = rows.with_columns(
-                pl.col(name).fill_null(
-                    SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0.0
-                )
-                for name in actions + feedback
-            )
-            rows = _mask_features(
-                rows, features, fitted, layouts, masked=pl.col(mask_column)
-            )
-            if static_payload:
-                static_row = rows.select(
-                    "sequenceId", *static_payload, *([DOMAIN_STATIC] if static else [])
-                ).head(1)
-                static_rows.append(static_row)
-                with atomic_path(static_path) as temporary:
-                    static_row.write_parquet(temporary)
-                rows = rows.drop(static_payload + ([DOMAIN_STATIC] if static else []))
-        has_mask = has_mask or rows[mask_column].any()
-        first = rows["itemPosition"][0]
-        placements = plan.placements(
-            first,
-            len(rows),
-            assigned=assigned.get(index),
-            bounds=episode_bounds(index),
-        )
-        if curriculum and checkpoint.is_file():
-            rows = pl.read_parquet(
-                checkpoint, columns=["sequenceId", "itemPosition", *stored_curriculum]
-            )
-        values = {name: rows[name].to_numpy() for name in stored_curriculum}
-        writer.add(
-            rows,
-            {
-                split: (placement, placement.curriculum(values, first, sequence_id))
-                for split, placement in placements
-            },
-            episode_id=episode_id,
-            group_id=record.group_id,
-            content_key=record.content_key,
-            trajectory=seed,
-        )
-    if static_rows:
-        writer.write_static(pl.concat(static_rows, how="vertical_relaxed"))
+    has_mask = has_mask or bool(
+        policy.raw_mask_column or resolved.declaration.mask_column
+    )
     for name in derived:
         fitted.col_types.setdefault(name, "Float32")
         fitted.statistics.setdefault(name, {"mean": 0.0, "std": 1.0})
@@ -719,7 +499,7 @@ def _prepare_policy(config, writer, resolved, original, identity):
         cardinality_config=cardinality,
         raw_mask_column=mask_column if has_mask else None,
         static_columns=static,
-        static_features_path="static.parquet" if static_rows else None,
+        static_features_path="static.parquet" if static_payload else None,
         indexed_derived_features=derived,
         indexed_passthrough=config.indexed_passthrough,
         indexed_curriculum_columns=stored_curriculum,
@@ -859,77 +639,197 @@ def _prepare_media(resolved, images, prefix, time_column, workspace):
     )
 
 
-def _action_features(rows, policy, action_columns):
-    return rows.with_columns(
-        pl.col(next(iter(action_columns.values())))
-        .is_not_null()
-        .cast(pl.Float32)
-        .alias(INCOMING_ACTION_PRESENT)
-    ).with_columns(
-        pl.col(action_columns[action]).alias(name)
-        for name, action in policy.previous_action_inputs.items()
-        if name != action_columns[action]
+def _source_types(reference, features, static):
+    """Domain-valued raw tables retain their physical types even in all-null episodes."""
+    import pyarrow.parquet as pq
+
+    if reference.prepared or reference.source.encoding == "model":
+        return {}
+    schema = pq.read_schema(reference.table.path)
+    static_schema = (
+        pq.read_schema(reference.static_table.path)
+        if reference.static_table
+        else schema
     )
+    return {
+        name: source.field(name).type
+        for names, source in ((features, schema), (static, static_schema))
+        for name in names
+        if name in source.names
+    }
 
 
-def _mask_features(rows, features, fitted, layouts, *, masked):
-    expressions = []
-    for name in features:
-        column = name
-        fill = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0
-        dtype = rows.schema[column]
-        value = (
-            pl.col(column).list.eval(pl.element() * 0 + fill)
-            if layouts.is_deep_column(name)
-            else pl.lit(fill)
+def _assign_splits(config, fit, audits):
+    plan = fit.plan
+    if config.split_method == "within_sequence":
+        plan.validate_training_share(plan.ratios)
+        return
+    counts = [0] * len(config.splits)
+    if config.split_method == "between_sequence":
+        sequences = [audit.record.sequence_id for audit in audits]
+        content = (
+            {
+                audit.record.sequence_id: audit.split_key or audit.demonstration
+                for audit in audits
+            }
+            if len(counts) > 1
+            else {}
         )
-        expressions.append(
-            pl.when(masked & pl.col(column).is_not_null())
-            .then(value.cast(dtype))
-            .otherwise(pl.col(column))
-            .alias(column)
+        assignments = assign_policy_splits(
+            sequences,
+            [audit.record.group_id for audit in audits],
+            [audit.demonstration for audit in audits],
+            content,
+            list(plan.ratios),
+            config.run.reproducibility.seed,
+            group_identical=True,
         )
-    return rows.with_columns(expressions)
+        for audit, split in zip(audits, assignments, strict=True):
+            audit.assigned = split
+            counts[split] += audit.record.length
+    else:
+        for audit in audits:
+            for split, (low, high) in enumerate(audit.bounds):
+                counts[split] += high - low
+    plan.validate_training_share(counts)
 
 
-def _encoded_observation(rows, name, layouts, transform):
-    column = rows[name]
-    layout = layouts.layout_for_column(name)
-    if layout is None:
-        return transform.stored_expression(column, preserve_nulls=True)
-
-    mask_key = depth_mask_metadata_key(layouts.column_to_layout[name])
-    masks = rows[mask_key].to_list()
-    values = column.to_list()
-    flattened = _valid_depth_values(column, masks, layout)
-    frame = pl.Series(column.name, flattened, dtype=column.dtype.inner).to_frame()
-    encoded = iter(
-        frame.select(transform.stored_expression(frame[column.name])).to_series()
+def _audit_and_fit(config, workspace, sources, fit):
+    schema_path = workspace / "episode-schema.arrow"
+    audit_path = workspace / "episode-audit.json"
+    fit_path = workspace / "feature-fit.json"
+    workers = config.run.execution.data_loading.num_workers
+    combined = bool(fit.columns) and (
+        fit.all_data or config.split_method == "within_sequence"
     )
-    return pl.Series(
-        column.name,
-        [
-            None if value is None else [next(encoded) if valid else 0 for valid in mask]
-            for value, mask in zip(values, masks, strict=True)
-        ],
-        dtype=pl.List(transform.output_dtype),
+    saved: dict[str, Any]
+    if audit_path.is_file():
+        saved = json.loads(audit_path.read_text())
+        audits = [EpisodeAudit.from_json(entry) for entry in saved["episodes"]]
+        schema = pa.ipc.read_schema(pa.BufferReader(schema_path.read_bytes()))
+    else:
+        audits, schema, statistics = _audit_episodes(
+            config, sources, fit, workers, combined
+        )
+        with atomic_path(schema_path) as temporary:
+            temporary.write_bytes(schema.serialize().to_pybytes())
+        saved = {"episodes": [asdict(audit) for audit in audits]}
+        if combined:
+            saved["fit"] = _finish_fit(fit, schema, statistics)
+        write_json_atomic(audit_path, saved)
+
+    if combined:
+        values = saved["fit"]
+    elif not fit.columns:
+        values = {}
+    elif fit_path.is_file():
+        values = json.loads(fit_path.read_text())
+    else:
+        jobs = [
+            (audit.ordinal, audit)
+            for audit in audits
+            if audit.assigned in (None, 0)
+            and (not audit.bounds or audit.bounds[0][1] > 0)
+        ]
+        statistics = FeatureStatistics()
+        for summary in episode_results(fit, sources, jobs, workers):
+            statistics.merge(summary)
+        values = _finish_fit(fit, schema, statistics)
+        write_json_atomic(fit_path, values)
+    if values:
+        values["id_maps"] = {
+            name: dict(pairs) for name, pairs in values["id_maps"].items()
+        }
+    return audits, schema, values
+
+
+def _finish_fit(fit, schema, statistics):
+    maps, stats = statistics.finish(fit.rules)
+    fitted = FittedColumns.resolve(
+        fit.columns,
+        maps,
+        stats,
+        schema,
+        types={
+            name: fit.types.get(name, "Int64" if name in maps else "Float32")
+            for name in fit.columns
+        },
     )
+    # Preserve numeric categorical keys through a JSON round trip.
+    return {
+        **fitted.metadata(for_resume=True),
+        "id_maps": {name: list(mapping.items()) for name, mapping in maps.items()},
+    }
 
 
-def _valid_depth_values(column, masks, layout):
-    if not isinstance(column.dtype, (pl.List, pl.Array)):
-        raise ValueError(f"{column.name}: depth values require a list or array")
-    flattened = []
-    for value, mask in zip(column.to_list(), masks, strict=True):
-        if value is None:
-            continue
-        if (
-            mask is None
-            or len(value) != layout.max_depth_length
-            or len(mask) != len(value)
-        ):
-            raise ValueError(
-                f"{column.name}: depth values and masks must match depth_layouts"
+def _audit_episodes(config, sources, fit, workers, combined):
+    statistics = FeatureStatistics()
+    schema = None
+    audits, names, seen = [], {}, set()
+    jobs = [(index, index) for index in range(len(sources))]
+    for audit, current, summary in episode_results(
+        AuditEpisode(fit, config, combined), sources, jobs, workers
+    ):
+        record = audit.record
+        if record.episode_id in seen:
+            raise ValueError(f"duplicate episode ID {record.episode_id!r}")
+        seen.add(record.episode_id)
+        register_sequence_name(names, record.sequence_id, record.episode_id)
+        try:
+            schema = (
+                pa.unify_schemas([schema, current]) if schema is not None else current
             )
-        flattened.extend(item for item, valid in zip(value, mask, strict=True) if valid)
-    return flattened
+        except (pa.ArrowInvalid, pa.ArrowTypeError) as error:
+            raise ValueError(
+                f"Inconsistent policy schema in episode {record.episode_id}: {error}"
+            ) from error
+        if audit.usable is not None:
+            audits.append(audit)
+        if summary is not None:
+            statistics.merge(summary)
+    if schema is None or not audits:
+        raise ValueError("Policy preparation requires eligible episodes")
+    _assign_splits(config, fit, audits)
+    for audit in audits:
+        audit.split_key = None
+    return audits, schema, statistics
+
+
+def _encode_and_register(config, writer, sources, audits, encoder):
+    workspace = writer.workspace
+    jobs = [
+        (audit.ordinal, audit)
+        for audit in audits
+        if not (workspace / f"encoded-{audit.record.sequence_id}.json").exists()
+    ]
+    for _ in episode_results(
+        encoder, sources, jobs, config.run.execution.data_loading.num_workers
+    ):
+        pass
+    has_mask = False
+    static_paths = []
+    for audit in audits:
+        record = audit.record
+        sequence = record.sequence_id
+        saved = json.loads((workspace / f"encoded-{sequence}.json").read_text())
+        writer.register_items(
+            sequence,
+            writer.item_checkpoint(sequence),
+            saved["first"],
+            saved["length"],
+            {},
+            episode_id=record.episode_id,
+            group_id=record.group_id,
+            content_key=record.content_key,
+            trajectory=saved["seed"],
+        )
+        for split, bounds in saved["views"].items():
+            writer.split_writer(split).extend_file(
+                workspace / f"view-{sequence}-{split}.parquet", sequence, bounds
+            )
+        if encoder.static_payload:
+            static_paths.append(workspace / f"static-{sequence}.parquet")
+        has_mask |= saved["mask"]
+    if static_paths:
+        writer.write_static(pl.read_parquet(static_paths))
+    return has_mask

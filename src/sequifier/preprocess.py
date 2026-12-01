@@ -70,6 +70,10 @@ from sequifier.io.partitioning import (
     sequence_split_overrides,
     table_content_keys,
 )
+from sequifier.io.preprocess_pool import (
+    create_preprocess_pool as _create_preprocess_pool,
+)
+from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.preprocessing_workspace import (
     WORKSPACE_DIR,
     indexed_preparation,
@@ -1949,13 +1953,13 @@ class Preprocessor:
         logger.info(f"Data path: {self.config.preprocessing_data_path}")
         if max_rows is None and self.num_workers > 1 and len(files_to_process) > 1:
             jobs = (job_for(path, None) for path in files_to_process)
-            with _create_preprocess_pool(
-                min(self.num_workers, len(files_to_process))
-            ) as pool:
-                for path, result in zip(
-                    files_to_process, pool.imap(_fit_folder_metadata_file, jobs)
-                ):
-                    consume(path, result)
+            results = ordered_worker_results(
+                min(self.num_workers, len(files_to_process)),
+                _fit_folder_metadata_file,
+                jobs,
+            )
+            for path, result in zip(files_to_process, results, strict=True):
+                consume(path, result)
         else:
             for path in files_to_process:
                 row_limit = None if max_rows is None else max_rows - rows_read
@@ -3017,36 +3021,6 @@ def _process_batches_single_file(
         return worker_pool.starmap(preprocess_batch, batches)
     with _create_preprocess_pool(len(batches)) as pool:
         return pool.starmap(preprocess_batch, batches)
-
-
-def _initialize_preprocess_worker() -> None:
-    """Keep native thread pools from oversubscribing multiprocessing workers."""
-    os.environ["POLARS_MAX_THREADS"] = "1"
-    os.environ["OMP_NUM_THREADS"] = "1"
-    os.environ["MKL_NUM_THREADS"] = "1"
-    torch.set_num_threads(1)
-
-
-def _create_preprocess_pool(processes: int) -> Any:
-    """Spawn workers with native compute pools limited before module import."""
-    thread_variables = {
-        "POLARS_MAX_THREADS": "1",
-        "OMP_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-    }
-    previous_values = {name: os.environ.get(name) for name in thread_variables}
-    os.environ.update(thread_variables)
-    try:
-        return multiprocessing.get_context("spawn").Pool(
-            processes=processes,
-            initializer=_initialize_preprocess_worker,
-        )
-    finally:
-        for name, value in previous_values.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 @beartype

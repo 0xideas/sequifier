@@ -635,6 +635,14 @@ are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
 columns such as a timestamp. These columns keep their recorded types. Sequence
 manifests carry rewards, boundary flags and any recorded `__collection`
 diagnostics through preparation automatically.
+Policy preparation uses `run.execution.data_loading.num_workers` for episode-level
+parallelism. Set it to 1 to run inline. An omitted or zero value uses the CPU
+count, capped by the number of episodes in each pass. Within-sequence fitting
+and fitting on all data combine auditing and fitting in one pass, followed by
+encoding. Training-only between-sequence and cutoff splits audit first, fit the
+training intervals next, and encode last. Fully frozen feature metadata skips
+fitting. Changing the worker count preserves split membership and permits resume.
+
 For a single input, `preprocessing_data_path` can supply the location in YAML
 or Python while `source.columns` supplies feature roles when needed.
 The CLI's `--preprocessing-data-path` replaces the source location. In a training

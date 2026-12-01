@@ -162,8 +162,7 @@ def legacy_indexed(config, dest, inputs):
             "action_order": list(config.policy_binding.actions),
             "feedback_order": list(config.policy_binding.feedback),
         }
-        if "execution" not in config.run.model_fields_set:
-            exclude = {"run": {"execution": True}}
+        exclude = config.execution_exclusion()
     checksums = {str(Path(p).resolve()): v["sha256"] for p, v in inputs.items() if v}
     effective, expected = preparation_identity(
         config, checksums, previous, exclude, ordered
@@ -297,7 +296,14 @@ def reconcile(config, execute, *, preview):
         backup = control / f"{dest.name}.previous"
         if not preview and backup.exists() and not dest.exists():
             backup.rename(dest)
-        settings = config.model_dump(mode="json", exclude={"reprocess"})
+        excluded = (
+            config.execution_exclusion()
+            if isinstance(config, PreparePolicyConfig)
+            else {}
+        )
+        settings = config.model_dump(
+            mode="json", exclude={"reprocess": True, **excluded}
+        )
         reproducibility = getattr(config.run, "reproducibility", None)
         if reproducibility and reproducibility._requested_random:
             settings["run"]["reproducibility"]["seed"] = "random"

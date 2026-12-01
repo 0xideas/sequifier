@@ -40,6 +40,29 @@ class EpisodeRecords:
     metadata: tuple[EpisodeMetadata, ...]
 
 
+def episode_metadata(episode, source, config):
+    if set(episode.observations) != set(config.observation_columns) or set(
+        episode.static_inputs
+    ) != set(config.static_columns):
+        raise ValueError(
+            "sequence observations/static inputs do not match the policy schema"
+        )
+    for value in episode.actions:
+        action_index(value, config)
+    if episode.previous_action is not None:
+        action_index(episode.previous_action, config)
+    return EpisodeMetadata(
+        episode.episode_id,
+        episode.sequence_id
+        if episode.sequence_id is not None
+        else sequence_coordinate(episode.episode_id),
+        episode.group_id,
+        len(episode.actions),
+        getattr(source, "content_key", None) or episode_content_key(episode),
+        fingerprint(episode.model_dump(mode="json", exclude={"sequence_id"})),
+    )
+
+
 class EpisodeCorpus:
     """Own one bounded decoded cache over immutable source records."""
 
@@ -82,31 +105,7 @@ class EpisodeCorpus:
             if episode.episode_id in seen:
                 raise ValueError(f"duplicate episode ID {episode.episode_id!r}")
             seen.add(episode.episode_id)
-            if set(episode.observations) != set(config.observation_columns) or set(
-                episode.static_inputs
-            ) != set(config.static_columns):
-                raise ValueError(
-                    "sequence observations/static inputs do not match the policy schema"
-                )
-            for value in episode.actions:
-                action_index(value, config)
-            if episode.previous_action is not None:
-                action_index(episode.previous_action, config)
-            metadata.append(
-                EpisodeMetadata(
-                    episode.episode_id,
-                    episode.sequence_id
-                    if episode.sequence_id is not None
-                    else sequence_coordinate(episode.episode_id),
-                    episode.group_id,
-                    len(episode.actions),
-                    getattr(sources[index], "content_key", None)
-                    or episode_content_key(episode),
-                    fingerprint(
-                        episode.model_dump(mode="json", exclude={"sequence_id"})
-                    ),
-                )
-            )
+            metadata.append(episode_metadata(episode, sources[index], config))
         return EpisodeRecords(sources, tuple(metadata))
 
     def __len__(self):

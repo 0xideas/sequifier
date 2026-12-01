@@ -105,10 +105,13 @@ class SplitIndexWriter:
         for row in _index_rows(sequence_id, placement):
             if samples is not None:
                 row["curriculum"] = samples[row["id"]].tolist()
-            self.buffer.append(row)
-            self.count += 1
-            if len(self.buffer) == WINDOW_CHUNK_SIZE:
-                self.flush()
+            self.append_row(row)
+
+    def append_row(self, row):
+        self.buffer.append(row)
+        self.count += 1
+        if len(self.buffer) == WINDOW_CHUNK_SIZE:
+            self.flush()
 
     def flush(self):
         if self.buffer:
@@ -116,6 +119,14 @@ class SplitIndexWriter:
                 pa.Table.from_pylist(self.buffer, schema=WINDOW_INDEX_SCHEMA)
             )
             self.buffer.clear()
+
+    def extend_file(self, path, sequence, bounds):
+        """Append a completed episode index in the coordinator's publication order."""
+        self.ranges.append((sequence, *bounds))
+        with pq.ParquetFile(path) as source:
+            for batch in source.iter_batches(batch_size=WINDOW_CHUNK_SIZE):
+                for row in batch.to_pylist():
+                    self.append_row(row)
 
     def close(self):
         self.writer.close()
@@ -182,26 +193,57 @@ class IndexedSequenceWriter:
         sequence_id = int(sequence_ids.item())
         if sequence_id in self.sequences:
             raise ValueError(f"Duplicate indexed sequence {sequence_id}")
-        positions = items["itemPosition"]
         path = self.root / f"items-{len(self.sequences):08d}.parquet"
         if self.workspace is None:
             items.write_parquet(path, row_group_size=ROW_GROUP_SIZE)
         else:
-            checkpoint = self.item_checkpoint(sequence_id)
-            if not checkpoint.exists():
-                with atomic_path(checkpoint) as temporary:
+            path = self.item_checkpoint(sequence_id)
+            if not path.exists():
+                with atomic_path(path) as temporary:
                     items.write_parquet(temporary, row_group_size=ROW_GROUP_SIZE)
-            os.link(checkpoint, path)
+        self.register_items(
+            sequence_id,
+            path,
+            int(items["itemPosition"][0]),
+            len(items),
+            windows,
+            episode_id=episode_id,
+            group_id=group_id,
+            content_key=content_key,
+            trajectory=trajectory,
+        )
+
+    def register_items(
+        self,
+        sequence_id,
+        source,
+        first,
+        length,
+        windows,
+        *,
+        episode_id=None,
+        group_id=None,
+        content_key=None,
+        trajectory=None,
+    ):
+        """Register a completed item file and append its placements in publication order."""
+        if sequence_id in self.sequences:
+            raise ValueError(f"Duplicate indexed sequence {sequence_id}")
+        path = self.root / f"items-{len(self.sequences):08d}.parquet"
+        if path != source:
+            os.link(source, path)
         self.files.append(path)
         offsets = [0]
         with pq.ParquetFile(path) as file:
+            if file.metadata.num_rows != length:
+                raise ValueError(f"Item count disagrees with sequence {sequence_id}")
             for index in range(file.num_row_groups):
                 offsets.append(offsets[-1] + file.metadata.row_group(index).num_rows)
         self.sequences[sequence_id] = {
             "path": path.name,
             "offsets": offsets,
-            "position": int(positions[0]),
-            "length": len(positions),
+            "position": first,
+            "length": length,
             "episode_id": episode_id,
             "group_id": group_id,
             "content_key": content_key,
@@ -210,11 +252,12 @@ class IndexedSequenceWriter:
             self.sequences[sequence_id]["trajectory"] = trajectory
         for split, (placement, samples) in windows.items():
             name = str(split)
-            if name not in self.views:
-                self.views[name] = SplitIndexWriter(
-                    self.root / f"{name}-windows.parquet"
-                )
-            self.views[name].add(sequence_id, placement, samples)
+            self.split_writer(name).add(sequence_id, placement, samples)
+
+    def split_writer(self, name):
+        if name not in self.views:
+            self.views[name] = SplitIndexWriter(self.root / f"{name}-windows.parquet")
+        return self.views[name]
 
     def split_sequence_ids(self, split):
         view = self.views.get(str(split))

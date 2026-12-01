@@ -19,6 +19,14 @@ from sequifier.io.partitioning import sequence_assignments
 from sequifier.io.policy_window import PolicyWindowView, action_index
 
 
+def return_eligibility(episode, config):
+    length = episode.return_length(config.returns.finite_horizon)
+    if length is None:
+        missing = episode.transitions is None or episode.transitions.rewards is None
+        return None, None, "missing_rewards" if missing else "unknown_return_tail"
+    return length, episode_content_key(episode, length=length), None
+
+
 class EpisodeDecisions(EpisodeFeatures):
     """Episode-safe decision indexing shared by imitation and transition views."""
 
@@ -68,16 +76,11 @@ class EpisodeDecisions(EpisodeFeatures):
             demonstration = record.content_key
             if config.return_conditioned:
                 episode = view[index]
-                length = episode.return_length(config.returns.finite_horizon)
-                if length is None:
-                    self.exclusions[episode_id] = (
-                        "missing_rewards"
-                        if episode.transitions is None
-                        or episode.transitions.rewards is None
-                        else "unknown_return_tail"
-                    )
+                length, demonstration, reason = return_eligibility(episode, config)
+                if reason:
+                    self.exclusions[episode_id] = reason
                     continue
-                demonstration = episode_content_key(episode, length=length)
+                assert length is not None
             eligible.append(index)
             self.episode_ids.append(episode_id)
             self.sequence_ids.append(record.sequence_id)
@@ -167,18 +170,28 @@ def episode_split_assignments(dataset, fractions, seed, *, group_identical):
                 getattr(reference, "split_content_key", None)
                 or dataset.demonstration_keys[index]
             )
-    assignments = sequence_assignments(
+    return assign_policy_splits(
         sequences,
-        dict(zip(sequences, dataset.group_ids, strict=True)),
+        dataset.group_ids,
+        dataset.demonstration_keys,
         content,
         fractions,
         seed,
+        group_identical=group_identical,
+    )
+
+
+def assign_policy_splits(
+    sequences, groups, demonstrations, content, fractions, seed, *, group_identical
+):
+    assignments = sequence_assignments(
+        sequences, dict(zip(sequences, groups, strict=True)), content, fractions, seed
     )
     if group_identical:
         # Distinct source records can become the same demonstration after selecting
         # model features. Keep the physical partition authoritative and catch leakage.
         owners = {}
-        for seq, key in zip(sequences, dataset.demonstration_keys, strict=True):
+        for seq, key in zip(sequences, demonstrations, strict=True):
             if owners.setdefault(key, assignments[seq]) != assignments[seq]:
                 raise ValueError(
                     "Identical policy demonstrations cross recorded splits. "
