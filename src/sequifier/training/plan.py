@@ -15,6 +15,7 @@ class PhaseLoading:
     validation_batch_size: int
     window_stride: int | None
     curriculum_column: str | None
+    generation_steps: int | None
 
     def batch_size(self, split: Literal["training", "validation"]) -> int:
         return (
@@ -50,6 +51,7 @@ class CompiledSupervisedPhase(ResolvedTrainingPhase):
             evaluation_batch_size(self),
             self.learning.window_stride,
             self.curriculum.column if self.curriculum else None,
+            self.learning.generation_steps,
         )
 
     def batch_update(

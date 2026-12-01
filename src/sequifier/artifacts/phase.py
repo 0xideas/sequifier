@@ -22,16 +22,8 @@ class PhaseArtifacts:
         return cls(Path(directory) / f"{index:03d}-{name}" / filename)
 
     @property
-    def recovery(self):
-        return self.model.with_name("run.pt")
-
-    @property
     def commits(self):
         return self.model.parent / "commits"
-
-    @property
-    def snapshots(self):
-        return self.model.parent / "checkpoints"
 
     @property
     def report(self):

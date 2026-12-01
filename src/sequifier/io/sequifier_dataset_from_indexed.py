@@ -9,7 +9,7 @@ from sequifier.helpers import configured_window_stride, resolve_window_sampling_
 from sequifier.io.indexed_sequences import IndexedView, WindowIndex
 from sequifier.io.sample_order import validate_curriculum_columns
 from sequifier.io.window_dataset import ChunkReference, LazyWindowDataset, WindowChunk
-from sequifier.io.window_sampling import target_valid_from_offsets, temporal_columns
+from sequifier.io.window_sampling import index_from_coordinates, temporal_columns
 
 
 def load_indexed_dataset(path, config, shuffle):
@@ -31,7 +31,10 @@ class IndexedWindowReader:
         )
         layout = view.layout(config.window_view)
         self.sampling_plan = resolve_window_sampling_plan(
-            layout, config.window_view, configured_window_stride(config)
+            layout,
+            config.window_view,
+            configured_window_stride(config),
+            config.generation_steps,
         )
         self.columns = sorted(temporal_columns(config))
         self.view.validate_item_columns(
@@ -53,9 +56,8 @@ class IndexedWindowReader:
         pad = torch.tensor([row["pad"] for row in rows], dtype=torch.int64)
         starts = torch.tensor([row["start"] for row in rows], dtype=torch.int64)
         lows = torch.tensor([row["low"] for row in rows], dtype=torch.int64)
-        return self.sampling_plan.build_index(
-            pad, target_valid_from_offsets(pad, starts, lows)
-        )
+        highs = torch.tensor([row["high"] for row in rows], dtype=torch.int64)
+        return index_from_coordinates(self.sampling_plan, pad, starts, lows, highs)
 
     def read(self, number: int):
         rows = self.index.read_chunk(number)

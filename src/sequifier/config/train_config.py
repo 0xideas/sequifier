@@ -81,7 +81,7 @@ from sequifier.helpers import (
     StoredWindowLayout,
     derive_target_column_types,
     normalize_path,
-    resolve_window_view,
+    resolve_window_sampling_plan,
 )
 from sequifier.io.window_placement import PredictionAlignment
 from sequifier.model.embedding import validate_embedding_layer_names
@@ -346,6 +346,12 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
         stage_objective = get_objective_class(
             learning.objective_name(settings.training_objective)
         )
+        if learning.autoregressive_generation and (
+            settings.target_offset != 1 or stage_objective.name != "causal"
+        ):
+            raise ValueError(
+                f"{phase.name}: autoregressive generation requires a causal objective and target_offset=1"
+            )
         if stage_objective.name == "policy":
             stage_objective.validate_window_view(
                 settings.context_length, settings.target_offset
@@ -649,6 +655,13 @@ class ResolvedSequifierConfig(ConfigModel):
                 raise ValueError("Preprocessed depth inputs require read_format: pt")
         for phase in self.training_plan:
             if isinstance(phase, ResolvedTrainingPhase):
+                generation = phase.learning.autoregressive_generation
+                if generation:
+                    for source in phase.sources + phase.evaluation_sources:
+                        generation.validate_interface(
+                            self.dataset_interface(source.dataset),
+                            f"{phase.name}: {source.source}",
+                        )
                 for name, learning in phase.learning.datasets.items():
                     interface = self.interface(
                         self.dataset_training[name].model_interface
@@ -924,10 +937,15 @@ def resolve_supervised_datasets(
     from sequifier.io.indexed_sequences import prepared_split_form
 
     roles_by_part = {}
+    horizons_by_part: dict[tuple[str, str], int] = {}
     for phase in phases:
         if isinstance(phase, ResolvedTrainingPhase):
             for name, part, role in phase.part_roles():
                 roles_by_part.setdefault((name, part), set()).add(role)
+                if steps := phase.learning.generation_steps:
+                    horizons_by_part[name, part] = max(
+                        steps, horizons_by_part.get((name, part), 0)
+                    )
     resolved_datasets: dict[str, ResolvedDatasetTrainingSpec] = {}
     inputs_by_interface = {}
 
@@ -996,7 +1014,12 @@ def resolve_supervised_datasets(
                 if form == "indexed"
                 else _layout_for_part_path(part_metadata, path, config.run.project_root)
             )
-            resolve_window_view(layout, view)
+            try:
+                resolve_window_sampling_plan(
+                    layout, view, None, horizons_by_part.get((dataset_name, part_name))
+                )
+            except ValueError as error:
+                raise ValueError(f"{ref}: {error}") from error
             if first_layout is None:
                 first_layout = layout
             resolved_parts[part_name] = ResolvedDatasetPart(
@@ -1317,6 +1340,7 @@ class SelectedDatasetPartConfig(SelectedInterfaceConfig):
     read_format: str
     window_stride: Optional[int]
     metadata_config_path: str
+    generation_steps: int | None
 
 
 @beartype
@@ -1327,6 +1351,7 @@ def dataset_part_view(
     *,
     batch_size: int,
     window_stride: int | None,
+    generation_steps: int | None = None,
     curriculum_column: str | None = None,
 ) -> SelectedDatasetPartConfig:
     """Select one dataset part for data loading."""
@@ -1381,6 +1406,7 @@ def dataset_part_view(
         ),
         read_format=part.read_format,
         window_stride=window_stride,
+        generation_steps=generation_steps,
         metadata_config_path=part.metadata_config_path,
     )
 

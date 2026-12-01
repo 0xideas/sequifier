@@ -22,7 +22,11 @@ from sequifier.rl.telemetry import TelemetryJournal
 from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoints_due
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.pruning import pruning_requested
-from sequifier.runtime.random_state import capture_rng_state, restore_rng_state
+from sequifier.runtime.random_state import (
+    capture_rng_state,
+    evaluation_rng,
+    restore_rng_state,
+)
 from sequifier.runtime.stopping import StoppingState
 from sequifier.training.distributed_strategy import (
     DistributedStrategy,
@@ -70,7 +74,17 @@ class ActorRepresentation:
 
     def validate_actor(self, actor, field="actor"):
         actual = type(self).from_actor(actor)
-        require_equal(self.identity, actual.identity, field)
+        # Embedding export sites do not participate in policy training. Compare
+        # against the saved sites while preserving the original sidecar identity.
+        values = {**actual.execution.values}
+        if "embedding_layer_names" in self.execution.values:
+            values["embedding_layer_names"] = self.execution.values[
+                "embedding_layer_names"
+            ]
+        else:
+            values.pop("embedding_layer_names", None)
+        comparable = type(self)(ModelExecutionConfig(values), actual.interface)
+        require_equal(self.identity, comparable.identity, field)
 
 
 @dataclass(frozen=True)
@@ -324,7 +338,8 @@ class PhaseSession:
     def evaluate_initial(self, evaluate, *args, **kwargs):
         if self.context.phase.evaluation.before_phase and not self.initial_evaluated:
             self._count_stopping = False
-            evaluate(*args, initial=True, **kwargs)
+            with evaluation_rng(self.strategy.device):
+                evaluate(*args, initial=True, **kwargs)
             self.initial_evaluated = True
         self.iteration_started = time.monotonic()
 
@@ -436,7 +451,8 @@ class PhaseSession:
         if schedule is None:
             schedule = self.transaction_schedule(final)
             if schedule.evaluate:
-                evaluate()
+                with evaluation_rng(self.strategy.device):
+                    evaluate()
         self.checkpoint(schedule, checkpoint)
         self.iteration_started = time.monotonic()
 
@@ -542,15 +558,16 @@ class PhaseSession:
         ):
             from shutil import copyfile
 
-            from sequifier.artifacts.phase import PhaseArtifacts
             from sequifier.io.atomic import atomic_path
+            from sequifier.io.output_paths import phase_checkpoint_directory
 
             destination = (
-                PhaseArtifacts.for_phase(
-                    self.context.run.outputs.phase_directory,
+                phase_checkpoint_directory(
+                    self.context.run.project_root,
+                    self.context.run.model_name,
                     self.context.index,
                     self.context.phase.name,
-                ).snapshots
+                )
                 / f"transaction-{self.transaction:08d}.pt"
             )
             with atomic_path(destination, durable=True) as temporary:

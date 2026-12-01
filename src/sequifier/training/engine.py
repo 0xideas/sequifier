@@ -48,9 +48,10 @@ from sequifier.runtime.plan import (
     timed_checkpoints_due,
 )
 from sequifier.runtime.pruning import pruning_requested
-from sequifier.runtime.random_state import RandomState
+from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
 from sequifier.training.checkpoint_service import CheckpointRequest
+from sequifier.training.loss import supervised_forward
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
     OptimizationBoundaryState,
@@ -157,9 +158,10 @@ class TrainingEngine:
         datasets: DatasetRuntimeRegistry,
         context: EvaluationContext,
     ) -> EvaluationResult:
-        result = run.evaluation.evaluate(
-            run.network, phase, datasets, context, forward=run.callable_network
-        )
+        with evaluation_rng(context.device):
+            result = run.evaluation.evaluate(
+                run.network, phase, datasets, context, forward=run.callable_network
+            )
         run.metrics.record_evaluation(
             result,
             context=context,
@@ -551,14 +553,11 @@ class TrainingEngine:
                     with gradient_sync_context:
                         with run.precision.autocast():
                             trace = run.integrations.forward_trace(prepared_event)
-                            output = run.callable_network(
-                                prepared.features,
-                                prepared.metadata,
-                                teacher_targets=prepared.loss_targets,
-                                teacher_valid_mask=prepared.loss_valid_mask,
-                                interface_name=dataset.interface_name,
+                            output = supervised_forward(
+                                run.callable_network,
+                                prepared,
+                                dataset,
                                 trace=trace,
-                                include_regularization=True,
                             )
                             if run.integrations.enabled:
                                 run.integrations.emit(

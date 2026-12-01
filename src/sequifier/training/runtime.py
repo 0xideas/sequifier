@@ -30,7 +30,7 @@ from sequifier.io.folder_dataset import load_folder_dataset
 from sequifier.io.memory_budget import DataLoadingBudget, plan_data_loading
 from sequifier.io.sequifier_dataset_from_file import SequifierDatasetFromFile
 from sequifier.io.window_dataset import WindowDataset
-from sequifier.model.network import ComposableTransformerNetwork
+from sequifier.model.network import ComposableTransformerNetwork, GenerationRequest
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.objectives import CausalObjective, Objective, create_objective
 from sequifier.training.accurate_cross_entropy import AccurateCrossEntropyLoss
@@ -84,6 +84,7 @@ class PartLoaderFactory:
             self.part_name,
             batch_size=loading.batch_size(split),
             window_stride=loading.window_stride,
+            generation_steps=loading.generation_steps,
             curriculum_column=curriculum_column,
         )
         part = dataset_config.part
@@ -116,6 +117,11 @@ class PartLoaderFactory:
             dataset = SequifierDatasetFromFile(path, dataset_config, shuffle=shuffle)
         else:
             dataset = load_folder_dataset(path, dataset_config, shuffle=shuffle)
+        if loading.generation_steps is not None:
+            logger.info(
+                f"{self.dataset_name}.{self.part_name} ({split}): {dataset.sample_count} "
+                f"eligible seeds for {loading.generation_steps}-step generation"
+            )
         self.memory_budget.validate_dataset(
             f"{self.dataset_name}.{self.part_name}.{split}",
             dataset,
@@ -269,6 +275,7 @@ class DatasetRuntime:
     criteria: dict[str, nn.Module]
     learning: DatasetLearningConfig
     frozen_parameter_ids: frozenset[int]
+    generation: GenerationRequest | None = None
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
 
 
@@ -488,6 +495,21 @@ def build_dataset_runtimes(
         objective_view = SelectedObjectiveConfig(
             interface=interface, learning=phase.learning
         )
+        generation = None
+        if (
+            phase.learning.generation_steps is not None
+            and name in phase.learning.datasets
+        ):
+            generation = GenerationRequest(
+                steps=phase.learning.generation_steps,
+                decoder_ids={
+                    column: torch.tensor(
+                        interface.target_decoder_ids[column], device=device
+                    )
+                    for column in interface.input_columns
+                    if column in interface.target_decoder_ids
+                },
+            )
         objective = (
             CausalObjective(objective_view)
             if name not in phase.learning.datasets
@@ -502,6 +524,7 @@ def build_dataset_runtimes(
             objective=objective,
             parts=parts[name],
             criteria=_criterion_modules(learning, interface, device),
+            generation=generation,
             learning=learning,
             frozen_parameter_ids=masks[name],
             metrics=metrics[name],

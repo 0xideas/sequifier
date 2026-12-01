@@ -13,6 +13,10 @@ import torch
 from sequifier.artifacts.model_artifact import ModelArtifact
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_save
+from sequifier.io.output_paths import (
+    checkpoint_run_directory,
+    phase_checkpoint_directory,
+)
 
 
 def read_training_plan(saved: dict):
@@ -47,7 +51,7 @@ def phase_contract(phase):
     }
 
 
-def training_plan_identity(config):
+def training_plan_identity(config, *, for_resume=False, phases=None):
     """Fingerprint the resolved plan independently of how recovery was requested."""
     from sequifier.fingerprints import fingerprint
 
@@ -68,7 +72,20 @@ def training_plan_identity(config):
         or config.run.execution.distribution_settings.strategy == "local"
     ):
         execution.pop("distribution", None)
-    values["training_plan"] = [phase_contract(phase) for phase in config.training_plan]
+    values["training_plan"] = (
+        [phase_contract(phase) for phase in config.training_plan]
+        if phases is None
+        else phases
+    )
+    if for_resume:
+        from sequifier.artifacts.resume import (
+            has_folder_inputs,
+            normalize_phases,
+            normalize_run,
+        )
+
+        normalize_run(values, folder_inputs=has_folder_inputs(config))
+        normalize_phases(values["training_plan"])
     return fingerprint(values)
 
 
@@ -207,10 +224,13 @@ class RunCheckpoint:
 class RunCheckpointStore:
     """Own filesystem layout and atomic persistence of run checkpoints."""
 
-    def __init__(self, training_config: Any, model_name: str) -> None:
+    def __init__(
+        self, training_config: Any, model_name: str, *, checkpoint_model_name=None
+    ) -> None:
         self.latest_path = checkpoint_path(training_config)
         self.model_name = model_name
-        self.phase_directory = training_config.outputs.phase_directory
+        self.project_root = training_config.project_root
+        self.checkpoint_model_name = checkpoint_model_name or model_name
         self.phases = training_config.training_plan
 
     def path_for(
@@ -218,13 +238,12 @@ class RunCheckpointStore:
     ) -> Path:
         if suffix in {None, "latest"}:
             return self.latest_path
-        from sequifier.artifacts.phase import PhaseArtifacts
-
-        directory = PhaseArtifacts.for_phase(
-            self.phase_directory,
+        directory = phase_checkpoint_directory(
+            self.project_root,
+            self.checkpoint_model_name,
             phase_offset + phase_index,
             self.phases[phase_index].name,
-        ).snapshots
+        )
         return directory / f"{self.model_name}-{suffix}.pt"
 
     def save(self, checkpoint: RunCheckpoint, suffix: str | None) -> Path:
@@ -257,23 +276,22 @@ def write_run_checkpoint(
         atomic_save(latest_path, payload)
 
 
-def checkpoint_path(training_config: Any, *, resume=None) -> Path:
+def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Path:
     if resume is None:
         resume = training_config.run.recovery.resume
     configured_path = resume.checkpoint_path if resume is not None else None
     if configured_path:
-        path = Path(configured_path)
-        if not path.is_absolute():
-            path = Path(training_config.project_root) / path
-    else:
-        path = (
-            Path(training_config.project_root)
-            / "checkpoints"
-            / "runs"
-            / training_config.model_name
-            / f"{training_config.model_name}-latest.pt"
-        )
-    return path.resolve()
+        root = Path(training_config.project_root)
+        path = (root / configured_path).resolve()
+        if for_read or path.is_relative_to((root / "checkpoints").resolve()):
+            return path
+    directory = checkpoint_run_directory(
+        training_config.project_root, training_config.model_name
+    )
+    path = (directory / f"{training_config.model_name}-latest.pt").resolve()
+    if directory not in path.parents:
+        raise ValueError(f"rolling checkpoint escapes run directory: {path}")
+    return path
 
 
 @contextmanager
@@ -306,7 +324,9 @@ def read_resume_seed(run) -> int | None:
     from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 
     resume = run.recovery.resume
-    path = select_run_checkpoint(checkpoint_path(run, resume=resume), resume)
+    path = select_run_checkpoint(
+        checkpoint_path(run, resume=resume, for_read=True), resume
+    )
     if path is None:
         return None
     envelope = torch.load(path, map_location="cpu", weights_only=False)

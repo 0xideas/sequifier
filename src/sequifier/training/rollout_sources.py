@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sequifier.artifacts.dependencies import DependencyManifest
-from sequifier.artifacts.phase import PhaseArtifacts, verify_artifact
+from sequifier.artifacts.phase import verify_artifact
 from sequifier.config.composition import load_composed_yaml_config
 from sequifier.config.train_config import (
     DatasetPartSpecModel,
@@ -63,19 +63,12 @@ def first_consumer(config):
 class PendingGroup:
     index: int
     phases: list
-    artifacts: PhaseArtifacts
 
     @classmethod
     def planned(cls, config, start):
         phases = config._rollout_plan.ordered_phases[start:]
         return [
-            cls(
-                start + i,
-                group,
-                PhaseArtifacts.for_phase(
-                    config.outputs.phase_directory, start + i, group[0].name
-                ),
-            )
+            cls(start + i, group)
             for i, group in continuation_groups(phases, group_supervised=True)
         ]
 

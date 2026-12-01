@@ -61,6 +61,24 @@ def require_directory_destinations(paths):
             raise ValueError(f"output requires a directory: {path}")
 
 
+def checkpoint_run_directory(project_root, model_name):
+    root = (Path(project_root) / "checkpoints").resolve()
+    directory = (root / "runs" / model_name).resolve()
+    if root not in directory.parents:
+        raise ValueError(f"checkpoint directory escapes checkpoints: {directory}")
+    return directory
+
+
+def phase_checkpoint_directory(project_root, model_name, index, name):
+    root = checkpoint_run_directory(project_root, model_name)
+    directory = (root / "phases" / f"{index:03d}-{name}").resolve()
+    if root not in directory.parents:
+        raise ValueError(
+            f"phase checkpoint directory escapes run directory: {directory}"
+        )
+    return directory
+
+
 def run_manifest_path(config):
     return (
         Path(config.project_root) / "checkpoints" / f"{config.model_name}.json"
@@ -87,7 +105,13 @@ def policy_graph_paths(config):
 
 
 def validate_training_destinations(
-    config, checkpoint, protected, *, phase_offset=0, group=False
+    config,
+    checkpoint,
+    protected,
+    *,
+    phase_offset=0,
+    group=False,
+    checkpoint_model_name=None,
 ):
     """Reserve generated trees as well as explicit files before any publication."""
     checkpoint = Path(checkpoint).resolve()
@@ -142,7 +166,6 @@ def validate_training_destinations(
             if path := getattr(reference, "path", None):
                 protected.add((root / path).resolve())
 
-    sequence_manifests = []
     phase_files = []
     snapshot_phases = {}
     generated = []
@@ -152,14 +175,16 @@ def validate_training_destinations(
         )
         if group:
             directories.append(artifacts.model.parent.resolve())
-        snapshot_phases[artifacts.snapshots.resolve()] = phase
+        snapshots = phase_checkpoint_directory(
+            root, checkpoint_model_name or config.model_name, index, phase.name
+        )
+        directories.append(snapshots)
+        snapshot_phases[snapshots] = phase
         phase_files.extend([artifacts.model, artifacts.report])
         for path in (
             artifacts.model,
             artifacts.report,
             artifacts.commits,
-            artifacts.recovery,
-            artifacts.snapshots,
             artifacts.telemetry.parent,
             artifacts.telemetry,
         ):
@@ -174,7 +199,6 @@ def validate_training_destinations(
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
             manifest_path = (root / output.manifest_path).resolve()
-            sequence_manifests.append(manifest_path)
             files.append(manifest_path)
             directories.append(
                 manifest_path.with_name(manifest_path.name + ".parts").resolve()
@@ -203,18 +227,17 @@ def validate_training_destinations(
         and snapshot_name
         and checkpoint.suffix == ".pt"
     )
-    if group:
-        validate_path_conflicts(
-            [*sequence_manifests, *directories], protected, label="phase group output"
-        )
-    elif snapshot_resume:
+    if group or snapshot_resume:
+        # A mixed group writes run.pt in its first phase's checkpoint directory.
         external_files = [path for path in files if path != checkpoint]
         validate_path_conflicts(
             [*external_files, *directories], protected, label="training output"
         )
         validate_path_conflicts(
             [checkpoint],
-            protected | set(external_files) | set(directories[1:]),
+            set(protected)
+            | set(external_files)
+            | (set(directories) - {checkpoint.parent}),
             label="training output",
         )
     else:

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from sequifier.config.components import BERTSpecModel, NextOccurrenceConfigModel
+from sequifier.config.model_interface import validate_generation_inputs
 from sequifier.config.naming import ConfigModel
 
 # The loss service passes either a vector of class logits and an integer label,
@@ -125,7 +126,31 @@ class EventObjective(NextOccurrenceConfigModel):
     type: Literal["next_occurrence"]
 
 
+class AutoregressiveGeneration(ConfigModel):
+    steps: int = Field(strict=True, gt=0)
+
+    def validate_interface(self, interface, source: str) -> None:
+        if interface.window_view.target_offset != 1:
+            raise ValueError(
+                f"{source}: autoregressive generation requires target_offset=1"
+            )
+        if interface.decoder.prediction_length != 1:
+            raise ValueError(
+                f"{source}: autoregressive generation requires prediction_length=1"
+            )
+        if interface.depth_layouts or interface.static_target_columns:
+            raise ValueError(
+                f"{source}: autoregressive generation requires scalar temporal columns"
+            )
+        validate_generation_inputs(
+            set(interface.input_columns) | interface.feature_selection.images,
+            interface.target_columns,
+            interface.generation_inputs,
+        )
+
+
 class SupervisedLearningConfig(ConfigModel):
+    autoregressive_generation: AutoregressiveGeneration | None = None
     datasets: dict[str, DatasetLearningConfig] = Field(default_factory=dict)
     objective: (
         Annotated[
@@ -135,6 +160,14 @@ class SupervisedLearningConfig(ConfigModel):
         | None
     ) = None
     window_stride: int | None = Field(default=None, gt=0)
+
+    @property
+    def generation_steps(self) -> int | None:
+        return (
+            self.autoregressive_generation.steps
+            if self.autoregressive_generation
+            else None
+        )
 
     def objective_name(self, prediction_view: str) -> str:
         if self.objective is not None:

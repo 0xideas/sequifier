@@ -26,8 +26,10 @@ from sequifier.config.metadata import (
     validate_persisted_metadata_versions,
 )
 from sequifier.config.model_interface import (
+    GenerationInput,
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
+    validate_generation_inputs,
 )
 from sequifier.config.policy_infer_config import (
     PolicyInferenceConfig,
@@ -129,6 +131,7 @@ def _execution_values(
     return {
         "model_interface": interface.name,
         "input_columns": list(interface.input_columns),
+        **({} if policy else {"generation_inputs": dict(interface.generation_inputs)}),
         "static_columns": (
             list(interface.static_conditioning.columns)
             if interface.static_conditioning
@@ -965,6 +968,7 @@ class _InferenceConfigBase(
     dataset: Optional[str] = None
     part: Optional[str] = None
 
+    generation_inputs: dict[str, GenerationInput] = Field(default_factory=dict)
     input_columns: _InputColumnsT
     static_columns: list[str] = Field(default_factory=list)
     static_features_path: Optional[str] = None
@@ -1091,6 +1095,30 @@ class ResolvedInferenceConfig(
     _image_store: Any = PrivateAttr(default=None)
     _models: tuple[ResolvedInferenceModel, ...] = PrivateAttr()
     _indexed_view: Any = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def validate_generation_contract(self):
+        if not self.autoregressive_generation:
+            return self
+        if self.target_offset != 1:
+            raise ValueError("Autoregressive generation requires target_offset=1")
+        if (self.generation_steps or 1) > 1:
+            validate_generation_inputs(
+                self.dataset_metadata.image_sources,
+                self.target_columns,
+                self.generation_inputs,
+            )
+            deep = {
+                col
+                for col, mode in self.generation_inputs.items()
+                if mode != "prediction"
+                and self.dataset_metadata.depth_layouts.is_deep_column(col)
+            }
+            if deep:
+                raise ValueError(
+                    f"Custom generation behaviors require scalar columns or image views: {sorted(deep)}"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_numeric_rollout(self):
@@ -1260,15 +1288,11 @@ class ResolvedInferenceConfig(
                     f"'generation_steps' can only be larger than 1 if 'autoregressive_generation' is true: {info.data.get('autoregressive_generation')}"
                 )
 
-            if info.data.get("rollout") is None:
-                inputs = info.data.get("input_columns") or []
-                missing = set(inputs).difference(info.data.get("target_columns") or [])
-                if missing:
-                    raise ValueError(
-                        "Autoregressive generation requires a prediction for each "
-                        f"temporal input. Missing targets: {sorted(missing)}"
-                    )
-
+            validate_generation_inputs(
+                info.data.get("input_columns") or [],
+                info.data.get("target_columns") or [],
+                info.data.get("generation_inputs") or {},
+            )
         return v
 
     @field_validator("autoregressive_generation")

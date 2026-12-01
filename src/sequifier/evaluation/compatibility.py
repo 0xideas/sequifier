@@ -78,6 +78,7 @@ def evaluation_fingerprint(config, phase_index):
             "context_length": options.context_length,
             "target_offset": options.target_offset,
             "window_stride": phase.learning.window_stride,
+            "generation_steps": phase.learning.generation_steps,
             "bert_spec": phase.learning.bert_spec.model_dump(mode="json")
             if phase.learning.bert_spec is not None
             else None,

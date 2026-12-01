@@ -120,12 +120,13 @@ def _column_bytes(config: Any, column: str) -> int:
     return width * (layout.max_depth_length if layout is not None else 1)
 
 
-def _batch_bytes(config: Any) -> int:
+def _batch_bytes(config: Any, target_length: int) -> int:
     context = config.window_view.context_length
-    values = context * sum(
-        _column_bytes(config, column)
-        for column in config.input_columns + config.target_columns
+    values = context * sum(_column_bytes(config, col) for col in config.input_columns)
+    values += target_length * sum(
+        _column_bytes(config, col) for col in config.target_columns
     )
+    values += max(0, target_length - context)  # Additional target-valid mask entries.
     values += context * (
         32 + sum(layout.max_depth_length for _, layout in config.depth_layouts.items())
     )
@@ -150,7 +151,7 @@ class LoaderMemoryEstimate:
 
 
 def _estimate_loader(
-    path: str, config: SelectedDatasetPartConfig, eager: bool
+    path: str, config: SelectedDatasetPartConfig, eager: bool, batch_bytes: int
 ) -> LoaderMemoryEstimate:
     source = Path(normalize_path(path, config.project_root))
     width = config.storage_layout.window_length
@@ -219,17 +220,16 @@ def _estimate_loader(
     cache = 128 * max((3 * item.crop_size**2 for item in image_sources), default=0)
     workers = config.data_loading.num_workers
     copies = max(1, workers)
-    batch = _batch_bytes(config)
     # PyTorch's worker queue has four prefetched batches per worker. Pinning
     # can overlap the queued copy; reserve both it and the consumer's batch.
-    prefetch = 2 * (4 * workers + 1) * batch
+    prefetch = 2 * (4 * workers + 1) * batch_bytes
     base = metadata_bytes + static
     if eager:
         resident = (sum(residents) + base) * (workers + 1)
         working = decode_peak + copies * cache + prefetch
     else:
         resident = base * (workers + 1)
-        working = copies * (decode_peak + cache + 2 * batch) + prefetch
+        working = copies * (decode_peak + cache + 2 * batch_bytes) + prefetch
     return LoaderMemoryEstimate(resident, working, decode_peak)
 
 
@@ -261,7 +261,7 @@ class DataLoadingBudget:
         dataset.ram_chunk_limit = estimate.chunk_limit
 
 
-def _estimate_indexed(path, config: SelectedDatasetPartConfig):
+def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int):
     from sequifier.io.indexed_sequences import (
         WINDOW_CHUNK_SIZE,
         IndexedView,
@@ -289,12 +289,11 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig):
                 64,
             )[0]
         )
-    batch = _batch_bytes(config)
     chunk = 4 * min(rows, WINDOW_CHUNK_SIZE) * (row_bytes + 256) + 8_000_000
     chunk += min(rows, WINDOW_CHUNK_SIZE) * (64 + 8 * len(index.curriculum))
     return LoaderMemoryEstimate(
         resident,
-        max(1, workers) * chunk + 2 * (4 * workers + 1) * batch,
+        max(1, workers) * chunk + 2 * (4 * workers + 1) * batch_bytes,
         chunk,
     )
 
@@ -320,14 +319,22 @@ def plan_data_loading(config: Any) -> DataLoadingBudget:
         if phase.learning.window_stride is not None
     ]
     stride = min(strides) if strides else None
-    selected_parts = dict.fromkeys(
-        selection for phase in phases for selection in phase.part_roles()
-    )
-    for name, part_name, split in selected_parts:
+    target_lengths = {}
+    for phase in phases:
+        length = (
+            phase.learning.generation_steps or config.execution.options.context_length
+        )
+        for part_role in phase.part_roles():
+            target_lengths[part_role] = max(target_lengths.get(part_role, 0), length)
+    for (name, part_name, split), target_length in target_lengths.items():
         part = config.dataset_training[name].parts[part_name]
         path = part.split_paths[split]
         selected = dataset_part_view(
-            config, name, part_name, batch_size=batch, window_stride=stride
+            config,
+            name,
+            part_name,
+            batch_size=batch,
+            window_stride=stride,
         )
         normalized = normalize_path(path, config.project_root)
         splits = [
@@ -340,11 +347,12 @@ def plan_data_loading(config: Any) -> DataLoadingBudget:
             else selected.storage_layout
         )
         view = replace(selected, storage_layout=layout)
+        batch_bytes = _batch_bytes(view, target_length)
         eager = part.storage_form == "file" or settings.load_full_data_to_ram
         budget.estimates[f"{name}.{part_name}.{split}"] = (
-            _estimate_indexed(path, view)
+            _estimate_indexed(path, view, batch_bytes)
             if part.storage_form == "indexed"
-            else _estimate_loader(path, view, eager)
+            else _estimate_loader(path, view, eager, batch_bytes)
         )
     budget.check()
     logger.info(

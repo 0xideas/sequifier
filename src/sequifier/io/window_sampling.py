@@ -60,6 +60,12 @@ def target_valid_from_offsets(
     )
 
 
+def index_from_coordinates(plan, padding, starts, lows, highs):
+    return plan.build_index(
+        padding, target_valid_from_offsets(padding, starts, lows), highs - starts
+    )
+
+
 @beartype
 def build_window_batch(
     sequences: dict[str, Tensor],
@@ -133,8 +139,7 @@ def build_window_batch(
     target_item_positions = (
         start_item_positions[stored_rows, None]
         + input_starts[:, None]
-        + plan.resolved_view.view.target_offset
-        + relative_positions[None, :]
+        + plan.target_positions
     )
     inside_split = (
         target_item_positions >= split_start_item_positions[stored_rows, None]

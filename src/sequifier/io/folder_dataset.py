@@ -3,7 +3,6 @@
 import json
 import math
 import os
-from collections import Counter
 from collections.abc import Iterator
 
 import torch
@@ -28,7 +27,7 @@ from sequifier.io.window_dataset import (
     WindowChunk,
     WindowDataset,
 )
-from sequifier.io.window_sampling import target_valid_from_offsets, temporal_columns
+from sequifier.io.window_sampling import index_from_coordinates, temporal_columns
 
 
 class FolderShards:
@@ -47,6 +46,7 @@ class FolderShards:
             stored_window_layout_from_metadata(metadata),
             config.window_view,
             configured_window_stride(config),
+            config.generation_steps,
         )
         self.file_order = configured_file_order(config)
         self.reader = folder_shard_reader(config, metadata, self.sampling_plan)
@@ -61,17 +61,16 @@ class FolderShards:
     def chunks(self) -> Iterator[ChunkReference[str]]:
         for path, entry in self.files():
             count = int(entry["samples"])
-            if not self.sampling_plan.legacy_single_window:
+            if self.sampling_plan.generation_steps is not None:
+                count = len(self.reader.read_index(path))
+            elif not self.sampling_plan.legacy_single_window:
                 histogram = entry.get("target_valid_from_histogram")
-                if histogram is None:
-                    histogram = {
-                        str(k): n
-                        for k, n in Counter(self.reader.read_valid_from(path)).items()
-                    }
                 count = (
                     self.sampling_plan.sample_count_from_target_valid_from_histogram(
                         histogram
                     )
+                    if histogram is not None
+                    else len(self.reader.read_index(path))
                 )
             yield ChunkReference(path, count)
 
@@ -134,11 +133,15 @@ class EagerFolderDataset(WindowDataset):
             split_start_item_positions=low_positions,
             split_end_item_positions=torch.cat(highs),
             sample_positions=None,
-            sample_index=shards.sampling_plan.build_index(
+            sample_index=index_from_coordinates(
+                shards.sampling_plan,
                 padding,
-                target_valid_from_offsets(padding, start_positions, low_positions),
+                start_positions,
+                low_positions,
+                torch.cat(highs),
             ).share_memory_(),
         )
+        self.sample_count = offset
         self.target_samples = math.ceil(offset / self.world_size)
 
     def __iter__(self):

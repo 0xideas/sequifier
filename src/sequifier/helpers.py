@@ -288,11 +288,34 @@ class ModelWindowSamplingPlan:
 
     resolved_view: ResolvedWindowView
     stride: Optional[int] = None
+    generation_steps: int | None = None
 
     @beartype
     def __post_init__(self) -> None:
         if self.stride is not None and self.stride < 1:
             raise ValueError("window_stride must be a positive integer")
+        if self.generation_steps is not None:
+            view = self.resolved_view.view
+            storage = self.resolved_view.storage
+            if self.generation_steps < 1 or view.target_offset != 1:
+                raise ValueError(
+                    "Autoregressive generation requires positive steps and target_offset=1"
+                )
+            required = view.context_length + max(
+                storage.max_target_offset, self.generation_steps
+            )
+            if required > storage.window_length:
+                raise ValueError(
+                    f"Autoregressive generation requires window_length >= {required}, got {storage.window_length}"
+                )
+
+    @property
+    def target_positions(self) -> Tensor:
+        """Target offsets relative to the start of the input window."""
+        view = self.resolved_view.view
+        if self.generation_steps is not None:
+            return view.context_length + torch.arange(self.generation_steps)
+        return view.target_offset + torch.arange(view.context_length)
 
     @property
     @beartype
@@ -305,6 +328,10 @@ class ModelWindowSamplingPlan:
         start = self.resolved_view.input_slice.start
         if start is None:
             raise ValueError("Resolved input slice must have a concrete start")
+        if self.generation_steps is not None:
+            start -= max(
+                0, self.generation_steps - self.resolved_view.storage.max_target_offset
+            )
         return start
 
     @property
@@ -312,111 +339,65 @@ class ModelWindowSamplingPlan:
     def candidate_input_starts(self) -> Tensor:
         """Return chronological starts, anchored to include the rightmost view."""
         max_start = self.max_input_start
-        if self.legacy_single_window:
+        if self.legacy_single_window and self.generation_steps is None:
             return torch.tensor([max_start], dtype=torch.int64)
 
-        assert self.stride is not None
-        first_start = max_start % self.stride
+        stride = self.stride or 1
+        first_start = max_start % stride
         return torch.arange(
             first_start,
             max_start + 1,
-            self.stride,
+            stride,
             dtype=torch.int64,
         )
 
-    @beartype
-    def first_eligible_start_indices(
+    def eligible_range(
         self,
-        left_pad_lengths: Tensor,
-        target_valid_from_offsets: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Return the first candidate with at least one valid target position."""
-        left_pad_lengths = left_pad_lengths.to(dtype=torch.int64, device="cpu")
-        target_valid_from: Tensor = left_pad_lengths
-        if target_valid_from_offsets is not None:
-            target_valid_from = target_valid_from_offsets.to(
-                dtype=torch.int64, device="cpu"
-            )
-            if target_valid_from.shape != left_pad_lengths.shape:
-                raise ValueError(
-                    "target_valid_from_offsets must match left_pad_lengths"
-                )
-            target_valid_from = torch.maximum(target_valid_from, left_pad_lengths)
-        if self.legacy_single_window:
-            return torch.zeros_like(left_pad_lengths)
+        starts: Tensor,
+        padding: Tensor,
+        valid_from: Tensor,
+        valid_end: Tensor | None,
+    ) -> tuple[Tensor, Tensor]:
+        """Return the first candidate index and number of eligible seeds per row."""
+        context = self.resolved_view.view.context_length
+        if self.generation_steps is None:
+            if self.stride is None:
+                return torch.zeros_like(padding), torch.ones_like(padding)
+            last_target = context - 1 + self.resolved_view.view.target_offset
+            begin = torch.searchsorted(starts, valid_from - last_target)
+            return begin, len(starts) - begin
 
-        assert self.stride is not None
-        first_candidate = self.max_input_start % self.stride
-        candidate_count = self.max_input_start // self.stride + 1
-        target_last_offset = (
-            self.resolved_view.view.target_offset
-            + self.resolved_view.view.context_length
-            - 1
-        )
-        minimum_starts = target_valid_from - target_last_offset
-        first_indices = torch.div(
-            minimum_starts - first_candidate + self.stride - 1,
-            self.stride,
-            rounding_mode="floor",
-        )
-        return first_indices.clamp(0, candidate_count)
+        if valid_end is None:
+            raise ValueError("Autoregressive sampling requires split end coordinates")
+        # The seed must end on a real item and its whole future must lie in the split.
+        earliest = torch.maximum(padding + 1, valid_from) - context
+        latest = valid_end - context - self.generation_steps
+        begin = torch.searchsorted(starts, earliest)
+        end = torch.searchsorted(starts, latest, right=True)
+        if self.stride is None:
+            begin = torch.maximum(begin, end - 1)
+        return begin, (end - begin).clamp_min(0)
 
-    @beartype
-    def sample_counts(
-        self,
-        left_pad_lengths: Tensor,
-        target_valid_from_offsets: Optional[Tensor] = None,
-    ) -> Tensor:
-        """Return the number of usable logical samples in each stored row."""
-        left_pad_lengths = left_pad_lengths.to(dtype=torch.int64, device="cpu")
-        if self.legacy_single_window:
-            return torch.ones_like(left_pad_lengths)
-
-        assert self.stride is not None
-        candidate_count = self.max_input_start // self.stride + 1
-        first_indices = self.first_eligible_start_indices(
-            left_pad_lengths, target_valid_from_offsets
-        )
-        return (candidate_count - first_indices).clamp_min(0)
-
-    @beartype
-    def sample_count_for_left_pad(self, left_pad_length: int) -> int:
-        count = self.sample_counts(torch.tensor([left_pad_length], dtype=torch.int64))
-        return int(count.item())
-
-    @beartype
-    def sample_count_from_histogram(
-        self,
-        histogram: Mapping[Any, int],
-    ) -> int:
-        return sum(
-            int(frequency) * self.sample_count_for_left_pad(int(left_pad_length))
-            for left_pad_length, frequency in histogram.items()
-        )
-
-    @beartype
     def sample_count_from_target_valid_from_histogram(
-        self,
-        histogram: Mapping[Any, int],
+        self, histogram: Mapping[Any, int]
     ) -> int:
-        return sum(
-            int(frequency)
-            * int(
-                self.sample_counts(
-                    torch.tensor([0], dtype=torch.int64),
-                    torch.tensor([int(offset)], dtype=torch.int64),
-                ).item()
-            )
-            for offset, frequency in histogram.items()
+        offsets = torch.tensor([int(key) for key in histogram], dtype=torch.int64)
+        frequencies = torch.tensor(list(histogram.values()), dtype=torch.int64)
+        _, counts = self.eligible_range(
+            self.candidate_input_starts, offsets, offsets, None
         )
+        return int(torch.dot(counts, frequencies).item())
 
     @beartype
     def build_index(
         self,
         left_pad_lengths: Tensor,
         target_valid_from_offsets: Optional[Tensor] = None,
+        target_valid_end_offsets: Tensor | None = None,
     ) -> "WindowSampleIndex":
-        return WindowSampleIndex(self, left_pad_lengths, target_valid_from_offsets)
+        return WindowSampleIndex(
+            self, left_pad_lengths, target_valid_from_offsets, target_valid_end_offsets
+        )
 
     @beartype
     def gather(
@@ -430,14 +411,12 @@ class ModelWindowSamplingPlan:
         """Gather input or target windows without materializing all overlaps."""
         stored_row_indices = stored_row_indices.to(dtype=torch.int64, device="cpu")
         input_starts = input_starts.to(dtype=torch.int64, device="cpu")
-        relative_positions = torch.arange(
-            self.resolved_view.view.context_length,
-            dtype=torch.int64,
+        offsets = (
+            self.target_positions
+            if target
+            else torch.arange(self.resolved_view.view.context_length)
         )
-        position_offset = self.resolved_view.view.target_offset if target else 0
-        positions = (
-            input_starts[:, None] + position_offset + relative_positions[None, :]
-        )
+        positions = input_starts[:, None] + offsets
         return gather_tensor(tensor, (stored_row_indices[:, None], positions))
 
     @beartype
@@ -454,7 +433,7 @@ class ModelWindowSamplingPlan:
             dtype=torch.int64,
         )
         input_positions = input_starts[:, None] + relative_positions[None, :]
-        target_positions = input_positions + self.resolved_view.view.target_offset
+        target_positions = input_starts[:, None] + self.target_positions
         return {
             "attention_valid_mask": input_positions >= left_pad_lengths[:, None],
             "target_valid_mask": target_positions >= left_pad_lengths[:, None],
@@ -470,6 +449,7 @@ class WindowSampleIndex:
         plan: ModelWindowSamplingPlan,
         left_pad_lengths: Tensor,
         target_valid_from_offsets: Optional[Tensor] = None,
+        target_valid_end_offsets: Tensor | None = None,
     ) -> None:
         self.plan = plan
         self.left_pad_lengths = left_pad_lengths.to(dtype=torch.int64, device="cpu")
@@ -484,11 +464,11 @@ class WindowSampleIndex:
         if self.target_valid_from_offsets.shape != self.left_pad_lengths.shape:
             raise ValueError("target_valid_from_offsets must match left_pad_lengths")
         self.starts = plan.candidate_input_starts
-        self.first_start_indices = plan.first_eligible_start_indices(
-            self.left_pad_lengths, self.target_valid_from_offsets
-        )
-        self.counts = plan.sample_counts(
-            self.left_pad_lengths, self.target_valid_from_offsets
+        self.first_start_indices, self.counts = plan.eligible_range(
+            self.starts,
+            self.left_pad_lengths,
+            self.target_valid_from_offsets,
+            target_valid_end_offsets,
         )
         self.cumulative_counts = torch.cumsum(self.counts, dim=0)
 
@@ -584,10 +564,12 @@ def resolve_window_sampling_plan(
     storage: StoredWindowLayout,
     view: ModelWindowView,
     window_stride: Optional[int],
+    generation_steps: int | None = None,
 ) -> ModelWindowSamplingPlan:
     return ModelWindowSamplingPlan(
         resolved_view=resolve_window_view(storage, view),
         stride=window_stride,
+        generation_steps=generation_steps,
     )
 
 

@@ -23,12 +23,13 @@ exports. The canonical final model follows the final executed phase's
 `model_selection.handoff`.
 
 Every completed phase publishes `<phase_directory>/<index:03d>-<name>/model.pt`
-and `report.json`. Each group in a mixed plan stores its native recovery checkpoint
-in the first phase's `run.pt`. The coordinator publishes each selected model and
-report after committing the group's progress. Each phase keeps its snapshots in
-its own `checkpoints/` directory. Policy snapshots use `transaction-NNNNNNNN.pt`
-and supervised snapshots use model/epoch filenames. The rolling run checkpoint
-uses the configured checkpoint path.
+and `report.json`. Training writes phase checkpoints under
+`checkpoints/runs/<model_name>/phases/<index:03d>-<name>/`. This includes
+supervised epoch and batch snapshots, policy `transaction-NNNNNNNN.pt` snapshots,
+and the first phase's `run.pt` and pinned recovery files for each mixed-plan group.
+A custom resume path inside `checkpoints/` also serves as the rolling checkpoint.
+A resume path outside that tree reads the existing checkpoint and directs new
+rolling saves to the default path.
 
 Phase trees, logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
@@ -59,6 +60,29 @@ having to parse recovery state or supply training YAML. Loading a checkpoint
 that precedes the first executable model raises an explicit error. A mixed-plan
 envelope embeds the last committed incoming phase model; its native phase
 checkpoint contains in-phase progress.
+
+## Changing settings on resume
+
+An exact resume restores weights, optimizer and scheduler state, random state,
+and data-loader progress. The following edits are supported on an active run.
+
+| Setting | Resume rule |
+| --- | --- |
+| Logging intervals, rolling checkpoint interval, final export formats | The new settings govern future publications. |
+| Epoch, iteration, batch and timed snapshots | Supervised epoch saves can be rescheduled. Batch-count snapshots require unchanged timing when accumulating gradients, since a snapshot can force an optimizer step. For policy phases, cadence stays fixed when snapshot-triggered evaluation influences training or selection. Supervised integration callbacks retain checkpoint timing, including the rolling timer, because they receive checkpoint events. |
+| Evaluation timing | May change for observational evaluation. Early stopping, best-model handoff (including a candidate carried into a later phase), and metric-driven scheduling retain their evaluation timing. Changing observational evaluation can change reported metrics and the best metric seen. |
+| Active phase budget | May extend an unfinished phase or shorten it to a boundary still ahead of saved progress. The applicable clock is epochs, iterations, environment steps, or groups. A OneCycleLR phase retains its budget. Completed and future phases retain theirs. |
+| Loader and cache settings | The RAM limit and offline episode cache size may change. The prepared loader treats zero and one worker as one sample partition. Other worker-count changes alter partitioning. Folder datasets retain their eager or streaming mode. Single-file and indexed datasets use the same loader when the RAM-loading flag changes. |
+
+The full supervised training config in older checkpoints supports these comparisons.
+Older policy and mixed-plan checkpoints can contain only a digest of some settings.
+If Sequifier cannot verify an edit from that digest, resume once with the original
+config and save a new checkpoint before applying the edit.
+
+To change the optimizer, learning rate, batch size, loss, or data intentionally,
+start a separate run with a new model name and set `initialize_from` to a
+compatible saved model or checkpoint. That starts fresh optimizer, scheduler,
+and sampling state and records the initialization source.
 
 ## Reports and discovery
 

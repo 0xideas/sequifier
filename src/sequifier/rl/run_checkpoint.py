@@ -32,6 +32,61 @@ from sequifier.runtime.plan import new_run_id
 from sequifier.runtime.random_state import capture_rng_state
 
 
+def _validate_plan(config, current, saved, payload):
+    from copy import deepcopy
+
+    from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
+    from sequifier.artifacts.run_checkpoint import (
+        phase_contract,
+        training_plan_identity,
+    )
+
+    active = len(payload["completed"])
+    state = payload["phase_state"] or {}
+    if payload["stopped"] or state.get("stopping", {}).get("triggered"):
+        active = None
+    progress = 0
+    if active is not None and active < len(config.phases):
+        algorithm = config.phases[active].algorithm
+        if algorithm == "policy_imitation":
+            progress = state.get("batch_order", {}).get("epoch", 0)
+        elif algorithm in {"ppo", "grpo"}:
+            progress = state.get("env_steps" if algorithm == "ppo" else "groups", 0)
+        else:
+            progress = state.get("transaction", 0)
+    validate_budget_changes(
+        [p["budget"] for p in saved["phases"]],
+        [p["budget"] for p in current["phases"]],
+        active,
+        progress,
+    )
+    if "resume_identity" in saved:
+        require_equal(
+            current["resume_identity"], saved["resume_identity"], "resume.plan"
+        )
+    elif saved["resolved_run"] != current["resolved_run"]:
+        # Legacy checkpoints store the local phases but only a hash of the parent.
+        # Reconstruct that hash with the saved phases before relaxing their fields.
+        phases = [phase_contract(p) for p in config.parent.training_plan]
+        start = config.phase_offset
+        if start + len(saved["phases"]) <= len(phases):
+            phases[start : start + len(saved["phases"])] = saved["phases"]
+        if (
+            training_plan_identity(config.parent, phases=phases)
+            != saved["resolved_run"]
+        ):
+            raise ValueError(
+                "Cannot verify changes against this legacy policy plan digest. "
+                "Resume with its original settings and save a new checkpoint first."
+            )
+    for key in ("seed", "phase_offset", "initialize_from"):
+        require_equal(current[key], saved[key], f"resume.plan.{key}")
+    previous, requested = deepcopy(saved["phases"]), deepcopy(current["phases"])
+    normalize_phases(previous)
+    normalize_phases(requested)
+    require_equal(requested, previous, "resume.plan.phases")
+
+
 @dataclass
 class RunCheckpoint:
     plan: dict
@@ -69,7 +124,9 @@ class RunCheckpoint:
         run_id=None,
         previous_commit=None,
     ):
-        path = select_run_checkpoint(Path(path), config.resume)
+        path = select_run_checkpoint(
+            Path(config.resume.checkpoint_path or path), config.resume
+        )
         if path is None:
             return None
         envelope = torch.load(path, map_location="cpu", weights_only=False)
@@ -87,12 +144,12 @@ class RunCheckpoint:
             return None
         try:
             saved_plan = payload["plan"]
-            require_equal(plan, saved_plan, "resume.plan")
+            _validate_plan(config, plan, saved_plan, payload)
             completed = CommittedPhases.load(
                 config.phases,
                 payload["completed"],
                 offset=config.phase_offset,
-                checkpoint_path=path,
+                checkpoint_path=config.checkpoint_path,
             )
             checkpoint = cls(
                 **{
@@ -114,6 +171,7 @@ class RunCheckpoint:
             )
             if data_identity is not None:
                 checkpoint.validate_dependencies(config, data_identity)
+            checkpoint.plan = plan
             checkpoint.validate(config, previous_commit=previous_commit)
             require_phase_boundary(envelope, checkpoint.phase_boundary())
             return checkpoint

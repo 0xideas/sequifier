@@ -170,9 +170,10 @@ def _prepare_plan(config, groups, revision, state, completed):
             continue
         validate_training_destinations(
             group.config,
-            group.artifacts.recovery,
+            group.checkpoint,
             manifest.protected_paths,
             phase_offset=group.index,
+            checkpoint_model_name=config.model_name,
             group=True,
         )
     return manifest, last_data_phase
@@ -193,7 +194,9 @@ def _run_learning_plan(config, prepared, environment):
         "run_id": new_run_id(),
     }
     envelope = None
-    selected_checkpoint = select_run_checkpoint(checkpoint, resume)
+    selected_checkpoint = select_run_checkpoint(
+        checkpoint_path(config, for_read=True), resume
+    )
     resuming = selected_checkpoint is not None
     if selected_checkpoint is not None:
         envelope = torch.load(
@@ -219,7 +222,9 @@ def _run_learning_plan(config, prepared, environment):
     ]
     config.training_plan = [phase for group in groups for phase in group.phases]
     plan_identity = training_plan_identity(config)
+    resume_identity = training_plan_identity(config, for_resume=True)
     if config._rollout_plan is not None:
+        from sequifier.artifacts.resume import normalize_phases, normalize_run
         from sequifier.fingerprints import fingerprint
 
         groups.extend(PendingGroup.planned(config, len(config.training_plan)))
@@ -231,9 +236,33 @@ def _run_learning_plan(config, prepared, environment):
         plan_identity = fingerprint(
             {"resolved_prefix": plan_identity, "authored_plan": authored}
         )
+        # Deferred source layouts have not been opened yet. Keep folder-loading
+        # mode contractual there until their physical storage is known.
+        normalize_run(authored, folder_inputs=True)
+        normalize_phases([authored["phases"][name] for name in authored["plan"]])
+        resume_identity = fingerprint(
+            {"resolved_prefix": resume_identity, "authored_plan": authored}
+        )
     phases = [phase for group in groups for phase in group.phases]
-    if resuming and state.get("plan") != plan_identity:
-        raise ValueError("learning run checkpoint differs from the requested plan")
+    budgets = [phase.budget.model_dump() for phase in phases]
+    if resuming and "resume_identity" in state:
+        from sequifier.artifacts.resume import validate_budget_changes
+
+        if state["resume_identity"] != resume_identity:
+            raise ValueError("learning run checkpoint differs from the requested plan")
+        completed = state["completed"]
+        active_index = len(completed)
+        if completed and completed[-1]["result"]["stop_scope"] == "end_plan":
+            active_index = None
+        # The native checkpoint verifies the active phase's exact progress.
+        validate_budget_changes(state["phase_budgets"], budgets, active_index)
+    elif resuming and state.get("plan") != plan_identity:
+        raise ValueError(
+            "Cannot verify changes against this legacy mixed-plan digest. "
+            "Resume with its original settings and save a new checkpoint first."
+        )
+    state["resume_identity"] = resume_identity
+    state["phase_budgets"] = budgets
     state["plan"] = plan_identity
     state["seed"] = config.seed
 
@@ -361,14 +390,14 @@ def _run_learning_plan(config, prepared, environment):
             inputs.revalidate()
             validate_training_destinations(
                 group.config,
-                group.artifacts.recovery,
+                group.checkpoint,
                 inputs.protected_paths,
                 phase_offset=group.index,
+                checkpoint_model_name=config.model_name,
                 group=True,
             )
         index = group.index
-        base = group.artifacts
-        native_checkpoint = base.recovery
+        native_checkpoint = group.checkpoint
         manifest.revalidate()
         if index:
             incoming = completed[index - 1]
@@ -405,7 +434,9 @@ def _run_learning_plan(config, prepared, environment):
             ):
                 state["active"] = None
             else:
-                recovery_path = base.commits / f"{uuid4().hex}.recovery.pt"
+                recovery_path = native_checkpoint.with_name(
+                    f"{uuid4().hex}.recovery.pt"
+                )
                 _snapshot_recovery(path, recovery_path)
                 active["phase_index"] = len(completed)
                 active["recovery"] = {

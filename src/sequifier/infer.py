@@ -40,12 +40,14 @@ from sequifier.io.inference_workspace import write_inference_data as write_data
 from sequifier.io.output_paths import require_file_destinations, unique_paths
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.model.execution_schema import ExecutionSchema
+from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
 from sequifier.special_tokens import (
     ONNX_CATEGORICAL_TARGET_CODECS_KEY,
     SPECIAL_TOKEN_IDS,
 )
 from sequifier.train import (
+    infer_observed_memory,
     infer_with_embedding_model,
     infer_with_generative_model,
     load_inference_model,
@@ -1450,6 +1452,8 @@ def get_probs_preds_from_dict(
 ) -> tuple[Optional[dict[str, np.ndarray]], dict[str, np.ndarray]]:
     """Infer PT predictions, flattened sample-major across autoregressive steps."""
 
+    if not isinstance(total_steps, int) or total_steps < 1:
+        raise ValueError("generation budget must be a positive integer")
     X = {
         key: tensor.numpy()
         for key, tensor in data.items()
@@ -1458,19 +1462,24 @@ def get_probs_preds_from_dict(
         or key.startswith("__image:")
         or key == "__preconditioning_image"
     }
-    if total_steps > 1 and any(key.startswith("__image:") for key in X):
-        raise ValueError(
-            "Autoregressive generation beyond observed image frames requires "
-            "future image inputs and is not supported"
-        )
     metadata_for_step = {key: tensor.numpy() for key, tensor in metadata.items()}
+    behaviors = config.generation_inputs
+    held, held_masks = {}, {}
+    if total_steps > 1:
+        held, held_masks = held_seed_values(
+            tuple(name for name, mode in behaviors.items() if mode == "hold_last"),
+            data,
+            metadata,
+        )
+        if "observed_history" in behaviors.values():
+            metadata_for_step[HISTORY_MEMORY] = inferer.observed_memory(
+                X, metadata_for_step, column_data_types
+            )
     layouts = config.dataset_metadata.depth_layouts
     input_layouts = layouts.relevant_layouts(config.input_columns)
     prediction_steps = []
     probability_steps = []
 
-    if not isinstance(total_steps, int) or total_steps < 1:
-        raise ValueError("generation budget must be a positive integer")
     for i in range(total_steps):
         if config.output_probabilities:
             probs_for_step = inferer.infer_generative(
@@ -1496,7 +1505,14 @@ def get_probs_preds_from_dict(
             break
 
         next_metadata = metadata_for_step.copy()
-        next_values = {col: preds_for_step[col] for col in config.input_columns}
+        next_values = {
+            col: preds_for_step[col]
+            for col in config.input_columns
+            if behaviors.get(col, "prediction") == "prediction"
+        }
+        next_values.update({key: value.numpy() for key, value in held.items()})
+        for key, value in held_masks.items():
+            next_metadata[key] = _append_forecast(metadata_for_step[key], value.numpy())
         for name, layout in input_layouts.items():
             mask_key = depth_mask_metadata_key(name)
             mask = metadata_for_step[mask_key]
@@ -1614,10 +1630,36 @@ def verify_variable_order(data: pl.DataFrame) -> None:
         raise ValueError("subsequenceId must be sorted within sequenceId groups")
 
 
+def _conditioned_onnx_sessions(path, providers, **options):
+    """Open the seed encoder and the forecast step at the exported memory tensor."""
+    import onnx
+
+    graph = onnx.load(path)
+    extractor = onnx.utils.Extractor(graph)
+    inputs = [item.name for item in graph.graph.input]
+    outputs = [item.name for item in graph.graph.output]
+
+    def session(input_names, output_names):
+        part = extractor.extract_model(input_names, output_names)
+        part.metadata_props.extend(graph.metadata_props)
+        used = {name for node in part.graph.node for name in node.input}
+        for item in list(part.graph.input):
+            if item.name not in used:
+                part.graph.input.remove(item)
+        return onnxruntime.InferenceSession(
+            part.SerializeToString(), providers=providers, **options
+        )
+
+    return session(inputs, [HISTORY_MEMORY]), session(
+        [*inputs, HISTORY_MEMORY], outputs
+    )
+
+
 class Inferer:
     """Inference runtime for PT/ONNX sequifier models."""
 
     execution_schema: "ExecutionSchema | None" = None
+    history_session: onnxruntime.InferenceSession | None = None
 
     @beartype
     def __init__(self, config: ResolvedInferenceConfig, model: ResolvedInferenceModel):
@@ -1666,11 +1708,17 @@ class Inferer:
                 kwargs["sess_options"] = session_options
                 kwargs["disabled_optimizers"] = ["EliminateDropout"]
 
-            self.ort_session = onnxruntime.InferenceSession(
-                model.path,
-                providers=execution_providers,
-                **kwargs,
-            )
+            if (
+                config.task == "forecast"
+                and "observed_history" in config.generation_inputs.values()
+            ):
+                self.history_session, self.ort_session = _conditioned_onnx_sessions(
+                    model.path, execution_providers, **kwargs
+                )
+            else:
+                self.ort_session = onnxruntime.InferenceSession(
+                    model.path, providers=execution_providers, **kwargs
+                )
             from sequifier.model.execution_schema import DROPOUT_MODE_KEY
 
             properties = self.ort_session.get_modelmeta().custom_metadata_map
@@ -1920,6 +1968,22 @@ class Inferer:
 
         return outs
 
+    def observed_memory(self, features, metadata, column_data_types):
+        inputs = self.prepare_inference_batches(features)
+        masks = self.prepare_inference_batches(metadata)
+        if self.inference_model_type == "pt":
+            return infer_observed_memory(
+                self.inference_model, inputs, masks, self.device, column_data_types
+            )
+        return np.concatenate(
+            [self._onnx_observed_memory(x, m) for x, m in zip(inputs, masks)]
+        )
+
+    def _onnx_observed_memory(self, x, metadata):
+        session = self.history_session
+        assert session is not None
+        return session.run([HISTORY_MEMORY], self._onnx_inputs(session, x, metadata))[0]
+
     @beartype
     def prepare_inference_batches(
         self, x: dict[str, np.ndarray]
@@ -1938,14 +2002,7 @@ class Inferer:
             for start in range(0, size, self.inference_batch_size)
         ]
 
-    @beartype
-    def infer_pure(
-        self,
-        x: dict[str, np.ndarray],
-        metadata: dict[str, np.ndarray],
-    ) -> list[np.ndarray]:
-        """Run one ONNX batch and flatten sequence-major outputs."""
-        metadata = metadata or {}
+    def _onnx_inputs(self, session, x, metadata):
         schema = self.execution_schema
         assert schema is not None
         schema.validate(
@@ -1955,8 +2012,13 @@ class Inferer:
         descriptors = {item.name: item for item in schema.inputs}
         ort_inputs = {}
         sizes = set()
-        for session_input in self.ort_session.get_inputs():
+        for session_input in session.get_inputs():
             input_name = session_input.name
+            if input_name == HISTORY_MEMORY:
+                memory = metadata[HISTORY_MEMORY]
+                sizes.add(memory.shape[0])
+                ort_inputs[input_name] = memory
+                continue
             descriptor = descriptors[input_name]
             value = (metadata if descriptor.role == "metadata" else x)[descriptor.key]
             if descriptor.role == "feature":
@@ -1982,6 +2044,24 @@ class Inferer:
             ort_inputs[input_name] = value
         if len(sizes) != 1 or 0 in sizes:
             raise ValueError("ONNX inputs need one common non-empty batch size")
+        return ort_inputs
+
+    @beartype
+    def infer_pure(
+        self,
+        x: dict[str, np.ndarray],
+        metadata: dict[str, np.ndarray],
+    ) -> list[np.ndarray]:
+        """Run one ONNX batch and flatten sequence-major outputs."""
+        metadata = metadata or {}
+        schema = self.execution_schema
+        assert schema is not None
+        if self.history_session is not None and HISTORY_MEMORY not in metadata:
+            metadata = {
+                **metadata,
+                HISTORY_MEMORY: self._onnx_observed_memory(x, metadata),
+            }
+        ort_inputs = self._onnx_inputs(self.ort_session, x, metadata)
         output_names = [item["name"] for item in schema.outputs]
         ort_outs = self.ort_session.run(output_names, ort_inputs)
 

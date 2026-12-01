@@ -23,6 +23,28 @@ class PreparedBatch:
     loss_valid_mask: Tensor | None = None
 
 
+def supervised_forward(
+    network,
+    batch: PreparedBatch,
+    dataset: DatasetRuntime,
+    *,
+    trace=None,
+) -> ModelOutput:
+    """Run the phase objective with labels visible only to teacher-forced decoding."""
+    return network(
+        batch.features,
+        batch.metadata,
+        interface_name=dataset.interface_name,
+        generation=dataset.generation,
+        teacher_targets=batch.loss_targets if dataset.generation is None else None,
+        teacher_valid_mask=batch.loss_valid_mask
+        if dataset.generation is None
+        else None,
+        include_regularization=True,
+        trace=trace,
+    )
+
+
 @dataclass(frozen=True)
 class LossResult:
     backward_loss: Tensor

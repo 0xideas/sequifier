@@ -10,6 +10,12 @@ from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.artifacts.model_artifact import build_model_artifact
 from sequifier.artifacts.model_export import model_execution_config
 from sequifier.artifacts.phase import PhaseCommit, PhasePublication
+from sequifier.artifacts.resume import (
+    has_folder_inputs,
+    normalize_loader_settings,
+    normalize_phases,
+    validate_budget_changes,
+)
 from sequifier.artifacts.run_checkpoint import (
     IntegrationState,
     RunCheckpoint,
@@ -48,11 +54,30 @@ class CheckpointCompatibility:
     ) -> None:
         self.validate(checkpoint)
         dependencies.validate(checkpoint.dependencies)
+        state = checkpoint.run_state
+        active = len(state["phase_commits"])
+        progress = 0
+        if active == state["phase_index"]:
+            progress = max(
+                0, state["phase_epoch"] - int(not state["phase_epoch_complete"])
+            )
+            if state.get("stopping_state", {}).get("triggered"):
+                active = None
+        if state.get("plan_stopped"):
+            active = None
+        validate_budget_changes(
+            [p.budget.model_dump() for p in checkpoint.training_config.training_plan],
+            [p.budget.model_dump() for p in current_config.training_plan],
+            active,
+            progress,
+        )
+        callbacks = bool(checkpoint.integration_state.values)
         saved = self._resume_settings(
             checkpoint.training_config,
             model_config=checkpoint.model.model_config.values,
+            callbacks=callbacks,
         )
-        current = self._resume_settings(current_config)
+        current = self._resume_settings(current_config, callbacks=callbacks)
         mismatches = self._mismatches(saved, current)
         if mismatches:
             raise ValueError(
@@ -63,7 +88,7 @@ class CheckpointCompatibility:
 
     @staticmethod
     def _resume_settings(
-        config: Any, *, model_config: Mapping[str, Any] | None = None
+        config: Any, *, model_config: Mapping[str, Any] | None = None, callbacks=False
     ) -> dict[str, Any]:
         import copy
 
@@ -104,6 +129,13 @@ class CheckpointCompatibility:
             for name, dataset in config.dataset_training.items()
         }
         phases = [phase_contract(phase) for phase in config.training_plan]
+        normalize_phases(phases, callbacks=callbacks)
+        owned_execution = config.run.execution.model_dump(
+            mode="python", exclude={"policy", "distribution"}
+        )
+        normalize_loader_settings(
+            owned_execution, folder_inputs=has_folder_inputs(config)
+        )
         for phase in phases:
             phase.pop("trainability_summary", None)
             for source in phase["sources"] + phase["evaluation_sources"]:
@@ -119,9 +151,13 @@ class CheckpointCompatibility:
                     for name, interface in config.interfaces.items()
                 },
             },
-            "owned_execution": config.run.execution.model_dump(
-                mode="python", exclude={"policy", "distribution"}
+            "owned_execution": owned_execution,
+            "callback_checkpoint_interval": (
+                config.run.recovery.latest_checkpoint_interval_minutes
+                if callbacks
+                else None
             ),
+            "enforce_determinism": config.run.reproducibility.enforce_determinism,
             "normalization_by_interface": {
                 name: value.model_dump(mode="python")
                 for name, value in config.normalization_by_interface.items()

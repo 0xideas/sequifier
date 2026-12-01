@@ -15,7 +15,7 @@ from torch.nn.functional import one_hot
 from sequifier.helpers import construct_index_maps
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
-from sequifier.training.loss import LossService, PreparedBatch
+from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
 from sequifier.training.plan import CompiledSupervisedPhase
 from sequifier.training.runtime import DatasetRuntimeRegistry, build_source_runtime
 
@@ -98,6 +98,7 @@ class EvaluationService:
             },
             "window_view": model_value(interface.window_view),
             "window_stride": learning.window_stride,
+            "generation_steps": learning.generation_steps,
             "prediction_length": interface.decoder.prediction_length,
             "target_columns": interface.target_columns,
             "target_column_types": interface.target_column_types,
@@ -125,7 +126,11 @@ class EvaluationService:
                 prepared.features,
                 prepared.targets,
                 interface.target_column_types[target],
-            ).transpose(0, 1)[:, -decoded_length:]
+            ).transpose(0, 1)
+            if dataset.generation is not None:
+                values = values[:, -1:].expand(-1, decoded_length)
+            else:
+                values = values[:, -decoded_length:]
             if interface.target_column_types[target] == "categorical":
                 global_ids = values.to(torch.int64)
                 if target in interface.categorical_hashing:
@@ -249,14 +254,7 @@ class EvaluationService:
                             ),
                         )
                         dataset.metrics.evaluation_batches += 1
-                        output = forward(
-                            prepared.features,
-                            prepared.metadata,
-                            teacher_targets=prepared.loss_targets,
-                            teacher_valid_mask=prepared.loss_valid_mask,
-                            interface_name=dataset.interface_name,
-                            include_regularization=True,
-                        )
+                        output = supervised_forward(forward, prepared, dataset)
                         expected_batch_size = next(
                             iter(prepared.features.values())
                         ).shape[0]
