@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -106,6 +107,17 @@ class RandomStateManager:
             and torch.backends.mps.is_available()
         ):
             torch.mps.set_rng_state(state.mps)
+
+
+@contextmanager
+def evaluation_rng(device):
+    """Keep evaluation frequency independent of the next training random draw."""
+    manager = RandomStateManager(device)
+    state = manager.capture_local()
+    try:
+        yield
+    finally:
+        manager.restore(state)
 
 
 def capture_rng_state(device):

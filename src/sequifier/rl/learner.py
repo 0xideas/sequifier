@@ -78,6 +78,7 @@ def _plan_contract(config):
 
     return {
         "resolved_run": training_plan_identity(config.parent),
+        "resume_identity": training_plan_identity(config.parent, for_resume=True),
         "seed": config.parent.seed,
         "phase_offset": config.phase_offset,
         "phases": [phase_contract(phase) for phase in config.phases],

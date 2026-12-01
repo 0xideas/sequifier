@@ -51,7 +51,7 @@ def phase_contract(phase):
     }
 
 
-def training_plan_identity(config):
+def training_plan_identity(config, *, for_resume=False, phases=None):
     """Fingerprint the resolved plan independently of how recovery was requested."""
     from sequifier.fingerprints import fingerprint
 
@@ -72,7 +72,20 @@ def training_plan_identity(config):
         or config.run.execution.distribution_settings.strategy == "local"
     ):
         execution.pop("distribution", None)
-    values["training_plan"] = [phase_contract(phase) for phase in config.training_plan]
+    values["training_plan"] = (
+        [phase_contract(phase) for phase in config.training_plan]
+        if phases is None
+        else phases
+    )
+    if for_resume:
+        from sequifier.artifacts.resume import (
+            has_folder_inputs,
+            normalize_phases,
+            normalize_run,
+        )
+
+        normalize_run(values, folder_inputs=has_folder_inputs(config))
+        normalize_phases(values["training_plan"])
     return fingerprint(values)
 
 

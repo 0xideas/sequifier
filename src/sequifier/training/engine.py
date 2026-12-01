@@ -48,7 +48,7 @@ from sequifier.runtime.plan import (
     timed_checkpoints_due,
 )
 from sequifier.runtime.pruning import pruning_requested
-from sequifier.runtime.random_state import RandomState
+from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
 from sequifier.training.checkpoint_service import CheckpointRequest
 from sequifier.training.loss import supervised_forward
@@ -158,9 +158,10 @@ class TrainingEngine:
         datasets: DatasetRuntimeRegistry,
         context: EvaluationContext,
     ) -> EvaluationResult:
-        result = run.evaluation.evaluate(
-            run.network, phase, datasets, context, forward=run.callable_network
-        )
+        with evaluation_rng(context.device):
+            result = run.evaluation.evaluate(
+                run.network, phase, datasets, context, forward=run.callable_network
+            )
         run.metrics.record_evaluation(
             result,
             context=context,
