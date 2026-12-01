@@ -1,6 +1,7 @@
-"""Phase-local categorical behavior cloning, including return conditioning."""
+"""Behaviour cloning of recorded joint actions, including return conditioning."""
 
 import time
+from contextlib import contextmanager
 
 import torch
 
@@ -20,6 +21,20 @@ def action_nll(actor, batch):
 def _action_nll(actor, batch):
     actions = {name: value[:, -1] for name, value in batch.targets.items()}
     return -actor.evaluate_actions(batch.model_inputs, actions).float()
+
+
+@contextmanager
+def training_scores(actor, data, indices):
+    if data.windows is not None:
+        with collated_windows(data.windows.examples(indices), actor.device) as batch:
+            yield -actor.evaluate_actions(
+                batch.history, batch.actions, positions=(batch.rows, batch.positions)
+            )
+    else:
+        with collated_windows(
+            (imitation_example(data.training, index) for index in indices), actor.device
+        ) as batch:
+            yield _action_nll(actor, batch)
 
 
 @torch.no_grad()
@@ -44,7 +59,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
     actor, phase, data = context.actor.eval(), context.phase, context.data
     session = PhaseSession(context)
     state = session.state
-    training = data.training
+    training = data.training if data.windows is None else data.windows
     batches = BatchOrder(
         len(training),
         phase.batch_size * phase.accumulation_batches,
@@ -84,24 +99,26 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         group = batches.next()
         session.zero_grad()
         total = 0.0
+        count = (
+            len(group) if data.windows is None else data.windows.decision_count(group)
+        )
         for microbatch in minibatches(group, phase.batch_size):
             indices, scale = session.partition(microbatch, position)
             position += len(microbatch)
-            with collated_windows(
-                (imitation_example(training, i) for i in indices), actor.device
-            ) as batch:
-                loss = _action_nll(actor, batch).sum() * scale / len(group)
+            with training_scores(actor, data, indices) as scores:
+                loss = scores.sum() * scale / count
                 if not torch.isfinite(loss):
                     raise ValueError("non-finite imitation action likelihood")
                 session.optimization["actor"].backward(loss)
                 total += float(loss.detach())
-                del batch
+                del scores
         session.step()
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
             training={
                 "training_action_nll": session.strategy.sum(total)
-                / session.strategy.world_size
+                / session.strategy.world_size,
+                "scored_decisions": count,
             },
             evaluate=evaluate,
             checkpoint=lambda: {"batch_order": batches.state_dict()},

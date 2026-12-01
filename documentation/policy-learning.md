@@ -38,6 +38,22 @@ Imitation, DPO and GRPO default to `batch_size: 32` and `accumulation_batches: 1
 Accumulation uses actual example counts, including partial batches. Network
 stochastic layers are disabled while gradients remain enabled.
 
+For causal imitation with an end-of-history action binding, `batch_size` counts
+history windows. Each forward scores the recorded joint action at every
+executable decoded position in the window. Prepared data supplies the window
+coordinates; raw episodes use virtual windows of context length plus one.
+Overlapping windows count separately because the same action can have different
+preceding observations. If placement or decoder support skips a decision,
+one full-history example fills that gap. The optimizer averages over scored
+actions in the update, not over windows. The training data contract records
+the number of unique decisions, scored occurrences and supplemental windows.
+
+Held-out imitation likelihood still scores each action once on its rollout
+history. Noncausal models and bindings to an earlier decoder position also use
+that one-decision history for training. IQL samples transitions, DPO scores
+each decision in the preference span once, and PPO and GRPO replay collected
+decisions; none of those objectives acquire extra terms from overlapping windows.
+
 Set `checkpoints.cadence: {iterations: N}` on a phase to retain a snapshot every
 `N` committed iterations. The default is 10 for imitation, DPO, PPO and GRPO,
 and 100 for IQL. Phase completion retains a snapshot even when the final

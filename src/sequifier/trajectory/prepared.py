@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 
 def prepared_table(
     source: ResolvedSequenceSource,
+    *,
+    windows=None,
 ) -> tuple[pl.DataFrame, dict[int, tuple[int, int]]]:
     """Recover unique positions from existing windows, validating overlaps.
 
@@ -78,6 +80,11 @@ def prepared_table(
         lows, highs = batch.split_start_item_positions, batch.split_end_item_positions
         for row, seq in enumerate(ids):
             identity = int(seq)
+            if windows is not None:
+                width = next(iter(sequences.values())).shape[1]
+                windows.setdefault(identity, []).append(
+                    (int(starts[row]), int(pads[row]), width)
+                )
             interval = (int(lows[row]), int(highs[row]))
             if bounds.setdefault(identity, interval) != interval:
                 raise ValueError("Prepared windows disagree on split bounds")
