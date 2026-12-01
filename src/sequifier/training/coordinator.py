@@ -274,6 +274,7 @@ def _run_learning_plan(config, prepared, environment):
     budgets = [phase.budget.model_dump() for phase in phases]
     if resuming:
         validate_learning_resume(config, state, plan_identity, resume_identity, budgets)
+    state["command_identity"] = config._command_identity
     state["resume_identity"] = resume_identity
     state["phase_budgets"] = budgets
     state["plan"] = plan_identity

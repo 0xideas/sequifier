@@ -56,12 +56,14 @@ def completed_request(run, identity, *, preview):
 
     if run.retrain:
         return False
-    checkpoint = checkpoint_path(run, resume=run.recovery.resume)
+    checkpoint = checkpoint_path(run, resume=run.recovery.resume, for_read=True)
     if not checkpoint.is_file():
         return False
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
-    with nullcontext() if preview else training_lock(checkpoint):
+    with nullcontext() if preview else training_lock(
+        checkpoint_path(run, resume=run.recovery.resume)
+    ):
         report = load_report(run, checkpoint)
         saved = report.get("computation", {})
         if (
@@ -280,16 +282,26 @@ def checkpoint_mismatch(config, envelope):
     if kind == "policy" and config.run_mode == "policy":
         from sequifier.config.training_resolution import policy_run_config
         from sequifier.rl.learner import _plan_contract
+        from sequifier.rl.run_checkpoint import validate_policy_resume
 
-        if envelope["recovery"]["plan"] == _plan_contract(
-            policy_run_config(config, config.training_plan)
-        ):
-            return None
+        policy = policy_run_config(config, config.training_plan)
+        recovery = envelope["recovery"]
+        try:
+            validate_policy_resume(
+                policy, _plan_contract(policy), recovery["plan"], recovery
+            )
+        except ValueError as error:
+            return str(error)
+        return None
     if kind == "learning" and config.run_mode == "coordinated":
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
         from sequifier.runtime.plan import continuation_groups
-        from sequifier.training.coordinator import learning_plan_identity
+        from sequifier.training.coordinator import (
+            learning_plan_identity,
+            validate_learning_resume,
+        )
         from sequifier.training.phase_runners import compile_phase_group
+        from sequifier.training.rollout_sources import PendingGroup
 
         prepared = PreparedTrainingInputs.for_run(config)
         with prepared.run_scope():
@@ -302,8 +314,24 @@ def checkpoint_mismatch(config, envelope):
             compiled = config.model_copy(
                 update={"training_plan": [p for group in groups for p in group.phases]}
             )
-            if envelope["recovery"]["plan"] == learning_plan_identity(compiled):
-                return None
+            if compiled._rollout_plan is not None:
+                groups.extend(
+                    PendingGroup.planned(compiled, len(compiled.training_plan))
+                )
+            budgets = [
+                phase.budget.model_dump() for group in groups for phase in group.phases
+            ]
+            try:
+                validate_learning_resume(
+                    compiled,
+                    envelope["recovery"],
+                    learning_plan_identity(compiled),
+                    learning_plan_identity(compiled, for_resume=True),
+                    budgets,
+                )
+            except ValueError as error:
+                return str(error)
+            return None
     return "checkpoint settings differ"
 
 
@@ -324,7 +352,7 @@ class TrainingPlan:
             return
         if self.report is None:
             checkpoint = checkpoint_path(config)
-            previous = load_report(config, checkpoint)
+            previous = load_report(config, checkpoint_path(config, for_read=True))
             possible = []
             if config.run_mode == "supervised" and "source_epoch" in previous:
                 # Epoch-named exports depend on where the new run finishes.
@@ -357,7 +385,7 @@ def read_checkpoint(path, *, allow_damaged=False):
 
 
 def training_plan(config):
-    checkpoint = checkpoint_path(config)
+    checkpoint = checkpoint_path(config, for_read=True)
     resume = config.run.recovery.resume
 
     def fresh(reason):
@@ -418,11 +446,9 @@ def training_plan(config):
     if changed:
         return fresh(f"training input changed: {brief(changed)}")
     if identity is None or identity != config._command_identity:
-        # Automatic reuse follows the authored command. An explicitly required
-        # supervised checkpoint can move with its compatible resolved inputs.
-        if identity is not None and (
-            resume.policy != "required" or config.run_mode != "supervised"
-        ):
+        # Automatic reuse follows the authored command. A required checkpoint
+        # follows the native runner's exact-resume compatibility rules.
+        if identity is not None and resume.policy != "required":
             return fresh("training settings changed")
         if envelope is None:
             envelope = read_checkpoint(checkpoint)
@@ -573,7 +599,7 @@ def repair_publication(config, plan):
                 write_json_atomic(path, report)
         return
     if requested or plan.phases or plan.auxiliary:
-        envelope = read_checkpoint(checkpoint)
+        envelope = read_checkpoint(checkpoint_path(config, for_read=True))
         assert envelope is not None
         records, _, _ = checkpoint_details(envelope)
         if plan.auxiliary:

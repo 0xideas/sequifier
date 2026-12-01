@@ -32,7 +32,7 @@ from sequifier.runtime.plan import new_run_id
 from sequifier.runtime.random_state import capture_rng_state
 
 
-def _validate_plan(config, current, saved, payload):
+def validate_policy_resume(config, current, saved, payload):
     from copy import deepcopy
 
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
@@ -150,7 +150,7 @@ class RunCheckpoint:
             return None
         try:
             saved_plan = payload["plan"]
-            _validate_plan(config, plan, saved_plan, payload)
+            validate_policy_resume(config, plan, saved_plan, payload)
             completed = CommittedPhases.load(
                 config.phases,
                 payload["completed"],
@@ -186,6 +186,7 @@ class RunCheckpoint:
             )
             if data_identity is not None:
                 checkpoint.validate_dependencies(config, data_identity)
+            checkpoint.command_identity = config.parent._command_identity
             checkpoint.plan = plan
             checkpoint.validate(config, previous_commit=previous_commit)
             require_phase_boundary(envelope, checkpoint.phase_boundary())
