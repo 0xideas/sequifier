@@ -209,11 +209,14 @@ class RunBuilder:
         loader_state = LoaderStateService()
         restorer = CheckpointRestorer()
         destination = checkpoint_path(config)
-        selected = select_run_checkpoint(
-            checkpoint_path(config, for_read=True), config.run.recovery.resume
-        )
         checkpoint_model_name = log_model_name or config.model_name
-        loaded = restorer.load(selected) if selected is not None else None
+        if publication.native_resume is not None:
+            loaded = restorer.load(destination, envelope=publication.native_resume)
+        else:
+            selected = select_run_checkpoint(
+                checkpoint_path(config, for_read=True), config.run.recovery.resume
+            )
+            loaded = restorer.load(selected) if selected is not None else None
         if (
             loaded is not None
             and identity is not None

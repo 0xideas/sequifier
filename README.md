@@ -213,6 +213,35 @@ Once you have your data in the input format described above, you can train a tra
 
 9. **Find your predictions.** They are written to `[PROJECT ROOT]/outputs/predictions/[EXPORTED_MODEL_BASENAME]/part-000.[FORMAT]`, for example `outputs/predictions/your-model-best-3/part-000.csv`.
 
+### Previewing work
+
+Use the same config and overrides for a preview and its corresponding command.
+
+```console
+sequifier plan preprocess --config-path configs/preprocess.yaml
+sequifier plan train --config-path configs/train.yaml
+sequifier plan infer --config-path configs/infer.yaml
+```
+
+A plan reads the current inputs and publications. It names the work and its reason, or prints `no work` when the request is already satisfied. Running the top-level command checks again before executing.
+
+Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference can finish an interrupted publication from staged files.
+
+A random seed is retained across retries of the same computation. To request another replicate, pass a different integer with `--seed`, or use `run.retrain: true` for a fresh training run. Give a replicate its own model name or output destination to keep both results.
+
+### Finding downstream consumers
+
+Use `--affected-by` with a file or a dataset directory. Paths are relative to the project root, which defaults to the current directory.
+
+```console
+sequifier plan --affected-by data/events.csv
+sequifier plan --affected-by models/forecast.pt --project-root ./experiment
+```
+
+The query rebuilds an in-memory index from preprocessing receipts, indexed dataset manifests, training discovery reports and their standard fallback copies, and inference journals under the project root. It groups files by run and follows the recorded file path and fingerprint through to downstream consumers. Querying a prediction file also shows the model generation used to produce it. A changed or missing input is flagged beside its direct consumer. Use the corresponding command-specific plan to determine whether that consumer needs to run.
+
+A replacement preview names the destination and offers an impact query when it finds consumers. Older indexed runs that lack split-selection information are marked as uncertain on split queries. Results cover the records available in the project, including their references to external inputs.
+
 ## Key Features
 
 ### Optimisation Objectives
@@ -312,7 +341,7 @@ Please cite with:
   title = {sequifier - transformers for multivariate sequence generation and representation learning},
   year = {2025},
   publisher = {GitHub},
-  version = {v3.1.2.0},
+  version = {v4.0.0.0},
   url = {https://github.com/0xideas/sequifier}
 }
 

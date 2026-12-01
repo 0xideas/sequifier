@@ -76,6 +76,27 @@ def indexed_preparation(
     else:
         path = work / "preparation.json"
         previous = json.loads(path.read_text()) if path.exists() else None
+    config, identity = preparation_identity(
+        config, files, previous, exclude_settings, ordered_fields
+    )
+    if work is None and identity != previous:
+        raise ValueError(
+            "Published dataset belongs to different inputs or settings; choose a new indexed_output_path"
+        )
+    if work is not None:
+        if previous is not None and previous != identity:
+            raise ValueError(
+                "Preprocessing inputs or settings changed; set reprocess: true to rebuild partial work"
+            )
+        if previous is None and any(work.iterdir()):
+            raise ValueError(
+                "Unidentified partial work; set reprocess: true to rebuild"
+            )
+        write_json_atomic(work / "preparation.json", identity)
+    return config, identity
+
+
+def preparation_identity(config, files, previous, exclude_settings, ordered_fields):
     if previous and config.run.reproducibility._requested_random:
         config = config.model_copy(deep=True)
         config.run.reproducibility.seed = previous["seed"]
@@ -95,18 +116,4 @@ def indexed_preparation(
         }
     )
     identity = {"signature": signature, "seed": config.run.reproducibility.seed}
-    if work is None and identity != previous:
-        raise ValueError(
-            "Published dataset belongs to different inputs or settings; choose a new indexed_output_path"
-        )
-    if work is not None:
-        if previous is not None and previous != identity:
-            raise ValueError(
-                "Preprocessing inputs or settings changed; set reprocess: true to rebuild partial work"
-            )
-        if previous is None and any(work.iterdir()):
-            raise ValueError(
-                "Unidentified partial work; set reprocess: true to rebuild"
-            )
-        write_json_atomic(work / "preparation.json", identity)
     return config, identity

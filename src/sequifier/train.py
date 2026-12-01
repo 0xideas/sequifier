@@ -11,7 +11,10 @@ from torch import Tensor, nn
 
 from sequifier.artifacts.model_artifact import restore_execution_network
 from sequifier.config.inference_common import ResolvedInferenceModel
-from sequifier.config.train_config import load_train_config
+from sequifier.config.train_config import (
+    load_training_request,
+    resolve_training_request,
+)
 from sequifier.helpers import get_torch_dtype
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.embedding import embedding_layer_trace_site
@@ -42,9 +45,28 @@ class LoadedInferenceModel:
 
 
 @beartype
-def train(args: Any, args_config: dict[str, Any]) -> None:
+def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
     config_path = args.config_path or "configs/train.yaml"
-    run_training(load_train_config(config_path, args_config, args.skip_metadata))
+    from sequifier.planning.training import (
+        command_identity,
+        completed_request,
+        training_plan,
+    )
+
+    authored, metadata = load_training_request(
+        config_path, args_config, args.skip_metadata
+    )
+    identity = command_identity(authored, metadata)
+    if (
+        preview or not authored.run.execution.distribution_settings.distributed
+    ) and completed_request(authored.run, identity, preview=preview):
+        return
+    config = resolve_training_request(authored, metadata, args.skip_metadata).resolved
+    config._command_identity = identity
+    if preview:
+        training_plan(config).show_preview(config)
+    else:
+        run_training(config)
 
 
 @beartype

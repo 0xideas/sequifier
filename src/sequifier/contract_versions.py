@@ -7,7 +7,8 @@ class ContractVersions:
     SUPERVISED_RECOVERY = 111
     POLICY_RECOVERY = 106
     POLICY_PHASE_STATE = 103
-    LEARNING_RUN_STATE = 104
+    LEARNING_RUN_STATE_EXTERNAL_NATIVE = 104
+    LEARNING_RUN_STATE = 105
 
     # Portable artifacts and training telemetry.
     MODEL_ARTIFACT = 103

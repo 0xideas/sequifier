@@ -99,7 +99,13 @@ def _prepare_inference(
     files = (
         [str(raw_path)]
         if raw_path.is_file()
-        else _folder_input_files(str(raw_path), read_format, static_path)
+        else _folder_input_files(
+            str(raw_path),
+            read_format,
+            static_path,
+            exclude_directory=getattr(config, "_published_directory", None)
+            or destination.resolve(),
+        )
     )
     if not files:
         raise ValueError("Fresh data requires at least one input file")
@@ -240,6 +246,7 @@ def _prepare_inference(
             }
         )
         options.indexed_passthrough = sorted(passthrough)
+        options._published_directory = getattr(config, "_published_directory", None)
         run = Preprocessor(options)
         run.sequence_table_provenance = sequence_provenance
         run.run(indexed_writer=writer, indexed_prediction=True)

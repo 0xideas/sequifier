@@ -71,8 +71,8 @@ metadata. Set `input.training_route.view` to read a named view, or supply `input
 also embed this contract and metadata, so the route is optional. Older exports
 need a training route or the full contract and metadata supplied explicitly.
 
-All routes accept `output.path` for one selected model. It overrides the first
-prediction or embedding file; later chunks append `-part-NNN` to its stem.
+All routes accept `output.path` for one selected model. Each prediction or embedding file appends
+`-part-NNN` to its stem, starting at `-part-000` even for a single part.
 Prediction identity and probability-file layouts are described in
 [Training artifacts](../training/artifacts.md#inference-and-collection-outputs).
 

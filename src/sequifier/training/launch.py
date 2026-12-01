@@ -67,6 +67,7 @@ def train_worker(
             else nullcontext()
         )
         with lock:
+            command_identity = config._command_identity
             if global_rank == 0:
                 config = prepare_locked_run(config)
             if execution.distributed:
@@ -74,6 +75,30 @@ def train_worker(
                 dist.broadcast_object_list(seed, src=0, group=execution.control_group)
                 if global_rank != 0:
                     config = prepare_locked_run(config, seed[0])
+            if command_identity:
+                from sequifier.planning.training import (
+                    repair_publication,
+                    training_plan,
+                )
+
+                config._command_identity = command_identity
+                from sequifier.training.distributed_strategy import (
+                    on_writer,
+                    strategy_for,
+                )
+
+                def reconcile():
+                    work = training_plan(config)
+                    work.decision.show("train")
+                    if work.report is not None:
+                        repair_publication(config, work)
+                    return work.decision.action if work.report is None else "skip"
+
+                action = on_writer(strategy_for(execution, distribution), reconcile)
+                if action == "skip":
+                    return
+                if action == "train":
+                    config.run.recovery.resume.policy = "never"
             if config.run_mode != "supervised":
                 from sequifier.training.coordinator import execute_policy_plan
 

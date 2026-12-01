@@ -181,26 +181,29 @@ def completed_run_report(config, checkpoint, run_id, commits):
             export in checksums and file_checksum(export) != checksums[export]
         ):
             return None
-    # A crash can separate the two atomic manifest publications. Repair the
-    # discovery copy without issuing a new session or publishing the model.
-    for destination in {path, manifest}:
-        if destination != source and (
-            not destination.is_file() or destination.read_bytes() != content
-        ):
-            write_json_atomic(destination, report)
+    if source != path:
+        write_json_atomic(path, report)
     for commit in commits:
         commit.publish()
     return report
 
 
 def publish_run_report(report, config):
-    """Publish the configured report and the model-scoped discovery copy."""
+    """Publish the run manifest at its resolved destination."""
     destination = Path(config.outputs.report_path).resolve()
-    manifest = run_manifest_path(config)
-    report = {
-        **report,
-        "export_checksums": {path: file_checksum(path) for path in report["exports"]},
-    }
+    report = dict(report)
+    parent = getattr(config, "parent", config)
+    selection = report.pop("input_selection", None)
+    if getattr(parent, "_command_identity", None):
+        from sequifier.planning.training import publication_observations
+
+        saved = publication_observations(parent, report, selection)
+        report["computation"] = saved
+        report["export_checksums"] = {
+            path: saved["outputs"][path]["sha256"] for path in report["exports"]
+        }
+    else:
+        report["export_checksums"] = {
+            path: file_checksum(path) for path in report["exports"]
+        }
     write_json_atomic(destination, report)
-    if manifest != destination:
-        write_json_atomic(manifest, report)

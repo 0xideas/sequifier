@@ -22,10 +22,8 @@ def execute_supervised(
     **build_options,
 ):
     """Build and finalize one native runtime in the supplied worker environment."""
-    if isinstance(group, PreparedSupervisedGroup):
-        config, dataset_names = group.config, ()
-    else:
-        config, dataset_names = group, tuple(group.dataset_training)
+    config = group.config if isinstance(group, PreparedSupervisedGroup) else group
+    dataset_names = tuple(config.dataset_training)
     settings = config.run.execution.supervised_settings
     logger = configure_logger(
         config.project_root,

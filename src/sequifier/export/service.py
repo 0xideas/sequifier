@@ -34,6 +34,30 @@ class ExportResult:
     network: Any | None = field(default=None, compare=False)
 
 
+def export_paths(config, options):
+    """Requested supervised exports, keyed by purpose, format and dataset."""
+    paths = {}
+    for purpose in ("prediction", "embedding"):
+        formats = getattr(config.run.export, purpose)
+        if formats is None:
+            continue
+        suffix = options.suffix + ("-embedding" if purpose == "embedding" else "")
+        for extension in ("pt", "onnx"):
+            if getattr(formats, extension) is None:
+                continue
+            datasets = list(config.dataset_training) if extension == "onnx" else [None]
+            for dataset in datasets:
+                paths[purpose, extension, dataset] = model_artifact_path(
+                    config.project_root,
+                    config.model_name,
+                    f"{suffix}-{options.epoch}",
+                    extension,
+                    dataset_name=dataset,
+                    dataset_count=len(datasets),
+                ).resolve()
+    return paths
+
+
 class Exporter(Protocol):
     def export(
         self, network: Any, config: Any, destination: Path, options: ExportOptions
@@ -48,11 +72,11 @@ class ExportService:
         self.onnx = OnnxModelExporter()
         self.embedding = EmbeddingModelExporter()
 
-    def export(self, network, state_dict, options):
+    def export(self, network, state_dict, options, *, only=None):
         manager = RandomStateManager(torch.device("cpu"))
         state = manager.capture_local()
         try:
-            return self._export(network, state_dict, options)
+            return self._export(network, state_dict, options, only)
         finally:
             manager.restore(state)
 
@@ -61,6 +85,7 @@ class ExportService:
         network: Any,
         state_dict: dict[str, Any],
         options: ExportOptions,
+        only: set[Path] | None,
     ) -> ExportResult:
         if self.rank != 0:
             return ExportResult()
@@ -76,26 +101,19 @@ class ExportService:
         export_network.eval()
         paths: list[Path] = []
         export = self.config.run.export
-        if export.prediction and export.prediction.pt:
-            path = model_artifact_path(
-                self.config.project_root,
-                self.config.model_name,
-                f"{options.suffix}-{options.epoch}",
-                "pt",
-            )
+        destinations = {
+            key: path
+            for key, path in export_paths(self.config, options).items()
+            if only is None or path in only
+        }
+        if path := destinations.get(("prediction", "pt", None)):
             exported_path = self.pytorch.export(
                 export_network, self.config, path, options
             )
             paths.append(exported_path)
-        if export.embedding and export.embedding.pt:
+        if path := destinations.get(("embedding", "pt", None)):
             embedding_options = ExportOptions(
                 f"{options.suffix}-embedding", options.epoch
-            )
-            path = model_artifact_path(
-                self.config.project_root,
-                self.config.model_name,
-                f"{embedding_options.suffix}-{embedding_options.epoch}",
-                "pt",
             )
             paths.append(
                 self.pytorch.export(
@@ -108,7 +126,6 @@ class ExportService:
             contract = model_execution_config(execution)
             settings = execution.options
             datasets = self.config.dataset_training
-            dataset_count = len(datasets)
             for dataset_name, dataset in datasets.items():
                 name = dataset.model_interface
                 interface = execution.interface(name)
@@ -120,15 +137,8 @@ class ExportService:
                         interface.target_decoder_ids
                     ),
                 }
-                if prediction_graph:
-                    path = model_artifact_path(
-                        self.config.project_root,
-                        self.config.model_name,
-                        f"{options.suffix}-{options.epoch}",
-                        "onnx",
-                        dataset_name=dataset_name,
-                        dataset_count=dataset_count,
-                    )
+                if path := destinations.get(("prediction", "onnx", dataset_name)):
+                    assert prediction_graph is not None
                     paths.append(
                         self.onnx.export(
                             export_network,
@@ -141,16 +151,9 @@ class ExportService:
                             metadata=metadata,
                         )
                     )
-                if embedding_graph:
+                if path := destinations.get(("embedding", "onnx", dataset_name)):
+                    assert embedding_graph is not None
                     embedding = self.embedding.build(export_network, name, execution)
-                    path = model_artifact_path(
-                        self.config.project_root,
-                        self.config.model_name,
-                        f"{options.suffix}-embedding-{options.epoch}",
-                        "onnx",
-                        dataset_name=dataset_name,
-                        dataset_count=dataset_count,
-                    )
                     paths.append(
                         self.onnx.export(
                             embedding,

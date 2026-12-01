@@ -409,7 +409,12 @@ def _resolve_policy_inference(
 
 @beartype
 def load_inferer_config(
-    config_path: str, args_config: dict, skip_metadata: bool, *, workspace_stack=None
+    config_path: str,
+    args_config: dict,
+    skip_metadata: bool,
+    *,
+    workspace_stack=None,
+    preview=False,
 ) -> "ResolvedInferenceConfig | ResolvedPolicyInferenceConfig | None":
     """Compose inference YAML, load model defaults, and resolve metadata."""
 
@@ -425,6 +430,7 @@ def load_inferer_config(
 
     composed = merge_config_fragments((config_values, inference_overrides(cli_values)))
     public_request = REQUESTS.validate_python(composed)
+    workspace = None
     if workspace_stack is not None:
         from sequifier.io.inference_workspace import inference_workspace
 
@@ -432,6 +438,7 @@ def load_inferer_config(
         workspace = workspace_stack.enter_context(
             inference_workspace(
                 public_request,
+                preview=preview,
                 random_seed=authored_seed == "random",
                 skip_metadata=skip_metadata,
             )
@@ -439,7 +446,16 @@ def load_inferer_config(
         if workspace is None:
             return None
         public_request.run.reproducibility.seed = workspace.record["seed"]
-    return _resolve_inference_request(public_request, skip_metadata, config_path)
+    config = _resolve_inference_request(public_request, skip_metadata, config_path)
+    if preview and workspace is not None:
+        assert workspace.decision is not None
+        from sequifier.planning.inference import show_inference_preview
+
+        show_inference_preview(
+            config, workspace.decision, workspace.repair, workspace.previous_outputs
+        )
+        return None
+    return config
 
 
 def _policy_training_route(values):

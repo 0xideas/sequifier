@@ -68,6 +68,19 @@ class _OnnxWrapper(nn.Module):
         return (*outputs, metadata[HISTORY_MEMORY]) if self.exports_history else outputs
 
 
+def external_tensor_files(path, graph=None):
+    if graph is None:
+        graph = onnx.load(path, load_external_data=False)
+    return tuple(
+        dict.fromkeys(
+            str((Path(path).parent / item.value).absolute())
+            for tensor in graph.graph.initializer
+            for item in tensor.external_data
+            if item.key == "location"
+        )
+    )
+
+
 def validate_graph_contract(graph, schema):
     expected = {item.name: item for item in schema.inputs}
     for value in graph.graph.input:

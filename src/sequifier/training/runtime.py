@@ -135,7 +135,8 @@ class PartLoaderFactory:
         # The dataset emits pre-batched items and the loader uses batch_size=None.
         key = (loading, split)
         if key not in self._batch_counts:
-            self._batch_counts[key] = len(self._build_dataset(loading, split))
+            with logger.contextualize(dataset=self.dataset_name):
+                self._batch_counts[key] = len(self._build_dataset(loading, split))
         return self._batch_counts[key]
 
     @beartype
@@ -147,7 +148,8 @@ class PartLoaderFactory:
             self._loading = phase.loading
         if split in self.loaders:
             return self.loaders[split]
-        dataset = self._build_dataset(phase.loading, split)
+        with logger.contextualize(dataset=self.dataset_name):
+            dataset = self._build_dataset(phase.loading, split)
         data_loading = self.config.run.execution.supervised_settings.data_loading
         generator = self.generators.get(split)
         if generator is None:

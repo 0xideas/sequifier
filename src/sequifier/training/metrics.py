@@ -138,8 +138,10 @@ def _format_number(number: float) -> str:
     return f"{adjusted:5.2f}e{order_of_magnitude}"
 
 
-def _log_training_progress(progress, metric, value, learning_rate, seconds, unit):
-    logger.info(
+def _log_training_progress(
+    dataset, progress, metric, value, learning_rate, seconds, unit
+):
+    logger.bind(dataset=dataset).info(
         f"[INFO] {progress} | {metric}: {_format_number(value)} | "
         f"LR: {_format_number(learning_rate)} | S/{unit} {_format_number(seconds)}"
     )
@@ -532,6 +534,7 @@ class StructuredMetricWriters:
             self._training = _CsvAppender(self.training_path, TRAINING_CONDENSED_FIELDS)
         self._training.append([condensed], durable=False)
         _log_training_progress(
+            dataset or self.dataset_name,
             f"Epoch {epoch:3d} | Batch {batch:5d}/{batches_total:5d}",
             "Loss",
             total_value,
@@ -639,7 +642,7 @@ class StructuredMetricWriters:
                 self.validation_path, VALIDATION_CONDENSED_FIELDS
             )
         self._validation.append(condensed, durable=True)
-        logger.info(
+        logger.bind(dataset=dataset or self.dataset_name).info(
             f"[INFO] Validation | Epoch: {epoch:3d} | Batch: {batch} | "
             f"Loss: {_format_number(total_value)} | "
             f"Baseline Loss: {_format_number(baseline_value)}"
@@ -789,12 +792,13 @@ class StructuredMetricWriters:
                 if values.get(primary) is not None
                 else "unavailable"
             )
-            logger.info(
+            logger.bind(dataset=dataset or self.dataset_name).info(
                 f"[INFO] Validation | {progress} | {primary}: {value} | "
                 f"Elapsed {_format_number(elapsed_seconds)}s"
             )
         else:
             _log_training_progress(
+                dataset or self.dataset_name,
                 progress,
                 primary,
                 values[primary],

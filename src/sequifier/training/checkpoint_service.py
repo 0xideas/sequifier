@@ -266,17 +266,19 @@ class CheckpointService:
                 loader_state=loader_state,
                 integration_state=IntegrationState(values=integration_state),
                 dependencies=run.dependencies.identity,
+                input_selection=run.dependencies.selection(),
                 training_config=run.config.model_copy(
                     update={"training_plan": list(run.plan.phases)}
                 ),
             )
             self.compatibility.validate(checkpoint)
-            written = self.store.save(checkpoint, request.suffix)
-            self.publication.after_checkpoint(self.store.latest_path, commit)
-            run.integrations.emit(
-                CheckpointSaved(access=access, identity=request.identity, path=written)
+            self.publication.checkpoint(
+                checkpoint.state_dict(), path, self.store.latest_path, commit
             )
-            return written
+            run.integrations.emit(
+                CheckpointSaved(access=access, identity=request.identity, path=path)
+            )
+            return path
 
         written = on_writer(self.distributed, publish)
         return written if self.distributed.rank == 0 else None
@@ -286,8 +288,12 @@ class CheckpointRestorer:
     def __init__(self, compatibility: CheckpointCompatibility | None = None) -> None:
         self.compatibility = compatibility or CheckpointCompatibility()
 
-    def load(self, path: Path) -> LoadedRunCheckpoint:
-        checkpoint = load_run_checkpoint(path)
+    def load(self, path: Path, *, envelope=None) -> LoadedRunCheckpoint:
+        checkpoint = (
+            load_run_checkpoint(path)
+            if envelope is None
+            else RunCheckpoint.from_state_dict(envelope)
+        )
         self.compatibility.validate(checkpoint)
         return LoadedRunCheckpoint(checkpoint, path)
 

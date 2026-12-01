@@ -11,7 +11,7 @@ All paths are relative to `run.project_root` unless absolute.
 | Setting | Default |
 | --- | --- |
 | `run.outputs.model_path` | `models/<model_name>.pt` |
-| `run.outputs.report_path` | `outputs/training/<model_name>/report.json` |
+| `run.outputs.report_path` | `checkpoints/<model_name>.json` |
 | `run.outputs.phase_directory` | `outputs/training/<model_name>/phases` |
 | `run.recovery.resume.checkpoint_path` | `checkpoints/runs/<model_name>/<model_name>-latest.pt` |
 
@@ -23,13 +23,13 @@ exports. The canonical final model follows the final executed phase's
 `model_selection.handoff`.
 
 Every completed phase publishes `<phase_directory>/<index:03d>-<name>/model.pt`
-and `report.json`. Training writes phase checkpoints under
-`checkpoints/runs/<model_name>/phases/<index:03d>-<name>/`. This includes
-supervised epoch and batch snapshots, policy `transaction-NNNNNNNN.pt` snapshots,
-and the first phase's `run.pt` and pinned recovery files for each mixed-plan group.
-A custom resume path inside `checkpoints/` also serves as the rolling checkpoint.
-A resume path outside that tree reads the existing checkpoint and directs new
-rolling saves to the default path.
+and `report.json`. Each checkpoint save replaces
+`checkpoints/<model_name>-<phase_name>.pt` and updates the rolling run checkpoint.
+The phase file retains the latest recovery point for that phase, including its
+completed handoff. To resume from a phase file, set
+`run.recovery.resume.checkpoint_path` to that file. Subsequent phases write their
+own files and update the default rolling checkpoint. Other custom checkpoint
+paths under `checkpoints/` serve as rolling destinations.
 
 Phase trees, logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
@@ -58,8 +58,7 @@ its own state version and contracts. A checkpoint cannot resume another runner.
 Inference, initialization and analysis use the common embedded `model`, without
 having to parse recovery state or supply training YAML. Loading a checkpoint
 that precedes the first executable model raises an explicit error. A mixed-plan
-envelope embeds the last committed incoming phase model; its native phase
-checkpoint contains in-phase progress.
+envelope embeds the last committed incoming phase model; its recovery payload includes the active native runner state for in-phase progress.
 
 ## Changing settings on resume
 
@@ -86,9 +85,8 @@ and sampling state and records the initialization source.
 
 ## Reports and discovery
 
-Sequifier writes a run manifest at the configured report path and at
-`checkpoints/<model_name>.json` under the project root, including when the rolling
-checkpoint uses a custom path. Common fields identify the logical run, current session,
+Sequifier writes one run manifest to `checkpoints/<model_name>.json` by default.
+Set `run.outputs.report_path` to publish it at a custom path. Common fields identify the logical run, current session,
 status, completion reason, final model, checkpoint, exports and completed phases.
 Ordinary budget completion uses `completion_reason: normal_completion` for all
 runners and phase reports. Earlier reports can also contain `completed` for this outcome.
@@ -103,7 +101,9 @@ and units; a reward monitor is not represented as a loss.
 ## Logging and scalar metrics
 
 Every native runner logs training start, progress and completion to stderr and
-the model-scoped log under `logs/<model_name>`. Policy phases also log their
+files under `logs/<model_name>`. For multi-dataset supervised training, dataset
+files receive their own loading and metric messages. Run-wide messages go to
+the model log. Policy phases also log their
 name and algorithm when they start.
 Structured scalar observations use the supervised writer's `*-training.csv`,
 `*-training-full.csv`, `*-validation.csv` and `*-validation-full.csv` tables.
@@ -183,8 +183,9 @@ labels as column names. Policy predictions additionally include
 probabilities remain conditional on the selected preceding actions.
 
 All inference routes accept `output.path` for one model. A relative path resolves
-under `run.project_root`. An absolute path is used directly. It overrides the first
-prediction/embedding file; later chunks append `-part-NNN` to its stem. Probability
+under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
+`-part-NNN` to the stem. For example, `actions.csv` produces `actions-part-000.csv`
+and, when needed, `actions-part-001.csv` and subsequent parts. Probability
 files keep their canonical target-specific destinations. Policy prediction writes
 up to 256 decisions per part, the same chunk size as indexed forecast windows.
 Every categorical probability part follows its prediction part’s row order.

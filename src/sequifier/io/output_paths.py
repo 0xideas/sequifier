@@ -4,6 +4,10 @@ import re
 from pathlib import Path
 
 
+def inference_part_path(base: Path, part: int) -> Path:
+    return base.with_name(f"{base.stem}-part-{part:03d}{base.suffix}")
+
+
 def unique_paths(paths, message):
     paths = [Path(path).resolve() for path in paths]
     if len(set(paths)) != len(paths):
@@ -69,14 +73,12 @@ def checkpoint_run_directory(project_root, model_name):
     return directory
 
 
-def phase_checkpoint_directory(project_root, model_name, index, name):
-    root = checkpoint_run_directory(project_root, model_name)
-    directory = (root / "phases" / f"{index:03d}-{name}").resolve()
-    if root not in directory.parents:
-        raise ValueError(
-            f"phase checkpoint directory escapes run directory: {directory}"
-        )
-    return directory
+def phase_checkpoint_path(project_root, model_name, phase_name):
+    root = (Path(project_root) / "checkpoints").resolve()
+    path = root / f"{model_name}-{phase_name}.pt"
+    if path.parent != root or path.is_symlink():
+        raise ValueError(f"phase checkpoint escapes checkpoints: {path}")
+    return path
 
 
 def run_manifest_path(config):
@@ -118,12 +120,9 @@ def validate_training_destinations(
     phase_root = Path(config.outputs.phase_directory).resolve()
     directories = []
     files = [checkpoint]
-    manifest = run_manifest_path(config)
     if not group:
         directories.append(phase_root)
         files.extend([config.outputs.model_path, config.outputs.report_path])
-        if manifest != Path(config.outputs.report_path).resolve():
-            files.append(manifest)
     from sequifier.logging_paths import model_log_directory
 
     directories.append(
@@ -132,10 +131,10 @@ def validate_training_destinations(
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
-        phases, resume = config.phases, config.resume
+        phases = config.phases
         dataset_names = ()
     else:
-        phases, resume = config.training_plan, config.run.recovery.resume
+        phases = config.training_plan
         dataset_names = tuple(config.dataset_training)
     if not group:
         parent = config.parent if isinstance(config, ResolvedPolicyRun) else config
@@ -167,7 +166,6 @@ def validate_training_destinations(
                 protected.add((root / path).resolve())
 
     phase_files = []
-    snapshot_phases = {}
     generated = []
     for index, phase in enumerate(phases, phase_offset):
         artifacts = PhaseArtifacts.for_phase(
@@ -175,11 +173,11 @@ def validate_training_destinations(
         )
         if group:
             directories.append(artifacts.model.parent.resolve())
-        snapshots = phase_checkpoint_directory(
-            root, checkpoint_model_name or config.model_name, index, phase.name
+        snapshot = phase_checkpoint_path(
+            root, checkpoint_model_name or config.model_name, phase.name
         )
-        directories.append(snapshots)
-        snapshot_phases[snapshots] = phase
+        if snapshot != checkpoint or not group:
+            files.append(snapshot)
         phase_files.extend([artifacts.model, artifacts.report])
         for path in (
             artifacts.model,
@@ -213,37 +211,7 @@ def validate_training_destinations(
     validate_path_conflicts(outputs, (), label="training output")
     require_directory_destinations(directories)
     files = [Path(path).resolve() for path in files]
-    # A generated snapshot may be selected as the rolling checkpoint on resume.
-    snapshot_phase = snapshot_phases.get(checkpoint.parent)
-    snapshot_name = snapshot_phase is not None and (
-        checkpoint.name.startswith(f"{config.model_name}-")
-        if snapshot_phase.algorithm == "supervised"
-        else re.fullmatch(r"transaction-\d{8,}\.pt", checkpoint.name) is not None
-    )
-    snapshot_resume = (
-        resume is not None
-        and resume.policy != "never"
-        and checkpoint.is_file()
-        and snapshot_name
-        and checkpoint.suffix == ".pt"
-    )
-    if group or snapshot_resume:
-        # A mixed group writes run.pt in its first phase's checkpoint directory.
-        external_files = [path for path in files if path != checkpoint]
-        validate_path_conflicts(
-            [*external_files, *directories], protected, label="training output"
-        )
-        validate_path_conflicts(
-            [checkpoint],
-            set(protected)
-            | set(external_files)
-            | (set(directories) - {checkpoint.parent}),
-            label="training output",
-        )
-    else:
-        validate_path_conflicts(
-            [*files, *directories], protected, label="training output"
-        )
+    validate_path_conflicts([*files, *directories], protected, label="training output")
     if any(phase.algorithm == "supervised" for phase in phases):
         export_directory = (Path(config.project_root) / "models").resolve()
         names = [config.model_name] + [
@@ -271,7 +239,7 @@ def resolve_training_output_paths(run):
         raise ValueError("run.outputs.model_path must name a .pt portable model")
     run.outputs.model_path = str(model)
     run.outputs.report_path = str(
-        (root / (run.outputs.report_path or output_dir / "report.json")).resolve()
+        (root / (run.outputs.report_path or run_manifest_path(run))).resolve()
     )
     run.outputs.phase_directory = str(
         (root / (run.outputs.phase_directory or output_dir / "phases")).resolve()

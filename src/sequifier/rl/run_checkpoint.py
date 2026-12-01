@@ -18,7 +18,6 @@ from sequifier.artifacts.reports import PhaseResult
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
 from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.io.atomic import atomic_save
 from sequifier.rl.checkpoint import phase_actor_path, policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
@@ -32,7 +31,7 @@ from sequifier.runtime.plan import new_run_id
 from sequifier.runtime.random_state import capture_rng_state
 
 
-def _validate_plan(config, current, saved, payload):
+def validate_policy_resume(config, current, saved, payload):
     from copy import deepcopy
 
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
@@ -60,11 +59,15 @@ def _validate_plan(config, current, saved, payload):
         active,
         progress,
     )
-    if "resume_identity" in saved:
+    same_command = payload.get("command_identity") and (
+        payload["command_identity"] == config.parent._command_identity
+    )
+    # The planner reconciles publication-only changes separately.
+    if not same_command and "resume_identity" in saved:
         require_equal(
             current["resume_identity"], saved["resume_identity"], "resume.plan"
         )
-    elif saved["resolved_run"] != current["resolved_run"]:
+    elif not same_command and saved["resolved_run"] != current["resolved_run"]:
         # Legacy checkpoints store the local phases but only a hash of the parent.
         # Reconstruct that hash with the saved phases before relaxing their fields.
         phases = [phase_contract(p) for p in config.parent.training_plan]
@@ -104,6 +107,8 @@ class RunCheckpoint:
     continuation: OptimizerContinuation | None = None
     stopped: bool = False
     run_id: str = field(default_factory=new_run_id)
+    command_identity: str | None = None
+    input_selection: dict = field(default_factory=dict)
 
     @property
     def phase_index(self):
@@ -123,13 +128,15 @@ class RunCheckpoint:
         *,
         run_id=None,
         previous_commit=None,
+        envelope=None,
     ):
-        path = select_run_checkpoint(
-            Path(config.resume.checkpoint_path or path), config.resume
-        )
-        if path is None:
-            return None
-        envelope = torch.load(path, map_location="cpu", weights_only=False)
+        if envelope is None:
+            path = select_run_checkpoint(
+                Path(config.resume.checkpoint_path or path), config.resume
+            )
+            if path is None:
+                return None
+            envelope = torch.load(path, map_location="cpu", weights_only=False)
         payload = recovery_payload(envelope, "policy")
         require_contract_version(
             "policy recovery",
@@ -144,19 +151,27 @@ class RunCheckpoint:
             return None
         try:
             saved_plan = payload["plan"]
-            _validate_plan(config, plan, saved_plan, payload)
+            validate_policy_resume(config, plan, saved_plan, payload)
             completed = CommittedPhases.load(
                 config.phases,
                 payload["completed"],
                 offset=config.phase_offset,
-                checkpoint_path=config.checkpoint_path,
             )
             checkpoint = cls(
                 **{
                     f.name: payload[f.name]
                     for f in fields(cls)
-                    if f.name not in {"representation", "completed", "metric_positions"}
+                    if f.name
+                    not in {
+                        "representation",
+                        "completed",
+                        "metric_positions",
+                        "command_identity",
+                        "input_selection",
+                    }
                 },
+                command_identity=payload.get("command_identity"),
+                input_selection=payload.get("input_selection", {}),
                 metric_positions=payload.get("metric_positions", {}),
                 representation=ActorRepresentation(
                     ModelArtifact.from_state_dict(envelope["model"]).model_config,
@@ -171,6 +186,7 @@ class RunCheckpoint:
             )
             if data_identity is not None:
                 checkpoint.validate_dependencies(config, data_identity)
+            checkpoint.command_identity = config.parent._command_identity
             checkpoint.plan = plan
             checkpoint.validate(config, previous_commit=previous_commit)
             require_phase_boundary(envelope, checkpoint.phase_boundary())
@@ -336,8 +352,8 @@ class RunCheckpoint:
             active=active,
         )
 
-    def save(self, path, device, state=None, *, random=None):
-        """Atomically commit the run and its algorithm-owned recovery state."""
+    def payload(self, device, state=None, *, random=None):
+        """Capture the run and its algorithm-owned recovery state."""
         self.random = random if random is not None else capture_rng_state(device)
         self.phase_state = state
         model = ModelArtifact(
@@ -346,25 +362,22 @@ class RunCheckpoint:
             state["networks"]["actor"] if state else self.incoming_actor,
             ModelArtifactMetadata(),
         )
-        atomic_save(
-            path,
-            checkpoint_envelope(
-                "policy",
-                {
-                    "artifact_type": "sequifier_policy_run",
-                    "format_version": ContractVersions.POLICY_RECOVERY,
-                    **{
-                        f.name: vars(self)[f.name]
-                        for f in fields(self)
-                        if f.name not in {"representation", "completed"}
-                    },
-                    "interface": self.representation.interface,
-                    "representation_fingerprint": self.representation.identity,
-                    "completed": self.completed.records(),
+        return checkpoint_envelope(
+            "policy",
+            {
+                "artifact_type": "sequifier_policy_run",
+                "format_version": ContractVersions.POLICY_RECOVERY,
+                **{
+                    f.name: vars(self)[f.name]
+                    for f in fields(self)
+                    if f.name not in {"representation", "completed"}
                 },
-                model,
-                boundary=self.phase_boundary(),
-            ),
+                "interface": self.representation.interface,
+                "representation_fingerprint": self.representation.identity,
+                "completed": self.completed.records(),
+            },
+            model,
+            boundary=self.phase_boundary(),
         )
 
     def finish_phase(

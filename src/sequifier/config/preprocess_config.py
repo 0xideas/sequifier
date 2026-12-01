@@ -1,8 +1,9 @@
 import os
 import warnings
+from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from sequifier.config.cardinality import (
     CardinalityHashingModel as CardinalityHashingModel,
@@ -75,6 +76,8 @@ class ExportMetadataConfig(ConfigModel):
 
 
 class PrepareInferenceConfig(ConfigModel):
+    _published_directory: Path | None = PrivateAttr(default=None)
+
     operation: Literal["prepare_inference"]
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
     preprocessing_data_path: str
@@ -103,6 +106,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
     """Top-level preprocessing config."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+
+    _published_directory: Path | None = PrivateAttr(default=None)
 
     depth_layouts: DepthLayoutRegistryModel = Field(
         default_factory=DepthLayoutRegistryModel

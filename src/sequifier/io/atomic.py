@@ -39,3 +39,14 @@ def write_json_atomic(path, payload, **options):
     options = {"indent": 2, "allow_nan": False, **options}
     with atomic_path(path, durable=True) as temporary:
         temporary.write_text(json.dumps(payload, **options) + "\n", encoding="utf-8")
+
+
+@contextmanager
+def file_lock(path):
+    """Serialize publishers sharing a destination on POSIX."""
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield

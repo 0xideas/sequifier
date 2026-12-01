@@ -336,6 +336,22 @@ class IndexedView:
             *(self.root / name for name in self.dataset["checksums"]),
         ]
 
+    def validation_only_files(self):
+        """Parts covered by whole-store integrity checks but outside the selected view."""
+        members = self.dataset["checksums"]
+        siblings = {
+            self.root / name
+            for name in members
+            if (name.endswith(".split.json") and self.root / name != self.path)
+            or (name.endswith("-windows.parquet") and name != self.view["windows"])
+        }
+        selected = self.split_bounds()
+        rows = self.dataset["sequences"]
+        used = {rows[str(sequence)]["path"] for sequence in selected}
+        return siblings | {
+            self.root / row["path"] for row in rows.values() if row["path"] not in used
+        }
+
     def verify(self, *, include_media=False):
         self.validate_resources()
         if feature_contract_id(self.metadata_path) != self.dataset["feature_contract"]:

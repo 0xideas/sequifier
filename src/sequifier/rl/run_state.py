@@ -163,7 +163,6 @@ class TransactionSchedule:
     timestamp: float
     evaluate: bool
     checkpoint: bool
-    retain_snapshot: bool
     timed_snapshot: bool
 
 
@@ -367,7 +366,6 @@ class PhaseSession:
             timestamp=now,
             evaluate=scheduled_evaluation or (retain and phase.evaluation.on_snapshot),
             checkpoint=retain or latest,
-            retain_snapshot=retain,
             timed_snapshot=timed,
         )
 
@@ -553,25 +551,6 @@ class PhaseSession:
             }
         )
 
-        if self.strategy.rank == 0 and (
-            schedule.retain_snapshot or self.stopping.triggered
-        ):
-            from shutil import copyfile
-
-            from sequifier.io.atomic import atomic_path
-            from sequifier.io.output_paths import phase_checkpoint_directory
-
-            destination = (
-                phase_checkpoint_directory(
-                    self.context.run.project_root,
-                    self.context.run.model_name,
-                    self.context.index,
-                    self.context.phase.name,
-                )
-                / f"transaction-{self.transaction:08d}.pt"
-            )
-            with atomic_path(destination, durable=True) as temporary:
-                copyfile(self.context.run.checkpoint_path, temporary)
         self.checkpoint_seconds += time.monotonic() - started
         self.last_checkpoint_time = schedule.timestamp
         if schedule.timed_snapshot:
