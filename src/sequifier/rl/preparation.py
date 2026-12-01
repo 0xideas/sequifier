@@ -14,6 +14,7 @@ from sequifier.io.prepared_policy_data import PreparedPolicyData
 from sequifier.model.factory import build_transformer_network, validate_hash_contracts
 from sequifier.rl.checkpoint import validate_policy_weights
 from sequifier.rl.environment import adapter_identity, load_online_adapter
+from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.policy import Policy
 from sequifier.rl.ppo_evaluation import require_evaluation_timer
 from sequifier.runtime.random_state import capture_rng_state, restore_rng_state
@@ -110,7 +111,11 @@ class PolicyGroupPreparation:
             preflight_environments(config) if known_adapters is None else known_adapters
         )
         data = prepared.prepare(
-            config.parent.policy_data, config.phases, config.policy, inputs
+            config.parent.policy_data,
+            config.phases,
+            config.policy,
+            inputs,
+            config.parent.execution,
         )
         interface = config.parent.execution.interface(config.policy.interface_name)
         validate_data(config.phases, data, interface)
@@ -166,8 +171,11 @@ def preflight_optimization(config, actor, data):
         for phase, part in zip(config.phases, data):
             restore_trainability()
             roles = PhaseRoles.build(actor, phase, metadata_only=True)
+            population = None if part is None else part.training
+            if isinstance(part, OfflineData) and part.windows is not None:
+                population = part.windows
             plan = PhaseOptimization.resolve(
-                phase, roles, len(part.training) if part is not None else None
+                phase, roles, len(population) if population is not None else None
             )
             if phase.optimizer_state == "continue" and plan.masks != plans[-1].masks:
                 raise ValueError(

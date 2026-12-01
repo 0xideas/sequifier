@@ -28,7 +28,14 @@ class JointActionDistribution:
     """The model owns all weights; this object owns one encoded input window."""
 
     def __init__(
-        self, actor, inputs, *, _encoded=None, input_encoding=None, exporting=False
+        self,
+        actor,
+        inputs,
+        *,
+        _encoded=None,
+        input_encoding=None,
+        exporting=False,
+        positions=None,
     ):
         # Tensor validity is checked by the graph publisher and inference boundary.
         self.validate = not exporting
@@ -48,13 +55,23 @@ class JointActionDistribution:
         self.plan = actor.action_plan
         self.route = actor.network.resolve_interface(actor.interface_name)
         self.decoder = self.route.decoder
-        self.batch = self.representation.shape[0]
-        end = self.representation.shape[1] + self.plan.position + 1
-        start = end - self.route.decoding_support
-        if start < 0:
-            raise ValueError("decision_position lies outside the source decoder output")
-        self.context = self.route.decoder_input(self.representation[:, start:end])[:, 0]
-        self.valid = self.metadata["attention_valid_mask"][:, self.plan.position]
+        if positions is None:
+            end = self.representation.shape[1] + self.plan.position + 1
+            start = end - self.route.decoding_support
+            if start < 0:
+                raise ValueError(
+                    "decision_position lies outside the source decoder output"
+                )
+            self.context = self.route.decoder_input(self.representation[:, start:end])[
+                :, 0
+            ]
+            self.valid = self.metadata["attention_valid_mask"][:, self.plan.position]
+        else:
+            rows, steps = positions
+            contexts = self.route.decoder_input(self.representation)
+            self.context = contexts[rows, steps - self.route.decoding_support + 1]
+            self.valid = self.metadata["attention_valid_mask"][rows, steps]
+        self.batch = self.context.shape[0]
         self.support, self.activity = (
             self.plan.build_indices(self.context.device)
             if exporting

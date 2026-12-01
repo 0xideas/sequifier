@@ -52,6 +52,7 @@ class PreparedTrainingInputs:
         self._sequence_names = {}
         self._memberships = {}
         self._partitions = {}
+        self._imitation_views = {}
         self._catalogs = {}
         self._preference_manifests = {}
         self._episode_caches = []
@@ -73,6 +74,7 @@ class PreparedTrainingInputs:
             self._sequence_names,
             self._memberships,
             self._partitions,
+            self._imitation_views,
             self._catalogs,
             self._preference_manifests,
         )
@@ -86,6 +88,7 @@ class PreparedTrainingInputs:
         self._episode_records.clear()
         self._memberships.clear()
         self._partitions.clear()
+        self._imitation_views.clear()
         self._catalogs.clear()
         self._preference_manifests.clear()
 
@@ -254,11 +257,29 @@ class PreparedTrainingInputs:
             self._memberships.setdefault(partition_key, {}),
         )
 
-    def prepare(self, config, phases, policy, inputs):
+    def prepare(self, config, phases, policy, inputs, execution):
+        from sequifier.rl.offline_data import OfflineData
+
         data = []
         for phase in phases:
             try:
-                data.append(self._prepare_phase(config, phase, policy, inputs))
+                part = self._prepare_phase(config, phase, policy, inputs)
+                if phase.algorithm == "policy_imitation":
+                    if not isinstance(part, OfflineData):
+                        raise ValueError(
+                            "imitation requires an offline decision dataset"
+                        )
+                    support = execution.interface(
+                        policy.interface_name
+                    ).decoder.support_length
+                    attention = execution.options.attention
+                    key = (id(part), attention, support)
+                    if key not in self._imitation_views:
+                        self._imitation_views[key] = part.for_imitation(
+                            policy, attention, support
+                        )
+                    part = self._imitation_views[key]
+                data.append(part)
             except (ValueError, KeyError, FileNotFoundError) as error:
                 raise ValueError(f"phases.{phase.name}: {error}") from error
         self.measure()

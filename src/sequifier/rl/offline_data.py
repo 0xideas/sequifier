@@ -4,12 +4,15 @@ from dataclasses import dataclass, field
 
 from sequifier.io.iql_dataset import IQLTransitionDataset
 from sequifier.io.policy_dataset import EpisodeDecisions, episode_partition_indices
+from sequifier.rl.offline_windows import ImitationWindows
 
 
 @dataclass
 class OfflineData:
     training: EpisodeDecisions
     validation: EpisodeDecisions
+    windows: ImitationWindows | None = field(default=None, init=False)
+    decision_reason: str | None = field(default=None, init=False)
     transitions: tuple[IQLTransitionDataset, IQLTransitionDataset] | None = field(
         default=None, init=False
     )
@@ -24,7 +27,7 @@ class OfflineData:
 
     @property
     def contract(self):
-        return [
+        contract = [
             {
                 "episodes": part.episode_fingerprints,
                 "episode_ids": part.episode_ids,
@@ -32,6 +35,24 @@ class OfflineData:
             }
             for part in (self.training, self.validation)
         ]
+        if self.windows is not None:
+            contract[0]["training_view"] = self.windows.contract
+        elif self.decision_reason is not None:
+            contract[0]["training_view"] = {
+                "mode": "decision",
+                "reason": self.decision_reason,
+            }
+        return contract
+
+    def for_imitation(self, policy, attention, support):
+        data = OfflineData(self.training, self.validation)
+        if policy.decision_position != -1:
+            data.decision_reason = "policy.decision_position is not the final position"
+        elif attention != "causal":
+            data.decision_reason = "model execution does not use causal attention"
+        else:
+            data.windows = ImitationWindows(self.training, policy, support)
+        return data
 
     def fitting_dataset(self):
         return self.training

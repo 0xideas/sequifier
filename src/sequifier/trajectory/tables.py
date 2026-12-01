@@ -121,6 +121,7 @@ class IndexedEpisodeTable:
     def __init__(self, view, context_length):
         self.context_length = context_length
         self.view = view
+        self.windows_by_width = {}
         self.bounds = view.split_bounds()
         self.ranges = {
             identity: (low, high)
@@ -131,6 +132,20 @@ class IndexedEpisodeTable:
             raise ValueError(
                 f"{view.path}: policy episodes require recorded split membership"
             )
+
+    def training_coordinates(self, identity, model_view):
+        from sequifier.io.indexed_sequences import WindowIndex
+
+        width = self.view.layout(model_view).window_length
+        if width not in self.windows_by_width:
+            windows = {}
+            for chunk in WindowIndex(self.view, width).chunks():
+                for row in chunk:
+                    windows.setdefault(row["sequence"], []).append(
+                        (row["start"], row["pad"], width)
+                    )
+            self.windows_by_width[width] = windows
+        return self.windows_by_width[width].get(identity, ())
 
     def load(self, identity):
         start, end = self.ranges[identity]
@@ -291,6 +306,12 @@ class TableEpisodeReference:
     mask_column: str | None = None
     recorded_mask_column: str | None = None
     seed: dict | None = None
+    windows: list[tuple[int, int, int]] | None = None
+
+    def training_coordinates(self, model_view):
+        if isinstance(self.table, IndexedEpisodeTable):
+            return self.table.training_coordinates(self.sequence_id, model_view)
+        return self.windows or ()
 
     @property
     def content_key(self):
@@ -693,6 +714,7 @@ def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
         } | source.action_columns
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
+    windows = {}
     if view is not None:
         table, metadata = (
             IndexedEpisodeTable(view, policy.context_length),
@@ -712,7 +734,7 @@ def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
     else:
         bounds = None
         if prepared:
-            rows, bounds = prepared_table(resolved)
+            rows, bounds = prepared_table(resolved, windows=windows)
             data = rows.lazy()
         else:
             data = scan_tables(paths)
@@ -760,6 +782,7 @@ def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
             mask_column=mask_column,
             recorded_mask_column=recorded_mask_column,
             seed=sequence_seeds.get(str(identity)),
+            windows=windows.get(identity),
         )
         for identity in table.ranges
     ]

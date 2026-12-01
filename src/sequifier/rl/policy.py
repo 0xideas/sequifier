@@ -184,9 +184,11 @@ class Policy(ExecutablePolicy):
         }
 
     def distribution(
-        self, inputs: SequifierInputs, *, input_encoding=None
+        self, inputs: SequifierInputs, *, input_encoding=None, positions=None
     ) -> JointActionDistribution:
-        return JointActionDistribution(self, inputs, input_encoding=input_encoding)
+        return JointActionDistribution(
+            self, inputs, input_encoding=input_encoding, positions=positions
+        )
 
     def predict_actions(self, inputs, deterministic, generator, *, probabilities):
         distribution = self.distribution(inputs, input_encoding="model")
@@ -210,6 +212,7 @@ class Policy(ExecutablePolicy):
         deterministic=False,
         generator=None,
         entropy=False,
+        positions=None,
     ):
         if self.role_call is not None:
             return self.role_call(
@@ -218,6 +221,7 @@ class Policy(ExecutablePolicy):
                 deterministic=deterministic,
                 generator=generator,
                 entropy=entropy,
+                positions=positions,
             )
         return self.score_distribution(
             inputs,
@@ -225,6 +229,7 @@ class Policy(ExecutablePolicy):
             deterministic=deterministic,
             generator=generator,
             entropy=entropy,
+            positions=positions,
         )
 
     def score_distribution(
@@ -235,8 +240,9 @@ class Policy(ExecutablePolicy):
         deterministic=False,
         generator=None,
         entropy=False,
+        positions=None,
     ):
-        distribution = self.distribution(inputs)
+        distribution = self.distribution(inputs, positions=positions)
         if actions is None:
             selection = distribution.select_and_score(deterministic, generator)
             record, score = selection.actions, selection.log_prob
@@ -254,5 +260,7 @@ class Policy(ExecutablePolicy):
         self,
         inputs: SequifierInputs,
         actions: ActionDecision | Mapping[str, Tensor],
+        *,
+        positions=None,
     ) -> Tensor:
-        return self.action_scores(inputs, actions)[1]
+        return self.action_scores(inputs, actions, positions=positions)[1]

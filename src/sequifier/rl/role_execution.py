@@ -27,6 +27,7 @@ class ActionForward(nn.Module):
         deterministic=False,
         generator=None,
         entropy=False,
+        positions=None,
     ):
         return self.policy.score_distribution(
             inputs,
@@ -34,6 +35,7 @@ class ActionForward(nn.Module):
             deterministic=deterministic,
             generator=generator,
             entropy=entropy,
+            positions=positions,
         )
 
 

@@ -81,7 +81,9 @@ class PolicyWindowView:
             self.view,
         )
 
-    def episode_inputs(self, episode, step: int, returns) -> SequifierInputs:
+    def episode_inputs(
+        self, episode, step: int, returns, *, history_start=None
+    ) -> SequifierInputs:
         """Expose one causal decision from a validated episode in either lifecycle."""
         if self.config.return_conditioned and returns is None:
             from sequifier.io.episode_features import return_labels
@@ -91,6 +93,8 @@ class PolicyWindowView:
                 raise ValueError("conditioned likelihood requires a known reward tail")
             returns = return_labels(episode, length, self.config.returns.gamma)
         start = max(0, step + 1 - self.config.context_length)
+        if history_start is not None:
+            start = max(start, history_start)
         previous = [
             action_index(value, self.config) if value is not None else None
             for value in episode.incoming_actions[start : step + 1]
@@ -101,6 +105,7 @@ class PolicyWindowView:
             previous,
             returns[start : step + 1] if returns is not None else None,
             list(episode.observation_masks[start : step + 1]),
+            prefix_limit=None if history_start is None else max(0, -history_start),
         )
 
     def successor_inputs(self, episode, step: int) -> SequifierInputs:
@@ -122,9 +127,13 @@ class PolicyWindowView:
             budgets = [*returns[: step + 1], following]
         return self.episode_inputs(episode, step + 1, budgets)
 
-    def _with_context(self, episode, observations, previous, budgets, masks):
+    def _with_context(
+        self, episode, observations, previous, budgets, masks, *, prefix_limit=None
+    ):
         context = episode.context
         needed = self.config.context_length - len(observations)
+        if prefix_limit is not None:
+            needed = min(needed, prefix_limit)
         if context is not None and needed > 0:
             prefix = context[-needed:]
             observations = [step.observation for step in prefix] + observations
