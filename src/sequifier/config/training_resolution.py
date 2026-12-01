@@ -1154,7 +1154,13 @@ def policy_run_config(
     actor_initialization = config.actor_initialization if index == 0 else "attach"
     resume = resume or config.run.recovery.resume or ResumeConfig()
     path = str(checkpoint_path(config, resume=resume))
-    resume = resume.model_copy(update={"checkpoint_path": path})
+    resume = resume.model_copy(
+        update={
+            "checkpoint_path": str(
+                checkpoint_path(config, resume=resume, for_read=True)
+            )
+        }
+    )
     return ResolvedPolicyRun(
         parent=config,
         phase_offset=index,

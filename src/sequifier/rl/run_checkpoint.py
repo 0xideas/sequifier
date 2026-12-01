@@ -69,7 +69,9 @@ class RunCheckpoint:
         run_id=None,
         previous_commit=None,
     ):
-        path = select_run_checkpoint(Path(path), config.resume)
+        path = select_run_checkpoint(
+            Path(config.resume.checkpoint_path or path), config.resume
+        )
         if path is None:
             return None
         envelope = torch.load(path, map_location="cpu", weights_only=False)
@@ -92,7 +94,7 @@ class RunCheckpoint:
                 config.phases,
                 payload["completed"],
                 offset=config.phase_offset,
-                checkpoint_path=path,
+                checkpoint_path=config.checkpoint_path,
             )
             checkpoint = cls(
                 **{

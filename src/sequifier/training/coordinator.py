@@ -170,9 +170,10 @@ def _prepare_plan(config, groups, revision, state, completed):
             continue
         validate_training_destinations(
             group.config,
-            group.artifacts.recovery,
+            group.checkpoint,
             manifest.protected_paths,
             phase_offset=group.index,
+            checkpoint_model_name=config.model_name,
             group=True,
         )
     return manifest, last_data_phase
@@ -193,7 +194,9 @@ def _run_learning_plan(config, prepared, environment):
         "run_id": new_run_id(),
     }
     envelope = None
-    selected_checkpoint = select_run_checkpoint(checkpoint, resume)
+    selected_checkpoint = select_run_checkpoint(
+        checkpoint_path(config, for_read=True), resume
+    )
     resuming = selected_checkpoint is not None
     if selected_checkpoint is not None:
         envelope = torch.load(
@@ -361,14 +364,14 @@ def _run_learning_plan(config, prepared, environment):
             inputs.revalidate()
             validate_training_destinations(
                 group.config,
-                group.artifacts.recovery,
+                group.checkpoint,
                 inputs.protected_paths,
                 phase_offset=group.index,
+                checkpoint_model_name=config.model_name,
                 group=True,
             )
         index = group.index
-        base = group.artifacts
-        native_checkpoint = base.recovery
+        native_checkpoint = group.checkpoint
         manifest.revalidate()
         if index:
             incoming = completed[index - 1]
@@ -405,7 +408,9 @@ def _run_learning_plan(config, prepared, environment):
             ):
                 state["active"] = None
             else:
-                recovery_path = base.commits / f"{uuid4().hex}.recovery.pt"
+                recovery_path = native_checkpoint.with_name(
+                    f"{uuid4().hex}.recovery.pt"
+                )
                 _snapshot_recovery(path, recovery_path)
                 active["phase_index"] = len(completed)
                 active["recovery"] = {

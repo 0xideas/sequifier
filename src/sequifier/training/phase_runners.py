@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sequifier.artifacts.dependencies import (
@@ -10,8 +11,8 @@ from sequifier.artifacts.dependencies import (
     add_initialization,
     supervised_dependencies,
 )
-from sequifier.artifacts.phase import PhaseArtifacts
 from sequifier.config.naming import supervised_phase_seed
+from sequifier.io.output_paths import phase_checkpoint_directory
 
 if TYPE_CHECKING:
     from sequifier.rl.preparation import PolicyGroupPreparation
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 class SupervisedPhaseGroup:
     log_model_name: str
     index: int
-    artifacts: PhaseArtifacts
+    checkpoint: Path
     compiled: PreparedSupervisedGroup
     dependencies: DependencyManifest
 
@@ -73,7 +74,7 @@ class SupervisedPhaseGroup:
 
 @dataclass
 class PolicyPhaseGroup:
-    artifacts: PhaseArtifacts
+    checkpoint: Path
     config: ResolvedPolicyRun
     inputs: PreparedTrainingInputs
     preparation: PolicyGroupPreparation | None = None
@@ -148,15 +149,18 @@ def compile_phase_group(config, phases, index, inputs):
     from sequifier.training.runtime import PreparedSupervisedGroup
 
     phase = phases[0]
-    artifacts = PhaseArtifacts.for_phase(
-        config.outputs.phase_directory, index, phase.name
+    checkpoint = (
+        phase_checkpoint_directory(
+            config.project_root, config.model_name, index, phase.name
+        )
+        / "run.pt"
     )
     resume = config.run.recovery.resume.model_copy(
-        update={"checkpoint_path": str(artifacts.recovery), "policy": "never"}
+        update={"checkpoint_path": str(checkpoint), "policy": "never"}
     )
     if phase.algorithm != "supervised":
         native = policy_run_config(config, phases, index=index, resume=resume)
-        return PolicyPhaseGroup(artifacts, native, inputs)
+        return PolicyPhaseGroup(checkpoint, native, inputs)
     names = {
         ref.dataset
         for item in phases
@@ -198,7 +202,7 @@ def compile_phase_group(config, phases, index, inputs):
     return SupervisedPhaseGroup(
         config.model_name,
         index,
-        artifacts,
+        checkpoint,
         compiled,
         supervised_dependencies(compiled.config),
     )

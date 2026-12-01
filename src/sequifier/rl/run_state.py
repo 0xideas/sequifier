@@ -542,15 +542,16 @@ class PhaseSession:
         ):
             from shutil import copyfile
 
-            from sequifier.artifacts.phase import PhaseArtifacts
             from sequifier.io.atomic import atomic_path
+            from sequifier.io.output_paths import phase_checkpoint_directory
 
             destination = (
-                PhaseArtifacts.for_phase(
-                    self.context.run.outputs.phase_directory,
+                phase_checkpoint_directory(
+                    self.context.run.project_root,
+                    self.context.run.model_name,
                     self.context.index,
                     self.context.phase.name,
-                ).snapshots
+                )
                 / f"transaction-{self.transaction:08d}.pt"
             )
             with atomic_path(destination, durable=True) as temporary:

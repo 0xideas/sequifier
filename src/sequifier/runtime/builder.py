@@ -209,7 +209,10 @@ class RunBuilder:
         loader_state = LoaderStateService()
         restorer = CheckpointRestorer()
         destination = checkpoint_path(config)
-        selected = select_run_checkpoint(destination, config.run.recovery.resume)
+        selected = select_run_checkpoint(
+            checkpoint_path(config, for_read=True), config.run.recovery.resume
+        )
+        checkpoint_model_name = log_model_name or config.model_name
         loaded = restorer.load(selected) if selected is not None else None
         if (
             loaded is not None
@@ -242,6 +245,7 @@ class RunBuilder:
             dependencies.protected_paths,
             phase_offset=phase_offset,
             group=not publication.standalone,
+            checkpoint_model_name=checkpoint_model_name,
         )
         validate_phase_learning(config, plan, execution.device)
         if loaded is not None:
@@ -466,7 +470,11 @@ class RunBuilder:
             evaluation=EvaluationService(loss_service, precision=precision),
             exporting=ExportService(config, execution.rank),
             checkpoints=CheckpointService(
-                RunCheckpointStore(config, config.model_name),
+                RunCheckpointStore(
+                    config,
+                    config.model_name,
+                    checkpoint_model_name=checkpoint_model_name,
+                ),
                 strategy,
                 random_manager,
                 loader_state,

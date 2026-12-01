@@ -23,12 +23,13 @@ exports. The canonical final model follows the final executed phase's
 `model_selection.handoff`.
 
 Every completed phase publishes `<phase_directory>/<index:03d>-<name>/model.pt`
-and `report.json`. Each group in a mixed plan stores its native recovery checkpoint
-in the first phase's `run.pt`. The coordinator publishes each selected model and
-report after committing the group's progress. Each phase keeps its snapshots in
-its own `checkpoints/` directory. Policy snapshots use `transaction-NNNNNNNN.pt`
-and supervised snapshots use model/epoch filenames. The rolling run checkpoint
-uses the configured checkpoint path.
+and `report.json`. Training writes phase checkpoints under
+`checkpoints/runs/<model_name>/phases/<index:03d>-<name>/`. This includes
+supervised epoch and batch snapshots, policy `transaction-NNNNNNNN.pt` snapshots,
+and the first phase's `run.pt` and pinned recovery files for each mixed-plan group.
+A custom resume path inside `checkpoints/` also serves as the rolling checkpoint.
+A resume path outside that tree reads the existing checkpoint and directs new
+rolling saves to the default path.
 
 Phase trees, logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
