@@ -58,13 +58,19 @@ def real_action_dtype(device):
     )
 
 
-def action_batch(values, config, *, device=None, encoded=True):
+def action_batch(values, config, *, device=None, encoded=True, omit_missing=False):
     values = list(values)
     if not encoded:
         values = [encode_action(value, config) for value in values]
     result = {}
     for field in action_record_layout(config).fields:
         missing = field.missing
+        if (
+            omit_missing
+            and missing is not None
+            and all(field.key not in value for value in values)
+        ):
+            continue
         entries = (
             [value[field.key] for value in values]
             if missing is None

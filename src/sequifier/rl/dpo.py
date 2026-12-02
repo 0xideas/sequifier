@@ -8,7 +8,7 @@ from sequifier.io.preference_dataset import PreferenceData
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
 from sequifier.rl.run_state import PhaseContext, PhaseSession
-from sequifier.rl.scoring import sequence_log_probabilities, sequence_score
+from sequifier.rl.scoring import score_chunk, sequence_batches
 
 
 def dpo_loss(chosen, rejected, reference_chosen, reference_rejected, beta):
@@ -21,16 +21,19 @@ def dpo_loss(chosen, rejected, reference_chosen, reference_rejected, beta):
     return loss, margin
 
 
-def pair_scores(actor, reference, dataset, pair, chunk_size):
-    scores = []
-    for policy in (actor, reference):
-        for span in (pair.chosen, pair.rejected):
-            scores.append(
-                sequence_score(
-                    policy, dataset.episode(span), span.start, span.end, chunk_size
-                )
-            )
-    return scores[0], scores[1], scores[2], scores[3]
+def pair_scores(actor, reference, dataset, pair, chunk_size, rounds=(None, None)):
+    actor_scores, reference_scores = [], []
+    for span, count in zip((pair.chosen, pair.rejected), rounds, strict=True):
+        policy_chunks, reference_chunks = [], []
+        for batch in sequence_batches(
+            actor, dataset.episode(span), span.start, span.end, chunk_size, rounds=count
+        ):
+            policy_chunks.append(score_chunk(actor, *batch).sum())
+            reference_chunks.append(score_chunk(reference, *batch).sum())
+            del batch
+        actor_scores.append(torch.stack(policy_chunks).sum())
+        reference_scores.append(torch.stack(reference_chunks).sum())
+    return actor_scores[0], actor_scores[1], reference_scores[0], reference_scores[1]
 
 
 @torch.no_grad()
@@ -125,34 +128,30 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
                 )
             ]
 
-            def chunks(policy, side):
-                span = spans[side]
-                return sequence_log_probabilities(
-                    policy,
-                    data.training.episode(span),
-                    span.start,
-                    span.end,
-                    chunk_size,
-                    rounds=rounds[side],
-                )
-
             with torch.no_grad():
-                scores = [
-                    torch.stack([chunk.sum() for chunk in chunks(policy, side)]).sum()
-                    for policy in (actor, reference)
-                    for side in range(2)
-                ]
-                chosen, rejected, ref_chosen, ref_rejected = scores
+                chosen, rejected, ref_chosen, ref_rejected = pair_scores(
+                    actor, reference, data.training, pair, chunk_size, rounds
+                )
                 loss, margin = dpo_loss(
                     chosen, rejected, ref_chosen, ref_rejected, phase.beta
                 )
                 coefficient = -phase.beta * torch.sigmoid(-phase.beta * margin) * scale
                 loss_total += float(loss) * scale
             for side, sign in enumerate((1, -1)):
-                for chunk in chunks(actor, side):
+                span = spans[side]
+                for batch in sequence_batches(
+                    actor,
+                    data.training.episode(span),
+                    span.start,
+                    span.end,
+                    chunk_size,
+                    rounds=rounds[side],
+                ):
+                    chunk = score_chunk(actor, *batch)
                     session.optimization["actor"].backward(
                         sign * coefficient * chunk.sum()
                     )
+                    del batch, chunk
         session.step()
         session.complete_update(
             final=update == phase.budget.iterations,

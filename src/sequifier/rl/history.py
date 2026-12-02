@@ -115,23 +115,35 @@ def frame_storage_bytes(frame):
 
 
 def history_inputs(spec, frames, *, window=None):
-    frames = list(frames)
-    inputs = (window or PolicyWindowView(spec)).inputs(
-        [dict(frame.observation) for frame in frames],
-        [frame.previous_action for frame in frames],
-        [frame.desired_return for frame in frames] if spec.return_conditioned else None,
-        dict(frames[-1].static_inputs),
-        masks=[frame.masked for frame in frames],
-    )
-    if image_feature_cache_enabled():
-        for view in frames[-1].image_identities:
-            identities = torch.stack([frame.image_identities[view] for frame in frames])
-            padding = identities.new_zeros(
-                spec.context_length - len(frames), *identities.shape[1:]
+    return history_batch(spec, [frames], window=window)
+
+
+def history_batch(spec, windows, *, window=None):
+    view = window or PolicyWindowView(spec)
+    histories = []
+    identities = {}
+    for frames in windows:
+        frames = list(frames)
+        histories.append(
+            view.rows(
+                [dict(frame.observation) for frame in frames],
+                [frame.previous_action for frame in frames],
+                [frame.desired_return for frame in frames]
+                if spec.return_conditioned
+                else None,
+                dict(frames[-1].static_inputs),
+                masks=[frame.masked for frame in frames],
             )
-            inputs.metadata[IMAGE_CACHE_PREFIX + view] = torch.cat(
-                [padding, identities]
-            )[None]
+        )
+        if image_feature_cache_enabled():
+            for name in frames[-1].image_identities:
+                ids = torch.stack([frame.image_identities[name] for frame in frames])
+                padded = ids.new_zeros(spec.context_length, *ids.shape[1:])
+                padded[-len(ids) :] = ids
+                identities.setdefault(name, []).append(padded)
+    inputs = view.batch(histories)
+    for name, entries in identities.items():
+        inputs.metadata[IMAGE_CACHE_PREFIX + name] = torch.stack(entries)
     return inputs
 
 

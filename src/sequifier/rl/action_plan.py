@@ -126,6 +126,19 @@ class ActionExecutionPlan:
                 support,
             )
         self.action_names = tuple(actions)
+        # A direct continuous-action decoder commonly repeats one coordinate
+        # distribution across the entire action horizon.
+        first = actions[self.order[0]]
+        self.shared_real_field = (
+            first
+            if len(self.order) > 1
+            and not self.prefix_steps
+            and first.type == "real"
+            and not first.active_when
+            and first.scale != "model"
+            and all(actions[name] == first for name in self.order)
+            else None
+        )
         self._indices = {}
 
     def from_record(self, actions: Mapping[str, Tensor]) -> ActionDecision:

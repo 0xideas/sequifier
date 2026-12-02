@@ -1,6 +1,8 @@
 """Materialize policy histories with model input roles and fitted column dtypes."""
 
-from typing import Any, cast
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -9,7 +11,7 @@ import torch
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
-from sequifier.io.actions import decode_action
+from sequifier.io.actions import decode_action_value
 from sequifier.io.batch import ModelEncodedPolicyInputs, SequifierInputs
 from sequifier.io.categorical import CategoricalCodec, is_hash_bucket_label
 from sequifier.io.preprocessing import normalize_input_values
@@ -66,25 +68,32 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None):
     return codecs[key].encode(value)
 
 
-def materialize_history(
-    config, observations, previous_actions, static, *, codecs, masks=None
-):
+@dataclass(frozen=True)
+class HistoryRows:
+    observations: Sequence[Mapping]
+    previous: Sequence
+    static: Mapping
+    masks: Sequence
+
+
+def materialize_histories(config, histories, codecs):
+    """Build one tensor per column directly in minibatch order."""
     schema = config.input_schema
     if schema is None:
         raise ValueError("Materializing policy windows requires a model input schema")
-    transforms = config.transforms
-    rows = observations[-config.context_length :]
-    masks = (
-        masks[-len(rows) :]
-        if masks is not None
-        else [row.get(config.raw_mask_column, False) for row in rows]
+    histories = list(histories)
+    width = config.context_length
+    lengths = [len(history.observations) for history in histories]
+    batch_size = len(lengths)
+    if not batch_size or max(lengths) > width:
+        raise ValueError("invalid policy minibatch geometry")
+    valid = np.arange(width) >= width - np.asarray(lengths)[:, None]
+    slots = np.flatnonzero(valid)
+    rows = [row for history in histories for row in history.observations]
+    masks = np.asarray(
+        [mask for history in histories for mask in history.masks], dtype=bool
     )
-    if len(masks) != len(rows) or any(value not in (True, False) for value in masks):
-        raise ValueError("Observation masks must align with the history")
-    previous = previous_actions[-config.context_length :]
-    if config.previous_action_inputs and len(previous) != len(rows):
-        raise ValueError("lagged actions must align with the observation history")
-    padding = config.context_length - len(rows)
+    transforms = config.transforms
     prepared = config.input_encoding == "model"
     normalize = prepared or bool(transforms.column_data_types)
     depth_masks = {
@@ -93,29 +102,27 @@ def materialize_history(
         for column in layout["columns"]
     }
 
-    def tensor(raw, key, dtype, *, feedback=False):
-        raw = encode_value(raw, key, config, force_raw=feedback, codecs=codecs)
+    def convert(values, key, dtype, feedback=False):
+        if key in config.id_maps and (not prepared or feedback):
+            values = [
+                encode_value(value, key, config, force_raw=feedback, codecs=codecs)
+                for value in values
+            ]
+        array = np.asarray(values)
+        if dtype == torch.int64 and array.size and array.dtype.kind not in "iu":
+            raise ValueError(f"{key}: expected integer categorical IDs")
         if dtype.is_floating_point and normalize and (not prepared or feedback):
             column_type = transforms.column_data_types.get(key, "")
             if transforms.normalize_real_columns and (
                 statistics := transforms.selected_columns_statistics.get(key)
             ):
-                raw = normalize_input_values(raw, statistics, column_type)
+                array = normalize_input_values(array, statistics, column_type)
             elif column_type.lower() == "float16":
-                raw = np.asarray(raw, dtype=np.float16)
-        if dtype == torch.int64:
-            values = torch.as_tensor(raw)
-            if (
-                values.is_floating_point()
-                or values.is_complex()
-                or values.dtype == torch.bool
-            ):
-                raise ValueError(f"{key}: expected integer categorical IDs")
-            return values.to(dtype)
-        return torch.as_tensor(raw, dtype=dtype)
+                array = array.astype(np.float16)
+        return torch.as_tensor(array).to(dtype)
 
-    features, metadata = {}, {}
-    categorical_storage = {}
+    features, metadata, categorical_storage = {}, {}, {}
+    previous = [action for history in histories for action in history.previous]
     for descriptor in schema.inputs:
         key = descriptor.key
         dtype = _HISTORY_DTYPES[descriptor.dtype]
@@ -128,96 +135,103 @@ def materialize_history(
                     f"{key}: {column_type} conflicts with its model input role"
                 )
             if dtype == torch.int64 and storage_dtype != dtype:
-                # Validate original IDs before a narrow cast can wrap them.
                 categorical_storage[key] = storage_dtype
             else:
                 dtype = storage_dtype
         if key == "attention_valid_mask":
-            metadata[key] = torch.tensor([[False] * padding + [True] * len(rows)])
+            metadata[key] = torch.from_numpy(valid)
             continue
         if key in config.static_columns:
-            if key not in static:
-                raise ValueError(f"missing static model input {key!r}")
-            payload = tensor(static[key], key, dtype).unsqueeze(0)
+            payload = convert(
+                [history.static[key] for history in histories], key, dtype
+            )
         else:
-            shape = (1, config.context_length, *descriptor.shape[2:])
-            payload = torch.zeros(shape, dtype=dtype)
-            for index, row in enumerate(rows):
-                raw: Any
-                feedback = key in config.previous_action_inputs
-                if feedback:
-                    if previous[index] is not None:
-                        raw = decode_action(previous[index], config)[
-                            config.previous_action_inputs[key]
-                        ]
-                    elif key in config.initial_inputs:
-                        raw = config.initial_inputs[key]
-                    else:
-                        payload[0, padding + index] = (
-                            SPECIAL_TOKEN_IDS.mask if dtype == torch.int64 else 0.0
-                        )
-                        continue
-                elif key == INCOMING_ACTION_PRESENT:
-                    raw = float(previous[index] is not None)
-                    feedback = True
-                elif key in row:
-                    raw = row[key]
+            feedback = key in config.previous_action_inputs
+            fill = SPECIAL_TOKEN_IDS.mask if dtype == torch.int64 else 0
+            selected = slots
+            values: list[Any]
+            if feedback:
+                field = config.previous_action_inputs[key]
+                values = [
+                    decode_action_value(action[field], config.actions[field])
+                    if action is not None
+                    else config.initial_inputs.get(key)
+                    for action in previous
+                ]
+                keep = np.asarray([v is not None for v in values], dtype=bool)
+                selected = slots[keep]
+                values = [v for v in values if v is not None]
+            elif key == INCOMING_ACTION_PRESENT:
+                values = [float(action is not None) for action in previous]
+                feedback = True
+            else:
+                keep = (
+                    ~masks
+                    if (
+                        key in config.observation_columns
+                        and descriptor.role == "feature"
+                        and key in transforms.column_data_types
+                    )
+                    else None
+                )
+                if keep is None or keep.all():
+                    values = [row[key] for row in rows]
                 else:
-                    raise ValueError(f"missing temporal model input {key!r}")
-
+                    selected = slots[keep]
+                    values = [
+                        row[key]
+                        for row, retain in zip(rows, keep, strict=True)
+                        if retain
+                    ]
                 if key == DESIRED_RETURN and config.return_conditioned and normalize:
-                    raw /= config.returns.scale
+                    values = [value / config.returns.scale for value in values]
                     feedback = True
-                if (
-                    masks[index]
-                    and key in config.observation_columns
-                    and descriptor.role == "feature"
-                    and key in transforms.column_data_types
-                    and not feedback
-                ):
-                    value = torch.full(
-                        tuple(shape[2:]),
-                        SPECIAL_TOKEN_IDS.mask if dtype == torch.int64 else 0,
-                        dtype=dtype,
+            shape = (batch_size * width, *descriptor.shape[2:])
+            if key in depth_masks and not prepared and values:
+                mask_key = depth_masks[key]
+                chosen_rows = np.searchsorted(slots, selected)
+                depth = np.asarray([rows[i][mask_key] for i in chosen_rows])
+                if depth.dtype != bool or depth.shape != (len(values), *shape[1:]):
+                    raise ValueError(f"{key}: invalid depth mask")
+                encoded = torch.zeros(depth.shape, dtype=dtype)
+                active = [
+                    item
+                    for index, row in enumerate(values)
+                    for item, flag in zip(row, depth[index], strict=True)
+                    if flag
+                ]
+                if active:
+                    encoded[torch.from_numpy(depth)] = convert(
+                        active, key, dtype, feedback
                     )
-                elif key in depth_masks and not prepared:
-                    valid = torch.as_tensor(row[depth_masks[key]])
-                    depth_values = cast(Any, raw)
-                    if valid.dtype != torch.bool or len(valid) != len(depth_values):
-                        raise ValueError(
-                            f"{key}: depth mask must be boolean and match the values"
-                        )
-                    value = torch.zeros(len(valid), dtype=dtype)
-                    if valid.any():
-                        value[valid] = tensor(
-                            [
-                                item
-                                for item, keep in zip(depth_values, valid.tolist())
-                                if keep
-                            ],
-                            key,
-                            dtype,
-                        )
-                else:
-                    value = tensor(raw, key, dtype, feedback=feedback)
-                if tuple(value.shape) != tuple(shape[2:]):
-                    raise ValueError(
-                        f"{key}: payload shape differs from the execution schema"
-                    )
-                payload[0, padding + index] = value
+            elif values:
+                encoded = convert(values, key, dtype, feedback)
+            else:
+                encoded = torch.empty((0, *shape[1:]), dtype=dtype)
+            if encoded.shape != (len(selected), *shape[1:]):
+                raise ValueError(
+                    f"{key}: payload shape differs from the execution schema"
+                )
+            if len(selected) == shape[0]:
+                payload = encoded
+            else:
+                payload = torch.zeros(shape, dtype=dtype)
+                if fill and len(selected) != len(slots):
+                    payload[slots] = fill
+                payload[selected] = encoded
+            payload = payload.reshape(batch_size, width, *shape[1:])
         (metadata if descriptor.role == "metadata" else features)[key] = payload
     schema.validate(features, metadata)
     for key, storage_dtype in categorical_storage.items():
-        values = features[key]
+        ids = features[key]
         max_id = torch.iinfo(storage_dtype).max
         classes = schema.n_classes.get(key)
-        # Schema validation already checked [0, classes) for the entire window.
         if classes is None or classes - 1 > max_id:
             upper = min(max_id, torch.iinfo(torch.int64).max)
-            if (values < 0).any().item() or (values > upper).any().item():
+            if (ids < 0).any().item() or (ids > upper).any().item():
                 raise ValueError(
                     f"{key}: categorical ID outside the range of {storage_dtype}"
                 )
-        features[key] = values.to(storage_dtype)
+        features[key] = ids.to(storage_dtype)
     input_type = ModelEncodedPolicyInputs if normalize else SequifierInputs
     return input_type(features, metadata)

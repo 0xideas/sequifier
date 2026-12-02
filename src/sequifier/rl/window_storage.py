@@ -1,13 +1,9 @@
 """Account for reconstructed windows through collation, transfer and scoring."""
 
-from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import fields
-from typing import cast
 
-import torch
-
-from sequifier.io.tensors import Record, TensorRecord, collate_tensor_records
+from sequifier.io.tensors import TensorRecord
 from sequifier.runtime.resource_accounting import allocation
 
 
@@ -32,28 +28,14 @@ def tensor_storage_bytes(value, seen=None):
 
 
 @contextmanager
-def collated_windows(
-    windows: Iterable[Record], device: str | torch.device, *, borrowed: bool = False
-) -> Iterator[Record]:
-    with allocation("reconstructed_windows") as batch_storage:
-        with allocation("reconstructed_windows") as rows_storage:
-            rows, seen, size = [], set(), 0
-            for window in windows:
-                rows.append(window)
-                if not borrowed and rows_storage.accounting is not None:
-                    size += tensor_storage_bytes(window, seen)
-                    rows_storage.resize(size)
-                del window
-            batch = cast(Record, collate_tensor_records(rows))
-            if batch_storage.accounting is not None:
-                batch_storage.resize(tensor_storage_bytes(batch))
-            rows.clear()
-
+def device_batch(batch, device):
+    """Transfer an already assembled minibatch and account for its backing storage."""
+    with allocation("reconstructed_windows") as storage:
         moved = batch.to(device)
-        if batch_storage.accounting is not None:
+        if storage.accounting is not None:
             seen = set()
-            moved_size = tensor_storage_bytes(moved, seen)
-            batch_storage.resize(moved_size + tensor_storage_bytes(batch, seen))
-            batch_storage.resize(moved_size)
+            size = tensor_storage_bytes(moved, seen)
+            storage.resize(size + tensor_storage_bytes(batch, seen))
+            storage.resize(size)
         del batch
         yield moved

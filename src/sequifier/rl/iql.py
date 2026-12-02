@@ -10,10 +10,9 @@ from torch.distributed.tensor import DTensor
 from sequifier.artifacts.state_dict import canonicalize_state_dict
 from sequifier.config.policy_plan import IQLPhaseConfig
 from sequifier.io.iql_dataset import IQLTransitionDataset
-from sequifier.io.tensors import gather_tensor
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
-from sequifier.rl.window_storage import collated_windows
+from sequifier.rl.window_storage import device_batch
 
 
 class TwinQ(nn.ModuleList):
@@ -43,13 +42,6 @@ def build_iql_roles(actor, phase, *, metadata_only, restoring):
             "q1": ["action_embedding", "head"],
             "q2": ["action_embedding", "head"],
         },
-    )
-
-
-def _select(inputs, mask):
-    return type(inputs)(
-        {name: gather_tensor(value, mask) for name, value in inputs.inputs.items()},
-        {name: value[mask] for name, value in inputs.metadata.items()},
     )
 
 
@@ -101,7 +93,7 @@ def _evaluate(
         )
         for start in range(0, len(positions), batch_size):
             indices = positions[start : start + batch_size]
-            with collated_windows((dataset[i] for i in indices), device) as batch:
+            with device_batch(dataset.batch(indices), device) as batch:
                 action = batch.action
                 v = value(batch.current)
                 q = torch.minimum(*critic(batch.current, action))
@@ -109,7 +101,7 @@ def _evaluate(
                 successor_value = torch.zeros_like(v)
                 if batch.bootstrap.any():
                     successor_value[batch.bootstrap] = value(
-                        _select(batch.successor, batch.bootstrap)
+                        batch.successor.select_rows(batch.bootstrap)
                     )
                 totals["action_nll"] += float(nll.sum())
                 totals["bellman_residual"] += float(
@@ -161,9 +153,7 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         )
         indices, scale = session.partition(indices)
         scale *= len(indices) / phase.batch_size
-        with collated_windows(
-            (data[0][int(i)] for i in indices), actor.device
-        ) as batch:
+        with device_batch(data[0].batch(indices), actor.device) as batch:
             with torch.no_grad():
                 qbar = torch.minimum(
                     targets[0](batch.current, batch.action),
@@ -180,7 +170,7 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
                 if session.strategy.sum(int(batch.bootstrap.any())):
                     if batch.bootstrap.any():
                         successor_value[batch.bootstrap] = value(
-                            _select(batch.successor, batch.bootstrap)
+                            batch.successor.select_rows(batch.bootstrap)
                         )
                     else:
                         value(batch.current)

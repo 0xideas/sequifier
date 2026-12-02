@@ -153,7 +153,7 @@ class GroupCollection:
             self.adapter,
             self.context.run.policy.units,
             stream_seed(self.seed, f"group-{group}-actions", sample),
-            defer_device_transfer=deferred,
+            batch_histories=deferred,
         )
         self.cursors.add(cursor)
         return GroupTrajectory(
@@ -179,7 +179,7 @@ class GroupCollection:
 
     def validate_initial(self, trajectory):
         cursor = trajectory.cursor
-        inputs = cursor.inputs
+        inputs = cursor.history.inputs() if cursor.batch_histories else cursor.inputs
         static = set(cursor.actor.config.static_columns)
         # reset() has one valid position. Include the full shape while avoiding
         # expansion of context_length copies of padded image pixels.
@@ -227,10 +227,13 @@ class GroupCollection:
         )
 
     def finish(self, groups):
-        return SealedGroupBuffer(
-            groups,
-            self.generation,
-            self.phase.collection.group_size,
-            self.context.reference_identity,
-            self.used,
-        ), self.executed
+        return (
+            SealedGroupBuffer(
+                groups,
+                self.generation,
+                self.phase.collection.group_size,
+                self.context.reference_identity,
+                self.used,
+            ),
+            self.executed,
+        )

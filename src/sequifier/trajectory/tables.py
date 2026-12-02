@@ -380,7 +380,7 @@ class TableEpisodeReference:
         static = self.static_table.load(self.sequence_id) if self.static_table else None
         return EpisodeRows(self.table.load(self.sequence_id), static)
 
-    def load(self, rows=None) -> SequenceEpisode:
+    def load(self, rows=None, *, compact_media=False) -> SequenceEpisode:
         rows = self.read_rows() if rows is None else rows
         data = ordered_sequence_rows(rows.rows)
         decode = model_decoder(
@@ -490,7 +490,37 @@ class TableEpisodeReference:
             seed_context=context,
             ordered=True,
             allow_fragment=self.prepared,
+            compact_media=compact_media,
         )
+
+
+def dense_media_column(series):
+    """Expose rectangular Arrow pixel buffers without allocating Python pixel objects."""
+    import numpy as np
+    import pyarrow as pa
+
+    array = series.to_arrow()
+    shape = [len(array)]
+    while pa.types.is_nested(array.type):
+        if array.null_count:
+            raise ValueError(f"{series.name}: null media frame")
+        if pa.types.is_fixed_size_list(array.type):
+            size = array.type.list_size
+        else:
+            lengths = array.value_lengths().to_numpy()
+            size = int(lengths[0])
+            if not (lengths == size).all():
+                raise ValueError(f"{series.name}: inconsistent media dimensions")
+        shape.append(size)
+        array = array.flatten()
+    if array.null_count:
+        raise ValueError(f"{series.name}: null media value")
+    dtype = np.bool_ if series.name.startswith("__image_mask:") else np.uint8
+    # Own the compact backing store so a cached slice cannot retain a
+    # whole Arrow row group and its resident byte count stays accurate.
+    values = np.empty(shape, dtype=dtype)
+    values.reshape(-1)[:] = array.to_numpy(zero_copy_only=False)
+    return values
 
 
 def table_episode(
@@ -510,6 +540,7 @@ def table_episode(
     seed_context=(),
     ordered=False,
     allow_fragment=False,
+    compact_media=False,
 ) -> SequenceEpisode:
     """Read an episode using the policy's canonical feature names."""
     if not ordered:
@@ -598,9 +629,13 @@ def table_episode(
         return entries[0]
 
     first_position = data["itemPosition"][0]
+    selected_actions = list(action_columns)
+    if ACTION_METADATA in data.columns:
+        selected_actions.append(ACTION_METADATA)
+    action_rows = data.select(selected_actions)
     incoming = tuple(
         action_at(row) if i or complete[0] else None
-        for i, row in enumerate(data.iter_rows(named=True))
+        for i, row in enumerate(action_rows.iter_rows(named=True))
     )
     if static_data is not None:
         if len(static_data) != 1:
@@ -672,7 +707,12 @@ def table_episode(
         masks = masks[offset:]
 
     # Strict boolean and length checks belong to TransitionColumns/SequenceEpisode.
-    observation_values = {name: values(name, feature_value) for name in observations}
+    observation_values = {
+        name: dense_media_column(data[name])
+        if compact_media and name.startswith(("__image:", "__image_mask:"))
+        else values(name, feature_value)
+        for name in observations
+    }
     data = data.slice(1)
     transitions = {
         field: optional_values(field, lambda value, _: value)
@@ -777,6 +817,8 @@ def table_episodes(
         else:
             data = scan_tables(paths, consistent=consistent)
             if manifest.get("sequence_metadata"):
+                if static_path is None:
+                    raise ValueError("Sequence metadata requires a static table path")
                 identities = pl.scan_parquet(static_path).select(
                     "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
                 )

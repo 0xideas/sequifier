@@ -159,7 +159,7 @@ class EpisodeFeatures:
                 if column in self.config.categorical_n_classes:
                     continue
                 values = self.values(episode, length, column)
-                if values:
+                if len(values):
                     statistics.observe_real(pl.Series(column, values))
         return {
             column: {"mean": values["mean"], "std": values["std"]}

@@ -5,6 +5,8 @@ import json
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 
+import numpy as np
+
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_cache import EpisodeCache
@@ -200,7 +202,10 @@ class EpisodeCorpus:
         return self.cache.get(index, self._load_episode)
 
     def _load_episode(self, index):
-        return _load(self.records.sources[index])
+        source = self.records.sources[index]
+        if isinstance(source, TableEpisodeReference):
+            return source.load(compact_media=True)
+        return _load(source)
 
     def view(self):
         return EpisodeView([(self, i) for i in range(len(self))])
@@ -244,6 +249,8 @@ class EpisodeView:
 
 
 def _canonical(value):
+    if isinstance(value, np.ndarray):
+        return _canonical(value.tolist())
     if isinstance(value, dict):
         return {key: _canonical(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):

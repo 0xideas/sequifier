@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import torch
 
 from sequifier.io.actions import action_batch
-from sequifier.rl.history import history_inputs
-from sequifier.rl.window_storage import collated_windows
+from sequifier.rl.history import history_batch, history_inputs
+from sequifier.rl.window_storage import device_batch
 
 
 @dataclass(frozen=True)
@@ -30,15 +30,19 @@ class GRPOTrajectory:
     truncated: bool = False
 
     def inputs(self, spec, step):
-        return history_inputs(
-            spec, self.frames[max(0, step + 1 - spec.context_length) : step + 1]
-        )
+        return history_inputs(spec, self.window_frames(spec, step))
+
+    def window_frames(self, spec, step):
+        return self.frames[max(0, step + 1 - spec.context_length) : step + 1]
 
     def batches(self, actor, chunk_size):
         for start in range(0, len(self.actions), chunk_size):
             end = min(start + chunk_size, len(self.actions))
-            with collated_windows(
-                (self.inputs(actor.config, t) for t in range(start, end)),
+            with device_batch(
+                history_batch(
+                    actor.config,
+                    (self.window_frames(actor.config, t) for t in range(start, end)),
+                ),
                 actor.device,
             ) as inputs:
                 yield (

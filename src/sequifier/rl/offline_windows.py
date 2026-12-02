@@ -165,21 +165,25 @@ class ImitationWindows:
     def decision_count(self, indices):
         return sum(len(self.windows[index].steps) for index in indices)
 
-    def examples(self, indices):
+    def batch(self, indices):
         context = self.view.config.context_length
+        histories, labels, rows, positions = [], [], [], []
         for row, index in enumerate(indices):
             window = self.windows[index]
             episode = self.decisions.episodes[window.episode]
             actions, returns = self.decisions._episode_labels(window.episode)
             count = len(window.steps)
-            yield RecordedActionBatch(
-                self.view.episode_inputs(
+            histories.append(
+                self.view.episode_rows(
                     episode, window.end, returns, history_start=window.history_start
-                ),
-                action_batch(
-                    actions[window.first_decision : window.end + 1],
-                    self.decisions.config,
-                ),
-                torch.full((count,), row, dtype=torch.long),
-                torch.arange(context - count, context),
+                )
             )
+            labels.extend(actions[window.first_decision : window.end + 1])
+            rows.extend([row] * count)
+            positions.extend(range(context - count, context))
+        return RecordedActionBatch(
+            self.view.batch(histories),
+            action_batch(labels, self.decisions.config, omit_missing=True),
+            torch.tensor(rows),
+            torch.tensor(positions),
+        )

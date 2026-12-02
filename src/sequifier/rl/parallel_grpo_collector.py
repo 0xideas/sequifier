@@ -9,16 +9,20 @@ from sequifier.io.actions import action_record
 from sequifier.rl.collection import PolicyDecision
 from sequifier.rl.environment import validate_start_token
 from sequifier.rl.group_collection import GroupCollection
-from sequifier.rl.history import frame_storage_bytes
+from sequifier.rl.history import frame_storage_bytes, history_batch
 from sequifier.rl.simulator_workers import require_parallel_group_start
-from sequifier.rl.window_storage import collated_windows, tensor_storage_bytes
+from sequifier.rl.window_storage import device_batch, tensor_storage_bytes
 
 
 @torch.no_grad()
-def _decide(actor, reference, cursors):
-    with collated_windows(
-        (cursor.inputs for cursor in cursors), actor.device, borrowed=True
-    ) as inputs:
+def _decide(actor, reference, cursors, collection):
+    batch = history_batch(
+        cursors[0].history.spec, (cursor.history.frames for cursor in cursors)
+    )
+    size = tensor_storage_bytes(batch)
+    collection.account(size, window=True)
+    with device_batch(batch, actor.device) as inputs:
+        del batch
         generators = [cursor.generator for cursor in cursors]
         # Decode and validate distributions across the full environment batch.
         # Only random draws use individual generators; no per-row decoder calls.
@@ -35,6 +39,7 @@ def _decide(actor, reference, cursors):
             .tolist()
         )
         del inputs
+    collection.account(-size, window=True)
     host_decision = actor.action_plan.from_record(record).cpu()
     host_actions = actor.action_plan.to_record(host_decision)
     decisions = []
@@ -112,7 +117,6 @@ def collect_parallel_groups(
                         response, f"group-{state.group}-sample-{state.sample}"
                     )
                     del response
-                    account(tensor_storage_bytes(state.cursor.inputs), window=True)
                     collection.validate_initial(state)
             decisions = {}
             slots = sorted(active)
@@ -124,7 +128,9 @@ def collect_parallel_groups(
                 chunk = slots[
                     start : start + phase.collection.parallel.inference_batch_size
                 ]
-                scored = _decide(actor, reference, [active[s].cursor for s in chunk])
+                scored = _decide(
+                    actor, reference, [active[s].cursor for s in chunk], collection
+                )
                 decisions.update(zip(chunk, scored))
             for decision, _ in decisions.values():
                 account(4 * _json_payload_bytes(decision.action))
@@ -137,7 +143,6 @@ def collect_parallel_groups(
                 state = active[slot]
                 cursor = state.cursor
                 frame = cursor.history.current
-                previous_window_bytes = tensor_storage_bytes(cursor.inputs)
                 with workers.response(slot) as response:
                     result = cursor.accept_step(decision, response)
                     del response
@@ -150,13 +155,7 @@ def collect_parallel_groups(
                     completed[state.group].append(
                         collection.seal_trajectory(state, result)
                     )
-                    account(-previous_window_bytes, window=True)
                     del active[slot]
-                else:
-                    account(
-                        tensor_storage_bytes(cursor.inputs) - previous_window_bytes,
-                        window=True,
-                    )
         return collection.finish(
             [collection.seal_group(group) for group in completed.values()]
         )

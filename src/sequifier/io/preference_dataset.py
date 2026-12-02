@@ -3,6 +3,7 @@
 import hashlib
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from sequifier.fingerprints import fingerprint
@@ -134,7 +135,10 @@ class PreferenceDataset:
         return fingerprint(
             {
                 "observations": {
-                    k: v[start : span.end] for k, v in episode.observations.items()
+                    k: v[start : span.end].tolist()
+                    if isinstance(v, np.ndarray)
+                    else v[start : span.end]
+                    for k, v in episode.observations.items()
                 },
                 "actions": episode.actions[max(0, start - 1) : span.end],
                 "static": episode.static_inputs,

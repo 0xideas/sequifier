@@ -236,6 +236,45 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
+    def _shared_real_log_prob(self, decision, field):
+        names = self.plan.order
+        outputs = self.plan.outputs(
+            self.decoder,
+            self.context,
+            self.valid,
+            self.statistics,
+            decision,
+            self.support,
+        )
+        locations = []
+        for name, output in outputs:
+            location = self.decoder.resolve_target(name, output).squeeze(-1)
+            if name in self.statistics:
+                location = denormalize_values(location, self.statistics[name])
+            locations.append(location)
+        distribution = RealPredictionDistribution(
+            torch.stack(locations, dim=-1),
+            field.scale.fixed,
+            field,
+            validate=self.validate,
+        )
+        values = torch.stack([decision.values[name] for name in names], dim=-1)
+        latents = (
+            torch.stack([decision.latents[name] for name in names], dim=-1)
+            if decision.latents
+            else None
+        )
+        components = (
+            torch.stack([decision.components[name] for name in names], dim=-1)
+            if decision.components
+            else None
+        )
+        return (
+            distribution.log_prob(values, latent=latents, component=components)
+            .sum(-1)
+            .float()
+        )
+
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor]):
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
@@ -245,6 +284,19 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
+        field = self.plan.shared_real_field
+        if (
+            field is not None
+            and (
+                not decision.latents
+                or decision.latents.keys() == decision.values.keys()
+            )
+            and (
+                not decision.components
+                or decision.components.keys() == decision.values.keys()
+            )
+        ):
+            return self._shared_real_log_prob(decision, field)
         return self._score(
             decision,
             {

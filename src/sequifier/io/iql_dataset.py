@@ -8,7 +8,7 @@ from sequifier.io.actions import action_batch
 from sequifier.io.batch import SequifierInputs
 from sequifier.io.policy_cache import read_cache, write_cache
 from sequifier.io.policy_window import PolicyWindowView, checked_policy_features
-from sequifier.io.tensors import TensorRecord
+from sequifier.io.tensors import TensorRecord, collate_tensor_records
 from sequifier.io.values import numeric_scalar
 
 
@@ -83,21 +83,58 @@ class IQLTransitionDataset:
         return len(self.decisions)
 
     def __getitem__(self, index):
-        episode_index, step = self.decisions.locate(index)
-        episode = self.decisions.episodes[episode_index]
-        decision = episode.decision(step)
-        ends_at_horizon = self._ends_at_horizon(episode, decision)
-        current = self.view.episode_inputs(episode, step, None)
-        next_inputs = self.view.successor_inputs(episode, step)
-        return IQLBatch(
-            current=current,
-            successor=next_inputs,
-            action=action_batch(
-                [decision.action], self.decisions.config, encoded=False
+        return self.batch([index])
+
+    def batch(self, indices):
+        # Read each episode once, even for a randomly shuffled transition batch.
+        groups = {}
+        for row, index in enumerate(indices):
+            episode, step = self.decisions.locate(int(index))
+            groups.setdefault(episode, []).append((row, step))
+        # Histories hold views into image arrays. Materialize in cache-sized
+        # groups so a random batch cannot keep every sampled episode resident.
+        groups = list(groups.items())
+        limit = self.decisions.episode_cache_size
+        parts, order = [], []
+        for offset in range(0, len(groups), limit):
+            part, rows = self._episode_group(groups[offset : offset + limit])
+            parts.append(part)
+            order.extend(rows)
+        if len(parts) == 1 and order == list(range(len(order))):
+            return parts[0]
+        batch = collate_tensor_records(parts) if len(parts) > 1 else parts[0]
+        return batch.select_rows(torch.argsort(torch.tensor(order)))
+
+    def _episode_group(self, groups):
+        transitions = []
+        for index, steps in groups:
+            episode = self.decisions.episodes[index]
+            returns = (
+                self.decisions._episode_labels(index)[1]
+                if self.decisions.config.return_conditioned
+                else None
+            )
+            for row, step in steps:
+                decision = episode.decision(step)
+                transitions.append(
+                    (
+                        row,
+                        self.view.episode_rows(episode, step, returns),
+                        self.view.successor_rows(episode, step, returns),
+                        decision.action,
+                        decision.reward,
+                        not self._ends_at_horizon(episode, decision)
+                        and not decision.terminated,
+                    )
+                )
+        rows, current, successor, actions, rewards, bootstrap = zip(*transitions)
+        return (
+            IQLBatch(
+                self.view.batch(current),
+                self.view.batch(successor),
+                action_batch(actions, self.decisions.config, encoded=False),
+                torch.tensor(rewards, dtype=torch.float32),
+                torch.tensor(bootstrap, dtype=torch.bool),
             ),
-            reward=torch.tensor([decision.reward], dtype=torch.float32),
-            bootstrap=torch.tensor(
-                [not ends_at_horizon and not decision.terminated],
-                dtype=torch.bool,
-            ),
+            rows,
         )
