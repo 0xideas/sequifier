@@ -580,7 +580,7 @@ initialize_from: models/mixed.pt
 model_interface: actor
 ```
 
-The operation atomically publishes one Parquet decision table and its checksummed manifest.
+The operation atomically publishes the decision table, per-sequence metadata, and a manifest recording both Parquet file sizes.
 See [policy learning](../policy-learning.md#optional-committed-import) and
 [import-policy-sequences.yaml](../example_inputs/configs/import-policy-sequences.yaml).
 
@@ -597,8 +597,9 @@ their original representation. Training and evaluation phases can reference
 the recorded split views directly. Both pathways retain the integer `sequenceId` for joins.
 Use a distinct signed 64-bit integer for each sequence across sources you combine.
 Rows for the same sequence share its ID. IDs may have gaps and arrive in any order.
-An optional `sequenceName` labels that sequence across its rows and must be unique
-across sequences. Its default is the string representation of `sequenceId`.
+An optional `sequenceName` labels that sequence across its rows. Its default is the
+string representation of `sequenceId`. A DPO span's episode label must identify
+one eligible episode in its named source.
 
 ```yaml
 preprocessing_data_path: data/events.csv

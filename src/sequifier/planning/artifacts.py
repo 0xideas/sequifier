@@ -14,6 +14,13 @@ def read_record(path):
         return None
 
 
+def observe_stats(paths):
+    return {
+        str(path.absolute()): {"stat": file_stamp(path)} if path.is_file() else None
+        for path in map(Path, paths)
+    }
+
+
 def observe(paths, previous=None):
     """Hash changed files only. Recheck the stat after hashing a moving input."""
     result = {}
@@ -24,7 +31,9 @@ def observe(paths, previous=None):
             continue
         current = file_stamp(path)
         cached = previous.get(path)
-        if cached and current == cached["stat"]:
+        if cached and "sha256" not in cached:
+            result[path] = {"stat": current}
+        elif cached and current == cached["stat"]:
             result[path] = cached
         else:
             checksum = file_checksum(path)
@@ -38,8 +47,8 @@ def differences(previous, current):
     return [
         path
         for path in sorted(previous.keys() | current.keys())
-        if (previous.get(path) or {}).get("sha256")
-        != (current.get(path) or {}).get("sha256")
+        if (previous.get(path) or {}).get("sha256", previous.get(path))
+        != (current.get(path) or {}).get("sha256", current.get(path))
         or (path in previous) != (path in current)
     ]
 

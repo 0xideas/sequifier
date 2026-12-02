@@ -5,7 +5,6 @@ from __future__ import annotations
 import tempfile
 from bisect import bisect_right
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -106,12 +105,6 @@ class IndexedTable:
                     self.ranges[identity][1] = offset + 1
                 offset += 1
         table.close()
-
-    @cached_property
-    def split_content_keys(self):
-        from sequifier.io.partitioning import table_content_keys
-
-        return table_content_keys(pl.scan_parquet(self.path))
 
     def load(self, identity):
         import pyarrow.parquet as pq
@@ -317,14 +310,6 @@ class EpisodeRows:
             raise ValueError("Source columns do not cover the requested observations")
         return self.rows.slice(offset, len(positions)).select(columns)
 
-    def split_key(self, sequence):
-        from sequifier.io.partitioning import table_content_keys
-
-        key = table_content_keys(self.rows.lazy())[sequence]
-        if self.static is not None:
-            return key, table_content_keys(self.static.lazy())[sequence]
-        return key
-
 
 @dataclass(frozen=True)
 class TableEpisodeReference:
@@ -346,30 +331,6 @@ class TableEpisodeReference:
         if isinstance(self.table, IndexedEpisodeTable):
             return self.table.training_coordinates(self.sequence_id, model_view)
         return self.windows or ()
-
-    @property
-    def content_key(self):
-        if isinstance(self.table, IndexedEpisodeTable):
-            return self.table.view.dataset["sequences"][str(self.sequence_id)].get(
-                "content_key"
-            )
-        return None
-
-    @property
-    def split_content_key(self):
-        if self.prepared or not isinstance(self.table, IndexedTable):
-            return None
-        key = self.table.split_content_keys[self.sequence_id]
-        if self.static_table is not None:
-            return key, self.static_table.split_content_keys[self.sequence_id]
-        return key
-
-    @property
-    def used_for_fitting(self) -> bool:
-        return (
-            isinstance(self.table, IndexedEpisodeTable)
-            and self.sequence_id in self.table.view.fitted_sequences
-        )
 
     def source_columns(self, positions, columns):
         """Read auxiliary fields at the same contiguous observation coordinates."""

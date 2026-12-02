@@ -27,10 +27,9 @@ class OfflineData:
 
     @property
     def contract(self):
-        contract = [
+        contract: list[dict] = [
             {
-                "episodes": part.episode_fingerprints,
-                "episode_ids": part.episode_ids,
+                "episodes": len(part.episode_ids),
                 "decisions": len(part),
             }
             for part in (self.training, self.validation)
@@ -76,7 +75,7 @@ def prepare_offline(run, phase, catalog, cache, membership):
     if key in cache:
         return cache[key]
 
-    def select(refs):
+    def select(refs, *, held_out=False):
         from sequifier.io.episode_corpus import EpisodeView
 
         views = []
@@ -98,19 +97,24 @@ def prepare_offline(run, phase, catalog, cache, membership):
                         population,
                         partition.validation_fraction,
                         run.seed,
-                        group_identical=True,
                     )
                     membership[identity] = tuple(
-                        {population.episode_ids[i] for i in subset}
+                        {population.sequence_ids[i] for i in subset}
                         for subset in indices
                     )
                 allowed = membership[identity][int(partition.split == "validation")]
                 part = catalog.dataset([partition.part])
                 part = part.subset(
                     i
-                    for i, episode in enumerate(part.episode_ids)
-                    if episode in allowed
+                    for i, sequence in enumerate(part.sequence_ids)
+                    if sequence in allowed
                 )
+                if held_out and len(part.episodes):
+                    view = part.episodes.indexed_view(0)
+                    if view is not None and view.is_fitting_split:
+                        raise ValueError(
+                            f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
+                        )
             validate_reward_coverage(part)
             views.append(part.episodes)
         return EpisodeDecisions(
@@ -121,26 +125,13 @@ def prepare_offline(run, phase, catalog, cache, membership):
         )
 
     training = select(phase.sources)
-    validation = select(phase.evaluation.sources)
+    validation = select(phase.evaluation.sources, held_out=True)
     for part in (training, validation):
         validate_reward_coverage(part)
     if not len(training) or not len(validation):
         raise ValueError(
             f"phases.{phase.name}: nonempty train and validation partitions required"
         )
-    for attribute, train_ids, validation_ids in (
-        ("all_episode_ids", training.all_episode_ids, validation.all_episode_ids),
-        ("group_ids", training.group_ids, validation.group_ids),
-        (
-            "demonstration_keys",
-            training.demonstration_keys,
-            validation.demonstration_keys,
-        ),
-    ):
-        if (set(train_ids) & set(validation_ids)) - {None}:
-            raise ValueError(
-                f"phases.{phase.name}: {attribute} crosses train/validation partitions"
-            )
     data = OfflineData(training, validation)
     cache[key] = data
     return data

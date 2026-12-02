@@ -1,6 +1,5 @@
 """Read the typed inputs and outputs preserved in Sequifier run records."""
 
-import hashlib
 import json
 import os
 from collections import defaultdict
@@ -53,12 +52,11 @@ def _artefacts(entries, excluded=(), *, kinds=None):
     for name, value in entries.items():
         if value is None or name in excluded:
             continue
-        digest = value if isinstance(value, str) else value["sha256"]
+        digest = value if isinstance(value, str) else value.get("sha256")
         stamp = () if isinstance(value, str) else tuple(value.get("stat", ()))
         if (
             not Path(name).is_absolute()
-            or not isinstance(digest, str)
-            or not digest
+            or not (digest or stamp)
             or any(not isinstance(n, int) for n in stamp)
         ):
             raise ValueError("Invalid recorded file identity")
@@ -89,28 +87,7 @@ def _inputs(entries, selection, kinds=None):
     return _artefacts(entries, kinds=kinds)
 
 
-def _computation(kind, path, record, content):
-    if kind == "indexed":
-        if record.get("format") != "sequifier.indexed-sequences":
-            return None
-        require_contract_version(
-            "indexed dataset", record["version"], ContractVersions.INDEXED_SEQUENCES
-        )
-        provenance = record.get("provenance") or {}
-        if "preparation" not in provenance:
-            return None
-        dest = path.parent
-        sources = {entry["path"]: entry["sha256"] for entry in provenance["files"]}
-        outputs = {
-            str(dest / name): digest for name, digest in record["checksums"].items()
-        }
-        outputs[str(path)] = hashlib.sha256(content).hexdigest()
-        kinds = {
-            name: "prepared split" for name in outputs if name.endswith(".split.json")
-        }
-        return ("preprocess", dest), Computation(
-            "preprocess", dest, _artefacts(sources), _artefacts(outputs, kinds=kinds)
-        )
+def _computation(kind, path, record):
     if kind == "train":
         if record.get("artifact_type") != "sequifier_run_manifest":
             return None
@@ -120,12 +97,7 @@ def _computation(kind, path, record, content):
         if record["status"] != "complete":
             return None
         saved = record.get("computation", {})
-        # Source provenance is what the run consumed. Input observations supply
-        # cached stat information only when their bytes agree with that evidence.
-        sources = dict(record["source_provenance"])
-        for name, observed in saved.get("inputs", {}).items():
-            if observed and observed["sha256"] == sources.get(name):
-                sources[name] = observed
+        sources = record["source_provenance"]
         inputs = _inputs(sources, saved)
         kinds = {p: "model export" for p in record["exports"]}
         for phase in record.get("phases", ()):
@@ -203,12 +175,6 @@ def _records(root, errors):
         dirs[:] = sorted(
             d for d in dirs if d not in {".git", ".hg", ".venv", "__pycache__"}
         )
-        if (
-            "dataset.json" in files
-            and "metadata.json" in files
-            and not (base.parent / WORKSPACE_DIR / f"{base.name}.run.json").exists()
-        ):
-            yield "indexed", base / "dataset.json"
         if base.name == WORKSPACE_DIR:
             dirs.clear()
             yield from (
@@ -252,7 +218,7 @@ def recorded_computations(root, errors):
             ):
                 raise ValueError("Record is outside this project or unavailable")
             content = path.read_bytes()
-            parsed = _computation(kind, path, json.loads(content), content)
+            parsed = _computation(kind, path, json.loads(content))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             errors.append(str(path))
             continue

@@ -4,10 +4,8 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
-import polars as pl
 import pyarrow as pa
 
-from sequifier.fingerprints import file_checksum
 from sequifier.training.distributed_strategy import on_writer
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
@@ -16,6 +14,7 @@ from sequifier.trajectory.sequence_output import (
     trajectory_coordinates,
     write_parts,
 )
+from sequifier.trajectory.sources import committed_parquet_path
 
 
 def _collection_type(algorithm, output):
@@ -60,7 +59,7 @@ class CollectedSequences:
         self.phase = context.phase.name
         self.algorithm = context.phase.algorithm
         self.parts = list(state.get("sequence_parts", ()))
-        self.committed = {}
+        self.committed = dict(state.get("sequence_positions", {}))
         self.namespace = state.get("sequence_namespace") or (
             f"{context.metrics.run_id}/{context.index}"
             if context.metrics
@@ -80,36 +79,21 @@ class CollectedSequences:
                 *self.policy.static_columns,
             ):
                 raise ValueError("__collection is reserved for rollout diagnostics")
-            on_writer(self.strategy, self._restore_parts)
 
-    def _restore_parts(self):
+            on_writer(self.strategy, self._require_parts)
+
+    def _require_parts(self):
+        directory = Path(self.output.manifest_path).parent
         for part in self.parts:
-            path = Path(self.output.manifest_path).parent / part["path"]
-            if file_checksum(path) != part["sha256"]:
-                raise ValueError(f"Committed sequence shard changed: {path}")
-            columns = pl.scan_parquet(path).collect_schema()
-            if {self.layout.mask_column, *self.layout.actions.values()} - set(columns):
-                raise ValueError(
-                    "Committed rollout parts use an incompatible trajectory layout"
-                )
-            coordinates = pl.read_parquet(
-                path, columns=["sequenceId", "sequenceName", "itemPosition"]
-            )
-            self._extend(self.committed, coordinates.iter_rows())
-
-    @staticmethod
-    def _extend(committed, coordinates):
-        for sequence, name, position in coordinates:
-            expected_name, next_position = committed.get(sequence, (name, 0))
-            if name != expected_name or position != next_position:
-                raise ValueError(
-                    f"Sequence {sequence} expected {expected_name!r} at position {next_position}, got {name!r} at {position}"
-                )
-            committed[sequence] = (name, position + 1)
+            committed_parquet_path(directory, part)
 
     def checkpoint(self):
         return (
-            {"sequence_namespace": self.namespace, "sequence_parts": self.parts}
+            {
+                "sequence_namespace": self.namespace,
+                "sequence_parts": self.parts,
+                "sequence_positions": self.committed,
+            }
             if self.output
             else {}
         )

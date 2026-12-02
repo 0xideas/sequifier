@@ -292,7 +292,7 @@ def execute_policy(
         identity or RunIdentity.start(recovery.run_id if recovery else None)
     )
     if recovery is not None:
-        recovery.validate_dependencies(config, data_identity)
+        recovery.validate_dependencies(data_identity)
         require_equal(
             adapter_contract, recovery.adapter_contract, "resume.environments"
         )

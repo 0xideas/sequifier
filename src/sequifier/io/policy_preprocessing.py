@@ -85,9 +85,7 @@ class EpisodeAudit:
     ordinal: int
     record: EpisodeMetadata
     usable: int | None
-    demonstration: str | None
     bounds: list | None
-    split_key: tuple | None = None
     assigned: int | None = None
 
     @classmethod
@@ -212,19 +210,12 @@ class AuditEpisode:
     def __call__(self, source, ordinal):
         raw = source.read_rows()
         episode = source.load(raw)
-        record = episode_metadata(episode, source, self.fit.policy)
-        usable, key = record.eligible_length, record.demonstration
+        record = episode_metadata(episode, self.fit.policy)
+        usable = record.eligible_length
         bounds = (
             _episode_bounds(raw, episode, self.config) if usable is not None else None
         )
-        audit = EpisodeAudit(ordinal, record, usable, key, bounds)
-        if (
-            usable is not None
-            and self.config.split_method == "between_sequence"
-            and len(self.config.splits) > 1
-            and not source.prepared
-        ):
-            audit.split_key = raw.split_key(record.sequence_id)
+        audit = EpisodeAudit(ordinal, record, usable, bounds)
         table = self.fit.table(source, episode)
         summary = (
             self.fit.observe(table, audit)

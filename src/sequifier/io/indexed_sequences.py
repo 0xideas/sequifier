@@ -1,6 +1,5 @@
 """Persistent item storage and coordinate-only views of sequence windows."""
 
-import hashlib
 import json
 import os
 from bisect import bisect_right
@@ -21,7 +20,6 @@ import torch
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
 from sequifier.io.atomic import atomic_path
 from sequifier.io.preprocessing import normalization_statistics
@@ -189,7 +187,6 @@ class IndexedSequenceWriter:
         *,
         episode_id=None,
         group_id=None,
-        content_key=None,
         trajectory=None,
     ):
         """Commit item rows or promote an encoded worker result to a checkpoint."""
@@ -206,7 +203,6 @@ class IndexedSequenceWriter:
                 windows,
                 episode_id=episode_id,
                 group_id=group_id,
-                content_key=content_key,
                 trajectory=trajectory,
             )
             return
@@ -237,7 +233,6 @@ class IndexedSequenceWriter:
             windows,
             episode_id=episode_id,
             group_id=group_id,
-            content_key=content_key,
             trajectory=trajectory,
         )
 
@@ -251,7 +246,6 @@ class IndexedSequenceWriter:
         *,
         episode_id=None,
         group_id=None,
-        content_key=None,
         trajectory=None,
     ):
         """Register a completed item file and append its placements in publication order."""
@@ -274,7 +268,6 @@ class IndexedSequenceWriter:
             "length": length,
             "episode_id": episode_id,
             "group_id": group_id,
-            "content_key": content_key,
         }
         if trajectory is not None:
             self.sequences[sequence_id]["trajectory"] = trajectory
@@ -365,12 +358,10 @@ class IndexedSequenceWriter:
             "version": version,
             "metadata": metadata_path.name,
             "original_metadata": original_path.name,
-            "feature_contract": feature_contract_id(metadata_path),
             "sequences": self.sequences,
-            "checksums": {
-                str(path.relative_to(self.root)): file_checksum(path)
-                for path in self.files
-            },
+            "members": sorted(
+                {str(path.relative_to(self.root)) for path in self.files}
+            ),
         }
         if provenance is not None:
             manifest["provenance"] = provenance
@@ -381,9 +372,7 @@ class IndexedSequenceWriter:
         if index_split is not None:
             for split_path in values.split_paths:
                 path = self.root / split_path
-                if index_split(path):
-                    manifest["checksums"][path.name] = file_checksum(path)
-            write_json(manifest_path, manifest)
+                index_split(path)
         os.rename(self.root, self.destination)
 
 
@@ -417,12 +406,12 @@ class IndexedView:
         return [
             self.path,
             self.manifest_path,
-            *(self.root / name for name in self.dataset["checksums"]),
+            *(self.root / name for name in self.dataset["members"]),
         ]
 
     def validation_only_files(self):
         """Parts covered by whole-store integrity checks but outside the selected view."""
-        members = self.dataset["checksums"]
+        members = self.dataset["members"]
         siblings = {
             self.root / name
             for name in members
@@ -436,21 +425,11 @@ class IndexedView:
             self.root / row["path"] for row in rows.values() if row["path"] not in used
         }
 
-    def verify(self, *, include_media=False):
+    def input_files(self, *, include_media=False):
         self.validate_resources()
-        if feature_contract_id(self.metadata_path) != self.dataset["feature_contract"]:
-            raise ValueError(
-                f"{self.path}: indexed feature contract disagrees with metadata"
-            )
-        dependencies = {
-            path: file_checksum(path) for path in dict.fromkeys(self.dependencies())
-        }
-        for name, expected in self.dataset["checksums"].items():
-            path = self.root / name
-            if dependencies[path] != expected:
-                raise ValueError(f"Indexed dataset checksum disagrees with {path}")
+        paths = self.dependencies()
         if not include_media:
-            return dependencies
+            return paths
         from sequifier.io.images import media_files
 
         prefix = self._metadata.preconditioning_image
@@ -458,9 +437,8 @@ class IndexedView:
         if prefix and prefix.paths:
             locations.extend(prefix.paths.values())
         for location in filter(None, locations):
-            for path in media_files(location, str(self.root)):
-                dependencies[path] = file_checksum(path)
-        return dependencies
+            paths.extend(media_files(location, str(self.root)))
+        return paths
 
     @cached_property
     def _metadata(self):
@@ -537,10 +515,10 @@ class IndexedView:
         if self.static_path:
             resources.add(Path(self.static_path))
         if missing := resources - {
-            self.root / name for name in self.dataset["checksums"]
+            self.root / name for name in self.dataset["members"]
         }:
             raise ValueError(
-                f"{self.path}: resources missing from checksums: {sorted(missing)}"
+                f"{self.path}: unlisted dataset resources: {sorted(missing)}"
             )
 
         columns = set(metadata.static_columns)
@@ -598,6 +576,22 @@ class IndexedView:
                         f"{location} has an incompatible dtype for {column}: {dtype}"
                     )
 
+    @property
+    def is_fitting_split(self):
+        split = self.view["view"]
+        return split != "predict" and int(split) in self._metadata.fit_split_indices
+
+    @cached_property
+    def fitted_sequences(self):
+        """Episode coordinates in fitted splits, read from split manifests only."""
+        return {
+            sequence
+            for index in self._metadata.fit_split_indices
+            for sequence, _, _ in read_contract(
+                Path(self._metadata.split_paths[index]), VIEW_FORMAT
+            )["ranges"]
+        }
+
     def split_bounds(self):
         return {sequence: (low, high) for sequence, low, high in self.view["ranges"]}
 
@@ -638,38 +632,6 @@ class IndexedView:
                 start = first
             stop = offset + width
         yield start, stop
-
-    @property
-    def is_fitting_split(self) -> bool:
-        return (
-            self.view["view"] != "predict"
-            and int(self.view["view"]) in self._metadata.fit_split_indices
-        )
-
-    @cached_property
-    def fitted_sequences(self) -> frozenset[int]:
-        return frozenset(
-            sequence
-            for split in self._metadata.fit_split_indices
-            for sequence in IndexedView.load(
-                self._metadata.split_paths[split]
-            ).split_bounds()
-        )
-
-    def selection_keys(self):
-        keys = {
-            "sequence": set(),
-            "episode_id": set(),
-            "group_id": set(),
-            "content_key": set(),
-        }
-        for sequence in self.split_bounds():
-            keys["sequence"].add((self.manifest_path.resolve(), sequence))
-            record = self.dataset["sequences"][str(sequence)]
-            for field in ("episode_id", "group_id", "content_key"):
-                if record.get(field) is not None:
-                    keys[field].add(record[field])
-        return keys
 
     def layout(self, window_view):
         metadata = self.metadata()
@@ -913,20 +875,6 @@ class WindowIndex:
                 rows.append(row)
             start, part = stop, part + 1
         return rows
-
-
-def feature_contract_id(path):
-    """Hash feature semantics independently of split and media locations."""
-    metadata = load_dataset_metadata(str(path))
-    values = metadata.feature_contract(
-        metadata.column_data_types,
-        metadata.image_sources,
-        use_prefix=metadata.preconditioning_image is not None,
-        raw_inputs=True,
-    )
-    values["static_columns"] = metadata.static_columns
-    encoded = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _stored_feature_columns(metadata):

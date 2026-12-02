@@ -35,10 +35,8 @@ class EpisodeDecisions(EpisodeFeatures):
         self.config = config
         self.episode_cache_size = episode_cache_size
         self.exclusions = {}
-        self.all_episode_ids = []
         self.episode_ids = []
         self.sequence_ids = []
-        self.demonstration_keys = []
         self.group_ids = []
         self.lengths = []
         self.cumulative_lengths = []
@@ -56,32 +54,23 @@ class EpisodeDecisions(EpisodeFeatures):
             ).view()
         )
         eligible = []
-        seen = set()
         for index in range(len(view)):
             record = view.metadata(index)
             episode_id = record.episode_id
-            if episode_id in seen:
-                raise ValueError(f"duplicate episode ID {episode_id!r}")
-            seen.add(episode_id)
-            self.all_episode_ids.append(episode_id)
             if record.exclusion:
                 self.exclusions[episode_id] = record.exclusion
                 continue
-            length, demonstration = record.eligible_length, record.demonstration
-            assert length is not None and demonstration is not None
+            length = record.eligible_length
+            assert length is not None
             eligible.append(index)
             self.episode_ids.append(episode_id)
             self.sequence_ids.append(record.sequence_id)
-            self.demonstration_keys.append(demonstration)
             self.group_ids.append(record.group_id)
             self.lengths.append(length)
             self.cumulative_lengths.append(
                 length + (self.cumulative_lengths[-1] if self.cumulative_lengths else 0)
             )
         self.episodes = view.subset(eligible)
-        self.episode_fingerprints = [
-            self.episodes.metadata(i).fingerprint for i in range(len(self.episodes))
-        ]
         super().__init__(self.episodes, config, self.lengths)
 
     def __len__(self):
@@ -147,57 +136,22 @@ class EpisodeWindowSampler(Sampler):
                 yield offset + step
 
 
-def episode_split_assignments(dataset, fractions, seed, *, group_identical):
-    """Return one supervised split index per eligible policy episode."""
-    sequences = dataset.sequence_ids
-    content = {}
-    if group_identical and len(fractions) > 1:
-        for index, seq in enumerate(sequences):
-            reference = dataset.episodes.source(index)
-            content[seq] = (
-                getattr(reference, "split_content_key", None)
-                or dataset.demonstration_keys[index]
-            )
-    return assign_policy_splits(
-        sequences,
-        dataset.group_ids,
-        dataset.demonstration_keys,
-        content,
-        fractions,
-        seed,
-        group_identical=group_identical,
-    )
-
-
-def assign_policy_splits(
-    sequences, groups, demonstrations, content, fractions, seed, *, group_identical
-):
+def assign_policy_splits(sequences, groups, fractions, seed):
+    groups_by_id = dict(zip(sequences, groups, strict=True))
     assignments = sequence_assignments(
-        sequences, dict(zip(sequences, groups, strict=True)), content, fractions, seed
+        groups_by_id.keys(), groups_by_id, fractions, seed
     )
-    if group_identical:
-        # Distinct source records can become the same demonstration after selecting
-        # model features. Keep the physical partition authoritative and catch leakage.
-        owners = {}
-        for seq, key in zip(sequences, demonstrations, strict=True):
-            if owners.setdefault(key, assignments[seq]) != assignments[seq]:
-                raise ValueError(
-                    "Identical policy demonstrations cross recorded splits. "
-                    "Give these sequences the same groupId in the source."
-                )
     return [assignments[seq] for seq in sequences]
 
 
-def episode_partition_indices(
-    dataset, validation_fraction=0.2, seed=1010, *, group_identical=False
-):
+def episode_partition_indices(dataset, validation_fraction=0.2, seed=1010):
     if not 0 < validation_fraction < 1:
         raise ValueError("validation_fraction must be in (0,1)")
-    assignments = episode_split_assignments(
-        dataset,
+    assignments = assign_policy_splits(
+        dataset.sequence_ids,
+        dataset.group_ids,
         [1 - validation_fraction, validation_fraction],
         seed,
-        group_identical=group_identical,
     )
     return tuple(
         tuple(i for i, part in enumerate(assignments) if part == split)
@@ -205,14 +159,10 @@ def episode_partition_indices(
     )
 
 
-def split_by_episode(
-    dataset, validation_fraction=0.2, seed=1010, *, group_identical=False
-):
+def split_by_episode(dataset, validation_fraction=0.2, seed=1010):
     return tuple(
         dataset.subset(indices)
-        for indices in episode_partition_indices(
-            dataset, validation_fraction, seed, group_identical=group_identical
-        )
+        for indices in episode_partition_indices(dataset, validation_fraction, seed)
     )
 
 
@@ -227,13 +177,11 @@ class PolicyDataCatalog:
         *,
         preference_manifests=None,
         episode_records=None,
-        sequence_names=None,
         cache_owner=None,
     ):
         self.sources, self.config, self.cache_size = sources, config, cache_size
         self.cache_owner = cache_owner
         self.corpora = {}
-        self.sequence_names = {} if sequence_names is None else sequence_names
         self.episode_records = episode_records if episode_records is not None else {}
         self.datasets = {}
         self.preference_manifests = (
@@ -258,7 +206,6 @@ class PolicyDataCatalog:
                         self.cache_size,
                         cache_owner=self.cache_owner,
                         records=self.episode_records.get(name),
-                        sequence_names=self.sequence_names,
                     )
                     self.corpora[name] = corpus
                     self.episode_records[name] = corpus.records

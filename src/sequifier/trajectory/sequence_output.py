@@ -6,6 +6,7 @@ from itertools import islice
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import polars as pl
 import pyarrow.parquet as pq
@@ -103,13 +104,17 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
 
 
 def _store_parquet(source, manifest, destination_scope: DestinationScope = nullcontext):
-    checksum = file_checksum(source)
+    # Inference repair addresses a previously published output by its stable name.
+    name = uuid4().hex if destination_scope is nullcontext else file_checksum(source)
     parts = manifest.with_name(manifest.name + ".parts")
-    destination = parts / (checksum + ".parquet")
+    destination = parts / (name + ".parquet")
     with destination_scope(destination) as staged:
         with atomic_path(staged, durable=True) as temporary:
             copyfile(source, temporary)
-    return {"path": str(destination.relative_to(manifest.parent)), "sha256": checksum}
+    return {
+        "path": str(destination.relative_to(manifest.parent)),
+        "size_bytes": source.stat().st_size,
+    }
 
 
 def arrival_table(batch, layout, policy, collection_type=None):
@@ -261,7 +266,7 @@ def publish_sequences(
             **sequence_metadata,
             "path": Path(sequence_metadata["path"]).name,
         }
-        snapshot = data_file.parent / (fingerprint(pinned) + ".manifest.json")
+        snapshot = data_file.parent / (data_file.stem + ".manifest.json")
         write_json_atomic(snapshot, pinned)
         reports = {
             "committed_sequence_manifest": str(snapshot),

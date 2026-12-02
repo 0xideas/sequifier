@@ -53,9 +53,6 @@ class EpisodeFeatures:
                 )
         self._features_validated = False
         self._validated_statistics = None
-        ids = [episodes.metadata(i).episode_id for i in range(len(episodes))]
-        if len(ids) != len(set(ids)):
-            raise ValueError("duplicate episode IDs in fitting view")
 
     def derived_path(self, kind, settings=None):
         if self.cache_root is None:

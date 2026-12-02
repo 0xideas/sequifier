@@ -75,7 +75,7 @@ See [continuation rules](configs/train.md#optimization-across-phases) for
 
 ## Offline data
 
-Sequence sources accept CSV or Parquet observation rows, a checksummed sequence
+Sequence sources accept CSV or Parquet observation rows, a sequence
 manifest, or prepared histories. Declare the observation and static column names
 under `source.columns` when importing a table without a model. Each sequence
 starts at zero and ends with the genuine final observation. Every position
@@ -88,12 +88,9 @@ Use `source.action_columns` to map logical actions to physical columns,
 `sequenceName` for a stable episode label, and `groupId` for related episodes.
 Forecast predictions used as actions require `action_semantics: executed_predictions`.
 
-Setting `partition.validation_fraction` generates explicit train and validation views. The partition keeps transitive episode/group/duplicate-content components
-together and requires at least two components. Explicit `evaluation.sources`
-undergo the same overlap checks. Codecs and moments are fitted only on training
-coverage. Indexed storage and bounded episode caches are shared across phases;
+Setting `partition.validation_fraction` generates train and validation views from sequence IDs, the configured seed, and declared groups. Explicit `evaluation.sources` uses the selected records directly. Codecs and moments are fitted on training coverage. Indexed storage and bounded episode caches are shared across phases;
 windows are constructed on demand. `import_sequences` exports a canonical raw
-Parquet observation table and its checksummed manifest. See the
+Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
 Imitation minimizes joint action NLL. Return conditioning requires rewards and
@@ -119,9 +116,7 @@ critic diagnostics are separate. Critics are fresh per phase and are not exporte
 A preference manifest declares `format: sequifier.preference-pairs` and
 `pairs`. Each pair has `pair_id`, `context_id`, optional `group_id`, and
 `chosen`/`rejected` spans `{source, episode_id, start, end}`. Bounds are zero-based,
-start-inclusive/end-exclusive within loaded episode rows. Initial executable
-histories must match. Duplicate IDs, overlapping/identical alternatives and
-incompatible contexts fail before training. Rewards do not imply preferences.
+start-inclusive/end-exclusive within loaded episode rows. Each span must resolve to one eligible episode in its source. Rewards do not imply preferences.
 
 DPO minimizes `-logsigmoid(beta * ((s_actor_chosen-s_actor_rejected) -
 (s_ref_chosen-s_ref_rejected)))`, where each score sums valid decision log likelihoods.
@@ -334,7 +329,7 @@ phase models with the checkpoint so reports can be regenerated from the recorded
 positions. Mixed plans also retain their phase completion receipts. See
 [Training artifacts](training/artifacts.md).
 
-Source files and output-path conflicts are rechecked at phase boundaries.
+Recovery tracks input file versions by filesystem metadata.
 Atomic publication precedes checkpoint advancement, so completed phases never rerun.
 
 `resume.mode: exact` validates simulator snapshots or reproducible group starts.

@@ -50,7 +50,6 @@ class PreparedTrainingInputs:
         self._baseline = DependencyManifest()
         self._inputs = {}
         self._episode_records = {}
-        self._sequence_names = {}
         self._memberships = {}
         self._partitions = {}
         self._imitation_views = {}
@@ -72,7 +71,6 @@ class PreparedTrainingInputs:
             self._sources,
             self._baseline,
             self._episode_records,
-            self._sequence_names,
             self._memberships,
             self._partitions,
             self._imitation_views,
@@ -99,10 +97,9 @@ class PreparedTrainingInputs:
 
     def close(self):
         self._clear_data()
-        self._sequence_names.clear()
         self._inputs.clear()
         self._sources.clear()
-        # Keep the resolved config's checksum baseline for subsequent runs.
+        # Retain source file versions across runs using the resolved config.
         self._prepared_storage.resize(0)
 
     @contextmanager
@@ -247,7 +244,6 @@ class PreparedTrainingInputs:
                 config.episode_cache_size,
                 preference_manifests=self._preference_manifests,
                 episode_records=self._episode_records.setdefault(catalog_key, {}),
-                sequence_names=self._sequence_names,
                 cache_owner=self,
             )
         return prepare(

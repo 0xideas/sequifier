@@ -117,7 +117,6 @@ def collect_parallel_groups(
                         response, f"group-{state.group}-sample-{state.sample}"
                     )
                     del response
-                    collection.validate_initial(state)
             decisions = {}
             slots = sorted(active)
             for slot in slots:

@@ -42,6 +42,15 @@ class DependencyIndex:
         return hits
 
     def _status(self, item, current):
+        if item.sha256 is None:
+            try:
+                return (
+                    ""
+                    if tuple(file_stamp(item.path)) == item.stamp
+                    else "source changed"
+                )
+            except FileNotFoundError:
+                return "missing"
         if item.path not in current:
             try:
                 stamp = tuple(file_stamp(item.path))

@@ -536,7 +536,7 @@ def _index_encodings(reader, _):
     for encoding in ("raw", "model"):
         policy = reader.policy.model_copy(update={"input_encoding": encoding})
         source = replace(reader, policy=policy)
-        records[encoding] = asdict(episode_metadata(source.load(rows), source, policy))
+        records[encoding] = asdict(episode_metadata(source.load(rows), policy))
     return records
 
 
@@ -743,22 +743,11 @@ def _assign_splits(config, fit, audits):
     counts = [0] * len(config.splits)
     if config.split_method == "between_sequence":
         sequences = [audit.record.sequence_id for audit in audits]
-        content = (
-            {
-                audit.record.sequence_id: audit.split_key or audit.demonstration
-                for audit in audits
-            }
-            if len(counts) > 1
-            else {}
-        )
         assignments = assign_policy_splits(
             sequences,
             [audit.record.group_id for audit in audits],
-            [audit.demonstration for audit in audits],
-            content,
             list(plan.ratios),
             config.run.reproducibility.seed,
-            group_identical=True,
         )
         for audit, split in zip(audits, assignments, strict=True):
             audit.assigned = split
@@ -841,15 +830,12 @@ def _finish_fit(fit, schema, statistics):
 def _audit_episodes(config, sources, fit, workers, combined):
     statistics = FeatureStatistics()
     schema = None
-    audits, names, seen = [], {}, set()
+    audits, names = [], {}
     jobs = [(index, index) for index in range(len(sources))]
     for audit, current, summary in episode_results(
         AuditEpisode(fit, config, combined), sources, jobs, workers
     ):
         record = audit.record
-        if record.episode_id in seen:
-            raise ValueError(f"duplicate episode ID {record.episode_id!r}")
-        seen.add(record.episode_id)
         register_sequence_name(names, record.sequence_id, record.episode_id)
         try:
             schema = (
@@ -866,8 +852,6 @@ def _audit_episodes(config, sources, fit, workers, combined):
     if schema is None or not audits:
         raise ValueError("Policy preparation requires eligible episodes")
     _assign_splits(config, fit, audits)
-    for audit in audits:
-        audit.split_key = None
     return audits, schema, statistics
 
 
@@ -898,7 +882,6 @@ def _encode_and_register(config, writer, sources, audits, encoder):
             {},
             episode_id=record.episode_id,
             group_id=record.group_id,
-            content_key=record.content_key,
             trajectory=saved["seed"],
         )
         for split, bounds in saved["views"].items():

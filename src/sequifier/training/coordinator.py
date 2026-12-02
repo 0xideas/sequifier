@@ -44,6 +44,7 @@ from sequifier.artifacts.run_checkpoint import (
 )
 from sequifier.config.components import ResumeConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.fingerprints import file_checksum
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -324,9 +325,7 @@ def _run_learning_plan(config, prepared, environment):
 
     initial = config.initialize_from
     initial_identity = (
-        {"path": initial, "sha256": manifest.identity[str(Path(initial).resolve())]}
-        if initial
-        else None
+        {"path": initial, "sha256": file_checksum(initial)} if initial else None
     )
 
     def boundary():

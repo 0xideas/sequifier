@@ -29,8 +29,7 @@ state is private and does not enter configuration serialization or checkpoints.
 
 Historical decisions are reconstructed at their actual observation boundary.
 Termination disables bootstrap; truncation preserves the true final successor;
-a collection cutoff does not invent either boundary. Training/validation splits
-keep connected episode, group and duplicate-content components together.
+a collection cutoff does not invent either boundary. Generated sequence partitions use sequence IDs and declared groups.
 
 Phase handoffs publish selected weights before committing progress. Checkpoints
 retain optimizer/sampler/RNG state and validate representation, source, adapter and

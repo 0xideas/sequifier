@@ -7,7 +7,6 @@ from itertools import accumulate
 import torch
 
 from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import fingerprint
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.io.actions import action_batch
 from sequifier.io.batch import SequifierInputs
@@ -74,7 +73,6 @@ class ImitationWindows:
         self.lengths = []
         supplemental = 0
         histogram = Counter()
-        hashes = []
         offsets = {}
         for index, length in enumerate(decisions.lengths):
             episode = decisions.episodes.metadata(index)
@@ -135,18 +133,9 @@ class ImitationWindows:
                 )
             self.windows.extend(windows)
             self.lengths.append(len(windows))
-            hashes.append(
-                fingerprint(
-                    [
-                        (window.history_start, window.end, window.first_decision)
-                        for window in windows
-                    ]
-                )
-            )
         self.contract = {
             "version": ContractVersions.IMITATION_TRAINING_VIEW,
             "mode": "causal_windows",
-            "geometry": fingerprint(hashes),
             "windows": len(self.windows),
             "unique_decisions": len(decisions),
             "scored_occurrences": sum(histogram.values()),

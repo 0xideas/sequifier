@@ -21,9 +21,7 @@ def auxiliary_outputs(report):
             outputs[path] = {"json": manifest}
             entries = [manifest["sequence_metadata"], *manifest["shards"]]
             for entry in entries:
-                outputs[str(Path(path).parent / entry["path"])] = {
-                    "sha256": entry["sha256"]
-                }
+                outputs[str(Path(path).parent / entry["path"])] = {"trajectory": True}
     return outputs
 
 

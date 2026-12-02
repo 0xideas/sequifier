@@ -467,7 +467,7 @@ def resolve_inference_view(config, *, skip_metadata=False):
             raise ValueError(
                 "Indexed inference requires original preprocessing metadata"
             )
-        view.verify()
+        view.validate_resources()
     return view
 
 
