@@ -9,6 +9,7 @@ from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_corpus import EpisodeView, episode_content_key
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
+from sequifier.io.policy_cache import cache_path, read_cache, write_cache
 from sequifier.io.policy_window import PolicyWindowView, action_index
 
 
@@ -41,19 +42,52 @@ class PreferenceDataset:
         }
         self._fitting = None
         self._features_validated = False
+        self.cache_root = None
+        self.cache_key = None
+        names = {
+            span.source for pair in self.pairs for span in (pair.chosen, pair.rejected)
+        }
+        if names and all(corpora[name].cache_key for name in names):
+            self.cache_root = corpora[next(iter(names))].cache_root
+            self.cache_key = fingerprint(
+                {
+                    "sources": {name: corpora[name].cache_key for name in names},
+                    "pairs": [pair.model_dump() for pair in self.pairs],
+                }
+            )
+        path = self.derived_path("dpo-pairs")
+        cached = read_cache(path)
+        if cached is not None:
+            self.contract, self._components = cached
+            return
         self.contract = []
+        self._components = {}
         for pair in self.pairs:
             entries = []
+            components = [("context", pair.context_id)]
+            if pair.group_id is not None:
+                components.append(("group", pair.group_id))
+            alternatives = []
             for span in (pair.chosen, pair.rejected):
                 episode = self.episode(span)
                 if span.end > len(episode.actions):
                     raise ValueError(
                         f"pair {pair.pair_id}: span exceeds episode {span.episode_id}"
                     )
-                entries.append(
-                    {"span": span.model_dump(), "content": episode_content_key(episode)}
+                content = episode_content_key(episode)
+                alternative = self.alternative_key(span)
+                entries.append({"span": span.model_dump(), "content": content})
+                components.extend(
+                    [
+                        ("episode", span.episode_id),
+                        ("content", content),
+                        ("alternative", alternative),
+                    ]
                 )
-            if self.alternative_key(pair.chosen) == self.alternative_key(pair.rejected):
+                if episode.group_id is not None:
+                    components.append(("group", episode.group_id))
+                alternatives.append(alternative)
+            if alternatives[0] == alternatives[1]:
                 raise ValueError(
                     f"pair {pair.pair_id}: chosen/rejected alternatives have identical decision content"
                 )
@@ -65,6 +99,13 @@ class PreferenceDataset:
             ):
                 raise ValueError(f"pair {pair.pair_id}: chosen/rejected spans overlap")
             self.contract.append({"pair": pair.model_dump(), "alternatives": entries})
+            self._components[pair.pair_id] = components
+        write_cache(path, [self.contract, self._components])
+
+    def derived_path(self, kind):
+        if self.cache_root is not None:
+            return cache_path(self.cache_root, kind, self.cache_key)
+        return None
 
     def __len__(self):
         return len(self.pairs)
@@ -103,19 +144,7 @@ class PreferenceDataset:
         )
 
     def components(self, pair):
-        keys = [("context", pair.context_id)]
-        if pair.group_id is not None:
-            keys.append(("group", pair.group_id))
-        for span in (pair.chosen, pair.rejected):
-            episode = self.episode(span)
-            keys += [
-                ("episode", span.episode_id),
-                ("content", episode_content_key(episode)),
-                ("alternative", self.alternative_key(span)),
-            ]
-            if episode.group_id is not None:
-                keys.append(("group", episode.group_id))
-        return keys
+        return [tuple(entry) for entry in self._components[pair.pair_id]]
 
     def validate_holdout(self):
         for pair in self.pairs:
@@ -144,6 +173,10 @@ class PreferenceDataset:
 
     def validate_features(self):
         if self._features_validated:
+            return
+        path = self.derived_path("dpo-features")
+        if read_cache(path) is True:
+            self._features_validated = True
             return
         config = self.config
         view = PolicyWindowView(config)
@@ -202,6 +235,7 @@ class PreferenceDataset:
                     )
 
         self._features_validated = True
+        write_cache(path, True)
 
 
 def prepare_preferences(run, phase, catalog, cache, membership):

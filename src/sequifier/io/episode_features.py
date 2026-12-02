@@ -6,6 +6,7 @@ from dataclasses import replace
 import polars as pl
 
 from sequifier.config.policy_inputs import PolicyFittingSpec
+from sequifier.fingerprints import fingerprint
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittingRules,
@@ -13,6 +14,7 @@ from sequifier.io.feature_fitting import (
     validate_cardinality_values,
     vocabulary_sizes,
 )
+from sequifier.io.policy_cache import cache_path, read_cache, write_cache
 from sequifier.io.policy_window import encode_feature
 from sequifier.trajectory.returns import return_to_go
 
@@ -33,11 +35,32 @@ class EpisodeFeatures:
             if lengths is not None
             else [episodes.metadata(i).length for i in range(len(episodes))]
         )
+        self.cache_root = None
+        self.cache_key = None
+        if episodes.entries and not isinstance(config, PolicyFittingSpec):
+            corpora = {corpus for corpus, _ in episodes.entries}
+            if all(corpus.source_identity for corpus in corpora):
+                self.cache_root = episodes.entries[0][0].cache_root
+                self.cache_key = fingerprint(
+                    {
+                        "selection": [
+                            (c.source_identity, i) for c, i in episodes.entries
+                        ],
+                        "lengths": self.lengths,
+                        "policy": config.model_dump(mode="json"),
+                        "action_order": config.action_columns,
+                    }
+                )
         self._features_validated = False
         self._validated_statistics = None
         ids = [episodes.metadata(i).episode_id for i in range(len(episodes))]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate episode IDs in fitting view")
+
+    def derived_path(self, kind, settings=None):
+        if self.cache_root is None:
+            return None
+        return cache_path(self.cache_root, kind, [self.cache_key, settings])
 
     def values(self, episode, length, column):
         if column in episode.static_inputs:
@@ -86,6 +109,10 @@ class EpisodeFeatures:
     def validate_features(self) -> None:
         if self._features_validated:
             return
+        path = self.derived_path("features")
+        if read_cache(path) is True:
+            self._features_validated = True
+            return
         config = self.config
         # Validate held-out values against the fixed training codec before updates.
         for episode, length in zip(self.episodes, self.lengths):
@@ -96,12 +123,17 @@ class EpisodeFeatures:
                 encode_feature(value, column, config)
 
         self._features_validated = True
+        write_cache(path, True)
 
     def validate_normalization(self, interface):
         """Check fitted transforms at the input columns' stored precision."""
         statistics = interface.selected_columns_statistics
         signature = (interface.normalize_real_columns, statistics)
         if self._validated_statistics == signature:
+            return
+        path = self.derived_path("normalization", signature)
+        if read_cache(path) is True:
+            self._validated_statistics = deepcopy(signature)
             return
         from sequifier.io.policy_window import PolicyWindowView, checked_policy_features
 
@@ -116,6 +148,7 @@ class EpisodeFeatures:
                         f"episode {episode.episode_id}, item {episode.first_position + step}: {error}"
                     ) from error
         self._validated_statistics = deepcopy(signature)
+        write_cache(path, True)
 
     def normalization_statistics(self):
         """Use the same stable sample moments as supervised preprocessing."""

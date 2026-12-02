@@ -96,6 +96,7 @@ class SplitIndexWriter:
     def __init__(self, path):
         self.path = path
         self.ranges = []
+        self.history_starts = {}
         self.count = 0
         self.buffer = []
         self.writer = pq.ParquetWriter(path, WINDOW_INDEX_SCHEMA)
@@ -108,6 +109,7 @@ class SplitIndexWriter:
             self.append_row(row)
 
     def append_row(self, row):
+        self.history_starts.setdefault(row["sequence"], row["start"] + row["pad"])
         self.buffer.append(row)
         self.count += 1
         if len(self.buffer) == WINDOW_CHUNK_SIZE:
@@ -134,6 +136,14 @@ class SplitIndexWriter:
     def finish(self):
         self.flush()
         self.close()
+
+
+@dataclass(frozen=True)
+class EncodedItems:
+    sequence_id: int
+    path: Path
+    first: int
+    length: int
 
 
 class IndexedSequenceWriter:
@@ -182,6 +192,24 @@ class IndexedSequenceWriter:
         content_key=None,
         trajectory=None,
     ):
+        """Commit item rows or promote an encoded worker result to a checkpoint."""
+        if isinstance(items, EncodedItems):
+            sequence_id = items.sequence_id
+            checkpoint = self.item_checkpoint(sequence_id)
+            if not checkpoint.exists():
+                items.path.replace(checkpoint)
+            self.register_items(
+                sequence_id,
+                checkpoint,
+                items.first,
+                items.length,
+                windows,
+                episode_id=episode_id,
+                group_id=group_id,
+                content_key=content_key,
+                trajectory=trajectory,
+            )
+            return
         items = ordered_sequence_rows(items)
         sequence_ids = items["sequenceId"].unique()
         if (
@@ -269,7 +297,13 @@ class IndexedSequenceWriter:
         self.files.append(path)
 
     def publish(
-        self, metadata, *, feature_columns, original_metadata=None, provenance=None
+        self,
+        metadata,
+        *,
+        feature_columns,
+        original_metadata=None,
+        provenance=None,
+        index_split=None,
     ):
         version = ContractVersions.INDEXED_SEQUENCES
         metadata = dict(metadata)
@@ -321,6 +355,7 @@ class IndexedSequenceWriter:
                     "windows": index.path.name if index else None,
                     "window_count": index.count if index else 0,
                     "ranges": index.ranges if index else [],
+                    "history_starts": index.history_starts if index else {},
                 },
             )
         self.files.extend(self.root.glob("*.split.json"))
@@ -343,6 +378,12 @@ class IndexedSequenceWriter:
         view = IndexedView.load(self.root / values.split_paths[0])
         view.validate_resources()
         view.validate_item_columns(_stored_feature_columns(values))
+        if index_split is not None:
+            for split_path in values.split_paths:
+                path = self.root / split_path
+                if index_split(path):
+                    manifest["checksums"][path.name] = file_checksum(path)
+            write_json(manifest_path, manifest)
         os.rename(self.root, self.destination)
 
 
@@ -570,18 +611,7 @@ class IndexedView:
         alignment = PredictionAlignment.for_split(metadata, split)
         if alignment is None and not self.has_arrival_rows:
             return max(low, requested)
-        width = metadata.width_for_split(split)
-        placement = WindowPlacement.for_split(
-            self.dataset["sequences"][str(sequence)]["position"],
-            low,
-            high,
-            width,
-            getattr(metadata, "window_stride", None) or width,
-            alignment,
-            end=1,
-            arrivals=self.has_arrival_rows,
-        )
-        return max(requested, int(placement.starts[0] + placement.padding[0]))
+        return max(requested, self.view["history_starts"][str(sequence)])
 
     def covered_intervals(self, sequence, low, high):
         """Contiguous physical rows represented by the preprocessing windows."""

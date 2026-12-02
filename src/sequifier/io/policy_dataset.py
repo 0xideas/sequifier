@@ -13,18 +13,10 @@ from sequifier.io.batch import (
     SequifierBatch,
 )
 from sequifier.io.episode_cache import EpisodeCache
-from sequifier.io.episode_corpus import EpisodeCorpus, EpisodeView, episode_content_key
+from sequifier.io.episode_corpus import EpisodeCorpus, EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures, return_labels
 from sequifier.io.partitioning import sequence_assignments
 from sequifier.io.policy_window import PolicyWindowView, action_index
-
-
-def return_eligibility(episode, config):
-    length = episode.return_length(config.returns.finite_horizon)
-    if length is None:
-        missing = episode.transitions is None or episode.transitions.rewards is None
-        return None, None, "missing_rewards" if missing else "unknown_return_tail"
-    return length, episode_content_key(episode, length=length), None
 
 
 class EpisodeDecisions(EpisodeFeatures):
@@ -72,15 +64,11 @@ class EpisodeDecisions(EpisodeFeatures):
                 raise ValueError(f"duplicate episode ID {episode_id!r}")
             seen.add(episode_id)
             self.all_episode_ids.append(episode_id)
-            length = record.length
-            demonstration = record.content_key
-            if config.return_conditioned:
-                episode = view[index]
-                length, demonstration, reason = return_eligibility(episode, config)
-                if reason:
-                    self.exclusions[episode_id] = reason
-                    continue
-                assert length is not None
+            if record.exclusion:
+                self.exclusions[episode_id] = record.exclusion
+                continue
+            length, demonstration = record.eligible_length, record.demonstration
+            assert length is not None and demonstration is not None
             eligible.append(index)
             self.episode_ids.append(episode_id)
             self.sequence_ids.append(record.sequence_id)

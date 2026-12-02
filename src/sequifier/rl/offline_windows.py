@@ -11,6 +11,7 @@ from sequifier.fingerprints import fingerprint
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.io.actions import action_batch
 from sequifier.io.batch import SequifierInputs
+from sequifier.io.policy_cache import read_cache, write_cache
 from sequifier.io.policy_dataset import EpisodeWindowSampler
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
@@ -42,6 +43,31 @@ class ImitationWindows:
     def __init__(self, decisions, policy, support):
         self.decisions = decisions
         self.view = PolicyWindowView(policy)
+        path = decisions.derived_path(
+            "imitation-windows", [ContractVersions.IMITATION_TRAINING_VIEW, support]
+        )
+        saved = read_cache(path)
+        if saved is not None:
+            self.windows = [DecisionWindow(*row) for row in saved["windows"]]
+            self.lengths = saved["lengths"]
+            self.contract = saved["contract"]
+        else:
+            self._build(decisions, policy, support)
+            if path is not None:
+                write_cache(
+                    path,
+                    {
+                        "windows": [
+                            (w.episode, w.history_start, w.end, w.first_decision)
+                            for w in self.windows
+                        ],
+                        "lengths": self.lengths,
+                        "contract": self.contract,
+                    },
+                )
+        self.cumulative_lengths = list(accumulate(self.lengths))
+
+    def _build(self, decisions, policy, support):
         context = policy.context_length
         model_view = ModelWindowView(context, "policy", 1)
         self.windows = []
@@ -51,10 +77,10 @@ class ImitationWindows:
         hashes = []
         offsets = {}
         for index, length in enumerate(decisions.lengths):
-            episode = decisions.episodes[index]
+            episode = decisions.episodes.metadata(index)
             source = decisions.episodes.source(index)
             origin = episode.first_position
-            prefix = len(episode.context or ())
+            prefix = episode.context_size
             if isinstance(source, TableEpisodeReference) and source.prepared:
                 coordinates = source.training_coordinates(model_view)
                 if source.metadata is None:
@@ -117,7 +143,6 @@ class ImitationWindows:
                     ]
                 )
             )
-        self.cumulative_lengths = list(accumulate(self.lengths))
         self.contract = {
             "version": ContractVersions.IMITATION_TRAINING_VIEW,
             "mode": "causal_windows",

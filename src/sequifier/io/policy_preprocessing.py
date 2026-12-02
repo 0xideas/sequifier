@@ -24,7 +24,6 @@ from sequifier.io.feature_fitting import (
     cast_input_columns,
 )
 from sequifier.io.indexed_sequences import ROW_GROUP_SIZE, SplitIndexWriter
-from sequifier.io.policy_dataset import return_eligibility
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.sequence import (
     DOMAIN_OBSERVATIONS,
@@ -214,9 +213,7 @@ class AuditEpisode:
         raw = source.read_rows()
         episode = source.load(raw)
         record = episode_metadata(episode, source, self.fit.policy)
-        usable, key = record.length, record.content_key
-        if self.fit.policy.return_conditioned:
-            usable, key, _ = return_eligibility(episode, self.fit.policy)
+        usable, key = record.eligible_length, record.demonstration
         bounds = (
             _episode_bounds(raw, episode, self.config) if usable is not None else None
         )
@@ -333,7 +330,9 @@ class EncodeEpisode:
                 finally:
                     index.close()
             views[str(split)] = [placement.low, placement.high]
-        with atomic_path(self.workspace / f"items-{sequence_id}.parquet") as temporary:
+        with atomic_path(
+            self.workspace / f"encoded-{sequence_id}.parquet"
+        ) as temporary:
             rows.write_parquet(temporary, row_group_size=ROW_GROUP_SIZE)
         write_json_atomic(
             self.workspace / f"encoded-{sequence_id}.json",

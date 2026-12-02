@@ -31,6 +31,7 @@ def _data_policy_contract(policy):
         "interface_name": policy.interface_name,
         "observation_columns": policy.observation_columns,
         "static_columns": policy.static_columns,
+        "raw_mask_column": policy.raw_mask_column,
         "action_columns": policy.action_columns,
         "input_encoding": policy.input_encoding,
     }

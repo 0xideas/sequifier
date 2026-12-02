@@ -2,18 +2,19 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_cache import EpisodeCache
+from sequifier.io.policy_cache import cache_path, read_cache, write_cache
 from sequifier.io.policy_window import action_index
 from sequifier.io.sequence import SequenceEpisode, register_sequence_name
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.sequence_output import sequence_coordinate
 from sequifier.trajectory.sources import ResolvedSequenceSource
-from sequifier.trajectory.tables import TableEpisodeReference
+from sequifier.trajectory.tables import IndexedEpisodeTable, TableEpisodeReference
 
 
 def _load(source) -> SequenceEpisode:
@@ -30,6 +31,11 @@ class EpisodeMetadata:
     length: int
     content_key: str
     fingerprint: str
+    first_position: int
+    context_size: int
+    eligible_length: int | None
+    demonstration: str | None
+    exclusion: str | None
 
 
 @dataclass(frozen=True)
@@ -51,16 +57,90 @@ def episode_metadata(episode, source, config):
         action_index(value, config)
     if episode.previous_action is not None:
         action_index(episode.previous_action, config)
+    length = len(episode.actions)
+    content = getattr(source, "content_key", None) or episode_content_key(episode)
+    eligible, demonstration, exclusion = length, content, None
+    if config.return_conditioned:
+        eligible = episode.return_length(config.returns.finite_horizon)
+        if eligible is None:
+            missing = episode.transitions is None or episode.transitions.rewards is None
+            exclusion = "missing_rewards" if missing else "unknown_return_tail"
+            demonstration = None
+        else:
+            demonstration = episode_content_key(episode, length=eligible)
     return EpisodeMetadata(
         episode.episode_id,
         episode.sequence_id
         if episode.sequence_id is not None
         else sequence_coordinate(episode.episode_id),
         episode.group_id,
-        len(episode.actions),
-        getattr(source, "content_key", None) or episode_content_key(episode),
+        length,
+        content,
         fingerprint(episode.model_dump(mode="json", exclude={"sequence_id"})),
+        episode.first_position,
+        len(episode.context or ()),
+        eligible,
+        demonstration,
+        exclusion,
     )
+
+
+def episode_projection(reader, policy):
+    """Inputs that determine decoded episode rows and action validation."""
+    source = reader.source
+    context = policy.context_length
+    if isinstance(reader.table, IndexedEpisodeTable):
+        table = reader.table
+        # Complete episodes and leading fragments never trim a left-hand prefix.
+        if all(
+            low <= table.view.dataset["sequences"][str(seq)]["position"] + 1
+            for seq, (low, _) in table.ranges.items()
+        ):
+            context = None
+    return fingerprint(
+        {
+            "observations": policy.observation_columns,
+            "static": policy.static_columns,
+            "actions": {
+                k: v.model_dump(mode="json") for k, v in policy.actions.items()
+            },
+            "action_order": policy.action_columns,
+            "return_conditioned": policy.return_conditioned,
+            "return_horizon": policy.returns.finite_horizon
+            if policy.return_conditioned
+            else None,
+            "encoding": policy.input_encoding,
+            "context": context,
+            "mask": reader.mask_column or policy.raw_mask_column,
+            "mapping": reader.action_mapping,
+            "namespace": source.episode_namespace,
+            "end": source.episode_end,
+            "source_encoding": None if reader.prepared else source.encoding,
+        }
+    )
+
+
+def source_metadata(source, readers, policy):
+    if not isinstance(source, ResolvedSequenceSource) or not readers:
+        return [episode_metadata(_load(reader), reader, policy) for reader in readers]
+    reader = readers[0]
+    key = episode_projection(reader, policy)
+    path = cache_path(source.project_root, "episodes", [source.cache_key, key])
+    saved = None
+    if isinstance(reader.table, IndexedEpisodeTable):
+        saved = reader.table.view.view.get("policy_episodes", {}).get(key)
+    if saved is None:
+        saved = read_cache(path)
+    if saved is not None:
+        rows = [EpisodeMetadata(**row) for row in saved]
+        if [row.sequence_id for row in rows] != [
+            reader.sequence_id for reader in readers
+        ]:
+            raise ValueError("Policy episode index differs from its source")
+        return rows
+    rows = [episode_metadata(_load(reader), reader, policy) for reader in readers]
+    write_cache(path, [asdict(row) for row in rows])
+    return rows
 
 
 class EpisodeCorpus:
@@ -76,6 +156,16 @@ class EpisodeCorpus:
         records=None,
         sequence_names=None,
     ):
+        sources = tuple(sources)
+        resolved = [s for s in sources if isinstance(s, ResolvedSequenceSource)]
+        self.cache_root = (
+            resolved[0].project_root
+            if resolved and len(resolved) == len(sources)
+            else None
+        )
+        self.source_identity = (
+            fingerprint([s.cache_key for s in resolved]) if self.cache_root else None
+        )
         if cache_size < 1:
             raise ValueError("episode_cache_size must be positive")
         self.cache = (
@@ -89,24 +179,19 @@ class EpisodeCorpus:
             register_sequence_name(names, record.sequence_id, record.episode_id)
 
     def _index(self, sources, config):
-        sources = tuple(
-            episode
-            for source in sources
-            for episode in (
-                source_episodes(source, config)
-                if isinstance(source, (SequenceSourceConfig, ResolvedSequenceSource))
-                else [source]
-            )
-        )
-        metadata = []
-        seen = set()
-        for index in range(len(sources)):
-            episode = self.cache.get(index, lambda i: _load(sources[i]))
-            if episode.episode_id in seen:
-                raise ValueError(f"duplicate episode ID {episode.episode_id!r}")
-            seen.add(episode.episode_id)
-            metadata.append(episode_metadata(episode, sources[index], config))
-        return EpisodeRecords(sources, tuple(metadata))
+        readers, records = [], []
+        for source in sources:
+            if isinstance(source, (SequenceSourceConfig, ResolvedSequenceSource)):
+                selected = source_episodes(source, config)
+            else:
+                selected = [source]
+            rows = source_metadata(source, selected, config)
+            readers.extend(selected)
+            records.extend(rows)
+        ids = [row.episode_id for row in records]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate episode ID in policy corpus")
+        return EpisodeRecords(tuple(readers), tuple(records))
 
     def __len__(self):
         return len(self.records.sources)

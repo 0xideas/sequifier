@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, replace
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,10 +17,15 @@ from sequifier.config.depth_layout import (
     depth_mask_metadata_key,
 )
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
+from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.splits import validate_disjoint_roles
 from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.feature_fitting import FeatureStatistics, FittedColumns, FittingRules
-from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
+from sequifier.io.indexed_sequences import (
+    PREFIX_IMAGE,
+    EncodedItems,
+    IndexedSequenceWriter,
+)
 from sequifier.io.policy_dataset import assign_policy_splits
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
@@ -508,6 +514,11 @@ def _prepare_policy(config, writer, resolved, original, identity):
         metadata,
         feature_columns=columns + derived,
         original_metadata=original,
+        index_split=partial(
+            index_policy_split,
+            policy=policy,
+            workers=config.run.execution.data_loading.num_workers,
+        ),
         provenance={
             **resolved.provenance(),
             "preparation": identity,
@@ -515,6 +526,71 @@ def _prepare_policy(config, writer, resolved, original, identity):
             "action_columns": action_columns,
         },
     )
+
+
+def _index_encodings(reader, _):
+    from sequifier.io.episode_corpus import episode_metadata
+
+    rows = reader.read_rows()
+    records = {}
+    for encoding in ("raw", "model"):
+        policy = reader.policy.model_copy(update={"input_encoding": encoding})
+        source = replace(reader, policy=policy)
+        records[encoding] = asdict(episode_metadata(source.load(rows), source, policy))
+    return records
+
+
+def index_policy_split(path, *, policy: ResolvedPolicyBinding, workers):
+    """Index the published rows, including split clipping and fitted encodings."""
+    from sequifier.artifacts.dependencies import DependencyManifest
+    from sequifier.config.policy_train_config import SequenceSourceConfig
+    from sequifier.io.episode_corpus import episode_projection
+    from sequifier.io.indexed_sequences import IndexedView, write_json
+    from sequifier.trajectory.sources import ResolvedSequenceSource
+
+    view = IndexedView.load(path)
+    if view.view["view"] == "predict" or not any(
+        high > max(low, view.dataset["sequences"][str(seq)]["position"] + 1)
+        for seq, (low, high) in view.split_bounds().items()
+    ):
+        return False
+    metadata = view.metadata()
+    source = SequenceSourceConfig(
+        paths=[str(path)], metadata_config_path=str(view.metadata_path)
+    )
+    resolved = ResolvedSequenceSource(
+        declaration=source,
+        project_root=path.parent,
+        paths=(path,),
+        kind="prepared",
+        metadata_path=view.metadata_path,
+        metadata=metadata,
+        static_path=Path(view.static_path) if view.static_path is not None else None,
+        dependencies=DependencyManifest(),
+    )
+    context = max(1, metadata.width_for_split(int(view.view["view"])) - 1)
+    split_policy = policy.model_copy(update={"context_length": context})
+    with TemporaryDirectory() as directory:
+        readers = source_episodes(
+            resolved,
+            split_policy,
+            directory=Path(directory),
+        )
+        keys = {
+            encoding: episode_projection(
+                readers[0],
+                split_policy.model_copy(update={"input_encoding": encoding}),
+            )
+            for encoding in ("raw", "model")
+        }
+        records = {key: [] for key in keys.values()}
+        jobs = [(i, None) for i in range(len(readers))]
+        for episode in episode_results(_index_encodings, readers, jobs, workers):
+            for encoding, record in episode.items():
+                records[keys[encoding]].append(record)
+    view.view["policy_episodes"] = records
+    write_json(path, view.view)
+    return True
 
 
 def _prepare_depth_source(resolved, layouts, workspace, policy, config, time_column):
@@ -812,11 +888,13 @@ def _encode_and_register(config, writer, sources, audits, encoder):
         record = audit.record
         sequence = record.sequence_id
         saved = json.loads((workspace / f"encoded-{sequence}.json").read_text())
-        writer.register_items(
-            sequence,
-            writer.item_checkpoint(sequence),
-            saved["first"],
-            saved["length"],
+        writer.add(
+            EncodedItems(
+                sequence,
+                workspace / f"encoded-{sequence}.parquet",
+                saved["first"],
+                saved["length"],
+            ),
             {},
             episode_id=record.episode_id,
             group_id=record.group_id,
