@@ -496,6 +496,7 @@ class StructuredIngestionConfig(IngestionComponentBase):
 
 class ImageEncoderConfig(ConfigModel):
     type: Literal["resnet", "frozen"] = "resnet"
+    spatial_pool_size: int = Field(default=1, gt=0)
     depth: Literal[18, 34, 50, 101, 152] = 18
     block: Literal["basic", "bottleneck"] | None = None
     layers: tuple[int, int, int, int] | None = None
@@ -519,7 +520,8 @@ class ImageEncoderConfig(ConfigModel):
                     f"{sorted(allowed[self.model])}"
                 )
             if (
-                self.block is not None
+                self.spatial_pool_size != 1
+                or self.block is not None
                 or self.layers is not None
                 or self.groups != 1
                 or self.width_per_group != 64

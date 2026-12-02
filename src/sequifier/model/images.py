@@ -64,6 +64,10 @@ class ImageEncoder(nn.Module):
                 norm_layer=_per_image_norm,
             )
         width = self.backbone.fc.in_features
+        if config.spatial_pool_size > 1:
+            size = config.spatial_pool_size
+            self.backbone.avgpool = nn.AdaptiveAvgPool2d((size, size))
+            width *= size * size
         self.backbone.fc = nn.Identity()
         self.projection = nn.Linear(width, output_dim)
         self.output_dim = output_dim

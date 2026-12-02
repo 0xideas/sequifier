@@ -135,7 +135,6 @@ class ActionExecutionPlan:
             and not self.prefix_steps
             and first.type == "real"
             and not first.active_when
-            and first.scale != "model"
             and all(actions[name] == first for name in self.order)
             else None
         )

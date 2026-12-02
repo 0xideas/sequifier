@@ -117,10 +117,7 @@ class JointActionDistribution:
             return CategoricalActionDistribution(
                 output.index_select(-1, self.support[name]), validate=self.validate
             )
-        location = output.squeeze(-1)
-        stats = self.statistics.get(name)
-        if stats is not None:
-            location = denormalize_values(location, stats)
+        location = self._real_location(name, output, field)
         scale = (
             self.route.prediction_scale(name)
             if field.scale == "model"
@@ -129,6 +126,12 @@ class JointActionDistribution:
         return RealPredictionDistribution(
             location, scale, field, validate=self.validate
         )
+
+    def _real_location(self, name, output, field):
+        location = output.squeeze(-1)
+        if field.location_space == "target" and name in self.statistics:
+            return denormalize_values(location, self.statistics[name])
+        return location
 
     def active_mask(self, name, decision: ActionDecision):
         active = None
@@ -248,15 +251,20 @@ class JointActionDistribution:
         )
         locations = []
         for name, output in outputs:
-            location = self.decoder.resolve_target(name, output).squeeze(-1)
-            if name in self.statistics:
-                location = denormalize_values(location, self.statistics[name])
-            locations.append(location)
+            output = self.decoder.resolve_target(name, output)
+            locations.append(self._real_location(name, output, field))
+        if field.scale == "model":
+            scales = [
+                torch.as_tensor(
+                    self.route.prediction_scale(name), device=self.context.device
+                ).reshape(())
+                for name in names
+            ]
+            scale = torch.stack(scales)
+        else:
+            scale = field.scale.fixed
         distribution = RealPredictionDistribution(
-            torch.stack(locations, dim=-1),
-            field.scale.fixed,
-            field,
-            validate=self.validate,
+            torch.stack(locations, dim=-1), scale, field, validate=self.validate
         )
         values = torch.stack([decision.values[name] for name in names], dim=-1)
         latents = (
