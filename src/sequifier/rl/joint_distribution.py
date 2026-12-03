@@ -202,33 +202,34 @@ class JointActionDistribution:
             dtype=torch.float32 if self.context.device.type == "mps" else torch.float64,
         )
         for name, (distribution, active) in fields.items():
-            field = self.plan.fields[name]
-            value = decision.values[name]
-            if active is not None:
-                if ((value != field.inactive) & ~active).any():
-                    raise ValueError(
-                        f"{name}: inactive action differs from its point mass"
-                    )
-                value = torch.where(active, value, distribution.mode().detach())
-            if isinstance(distribution, RealPredictionDistribution):
-                latent = decision.latents.get(name)
-                component = decision.components.get(name)
-                if active is not None:
-                    if latent is not None:
-                        latent = torch.where(
-                            active, latent, distribution.location.detach()
-                        )
-                    if component is not None:
-                        component = torch.where(active, component, -1)
-                log_prob = distribution.log_prob(
-                    value, latent=latent, component=component
-                )
-            else:
-                log_prob = distribution.log_prob(value)
-            score = score + (
-                log_prob if active is None else torch.where(active, log_prob, 0.0)
-            )
+            score = score + self.field_log_prob(name, distribution, decision, active)
         return score.float()
+
+    def field_log_prob(self, name, distribution, decision, active, valid=None):
+        field = self.plan.fields[name]
+        value = decision.values[name]
+        if active is not None:
+            invalid = (value != field.inactive) & ~active
+            if (invalid if valid is None else invalid & valid).any():
+                raise ValueError(f"{name}: inactive action differs from its point mass")
+        if valid is not None:
+            active = valid if active is None else active & valid
+        if active is not None:
+            value = torch.where(active, value, distribution.mode().detach())
+        if isinstance(distribution, RealPredictionDistribution):
+            latent = decision.latents.get(name)
+            component = decision.components.get(name)
+            if active is not None:
+                if valid is not None and latent is None:
+                    latent = torch.full_like(value, torch.nan)
+                if latent is not None:
+                    latent = torch.where(active, latent, distribution.location.detach())
+                if component is not None:
+                    component = torch.where(active, component, -1)
+            log_prob = distribution.log_prob(value, latent=latent, component=component)
+        else:
+            log_prob = distribution.log_prob(value)
+        return log_prob if active is None else torch.where(active, log_prob, 0.0)
 
     def _decision(
         self, actions: ActionDecision | Mapping[str, Tensor]

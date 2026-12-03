@@ -125,12 +125,71 @@ class BatchedPhaseConfig(PhaseConfig):
 
 class OfflinePhaseConfig(PhaseConfig):
     sources: list[TrainingSourceSpecModel] = Field(min_length=1)
-    evaluation: OfflineEvaluationConfig = Field(default_factory=OfflineEvaluationConfig)
+
+
+class ActionHorizon(ConfigModel):
+    fields: list[str] = Field(min_length=1)
+    weight: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+
+
+class ImitationLossConfig(ConfigModel):
+    criterion: Literal["NLLLoss", "L1Loss", "MSELoss", "HuberLoss"] = "NLLLoss"
+    coordinates: Literal["interface", "unit_interval"] = "interface"
+    horizons: list[ActionHorizon] | None = Field(default=None, min_length=1)
+    reduction: Literal["valid_mean", "fixed_mean"] = "valid_mean"
+
+    @property
+    def metric(self):
+        return "action_" + self.criterion.removesuffix("Loss").lower()
+
+    @model_validator(mode="after")
+    def validate_layout(self):
+        if self.horizons:
+            names = [name for horizon in self.horizons for name in horizon.fields]
+            if len(names) != len(set(names)):
+                raise ValueError("each action field must belong to one horizon")
+            if not any(horizon.weight for horizon in self.horizons):
+                raise ValueError("at least one horizon must have positive weight")
+        if self.criterion == "NLLLoss" and self.coordinates != "interface":
+            raise ValueError("coordinates applies only to action regression")
+        return self
+
+
+class ImitationEvaluationMonitor(ConfigModel):
+    metric: Literal[
+        "validation_action_nll",
+        "validation_action_l1",
+        "validation_action_mse",
+        "validation_action_huber",
+    ] = "validation_action_nll"
+    direction: Literal["min"] = "min"
+
+
+class ImitationEvaluationConfig(PolicyEvaluationTriggers):
+    sources: list[TrainingSourceSpecModel] | None = Field(default=None, min_length=1)
+    monitor: ImitationEvaluationMonitor = Field(
+        default_factory=ImitationEvaluationMonitor
+    )
 
 
 class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
     algorithm: Literal["policy_imitation"]
     budget: EpochBudget
+    loss: ImitationLossConfig = Field(default_factory=ImitationLossConfig)
+    evaluation: ImitationEvaluationConfig = Field(
+        default_factory=ImitationEvaluationConfig
+    )
+
+    @model_validator(mode="after")
+    def resolve_loss_monitor(self):
+        metric = f"validation_{self.loss.metric}"
+        monitor = self.evaluation.monitor
+        if "metric" in monitor.model_fields_set and monitor.metric != metric:
+            raise ValueError(f"{self.name}: imitation loss requires monitor {metric}")
+        self.evaluation.monitor = ImitationEvaluationMonitor.model_validate(
+            {"metric": metric}
+        )
+        return self
 
     def optimizer_step_budget(self, training_size=None):
         if training_size is None:

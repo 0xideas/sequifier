@@ -93,13 +93,42 @@ windows are constructed on demand. `import_sequences` exports a canonical raw
 Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
-Imitation minimizes joint action NLL. Return conditioning requires rewards and
-a known tail: true termination or an explicit finite return horizon. The label at
-`t` includes `r_t`; unknown tails are excluded. Offline monitors are fixed to
-`{metric: validation_action_nll, direction: min}` for imitation/IQL and
-`{metric: validation_dpo_loss, direction: min}` for DPO. Only
-`evaluation.sources` and `evaluation.monitor` are accepted; alternate spellings
-are rejected.
+Imitation minimizes joint expert-action NLL by default. For continuous actions,
+set the phase's `loss.criterion` to `L1Loss`, `MSELoss`, or `HuberLoss` (delta 1).
+Regression compares the deterministic rollout command to the recorded expert command
+after the actor applies its action transforms. Both commands use the interface's
+target normalization when available and action units otherwise. Set
+`coordinates: unit_interval` to scale each command by its declared action bounds.
+Regression supplies no gradient for Gaussian scale. Use deterministic selection
+for deployment or configure a fixed action scale for sampling.
+
+For a chunk recorded as named scalar action fields at each decision, list the
+fields for each horizon in order, starting with the current step. For example:
+
+```yaml
+loss:
+  criterion: L1Loss
+  coordinates: unit_interval
+  horizons:
+    - {fields: [x0, y0], weight: 1.0}
+    - {fields: [x1, y1], weight: 0.5}
+  reduction: fixed_mean
+```
+
+Each horizon averages its field losses and multiplies by its weight (default 1).
+Horizons beyond the remaining episode decisions contribute zero. Per decision,
+`fixed_mean` divides by the configured number of horizons, while `valid_mean`
+(the default) divides by the number within the episode. The phase averages
+these decision losses. Without a horizon layout, regression averages all fields
+at the current step. Setting the same layout with `criterion: NLLLoss` applies
+the same weighting and reduction to the field NLLs.
+
+Imitation monitors the matching validation loss (`validation_action_nll`,
+`validation_action_l1`, `validation_action_mse`, or `validation_action_huber`)
+with direction `min`. IQL monitors `validation_action_nll` and DPO monitors
+`validation_dpo_loss`. Return conditioning requires rewards and a known tail
+through true termination or an explicit finite return horizon. The label at
+`t` includes `r_t`, and unknown tails are excluded.
 
 IQL requires complete reward, terminated, truncated and bootstrap columns, plus
 true successors for bootstrapped transitions. It samples uniformly with replacement,

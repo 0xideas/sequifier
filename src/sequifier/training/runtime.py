@@ -33,7 +33,7 @@ from sequifier.io.window_dataset import WindowDataset
 from sequifier.model.network import ComposableTransformerNetwork, GenerationRequest
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.objectives import CausalObjective, Objective, create_objective
-from sequifier.training.accurate_cross_entropy import AccurateCrossEntropyLoss
+from sequifier.training.criteria import unreduced_criterion
 from sequifier.training.plan import (
     CompiledSupervisedPhase,
     PhaseLoading,
@@ -406,18 +406,13 @@ def _criterion_modules(
 ) -> dict[str, nn.Module]:
     modules = {}
     for target, name in learning.criterion.items():
-        criterion_class = (
-            AccurateCrossEntropyLoss
-            if name == "AccurateCrossEntropyLoss"
-            else vars(torch.nn)[name]
-        )
-        kwargs: dict[str, Any] = {"reduction": "none"}
+        kwargs: dict[str, Any] = {}
         if learning.class_weights is not None and target in learning.class_weights:
             weights = torch.tensor(learning.class_weights[target])
             if weights.numel() == interface.n_classes[target]:
                 weights = weights[interface.target_decoder_ids[target]]
             kwargs["weight"] = weights
-        modules[target] = criterion_class(**kwargs).to(device)
+        modules[target] = unreduced_criterion(name, **kwargs).to(device)
     return modules
 
 

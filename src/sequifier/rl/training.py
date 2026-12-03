@@ -13,6 +13,7 @@ from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
+from sequifier.rl.imitation_loss import ImitationLoss
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
@@ -31,37 +32,54 @@ def _action_nll(actor, batch):
 class DecisionBatch(TensorRecord):
     history: SequifierInputs
     actions: dict[str, torch.Tensor]
+    remaining: torch.Tensor
 
 
 def decision_batch(dataset, indices):
     view = PolicyWindowView(dataset.config)
-    histories, labels = [], []
+    histories, labels, remaining = [], [], []
     for index in indices:
         episode, step = dataset.locate(index)
         actions, returns = dataset._episode_labels(episode)
         histories.append(view.episode_rows(dataset.episodes[episode], step, returns))
         labels.append(actions[step])
+        remaining.append(dataset.episodes.metadata(episode).length - step)
     return DecisionBatch(
-        view.batch(histories), action_batch(labels, dataset.config, omit_missing=True)
+        view.batch(histories),
+        action_batch(labels, dataset.config, omit_missing=True),
+        torch.tensor(remaining),
+    )
+
+
+def decision_losses(actor, batch, objective, positions=None):
+    if actor.role_call is None:
+        distribution = actor.distribution(batch.history, positions=positions)
+        return objective(distribution, batch.actions, batch.remaining)
+    return actor.role_call(
+        batch.history,
+        batch.actions,
+        positions=positions,
+        imitation_loss=objective,
+        remaining=batch.remaining,
     )
 
 
 @contextmanager
-def training_scores(actor, data, indices):
+def training_scores(actor, data, indices, objective):
     if data.windows is not None:
         with device_batch(data.windows.batch(indices), actor.device) as batch:
-            yield -actor.evaluate_actions(
-                batch.history, batch.actions, positions=(batch.rows, batch.positions)
+            yield decision_losses(
+                actor, batch, objective, (batch.rows, batch.positions)
             )
     else:
         with device_batch(
             decision_batch(data.training, indices), actor.device
         ) as batch:
-            yield -actor.evaluate_actions(batch.history, batch.actions).float()
+            yield decision_losses(actor, batch, objective)
 
 
 @torch.no_grad()
-def evaluate_imitation(actor, dataset, batch_size, strategy=None):
+def evaluate_imitation(actor, dataset, batch_size, objective, strategy=None):
     actor.eval()
     total = 0.0
     indices = (
@@ -71,15 +89,14 @@ def evaluate_imitation(actor, dataset, batch_size, strategy=None):
     )
     for indices in minibatches(indices, batch_size):
         with device_batch(decision_batch(dataset, indices), actor.device) as batch:
-            total += float(
-                -actor.evaluate_actions(batch.history, batch.actions).float().sum()
-            )
+            total += float(decision_losses(actor, batch, objective).sum())
             del batch
     return total / len(dataset)
 
 
 def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, OfflineData]):
     actor, phase, data = context.actor.eval(), context.phase, context.data
+    objective = ImitationLoss(phase.loss, actor.config.actions)
     session = PhaseSession(context)
     state = session.state
     training = data.training if data.windows is None else data.windows
@@ -103,7 +120,11 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         started = time.monotonic()
         with session.rounds.scope():
             score = evaluate_imitation(
-                actor, data.validation, phase.evaluation.batch_size, session.strategy
+                actor,
+                data.validation,
+                phase.evaluation.batch_size,
+                objective,
+                session.strategy,
             )
         score = session.strategy.sum(score)
         session.record_evaluation(
@@ -128,10 +149,10 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         for microbatch in minibatches(group, phase.batch_size):
             indices, scale = session.partition(microbatch, position)
             position += len(microbatch)
-            with training_scores(actor, data, indices) as scores:
+            with training_scores(actor, data, indices, objective) as scores:
                 loss = scores.sum() * scale / count
                 if not torch.isfinite(loss):
-                    raise ValueError("non-finite imitation action likelihood")
+                    raise ValueError("non-finite imitation action loss")
                 session.optimization["actor"].backward(loss)
                 total += float(loss.detach())
                 del scores
@@ -139,7 +160,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
             training={
-                "training_action_nll": session.strategy.sum(total)
+                f"training_{phase.loss.metric}": session.strategy.sum(total)
                 / session.strategy.world_size,
                 "scored_decisions": count,
             },
