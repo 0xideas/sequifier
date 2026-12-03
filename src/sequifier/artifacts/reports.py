@@ -182,7 +182,7 @@ def completed_run_report(config, checkpoint, run_id, commits):
     if source != path:
         write_run_report(config, report)
     for commit in commits:
-        commit.publish()
+        commit.publish_report()
     return report
 
 

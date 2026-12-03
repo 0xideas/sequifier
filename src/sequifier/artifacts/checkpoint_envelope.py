@@ -20,7 +20,7 @@ def selected_model_identity(completed):
     if not completed:
         return None
     latest = completed[-1]
-    return {"path": latest["model_path"], "sha256": latest["model_sha256"]}
+    return {"path": latest["result"]["model_path"], "sha256": latest["model_sha256"]}
 
 
 def checkpoint_envelope(recovery_type, recovery, model, *, boundary):

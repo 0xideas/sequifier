@@ -185,16 +185,13 @@ def validate_training_destinations(
         snapshot = phase_checkpoint_path(root, owner, phase.name, config.study_name)
         if snapshot != checkpoint or not group:
             files.append(snapshot)
-        for path in (
-            artifacts.model,
-            artifacts.report,
-            artifacts.telemetry,
-            artifacts.commits,
-        ):
+        phase_files = [artifacts.model, artifacts.report]
+        if phase.algorithm != "supervised":
+            phase_files.append(artifacts.best_weights)
+        for path in (*phase_files, artifacts.telemetry):
             if path.is_symlink():
                 raise ValueError(f"phase output is a symlink: {path}")
-        files.extend([artifacts.model, artifacts.report])
-        directories.append(artifacts.commits)
+        files.extend(phase_files)
         require_file_destinations([artifacts.telemetry])
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:

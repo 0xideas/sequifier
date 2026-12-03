@@ -57,7 +57,7 @@ class ContractVersions:
     EXPORT_ATTENTION_LOWERING = 100
     CATEGORICAL_CONTROL = 100
 
-    PHASE_COMMIT = 100
+    PHASE_COMMIT = 101
     PHASE_BOUNDARY = 100
 
     # External ONNX operator set.

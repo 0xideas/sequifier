@@ -262,7 +262,7 @@ class TrainingEngine:
         )
         from sequifier.training.distributed_strategy import on_writer
 
-        def stage():
+        def save_selected_model():
             artifacts = PhaseArtifacts.for_phase(
                 run.config,
                 phase.name,
@@ -285,7 +285,7 @@ class TrainingEngine:
                     **artifacts.describe(),
                 },
             )
-            return PhaseCommit.stage(
+            return PhaseCommit.save_model(
                 artifacts,
                 result,
                 checkpoint_path=run.checkpoints.store.path_for(None, state.phase_index),
@@ -294,7 +294,7 @@ class TrainingEngine:
                 ),
             )
 
-        return on_writer(run.distributed, stage)
+        return on_writer(run.distributed, save_selected_model)
 
     def run(self, run: Any) -> RunResult:
         config = run.config

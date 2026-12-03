@@ -28,7 +28,7 @@ from sequifier.artifacts.phase import (
     CommittedPhases,
     PhaseCommit,
     PhasePublication,
-    publish_phase_commits,
+    publish_phase_reports,
     verify_artifact,
 )
 from sequifier.artifacts.reports import (
@@ -497,7 +497,7 @@ def _run_learning_plan(config, prepared, environment):
         finish_group,
         start=start,
         stopped=stopped and state["active"] is None,
-        replay=lambda: publish_phase_commits(completed) if writer else None,
+        replay=lambda: publish_phase_reports(completed) if writer else None,
     )
 
     def publish_final():

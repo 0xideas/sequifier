@@ -4,12 +4,11 @@ import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from uuid import uuid4
 
 from sequifier.artifacts.reports import PhaseResult
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.fingerprints import file_checksum, fingerprint
-from sequifier.io.atomic import atomic_copy, write_json_atomic
+from sequifier.io.atomic import write_json_atomic
 
 
 @dataclass(frozen=True)
@@ -17,7 +16,7 @@ class PhaseArtifacts:
     model: Path
     report: Path
     telemetry: Path
-    commits: Path
+    best_weights: Path
 
     @classmethod
     def for_phase(cls, config, name, *, model_name=None):
@@ -36,11 +35,8 @@ class PhaseArtifacts:
             checkpoints / f"{prefix}-final.pt",
             directory("outputs/training") / f"{prefix}-report.json",
             directory("logs") / f"{prefix}-telemetry.sqlite3",
-            checkpoints / f"{name}-commits",
+            checkpoints / f"{prefix}-best.pt",
         )
-
-    def commit_path(self, suffix=".pt"):
-        return self.commits / f"{self.model.stem}-{uuid4().hex}{suffix}"
 
     def describe(self):
         return {"actor_path": str(self.model), "report_path": str(self.report)}
@@ -48,9 +44,8 @@ class PhaseArtifacts:
 
 @dataclass(frozen=True)
 class PhaseCommit:
-    """An immutable model and report payload published by a run checkpoint."""
+    """Selected model checksum and report data for a completed phase."""
 
-    model_path: str
     model_sha256: str
     result: dict
     result_fingerprint: str
@@ -58,17 +53,15 @@ class PhaseCommit:
     format_version: int = ContractVersions.PHASE_COMMIT
 
     @classmethod
-    def stage(
+    def save_model(
         cls, artifacts, result: PhaseResult, model, *, checkpoint_path, sidecars=None
     ):
         from sequifier.artifacts.model_artifact import save_model_artifact
 
-        path = artifacts.commit_path()
-        save_model_artifact(model, path)
+        path = save_model_artifact(model, artifacts.model)
         report = result.report(artifacts.model, checkpoint_path)
         sidecars = {} if sidecars is None else sidecars
         return cls(
-            str(path),
             file_checksum(path),
             report,
             fingerprint({"result": report, "sidecars": sidecars}),
@@ -117,6 +110,10 @@ class PhaseCommit:
             )
         return commit
 
+    @property
+    def model_path(self):
+        return self.result["model_path"]
+
     def verify_model(self):
         verify_artifact(
             self.model_path, self.model_sha256, "Committed phase model changed"
@@ -149,12 +146,9 @@ class PhaseCommit:
             }
         return result
 
-    def publish(self):
+    def publish_report(self):
         report = self.report_result()
-        path = Path(report["model_path"])
         report_path = Path(report["provenance"]["report_path"])
-        if not path.is_file() or file_checksum(path) != self.model_sha256:
-            atomic_copy(self.model_path, path)
         try:
             if json.loads(report_path.read_text(encoding="utf-8")) == report:
                 return
@@ -207,9 +201,9 @@ class CommittedPhases(Sequence[PhaseCommit]):
         return self[-1].model_identity if self else None
 
 
-def publish_phase_commits(commits: Iterable[PhaseCommit]) -> None:
+def publish_phase_reports(commits: Iterable[PhaseCommit]) -> None:
     for commit in commits:
-        commit.publish()
+        commit.publish_report()
 
 
 @dataclass(frozen=True)
@@ -235,11 +229,11 @@ class PhasePublication:
 
     def after_checkpoint(self, path: Path, commit: PhaseCommit | None):
         if commit is not None:
-            commit.publish()
+            commit.publish_report()
 
     def replay_native(self, commits: Iterable[PhaseCommit]):
         if self.standalone:
-            publish_phase_commits(commits)
+            publish_phase_reports(commits)
 
 
 def verify_artifact(path, checksum, message):

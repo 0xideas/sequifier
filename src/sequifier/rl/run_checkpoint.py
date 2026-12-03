@@ -27,7 +27,7 @@ from sequifier.rl.run_state import (
     PhaseExecution,
     require_equal,
 )
-from sequifier.rl.selection import stage_candidate
+from sequifier.rl.selection import save_candidate
 from sequifier.runtime.plan import new_run_id
 from sequifier.runtime.random_state import capture_rng_state
 
@@ -362,7 +362,7 @@ class RunCheckpoint:
                 "path": str(artifacts.telemetry),
                 "position": telemetry_position,
             }
-        candidate = stage_candidate(
+        candidate = save_candidate(
             artifacts,
             execution.best,
             evaluation,
@@ -371,7 +371,7 @@ class RunCheckpoint:
         )
         if candidate is not None:
             sidecars["policy_selection"] = candidate
-        commit = PhaseCommit.stage(
+        commit = PhaseCommit.save_model(
             artifacts,
             result,
             checkpoint_path=checkpoint,

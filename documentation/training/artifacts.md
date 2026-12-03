@@ -28,6 +28,7 @@ Each completed phase publishes the following artifacts. Study trials insert
 | Artifact | Standalone path |
 | --- | --- |
 | Selected phase model | `checkpoints/<model_name>/<model_name>-<phase>-final.pt` |
+| Best policy weights (when different from the selected weights) | `checkpoints/<model_name>/<model_name>-<phase>-best.pt` |
 | Phase recovery checkpoint | `checkpoints/<model_name>/<model_name>-<phase>.pt` |
 | Phase report | `outputs/training/<model_name>/<model_name>-<phase>-report.json` |
 | Policy telemetry | `logs/<model_name>/<model_name>-<phase>-telemetry.sqlite3` |
@@ -40,7 +41,11 @@ completed handoff. To resume from a phase file, set
 own files and update the default rolling checkpoint. Other custom checkpoint
 paths under `checkpoints/` serve as rolling destinations.
 
-Phase commit directories, logging directories and collection output directories are reserved
+The selected phase model is atomically replaced before the run checkpoint records its SHA-256 checksum.
+Resume verifies the canonical file for each completed phase. If one is missing or has changed,
+resume from that checkpoint fails. Phase reports can be regenerated from the recorded results.
+
+Logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
 and cannot overlap reserved namespaces or source data. Validation runs before
 publication, including generated phase destinations and symlink escapes.

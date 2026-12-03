@@ -90,7 +90,7 @@ def load_candidate(
     )
 
 
-def stage_candidate(
+def save_candidate(
     artifacts: PhaseArtifacts,
     candidate: PolicyCandidate,
     evaluation_identity: dict,
@@ -102,7 +102,7 @@ def stage_candidate(
     weights = candidate.require_weights()
     identity = None
     if weights is not selected_weights and weight_fingerprint(weights) != selected_hash:
-        path = artifacts.commit_path(".best.pt")
+        path = artifacts.best_weights
         atomic_save(path, weights)
         identity = {"path": str(path), "sha256": file_checksum(path)}
     return {
