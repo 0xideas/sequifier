@@ -3,7 +3,7 @@
 Use `sequifier train --config-path configs/train-policy.yaml`. All algorithms use
 `phases`; model interfaces and datasets follow the
 [training reference](configs/train.md). Use `sequifier make` to create standalone
-training configs for imitation, IQL, PPO, DPO and GRPO. The three control examples
+training configs for imitation learning, IQL, PPO, DPO and GRPO. The three control examples
 combine a [shared actor and binding](../src/sequifier/templates/control/actor.yaml)
 with the settings for [PPO](../src/sequifier/templates/control/train-ppo.yaml),
 [DPO](../src/sequifier/templates/control/train-dpo.yaml), or
@@ -34,11 +34,11 @@ arguments; grouped optimizer plans set their own rates. Policy schedulers advanc
 on optimizer steps; plateau/compound schedulers are unsupported. `OneCycleLR.total_steps` is derived from the phase budget;
 an explicitly supplied value must match that budget. Unknown roles fail validation.
 
-Imitation, DPO and GRPO default to `batch_size: 32` and `accumulation_batches: 1`.
+Imitation learning, DPO and GRPO default to `batch_size: 32` and `accumulation_batches: 1`.
 Accumulation uses actual example counts, including partial batches. Network
 stochastic layers are disabled while gradients remain enabled.
 
-For causal imitation with an end-of-history action binding, `batch_size` counts
+For causal imitation learning with an end-of-history action binding, `batch_size` counts
 history windows. Each forward scores the recorded joint action at every
 executable decoded position in the window. Prepared data supplies the window
 coordinates; raw episodes use virtual windows of context length plus one.
@@ -48,14 +48,14 @@ one full-history example fills that gap. The optimizer averages over scored
 actions in the update, not over windows. The training data contract records
 the number of unique decisions, scored occurrences and supplemental windows.
 
-Held-out imitation likelihood still scores each action once on its rollout
+Imitation learning validation scores each action once on its rollout
 history. Noncausal models and bindings to an earlier decoder position also use
 that one-decision history for training. IQL samples transitions, DPO scores
 each decision in the preference span once, and PPO and GRPO replay collected
 decisions; none of those objectives acquire extra terms from overlapping windows.
 
 Set `checkpoints.cadence: {iterations: N}` on a phase to retain a snapshot every
-`N` committed iterations. The default is 10 for imitation, DPO, PPO and GRPO,
+`N` committed iterations. The default is 10 for imitation learning, DPO, PPO and GRPO,
 and 100 for IQL. Phase completion retains a snapshot even when the final
 iteration falls between cadence points. Evaluation has its own cadence and
 still runs on the final update.
@@ -93,7 +93,7 @@ windows are constructed on demand. `import_sequences` exports a canonical raw
 Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
-Imitation minimizes joint expert-action NLL by default. For continuous actions,
+Imitation learning minimizes joint expert-action NLL by default. For continuous actions,
 set the phase's `loss.criterion` to `L1Loss`, `MSELoss`, or `HuberLoss` (delta 1).
 Regression compares the deterministic rollout command to the recorded expert command
 after the actor applies its action transforms. Both commands use the interface's
@@ -123,7 +123,7 @@ these decision losses. Without a horizon layout, regression averages all fields
 at the current step. Setting the same layout with `criterion: NLLLoss` applies
 the same weighting and reduction to the field NLLs.
 
-Imitation monitors the matching validation loss (`validation_action_nll`,
+Imitation learning monitors the matching validation loss (`validation_action_nll`,
 `validation_action_l1`, `validation_action_mse`, or `validation_action_huber`)
 with direction `min`. IQL monitors `validation_action_nll` and DPO monitors
 `validation_dpo_loss`. Return conditioning requires rewards and a known tail
@@ -311,7 +311,7 @@ Online intervals count completed collection/update iterations.
 
 ## ONNX export
 
-To publish the selected actor after imitation, IQL, PPO, GRPO, DPO, or a mixed
+To publish the selected actor after imitation learning, IQL, PPO, GRPO, DPO, or a mixed
 training plan, add this setting to the training YAML.
 
 ```yaml

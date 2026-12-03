@@ -1,8 +1,8 @@
-"""Small offline control dataset and separate BC/IQL rollout comparison.
+"""Small offline control dataset and separate imitation learning and IQL rollout comparison.
 
 Generate data with ``python iql_toy_control.py generate data/offline-transitions.csv``.
 After training both actors, run
-``python iql_toy_control.py evaluate path/to/bc.pt path/to/iql.pt``.
+``python iql_toy_control.py evaluate models/toy-imitation-learning.pt models/toy-iql.pt``.
 This is an example benchmark, not part of the test suite.
 """
 
@@ -163,5 +163,5 @@ if __name__ == "__main__":
         evaluate(sys.argv[2:])
     else:
         raise SystemExit(
-            "usage: iql_toy_control.py generate FILE | evaluate BC_MODEL IQL_MODEL"
+            "usage: iql_toy_control.py generate FILE | evaluate IMITATION_LEARNING_MODEL IQL_MODEL"
         )

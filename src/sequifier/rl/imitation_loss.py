@@ -1,4 +1,4 @@
-"""Per-decision imitation losses over the actor's executable action fields."""
+"""Per-decision imitation learning losses over the actor's executable action fields."""
 
 import torch
 
@@ -17,7 +17,9 @@ class ImitationLoss:
             for name in horizon.fields
         }
         if self.offsets.keys() != actions.keys():
-            raise ValueError("imitation horizons must cover exactly the actor's fields")
+            raise ValueError(
+                "imitation learning horizons must cover exactly the actor's fields"
+            )
         self.criterion = None
         if config.criterion != "NLLLoss":
             if any(field.type != "real" for field in actions.values()):

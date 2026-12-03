@@ -2,7 +2,7 @@
 
 - Attach policy tasks directly to ordinary supervised model artifacts and
   supported supervised run checkpoints, preserving prediction heads and inputs.
-- Train named combinations of categorical and real action heads with imitation,
+- Train named combinations of categorical and real action heads with imitation learning,
   IQL, PPO, DPO, and GRPO. Retain autoregressive/composite decoders and hashed
   categorical candidate semantics.
 - Add bounded real distributions, optional point masses, conditional activity,

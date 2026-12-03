@@ -64,7 +64,7 @@ datasets:
     partition:
       validation_fraction: 0.2
 phases:
-  behavior_cloning:
+  imitation_learning:
     algorithm: policy_imitation
     sources:
     - source: demonstrations.train
@@ -86,4 +86,4 @@ phases:
     budget:
       epochs: 80
 plan:
-- behavior_cloning
+- imitation_learning

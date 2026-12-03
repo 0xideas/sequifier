@@ -1,4 +1,4 @@
-"""Causal imitation views over a partition's executable decisions."""
+"""Causal imitation learning views over a partition's executable decisions."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -84,7 +84,7 @@ class ImitationWindows:
                 coordinates = source.training_coordinates(model_view)
                 if source.metadata is None:
                     raise ValueError(
-                        "Prepared imitation windows require source metadata"
+                        "Prepared imitation learning windows require source metadata"
                     )
                 offset = max(1, source.metadata.max_target_offset)
             else:

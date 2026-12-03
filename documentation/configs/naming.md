@@ -49,7 +49,7 @@ loss-scaling meanings.
 ## Training clocks and optimization
 
 A batch is one forward/backward microbatch. An optimizer step applies gradients
-for a role. An iteration is a complete policy transaction: imitation, IQL, and
+for a role. An iteration is a complete policy transaction: imitation learning, IQL, and
 DPO perform one optimizer step per role; PPO and GRPO may perform several.
 An epoch is one pass through the applicable data. Environment steps count
 transitions; generation steps count temporal autoregressive output steps.

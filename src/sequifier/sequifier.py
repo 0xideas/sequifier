@@ -82,7 +82,7 @@ def setup_parser() -> ArgumentParser:
     )
     parser_train = subparsers.add_parser(
         "train",
-        help="Train supervised models or ordered imitation/IQL/PPO/DPO/GRPO policy phases",
+        help="Train supervised models or ordered imitation learning, IQL, PPO, DPO and GRPO policy phases",
     )
     parser_infer = subparsers.add_parser("infer", help="Run the inference step")
     parser_hyperparameter_search = subparsers.add_parser(

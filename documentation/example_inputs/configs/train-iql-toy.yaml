@@ -1,4 +1,4 @@
-initialize_from: models/toy-bc.pt
+initialize_from: models/toy-imitation-learning.pt
 model:
   backbone:
     architecture:

@@ -20,7 +20,7 @@ from sequifier.io.policy_window import PolicyWindowView, action_index
 
 
 class EpisodeDecisions(EpisodeFeatures):
-    """Episode-safe decision indexing shared by imitation and transition views."""
+    """Episode-safe decision indexing shared by imitation learning and transition views."""
 
     def __init__(
         self,

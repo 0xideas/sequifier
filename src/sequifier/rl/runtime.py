@@ -69,7 +69,9 @@ def collect_policy_rollout(
                 "Each observation after reset requires recorded action feedback"
             )
         if not spec.return_conditioned and desired_return is not None:
-            raise ValueError("behavior cloning has no desired-return input")
+            raise ValueError(
+                "a desired-return input requires a return-conditioned policy"
+            )
         if spec.return_conditioned and desired_return is None:
             desired_return = spec.initial_desired_return
         horizon = spec.episode_horizon

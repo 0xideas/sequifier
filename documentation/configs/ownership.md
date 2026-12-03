@@ -60,7 +60,7 @@ optional weight and class weights. A policy declares each lagged input under
 
 | Algorithm | Phase budget | Input or collection |
 | --- | --- | --- |
-| Supervised, policy imitation | `budget.epochs` | `sources` |
+| Supervised, imitation learning | `budget.epochs` | `sources` |
 | IQL, DPO | `budget.iterations` | Episode or preference `sources` |
 | PPO | `budget.env_steps` | `collection.environment`, `collection.env_steps_per_iteration` |
 | GRPO | `budget.groups`, optional `budget.max_env_steps` | `collection.environment`, `collection.group_size`, `collection.max_steps` |

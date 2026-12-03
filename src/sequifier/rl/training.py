@@ -1,4 +1,4 @@
-"""Behaviour cloning of recorded joint actions, including return conditioning."""
+"""Imitation learning from recorded joint actions, including return conditioning."""
 
 import time
 from contextlib import contextmanager
@@ -112,9 +112,13 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         or session.transaction != batches.transactions
         or session.steps["actor"] != session.transaction
     ):
-        raise ValueError("imitation checkpoint epoch/transaction clocks disagree")
+        raise ValueError(
+            "imitation learning checkpoint epoch/transaction clocks disagree"
+        )
     if batches.epoch == phase.budget.epochs and batches.order is not None:
-        raise ValueError("completed imitation checkpoint has a live sampler order")
+        raise ValueError(
+            "completed imitation learning checkpoint has a live sampler order"
+        )
 
     def evaluate(**record):
         started = time.monotonic()
@@ -152,7 +156,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
             with training_scores(actor, data, indices, objective) as scores:
                 loss = scores.sum() * scale / count
                 if not torch.isfinite(loss):
-                    raise ValueError("non-finite imitation action loss")
+                    raise ValueError("non-finite imitation learning action loss")
                 session.optimization["actor"].backward(loss)
                 total += float(loss.detach())
                 del scores

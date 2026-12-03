@@ -185,7 +185,9 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
         metric = f"validation_{self.loss.metric}"
         monitor = self.evaluation.monitor
         if "metric" in monitor.model_fields_set and monitor.metric != metric:
-            raise ValueError(f"{self.name}: imitation loss requires monitor {metric}")
+            raise ValueError(
+                f"{self.name}: imitation learning loss requires monitor {metric}"
+            )
         self.evaluation.monitor = ImitationEvaluationMonitor.model_validate(
             {"metric": metric}
         )

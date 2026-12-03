@@ -763,7 +763,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             }
         ):
             raise ValueError(
-                "Epoch warmup requires a supervised or imitation objective phase"
+                "Epoch warmup requires a supervised or imitation learning objective phase"
             )
         if self.evaluation_script_path is None:
             monitor = phase.evaluation.monitor if phase.evaluation else None

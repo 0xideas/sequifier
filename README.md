@@ -98,7 +98,7 @@ You can go from multivariate sequence data, images and/or video to a model that 
 
 Through configuration, most modern architectural variants such as RoPE, GQA, SwiGLU, and RMSNorm are supported. The ambition is to follow the frontier when industrial-grade implementations become available.
 
-You can train the transformer using supervised losses or reinforcement learning algorithms such as imitation learning, implicit Q learning (IQL), direct policy optimization (DPO), proximal policy optimization (PPO) or group relative policy optimization (GRPO).
+You can train the transformer using supervised losses, imitation learning, or reinforcement learning algorithms such as implicit Q learning (IQL), direct policy optimization (DPO), proximal policy optimization (PPO) or group relative policy optimization (GRPO).
 
 
 ### Data Formats
@@ -120,7 +120,7 @@ There are seven standalone commands within sequifier: `make`, `preprocess`, `tra
 | --- | --- |
 | `make` | Create a new sequifier project with config templates. |
 | `preprocess` | Convert input data into fixed-length subsequences. |
-| `train` | Train supervised models or ordered imitation, IQL, PPO, DPO and GRPO policy phases. |
+| `train` | Train supervised models or ordered imitation learning, IQL, PPO, DPO and GRPO policy phases. |
 | `infer` | Generate predictions, probabilities, embeddings, or policy actions and rollouts. |
 | `hyperparameter-search` | Use Optuna to find optimal configurations across multiple training runs. |
 | `visualize-training` | Generate interactive HTML plots from structured training metrics. |
@@ -133,7 +133,7 @@ The processing and visualization commands have dedicated documentation pages:
 - [canonical configuration names](./documentation/configs/naming.md)
 - [preprocess documentation](./documentation/configs/preprocess.md)
 - [train documentation](./documentation/configs/train.md)
-- [policy training](./documentation/policy-learning.md), including BC, IQL, DPO, GRPO and [online categorical PPO](./documentation/policy-learning.md#online-categorical-ppo)
+- [policy training](./documentation/policy-learning.md), including imitation learning, IQL, DPO, GRPO and [online categorical PPO](./documentation/policy-learning.md#online-categorical-ppo)
 - [infer documentation](./documentation/configs/infer.md)
 - [hyperparameter-search documentation](./documentation/configs/hyperparameter-search.md)
 - [visualize-training documentation](./documentation/commands/visualize-training.md)
@@ -264,7 +264,7 @@ Masks for BERT-style training are sampled from a distribution that is parametriz
 
 ### Training Algorithms
 
-Sequifier supports supervised learning, where conventional supervised losses are applied to individual real-valued and categorical target variables separately and then aggregated, and several reinforcement learning algoirthms. These are behaviour cloning, implicit Q learning, direct policy optimisation, proximal policy optimisation and group relative policy optimisation.
+Sequifier supports supervised learning, where conventional supervised losses are applied to individual real-valued and categorical target variables separately and then aggregated, as well as imitation learning and several reinforcement learning algorithms, including implicit Q learning, direct policy optimisation, proximal policy optimisation and group relative policy optimisation.
 
 ### Outputs
 
