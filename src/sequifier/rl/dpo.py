@@ -7,6 +7,7 @@ from sequifier.config.policy_plan import DPOPhaseConfig
 from sequifier.io.preference_dataset import PreferenceData
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
+from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.scoring import score_chunk, sequence_batches
 
@@ -36,35 +37,42 @@ def pair_scores(actor, reference, dataset, pair, chunk_size, rounds=(None, None)
     return actor_scores[0], actor_scores[1], reference_scores[0], reference_scores[1]
 
 
-@torch.no_grad()
-def evaluate_dpo(actor, reference, dataset, phase, strategy=None):
-    totals = {
-        key: 0.0
-        for key in (
-            "dpo_loss",
-            "margin",
-            "preference_accuracy",
-            "chosen_length",
-            "rejected_length",
-        )
-    }
-    positions = (
-        range(strategy.rank, len(dataset), strategy.world_size)
-        if strategy
-        else range(len(dataset))
+def record_pair(accounting, prefix, pair, loss, margin):
+    values = dict(
+        dpo_loss=loss,
+        margin=margin,
+        preference_accuracy=margin > 0,
+        chosen_length=pair.chosen.end - pair.chosen.start,
+        rejected_length=pair.rejected.end - pair.rejected.start,
     )
+    for name, value in values.items():
+        accounting.add(f"{prefix}_{name}", value, 1)
+
+
+@torch.no_grad()
+def dpo_accounting(actor, reference, dataset, phase, positions):
+    accounting = MetricAccounting()
     for index in positions:
         pair = dataset.pairs[index]
         loss, margin = dpo_loss(
             *pair_scores(actor, reference, dataset, pair, phase.scoring_chunk_size),
             phase.beta,
         )
-        totals["dpo_loss"] += float(loss)
-        totals["margin"] += float(margin)
-        totals["preference_accuracy"] += float(margin > 0)
-        totals["chosen_length"] += pair.chosen.end - pair.chosen.start
-        totals["rejected_length"] += pair.rejected.end - pair.rejected.start
-    return {key: value / len(dataset) for key, value in totals.items()}
+        record_pair(accounting, "validation", pair, loss, margin)
+    return accounting
+
+
+def evaluate_dpo(actor, reference, dataset, phase, strategy=None):
+    indices = (
+        range(strategy.rank, len(dataset), strategy.world_size)
+        if strategy
+        else range(len(dataset))
+    )
+    accounting = dpo_accounting(actor, reference, dataset, phase, indices)
+    return {
+        name.removeprefix("validation_"): total / len(dataset)
+        for (name, _), (total, _) in accounting.totals.items()
+    }
 
 
 def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
@@ -93,9 +101,10 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
         raise ValueError("DPO sampler position disagrees with optimizer transaction")
 
     def evaluate(**record):
-        session.evaluate_validation(
-            lambda: evaluate_dpo(
-                actor, reference, data.validation, phase, session.strategy
+        session.evaluate_sources(
+            len(data.validation),
+            lambda indices: dpo_accounting(
+                actor, reference, data.validation, phase, indices
             ),
             **record,
         )
@@ -107,7 +116,7 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
         position = batches.position
         group = batches.next()
         session.zero_grad()
-        loss_total = 0.0
+        accounting = MetricAccounting()
         width = session.strategy.world_size
         chunk_size = phase.scoring_chunk_size
         for indices in minibatches(group, width):
@@ -136,7 +145,8 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
                     chosen, rejected, ref_chosen, ref_rejected, phase.beta
                 )
                 coefficient = -phase.beta * torch.sigmoid(-phase.beta * margin) * scale
-                loss_total += float(loss) * scale
+                if scale:
+                    record_pair(accounting, "training", pair, loss, margin)
             for side, sign in enumerate((1, -1)):
                 span = spans[side]
                 for batch in sequence_batches(
@@ -155,7 +165,10 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
         session.step()
         session.complete_update(
             final=update == phase.budget.iterations,
-            training={"training_dpo_loss": session.strategy.sum(loss_total) / width},
+            training={
+                **accounting.reduced(session.strategy).observation(actor),
+                "scored_pairs": len(group),
+            },
             evaluate=evaluate,
             checkpoint=lambda: {"batch_order": batches.state_dict()},
         )

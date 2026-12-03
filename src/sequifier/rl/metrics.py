@@ -1,20 +1,45 @@
 """Policy observations in the native supervised metric tables."""
 
-import math
-
+from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.training.metrics import StructuredMetricWriters
+
+# Optimizer objectives are means over the items actually scored by the algorithm.
+_ITEM_MEANS = {
+    "actor_loss",
+    "value_loss",
+    "critic_loss",
+    "policy_loss",
+    "loss",
+    "advantage_mean",
+    "weight_mean",
+    "weight_cap_fraction",
+    "entropy",
+    "approximate_kl",
+    "clip_fraction",
+    "old_policy_approximate_kl",
+    "sampled_reference_penalty",
+}
+_SCORED = {
+    "ppo": "scored_decisions",
+    "iql": "scored_decisions",
+    "policy_imitation": "scored_decisions",
+    "grpo": "scored_trajectories",
+    "dpo": "scored_pairs",
+}
+_PRIMARY = {
+    "ppo": "policy_loss",
+    "iql": "actor_loss",
+    "grpo": "loss",
+    "dpo": "training_dpo_loss",
+}
 
 
 class PolicyMetrics:
     def __init__(self, config, identity):
-        self.writer = StructuredMetricWriters(
-            config.project_root,
-            config.model_name,
-            0,
-        )
+        self.writer = StructuredMetricWriters(config.project_root, config.model_name, 0)
         self.run_id = identity.run_id
         self.session_id = identity.session_id
-        self.pending = None
+        self.window: dict = {}
 
     def record(
         self,
@@ -26,80 +51,129 @@ class PolicyMetrics:
         primary=None,
         initial=False,
         final=False,
+        source=None,
     ):
-        context = session.context
-        if not validation:
-            self.pending = (session, values, elapsed_seconds)
-        if (
-            not validation
-            and not final
-            and not session.stopping.triggered
-            and session.transaction
-            % (context.run.parent.run.logging.log_interval_iterations or 10)
-        ):
-            return
-        scalars: dict[str, float | None] = {
-            name: float(value)
-            for name, value in values.items()
-            if isinstance(value, (float, int))
-            and name != "initial"
-            and math.isfinite(value)
+        phase = session.context.phase
+        scalars = {
+            k: float(v)
+            for k, v in values.items()
+            if isinstance(v, (int, float)) and k != "initial"
         }
-        if validation and primary is not None and values.get(primary) is None:
-            # Censored evaluations still have a monitor and episode diagnostics.
-            scalars[primary] = None
-        if not scalars:
-            return
-        if primary is None:
-            primary = next(
-                (
-                    name
-                    for name in (
-                        f"training_{context.phase.loss.metric}"
-                        if context.phase.algorithm == "policy_imitation"
-                        else "training_action_nll",
-                        "actor_loss",
-                        "training_dpo_loss",
-                        "loss",
-                        "policy_loss",
-                    )
-                    if name in scalars
-                ),
-                next(iter(scalars)),
+        if validation:
+            scalars[primary] = values.get(primary)
+            rates = {
+                role: float(update.optimizer.param_groups[0]["lr"])
+                for role, update in session.optimization.items()
+            }
+            self._write(
+                session,
+                scalars,
+                primary,
+                rates,
+                elapsed_seconds,
+                validation=True,
+                initial=initial,
+                source=source,
+                target_metrics=values.get("target_metrics"),
+                class_distributions=values.get("class_distributions"),
             )
-        self.writer.phase = context.phase.name
-        self.writer.algorithm = context.phase.algorithm
-        for role, update in session.optimization.items():
-            if role != "actor":
-                scalars[f"{role}_learning_rate"] = float(
-                    update.optimizer.param_groups[0]["lr"]
-                )
-        sources = context.phase.data_sources
-        refs = sources.evaluation if validation else sources.training
+            return
+
+        window = self.window
+        counter = _SCORED[phase.algorithm]
+        weight = scalars[counter]
+        means = MetricAccounting(totals=window.setdefault("totals", {}))
+        for name, value in scalars.items():
+            if name in _ITEM_MEANS or name.startswith("training_"):
+                means.add(name, value * weight, weight)
+            elif name.endswith("_seconds"):
+                means.add(name, value, 1)
+        for metric, fields in values.get("target_metrics", {}).items():
+            for target, value in fields.items():
+                count = values["target_counts"][metric][target]
+                means.add(metric, (value or 0) * count, count, target)
+        window["seconds"] = window.get("seconds", 0.0) + elapsed_seconds
+        window["iterations"] = window.get("iterations", 0) + 1
+        window["items"] = window.get("items", 0) + weight
+        window.update(latest=scalars, rates=session.used_learning_rates)
+        interval = session.context.run.parent.run.logging.log_interval_iterations or 10
+        if final or session.stopping.triggered or session.transaction % interval == 0:
+            self.flush(session)
+
+    def flush(self, session):
+        window = self.window
+        if not window:
+            return
+        phase = session.context.phase
+        primary = (
+            f"training_{phase.loss.metric}"
+            if phase.algorithm == "policy_imitation"
+            else _PRIMARY[phase.algorithm]
+        )
+        values = MetricAccounting(totals=window["totals"]).observation(
+            session.context.actor
+        )
+        targets = values.pop("target_metrics", {})
+        values.pop("target_counts", None)
+        scalars = {
+            **window["latest"],
+            **values,
+            _SCORED[phase.algorithm]: window["items"],
+            "window_iterations": window["iterations"],
+        }
+        self._write(
+            session,
+            scalars,
+            primary,
+            window["rates"],
+            window["seconds"] / window["iterations"],
+            validation=False,
+            target_metrics=targets,
+        )
+        self.window = {}
+
+    def _write(
+        self,
+        session,
+        scalars,
+        primary,
+        rates,
+        elapsed_seconds,
+        *,
+        validation,
+        source=None,
+        **options,
+    ):
+        phase = session.context.phase
+        self.writer.phase, self.writer.algorithm = phase.name, phase.algorithm
+        scalars.update(
+            {
+                f"{role}_learning_rate": rate
+                for role, rate in rates.items()
+                if role != "actor"
+            }
+        )
+        sources = phase.data_sources
+        refs = (
+            [source]
+            if source
+            else (sources.evaluation if validation else sources.training)
+        )
         datasets = {ref.dataset for ref in refs}
-        parts = {ref.part for ref in refs}
         self.writer.write_observation(
-            dataset=next(iter(datasets)) if len(datasets) == 1 else None,
-            part=next(iter(parts)) if len(datasets) == len(parts) == 1 else None,
-            validation=validation,
             run_id=self.run_id,
             session_id=self.session_id,
             epoch=session.epoch,
             iteration=session.transaction,
             batches_total=session.iteration_budget,
             global_step=session.global_step,
+            dataset=datasets.pop() if len(datasets) == 1 else None,
+            part=refs[0].part if len(refs) == 1 else None,
+            source_detail=source is not None,
+            validation=validation,
             values=scalars,
             primary=primary,
-            learning_rate=float(
-                session.optimization["actor"].optimizer.param_groups[0]["lr"]
-            ),
+            learning_rate=rates["actor"],
             elapsed_seconds=elapsed_seconds,
-            initial=initial,
+            **options,
         )
-        if not validation:
-            self.pending = None
-
-    def flush(self, session):
-        if self.pending is not None and self.pending[0] is session:
-            _, values, elapsed_seconds = self.pending
-            self.record(session, values, elapsed_seconds=elapsed_seconds, final=True)

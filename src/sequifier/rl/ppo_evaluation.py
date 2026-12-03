@@ -6,6 +6,8 @@ import threading
 import time
 from contextlib import contextmanager
 
+import torch
+
 from sequifier.rl.collection import PolicyCursor, stream_seed
 from sequifier.rl.environment import adapter_identity, load_online_adapter
 from sequifier.runtime.random_state import capture_rng_state, restore_rng_state
@@ -51,7 +53,12 @@ def _deadline(seconds):
 
 
 def evaluate_policy(
-    actor, evaluation, *, forbidden_adapter=None, expected_identity=None
+    actor,
+    evaluation,
+    *,
+    forbidden_adapter=None,
+    expected_identity=None,
+    score_scale=None,
 ):
     """Evaluate synchronously with stochastic layers disabled; completed returns exclude censored episodes.
 
@@ -150,12 +157,17 @@ def evaluate_policy(
     }
     if successes and all(success is not None for success in successes):
         result["success_rate"] = statistics.fmean(successes)
-    if evaluation.monitor.metric == "score_mean":
-        if timed_out or len(episodes) != len(evaluation.seeds):
-            raise ValueError("GRPO evaluation requires every finite-horizon score")
-        result["score_mean"] = statistics.fmean(
-            episode["return"] for episode in episodes
-        )
+    if evaluation.monitor.metric == "score_mean" or score_scale is not None:
+        if not timed_out and len(episodes) == len(evaluation.seeds):
+            score = statistics.fmean(episode["return"] for episode in episodes)
+            if score_scale is not None:
+                scaled = torch.tensor(score * score_scale, dtype=torch.float32)
+                if not torch.isfinite(scaled):
+                    raise ValueError("GRPO evaluation score exceeds finite FP32 range")
+                score = float(scaled)
+            result["score_mean"] = score
+        elif evaluation.monitor.metric == "score_mean":
+            raise ValueError("Evaluation requires every finite-horizon score")
     result["selection_metric"] = evaluation.monitor.metric
     result["selection_value"] = result.get(evaluation.monitor.metric)
     result["selection_available"] = result["selection_value"] is not None

@@ -12,6 +12,8 @@ class PreferenceData:
     training: "PreferenceDataset"
     validation: "PreferenceDataset"
 
+    validation_sizes: tuple[int, ...] = ()
+
     @property
     def contract(self):
         return [{"pairs": len(part)} for part in (self.training, self.validation)]
@@ -149,7 +151,12 @@ def prepare_preferences(run, phase, catalog, cache, membership):
         ]
 
     pairs = [pair for ref in phase.sources for pair in select(ref)]
-    validation = [pair for ref in phase.evaluation.sources for pair in select(ref)]
+    validation = []
+    validation_sizes = []
+    for ref in phase.evaluation.sources:
+        pairs_for_source = select(ref)
+        validation.extend(pairs_for_source)
+        validation_sizes.append(len(pairs_for_source))
     if not pairs or not validation:
         raise ValueError("Preference views must be nonempty")
     for pair in (*pairs, *validation):
@@ -159,6 +166,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     result = PreferenceData(
         PreferenceDataset(pairs, corpora, config),
         PreferenceDataset(validation, corpora, config, held_out=True),
+        tuple(validation_sizes),
     )
     cache[key] = result
     return result

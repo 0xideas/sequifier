@@ -57,6 +57,18 @@ class StructuredMetricsParser:
         return self.parse_rows(training_rows, validation_rows)
 
     def parse_rows(self, training_rows, validation_rows, *, allow_training_only=False):
+        policy_windows = {
+            (row["run_id"], row.get("phase"), row.get("iteration")): int(
+                float(row["value"])
+            )
+            for row in training_rows
+            if row.get("metric") == "window_iterations"
+        }
+        validation_rows = [
+            row
+            for row in validation_rows
+            if not (row.get("evaluation_kind") or "").startswith("source_")
+        ]
         total_training_rows = [
             row
             for row in training_rows
@@ -122,7 +134,7 @@ class StructuredMetricsParser:
             previous_batches = metrics.train_window_batches.setdefault(epoch, {})
             fallback_window_batches = batch - max(previous_batches, default=0)
             window_batches = (
-                1
+                policy_windows.get((run_id, row.get("phase"), row.get("iteration")), 1)
                 if policy_rows
                 else int(row.get("window_batches") or fallback_window_batches)
             )
@@ -155,7 +167,7 @@ class StructuredMetricsParser:
                     metrics.validation_label = metric
             elif metric == "baseline_loss" and target == TOTAL_TARGET:
                 metrics.baseline_losses[epoch_position] = value
-            elif metric == "loss" and target:
+            elif metric == validation_metric and target and target != TOTAL_TARGET:
                 metrics.var_losses.setdefault(target, {})[epoch_position] = value
 
         if (allow_training_only and not validation_rows) or (
@@ -475,7 +487,7 @@ def _single_model_figure(
             y=data["val_y"],
             mode="lines",
             name=data.get("validation_label", "Validation Loss"),
-            hovertemplate=f"<b>{model}</b><br>Val Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
+            hovertemplate=f"<b>{model}</b><br>{data.get('validation_label', 'Validation Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
         ),
         row=1,
         col=1,
@@ -486,7 +498,7 @@ def _single_model_figure(
             y=data["train_y"],
             mode="lines",
             name=data.get("training_label", "Training Loss"),
-            hovertemplate=f"<b>{model}</b><br>Train Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
+            hovertemplate=f"<b>{model}</b><br>{data.get('training_label', 'Training Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
         ),
         row=1,
         col=1,
@@ -507,7 +519,9 @@ def _single_model_figure(
         )
 
     fig.update_xaxes(title_text=progress_label, dtick=1, row=1, col=1)
-    fig.update_yaxes(title_text="Loss", type=yaxis_type, row=1, col=1)
+    fig.update_yaxes(
+        title_text="Metric" if policy_metrics else "Loss", type=yaxis_type, row=1, col=1
+    )
 
     if has_var_losses:
         for var, epoch_dict in data["var_losses"].items():
@@ -582,7 +596,7 @@ def _generate_multi_model_plot(
                 legendgroup=model,
                 line=dict(color=color),
                 showlegend=True,
-                hovertemplate=f"<b>{model}</b><br>Val Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
+                hovertemplate=f"<b>{model}</b><br>{data.get('validation_label', 'Validation Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
             ),
             row=1,
             col=1,
@@ -597,7 +611,7 @@ def _generate_multi_model_plot(
                 legendgroup=model,
                 line=dict(color=color),
                 showlegend=False,
-                hovertemplate=f"<b>{model}</b><br>Train Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
+                hovertemplate=f"<b>{model}</b><br>{data.get('training_label', 'Training Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
             ),
             row=1,
             col=2,
@@ -636,7 +650,12 @@ def _generate_multi_model_plot(
     labels = {data.get("progress_label", "Epoch") for data in all_data.values()}
     progress_label = " / ".join(sorted(labels))
     fig.update_xaxes(title_text=progress_label, dtick=1, row=1, col=1)
-    fig.update_yaxes(title_text="Loss", type=yaxis_type, row=1, col=1)
+    fig.update_yaxes(
+        title_text="Metric" if "Iteration" in labels else "Loss",
+        type=yaxis_type,
+        row=1,
+        col=1,
+    )
     fig.update_xaxes(title_text=progress_label, dtick=1, row=1, col=2)
     fig.update_yaxes(title_text="Loss", type=yaxis_type, row=1, col=2)
 

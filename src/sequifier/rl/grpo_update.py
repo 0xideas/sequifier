@@ -91,7 +91,9 @@ def update_grpo(session, buffer: SealedGroupBuffer | None):
                 totals.add(dict(zip(totals, values)), length)
         scored += len(group)
 
-    epochs, stopped, _ = optimize_groups(session, partition.total, group_kl, backward)
+    epochs, stopped, norms = optimize_groups(
+        session, partition.total, group_kl, backward
+    )
     if not scored:
         raise ValueError("GRPO old-policy KL stopped all optimizer transactions")
     if buffer:
@@ -100,6 +102,9 @@ def update_grpo(session, buffer: SealedGroupBuffer | None):
     return {
         **{key: strategy.sum(total) / scored for key, total in totals.items()},
         "optimizer_steps": session.steps["actor"],
+        "actor_optimizer_step": session.steps["actor"],
+        "actor_grad_norm": norms["actor"],
+        "scored_trajectories": scored,
         "optimization_epochs": epochs,
         "old_policy_kl_stopped": stopped,
     }

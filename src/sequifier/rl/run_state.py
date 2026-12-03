@@ -14,6 +14,7 @@ from sequifier.config.policy_plan import PhaseConfig
 from sequifier.contract_versions import ContractVersions
 from sequifier.fingerprints import fingerprint
 from sequifier.rl.compilation import compile_critics
+from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
@@ -223,6 +224,9 @@ class PhaseSession:
             if len(streams) != self.strategy.world_size:
                 raise ValueError("Policy checkpoint requires its original world size")
             self.state = {**self.state, **streams[self.strategy.rank]}
+        self.used_learning_rates = {}
+        if context.metrics is not None:
+            context.metrics.window = self.state.get("metric_window") or {}
         self.epoch: int | None = None
         self.transaction = self.state.get("transaction", 0)
         self.iteration_budget = context.phase.iteration_budget(
@@ -314,6 +318,10 @@ class PhaseSession:
             int(any(not math.isfinite(norm) for norm in norms.values()))
         ):
             raise ValueError("Non-finite policy gradients")
+        self.used_learning_rates = {
+            role: float(update.optimizer.param_groups[0]["lr"])
+            for role, update in self.optimization.items()
+        }
         for update in self.optimization.values():
             update.apply_optimizer()
         for role, module in self.modules.items():
@@ -411,17 +419,55 @@ class PhaseSession:
                 self, record, elapsed_seconds=elapsed_seconds, final=final
             )
 
-    def evaluate_validation(self, evaluator, **record):
+    def evaluate_sources(self, size, evaluator, **progress):
+        """Score each held-out item once. Selection always uses the pooled population."""
+        refs = self.context.phase.data_sources.evaluation
+        sizes = self.context.data.validation_sizes or (size,)
+        if sum(sizes) != size:
+            raise ValueError(
+                "Held-out source counts disagree with the evaluation dataset"
+            )
+        pooled = MetricAccounting()
+        start = 0
         started = time.monotonic()
-        with self.rounds.scope():
-            values = evaluator()
-        values = {key: self.strategy.sum(value) for key, value in values.items()}
-        key = self.monitor.metric.removeprefix("validation_")
+        sources = []
+        for ref, count in zip(refs, sizes, strict=True):
+            source_started = time.monotonic()
+            indices = range(
+                start + self.strategy.rank, start + count, self.strategy.world_size
+            )
+            with self.rounds.scope():
+                local = evaluator(indices)
+            source = local.reduced(self.strategy)
+            pooled.merge(source)
+            start += count
+            if len(refs) > 1:
+                observation = dict(
+                    source.observation(self.context.actor),
+                    evaluated_items=count,
+                    **progress,
+                )
+                elapsed = time.monotonic() - source_started
+                sources.append(dict(source=ref.source, **observation))
+                if self.context.metrics is not None:
+                    self.context.metrics.record(
+                        self,
+                        observation,
+                        validation=True,
+                        primary=self.monitor.metric,
+                        source=ref,
+                        initial=self.transaction == 0,
+                        elapsed_seconds=elapsed,
+                    )
+        observation = pooled.observation(self.context.actor)
+        if sources:
+            observation["sources"] = sources
         self.record_evaluation(
-            values[key],
+            observation[self.monitor.metric],
             elapsed_seconds=time.monotonic() - started,
-            **record,
-            **{f"validation_{name}": value for name, value in values.items()},
+            **observation,
+            evaluated_items=size,
+            **progress,
         )
 
     def complete_update(
@@ -436,15 +482,20 @@ class PhaseSession:
         self.transaction += 1
         elapsed = time.monotonic() - self.iteration_started
         schedule = None
+        evaluation_seconds = 0.0
         if online:
             schedule = self.transaction_schedule(final)
             if schedule.evaluate:
+                started = time.monotonic()
                 evaluate()
+                evaluation_seconds = time.monotonic() - started
         else:
             self.update_seconds += elapsed
         metrics = training() if callable(training) else training
         if online:
-            metrics = {**metrics, "transaction": self.transaction}
+            metrics.update(
+                transaction=self.transaction, evaluation_seconds=evaluation_seconds
+            )
         self.record_training(final=final, elapsed_seconds=elapsed, **metrics)
         if schedule is None:
             schedule = self.transaction_schedule(final)
@@ -462,7 +513,7 @@ class PhaseSession:
             "continuations", {"transaction": self.transaction, **record}
         )
 
-    def evaluate_online(self, adapter, *, adjust=None, **progress):
+    def evaluate_online(self, adapter, **progress):
         from sequifier.rl.ppo_evaluation import evaluate_policy
 
         phase = self.context.phase
@@ -472,6 +523,9 @@ class PhaseSession:
                     self.context.actor,
                     phase.evaluation,
                     forbidden_adapter=adapter,
+                    score_scale=phase.reward_scale
+                    if phase.algorithm == "grpo"
+                    else None,
                     expected_identity=self.context.adapter_contract[
                         f"{self.context.index}.evaluation"
                     ],
@@ -480,8 +534,6 @@ class PhaseSession:
                 else None
             )
         result = self.strategy.broadcast(result)
-        if adjust is not None:
-            adjust(result, phase)
         record = {**result, "transaction": self.transaction, **progress}
         self.observe(
             result["selection_value"], elapsed_seconds=result["seconds"], **record
@@ -540,6 +592,9 @@ class PhaseSession:
                 "initial_evaluated": self.initial_evaluated,
                 "trainable_parameters": self.mask_ids,
                 "transaction": self.transaction,
+                "metric_window": self.context.metrics.window
+                if self.context.metrics
+                else None,
                 "telemetry_position": self.telemetry.commit(),
                 "reference": self.strategy.capture_model_state(
                     self.context.reference.network

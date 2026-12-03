@@ -112,10 +112,9 @@ Condensed and full tables identify the phase, algorithm, iteration and run-wide
 continuing a log with the older condensed header, new condensed rows go to
 `<prefix>.phases-training.csv` and `<prefix>.phases-validation.csv`. The original
 files retain the byte positions referenced by older recovery checkpoints. Named scalar
-observations use `metric`, `target`, `value` and `is_primary`; policy observations
-use `target: __total__`. Policy rows name the dataset and view in `dataset` and
+observations use `metric`, `target`, `value` and `is_primary`; aggregate observations use `target: __total__` and action-field observations name their target. Policy rows name the dataset and view in `dataset` and
 `part` when the observation can be attributed to each. Online observations leave
-both empty. The phase report records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
+both empty. Multi-source offline evaluations write each source to the full table and the pooled monitor to both tables. Per-source rows have an evaluation kind prefixed with `source_`. The phase report records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
 Within a `run_id`, `global_step` advances once per supervised training batch or
 completed policy iteration. It carries across phase transitions, optimizer resets,
 and checkpoint recovery. Metrics from the same training position share a step,
@@ -130,9 +129,9 @@ target has a column. The primary metric, target and value also appear together.
 
 | Phase | Validation measures available in the wide table |
 |---|---|
-| Supervised | Total and per-target loss, baseline loss, and per-target accuracy when recorded |
-| Imitation learning | Held-out action loss for the configured criterion |
-| IQL | Held-out action negative log likelihood, Bellman residual, value estimate and minimum Q estimate |
+| Supervised | Total and per-target loss and baseline loss, plus accuracy for each categorical target with valid labels |
+| Imitation learning | Joint and per-field action loss, categorical accuracy and predicted class shares, and persistence loss for regression fields with previous-action inputs |
+| IQL | Joint and per-field action negative log likelihood, categorical accuracy and predicted class shares, Bellman residual, value estimate and minimum Q estimate |
 | DPO | Preference accuracy, margin, DPO loss and chosen/rejected sequence lengths |
 | PPO and GRPO | Completed return and length, return spread and range, censoring, timeouts, success rate when available, and GRPO score when evaluated |
 
@@ -147,15 +146,27 @@ committed iteration for progress. Nested diagnostic records remain in phase repo
 `run.logging.log_interval_iterations` controls policy training observations and
 defaults to 10. Mixed plans may configure both. Evaluations are written whenever
 the phase evaluation schedule runs, and final policy training progress is always
-written. Each policy training observation describes one sampled iteration.
-New tables use `seconds_per_iteration` for the elapsed policy iteration, including
-collection and optimization. Policy rows use `iteration` and `iterations_total`
+written. Policy training losses average all scored items since the previous observation.
+Imitation and IQL count decisions, DPO counts pairs, PPO counts scored decisions across
+optimization passes, and GRPO counts scored trajectories. The full CSV reports the
+window size as `window_iterations`. Each field loss has its own valid-action count.
+Component timings and `seconds_per_iteration` are means per iteration. Other
+iteration diagnostics, including optimizer clocks, describe the last iteration.
+The phase report retains each iteration's original values.
+
+Training rows record the learning rate in force at the final batch or policy
+optimizer update in the window, before the step scheduler advances it.
+Validation rows record the rate at evaluation time. Categorical policy accuracy
+and predicted shares condition on the recorded prefix and exclude inactive
+fields and invalid horizons. Persistence compares a real action with its
+visible previous-action feedback in the configured loss coordinates.
+
+Policy rows use `iteration` and `iterations_total`
 for progress. Their batch fields are empty. Supervised training rows use
 `seconds_per_batch`, `batch`, `batches_total` and `window_batches`.
 Resuming an existing table with the previous header preserves its original columns
 and timing convention so checkpoint byte offsets remain valid. Validation `elapsed_seconds` measures the
-evaluation itself. Condensed policy tables contain the primary training metric
-or available evaluation monitor. Full tables include secondary metrics, numeric
+evaluation itself. Condensed policy tables contain the primary training metric or evaluation monitor and any total baseline loss. Full tables include secondary metrics, numeric
 status flags and non-actor optimizer learning rates. An unavailable evaluation
 monitor is identified in the operational log. Policy iteration clocks count committed updates, even when an iteration
 contains several optimizer steps. Policy visualizations display the actual

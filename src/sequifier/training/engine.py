@@ -386,9 +386,7 @@ class TrainingEngine:
                     target_losses={
                         name: float(value.item()) for name, value in targets.items()
                     },
-                    learning_rate=float(
-                        run.optimization.optimizer.param_groups[0]["lr"]
-                    ),
+                    learning_rate=window["learning_rate"],
                     seconds_per_batch=window["seconds"] / window["batches"],
                 )
             )
@@ -633,6 +631,9 @@ class TrainingEngine:
                     for name, value in loss.accounting_sums.items():
                         window["sums"][name] += value
                     window["count"] += loss.accounting_count.to(window["count"].dtype)
+                    window["learning_rate"] = float(
+                        run.optimization.optimizer.param_groups[0]["lr"]
+                    )
                     window["batches"] += 1
                     window["seconds"] += time.perf_counter() - started
                     if window["part"] != runtime_batch.part:

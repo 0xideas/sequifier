@@ -156,11 +156,13 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                     for stream in strategy.gather_for_writer(episodes)
                     for item in stream
                 ]
-                session.collection_seconds += perf_counter() - collection_start
+                collection_seconds = perf_counter() - collection_start
+                session.collection_seconds += collection_seconds
                 sequences.record(buffer)
                 update_start = perf_counter()
                 record = update_ppo(session, value, buffer)
-                session.update_seconds += perf_counter() - update_start
+                update_seconds = perf_counter() - update_start
+                session.update_seconds += update_seconds
                 del buffer
             env_steps += horizon
             session.complete_update(
@@ -168,6 +170,9 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                 final=env_steps == phase.budget.env_steps,
                 training={
                     **record,
+                    "collection_seconds": collection_seconds,
+                    "update_seconds": update_seconds,
+                    "collection_env_steps_per_second": horizon / collection_seconds,
                     "env_steps": env_steps,
                     "policy_version": actor.ppo_policy_version,
                     "episodes": episodes,
