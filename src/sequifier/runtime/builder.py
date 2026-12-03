@@ -230,7 +230,9 @@ class RunBuilder:
         if initial_artifact is None and config.initialize_from is None:
             if loaded is None:
                 revision = (
-                    select_revision(config.execution.backbone, config.project_root)
+                    select_revision(
+                        config.execution.backbone, config.backbone_repository_path
+                    )
                     if backbone_revision is None
                     else backbone_revision or None
                 )

@@ -67,6 +67,18 @@ def require_directory_destinations(paths):
             raise ValueError(f"output requires a directory: {path}")
 
 
+def rollout_directory(config):
+    return artifact_directory(
+        config.project_root, "rollouts", config.study_name, config.model_name
+    ).resolve()
+
+
+def collection_directory(config, phase_name):
+    from sequifier.config.naming import directory_name
+
+    return rollout_directory(config) / "collections" / directory_name(phase_name)
+
+
 def checkpoint_run_directory(project_root, model_name, study_name=None):
     return artifact_directory(
         project_root, "checkpoints", study_name, model_name
@@ -198,10 +210,10 @@ def validate_training_destinations(
         files.extend(phase_files)
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
-            manifest_path = (root / output.manifest_path).resolve()
-            files.append(manifest_path)
-            directories.append(
-                manifest_path.with_name(manifest_path.name + ".parts").resolve()
+            directory = collection_directory(config, phase.name)
+            files.append(directory / "manifest.json")
+            directories.extend(
+                directory / name for name in ("batches", "commits", "prepared")
             )
     files = [Path(path).resolve() for path in files]
     require_file_destinations(files)

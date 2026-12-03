@@ -245,13 +245,14 @@ def execute_policy(
             backbone_revision = on_writer(
                 strategy,
                 lambda: select_revision(
-                    config.parent.execution.backbone, config.project_root
+                    config.parent.execution.backbone,
+                    config.parent.backbone_repository_path,
                 ),
             )
         elif pinned := recovery.initialization.get("backbone_parent_revision_id"):
             backbone_revision = select_revision(
                 config.parent.execution.backbone,
-                config.project_root,
+                config.parent.backbone_repository_path,
                 revision_id=pinned,
             )
     parent_revision_id = backbone_revision["revision_id"] if backbone_revision else None

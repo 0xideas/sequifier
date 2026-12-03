@@ -215,7 +215,7 @@ class TrainingEngine:
         return publish_revision(
             network.backbone,
             run.config.execution.backbone,
-            run.config.project_root,
+            run.config.backbone_repository_path,
             parent_revision_id=run.state.backbone_parent_revision_id,
             source_run_id=run.state.run_id,
             source_epoch=epoch,

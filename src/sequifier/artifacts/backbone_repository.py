@@ -47,14 +47,6 @@ def architecture_fingerprint(architecture: Any) -> str:
 
 
 @beartype
-def resolve_repository_path(path: str, project_root: str) -> Path:
-    repository_path = Path(path)
-    if not repository_path.is_absolute():
-        repository_path = Path(project_root) / repository_path
-    return repository_path.resolve()
-
-
-@beartype
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text())
@@ -96,13 +88,15 @@ def latest_pointer(repository_path: Path) -> dict[str, Any] | None:
 
 @beartype
 def select_revision(
-    backbone_config: Any, project_root: str, *, revision_id: str | None = None
+    backbone_config: Any, directory: str | None, *, revision_id: str | None = None
 ) -> dict[str, Any] | None:
     repository = backbone_config.repository
     if repository is None:
         return None
 
-    repository_path = resolve_repository_path(repository.path, project_root)
+    if directory is None:
+        raise ValueError("A configured backbone repository requires a directory.")
+    repository_path = Path(directory)
     pointer = latest_pointer(repository_path) if revision_id is None else None
     if revision_id is None and pointer is None:
         if repository.load_policy == "required":
@@ -245,7 +239,7 @@ def _publication_result(directory, parent_revision_id):
 def publish_revision(
     backbone: nn.Module,
     backbone_config: Any,
-    project_root: str,
+    directory: str | None,
     *,
     parent_revision_id: str | None,
     source_run_id: str,
@@ -254,7 +248,7 @@ def publish_revision(
     return _publish_state(
         backbone.state_dict(),
         backbone_config,
-        project_root,
+        directory,
         parent_revision_id,
         source_run_id,
         {"source_epoch": source_epoch},
@@ -271,7 +265,7 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
     return _publish_state(
         state,
         config.execution.backbone,
-        config.project_root,
+        config.backbone_repository_path,
         parent_revision_id,
         run_id,
         {
@@ -296,7 +290,7 @@ def _committed_ancestors(revisions_path, revision_id, stop):
 
 
 def _publish_state(
-    state, backbone_config, project_root, parent_revision_id, source_run_id, selection
+    state, backbone_config, directory, parent_revision_id, source_run_id, selection
 ):
     repository = backbone_config.repository
     if repository is None:
@@ -305,7 +299,7 @@ def _publish_state(
     if not repository.publish:
         return {"success": False, "reason": "publication_disabled"}
 
-    repository_path = resolve_repository_path(repository.path, project_root)
+    repository_path = Path(directory)
     revisions_path = repository_path / "revisions"
     revisions_path.mkdir(parents=True, exist_ok=True)
 

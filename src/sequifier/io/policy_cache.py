@@ -9,14 +9,9 @@ from sequifier.io.atomic import write_json_atomic
 
 
 def cache_path(root, kind, key):
-    return (
-        Path(root)
-        / ".sequifier"
-        / "policy-data"
-        / "v1"
-        / kind
-        / (fingerprint(key) + ".json")
-    )
+    if root is None:
+        return None
+    return Path(root) / "policy-data" / "v1" / kind / (fingerprint(key) + ".json")
 
 
 def read_cache(path):

@@ -1,11 +1,11 @@
 """Publish PPO and GRPO transitions and collection diagnostics in one decision table."""
 
 import json
-from pathlib import Path
 from uuid import uuid4
 
 import pyarrow as pa
 
+from sequifier.io.output_paths import collection_directory
 from sequifier.training.distributed_strategy import on_writer
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
@@ -66,6 +66,9 @@ class CollectedSequences:
             else uuid4().hex
         )
         if self.output:
+            self.manifest = (
+                collection_directory(context.run, self.phase) / "manifest.json"
+            )
             self.layout = TrajectoryRowLayout(
                 self.policy.observation_columns,
                 self.policy.static_columns,
@@ -83,7 +86,7 @@ class CollectedSequences:
             on_writer(self.strategy, self._require_parts)
 
     def _require_parts(self):
-        directory = Path(self.output.manifest_path).parent
+        directory = self.manifest.parent
         for part in self.parts:
             committed_parquet_path(directory, part)
 
@@ -140,7 +143,7 @@ class CollectedSequences:
 
         parts = list(
             write_parts(
-                self.output.manifest_path,
+                self.manifest,
                 checked_rows(),
                 policy=self.policy,
                 layout=self.layout,
@@ -258,7 +261,7 @@ class CollectedSequences:
         if not self.output or self.strategy.rank != 0:
             return {}
         return publish_sequences(
-            self.output.manifest_path,
+            self.manifest,
             self.parts,
             self.policy.observation_columns,
             {

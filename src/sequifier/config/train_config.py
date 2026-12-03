@@ -527,6 +527,7 @@ class ResolvedSequifierConfig(ConfigModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     execution: ModelExecution
+    backbone_repository_path: str | None = None
     run: RunSettings
     model_metadata_paths: dict[str, str] = Field(default_factory=dict)
     dataset_training: dict[str, ResolvedDatasetTrainingSpec]

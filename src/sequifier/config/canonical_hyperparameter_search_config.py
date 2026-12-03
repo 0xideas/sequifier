@@ -873,9 +873,6 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 Path("checkpoints", self.run.study_name, run_name)
                 / f"{run_name}-{path.name}"
             )
-        for phase in values["phases"].values():
-            collection = phase.get("collection") or {}
-            scope_file(collection.get("output") or {}, "manifest_path")
         return values
 
     @beartype

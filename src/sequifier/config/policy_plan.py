@@ -25,7 +25,7 @@ from sequifier.config.phase_controls import (
     PhaseControls,
 )
 from sequifier.config.policy_optimization import OptimizationConfig
-from sequifier.config.rollout_config import SequenceOutput
+from sequifier.config.rollout_config import SequenceOutputColumns
 from sequifier.config.sources import TrainingSourceSpecModel
 
 
@@ -244,12 +244,12 @@ class OnlineEnvironmentConfig(ConfigModel):
 
 
 class OnlineCollection(ConfigModel):
-    output: SequenceOutput | None = None
+    output: SequenceOutputColumns | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     max_buffer_bytes: int = Field(default=536870912, gt=0)
 
 
-class PPOSequenceOutput(SequenceOutput):
+class PPOSequenceOutput(SequenceOutputColumns):
     include_scores: bool = False
 
 

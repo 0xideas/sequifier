@@ -103,12 +103,15 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
         yield row
 
 
-def _store_parquet(source, manifest, destination_scope: DestinationScope = nullcontext):
+def _store_parquet(
+    source, manifest, destination, destination_scope: DestinationScope = nullcontext
+):
     # Inference repair addresses a previously published output by its stable name.
     checksum = file_checksum(source)
-    name = uuid4().hex if destination_scope is nullcontext else checksum
-    parts = manifest.with_name(manifest.name + ".parts")
-    destination = parts / (name + ".parquet")
+    if destination is None:
+        destination = manifest.with_name(manifest.name + ".parts") / (
+            checksum + ".parquet"
+        )
     with destination_scope(destination) as staged:
         atomic_copy(source, staged)
     return {
@@ -137,7 +140,11 @@ def write_parts(manifest, rows, *, layout, policy=None, collection_type=None):
             table = arrival_table(batch, layout, policy, collection_type)
             pq.write_table(table, shard, compression="zstd")
             yield {
-                **_store_parquet(shard, manifest),
+                **_store_parquet(
+                    shard,
+                    manifest,
+                    manifest.parent / "batches" / f"{uuid4().hex}.parquet",
+                ),
                 "rows": len(table),
                 "sequences": sorted(table["sequenceId"].unique().to_pylist()),
             }
@@ -238,12 +245,23 @@ def publish_sequences(
                 "Sequence identity, group and static inputs must be constant"
             )
         metadata.sort("sequenceId").sink_parquet(metadata_path)
-        sequence_metadata = _store_parquet(metadata_path, manifest, destination_scope)
+        commit = manifest.parent / "commits" / uuid4().hex if pin else None
+        sequence_metadata = _store_parquet(
+            metadata_path,
+            manifest,
+            commit / "sequence-metadata.parquet" if commit else None,
+            destination_scope,
+        )
         scan.drop(fields).sort(["sequenceId", "itemPosition"]).sink_parquet(
             compact, compression="zstd"
         )
         shard = {
-            **_store_parquet(compact, manifest, destination_scope),
+            **_store_parquet(
+                compact,
+                manifest,
+                commit / "decisions.parquet" if commit else None,
+                destination_scope,
+            ),
             "decisions": int(bounds["rows"].sum() - len(bounds)),
             "sequences": sorted(bounds["sequenceId"].to_list()),
         }
@@ -267,7 +285,7 @@ def publish_sequences(
             **sequence_metadata,
             "path": Path(sequence_metadata["path"]).name,
         }
-        snapshot = data_file.parent / (data_file.stem + ".manifest.json")
+        snapshot = data_file.parent / "manifest.json"
         write_json_atomic(snapshot, pinned)
         reports = {
             "committed_sequence_manifest": str(snapshot),

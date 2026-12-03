@@ -272,7 +272,7 @@ def _run_learning_plan(config, prepared, environment):
             strategy,
             lambda: select_revision(
                 config.execution.backbone,
-                config.project_root,
+                config.backbone_repository_path,
                 revision_id=state.get("backbone_revision"),
             ),
         )
