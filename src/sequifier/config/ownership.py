@@ -6,7 +6,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.components import ResumeConfig
-from sequifier.config.naming import ConfigModel, RunSeed, SeedInteger
+from sequifier.config.naming import ConfigModel, RunSeed, SeedInteger, StudyName
 from sequifier.config.normalization_config import FrozenNormalizationConfig
 from sequifier.model.execution_options import DEFAULT_MAX_CONCAT_TENSORS, ConcatLimit
 
@@ -159,7 +159,6 @@ class LoggingSettings(Settings):
 class OutputSettings(Settings):
     model_path: str = ""
     report_path: str = ""
-    phase_directory: str = ""
 
 
 class PortableExport(Settings):
@@ -205,6 +204,7 @@ class RunSettings(Settings):
     retrain: bool = False
     project_root: str = "."
     model_name: str
+    study_name: StudyName | None = None
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     reproducibility: TrainingReproducibilitySettings = Field(
         default_factory=TrainingReproducibilitySettings

@@ -29,6 +29,7 @@ def execute_supervised(
         config.project_root,
         log_model_name or config.model_name,
         execution.rank,
+        study_name=config.study_name,
         dataset_names=dataset_names,
         rank_specific=execution.distributed,
     )

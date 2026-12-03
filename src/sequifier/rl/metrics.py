@@ -36,7 +36,9 @@ _PRIMARY = {
 
 class PolicyMetrics:
     def __init__(self, config, identity):
-        self.writer = StructuredMetricWriters(config.project_root, config.model_name, 0)
+        self.writer = StructuredMetricWriters(
+            config.project_root, config.model_name, 0, study_name=config.study_name
+        )
         self.run_id = identity.run_id
         self.session_id = identity.session_id
         self.window: dict = {}

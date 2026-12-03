@@ -161,7 +161,6 @@ def _prepare_plan(config, groups, revision, state, completed):
             group.config,
             group.checkpoint,
             manifest.protected_paths,
-            phase_offset=group.index,
             checkpoint_model_name=config.model_name,
             group=True,
         )
@@ -330,7 +329,9 @@ def _run_learning_plan(config, prepared, environment):
         require_phase_boundary(envelope, boundary())
         if writer and "metric_positions" in state:
             restore_metric_positions(
-                model_metric_tables(config.project_root, config.model_name),
+                model_metric_tables(
+                    config.project_root, config.model_name, config.study_name
+                ),
                 identity.run_id,
                 state["metric_positions"],
                 missing_offset=0,
@@ -358,7 +359,7 @@ def _run_learning_plan(config, prepared, environment):
                     "metric_positions": {
                         path.name: path.stat().st_size
                         for path, _ in model_metric_tables(
-                            config.project_root, config.model_name
+                            config.project_root, config.model_name, config.study_name
                         )
                     },
                 },
@@ -395,7 +396,6 @@ def _run_learning_plan(config, prepared, environment):
                 group.config,
                 group.checkpoint,
                 inputs.protected_paths,
-                phase_offset=group.index,
                 checkpoint_model_name=config.model_name,
                 group=True,
             )
@@ -445,6 +445,7 @@ def _run_learning_plan(config, prepared, environment):
             config.project_root,
             config.model_name,
             identity.run_id,
+            config.study_name,
         )
         group.run(
             artifact_before(index),

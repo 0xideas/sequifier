@@ -220,6 +220,7 @@ class RunCheckpointStore:
     ) -> None:
         self.latest_path = checkpoint_path(training_config)
         self.model_name = model_name
+        self.study_name = training_config.study_name
         self.project_root = training_config.project_root
         self.checkpoint_model_name = checkpoint_model_name or model_name
         self.phases = training_config.training_plan
@@ -228,7 +229,10 @@ class RunCheckpointStore:
         self, suffix: str | None, phase_index: int = 0, *, phase_offset: int = 0
     ) -> Path:
         return phase_checkpoint_path(
-            self.project_root, self.checkpoint_model_name, self.phases[phase_index].name
+            self.project_root,
+            self.checkpoint_model_name,
+            self.phases[phase_index].name,
+            self.study_name,
         )
 
     def save(self, checkpoint: RunCheckpoint, suffix: str | None) -> Path:
@@ -261,8 +265,10 @@ def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Pat
     if resume is None:
         resume = training_config.run.recovery.resume
     configured_path = resume.checkpoint_path if resume is not None else None
+    study_name = training_config.study_name
+    root = Path(training_config.project_root)
+    name = training_config.model_name
     if configured_path:
-        root = Path(training_config.project_root)
         path = (root / configured_path).resolve()
         deferred = getattr(training_config, "_rollout_plan", None)
         phases = (
@@ -271,7 +277,7 @@ def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Pat
             else getattr(training_config, "training_plan", ())
         )
         is_phase_checkpoint = any(
-            phase_checkpoint_path(root, training_config.model_name, phase.name) == path
+            phase_checkpoint_path(root, name, phase.name, study_name) == path
             for phase in phases
         )
         if for_read or (
@@ -279,10 +285,8 @@ def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Pat
             and not is_phase_checkpoint
         ):
             return path
-    directory = checkpoint_run_directory(
-        training_config.project_root, training_config.model_name
-    )
-    path = (directory / f"{training_config.model_name}-latest.pt").resolve()
+    directory = checkpoint_run_directory(root, name, study_name)
+    path = (directory / f"{name}-latest.pt").resolve()
     if directory not in path.parents:
         raise ValueError(f"rolling checkpoint escapes run directory: {path}")
     return path

@@ -1,4 +1,3 @@
-import csv
 import glob
 import hashlib
 import os
@@ -6,7 +5,6 @@ import random
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -18,11 +16,7 @@ from torch import Tensor
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.tensors import gather_tensor
-from sequifier.logging_paths import (
-    dataset_artifact_prefix,
-    model_artifact_path,
-    model_log_directory,
-)
+from sequifier.logging_paths import model_artifact_path, model_log_directory
 from sequifier.objectives import (
     ALLOWED_OBJECTIVE_NAMES,
     OBJECTIVE_NAME_MESSAGE,
@@ -31,7 +25,9 @@ from sequifier.objectives import (
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
-_LOGGER_CONFIGURATION: tuple[int, str, str, int, tuple[str, ...], bool] | None = None
+_LOGGER_CONFIGURATION: (
+    tuple[int, str, str, int, str | None, tuple[str, ...], bool] | None
+) = None
 
 PANDAS_TO_TORCH_TYPES = {
     "Float64": torch.float64,
@@ -853,6 +849,7 @@ def configure_logger(
     *,
     dataset_names: tuple[str, ...] = (),
     rank_specific: bool = False,
+    study_name: str | None = None,
 ):
     """Configure canonical model/dataset operational log files."""
     global _LOGGER_CONFIGURATION
@@ -862,6 +859,7 @@ def configure_logger(
         os.path.abspath(project_root),
         model_name,
         normalized_rank,
+        study_name,
         dataset_names,
         rank_specific,
     )
@@ -884,7 +882,7 @@ def configure_logger(
         dataset_suffix = f"-{dataset_name}" if dataset_name is not None else ""
         rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
         path = (
-            model_log_directory(project_root, model_name)
+            model_log_directory(project_root, model_name, study_name)
             / f"{model_name}{dataset_suffix}{rank_suffix}.log"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -949,6 +947,7 @@ def get_best_model_path(
     *,
     dataset_name: str | None = None,
     dataset_count: int = 1,
+    study_name: str | None = None,
 ) -> tuple[str, int]:
     """Return the highest-epoch canonical best-model path."""
     search_pattern = str(
@@ -959,6 +958,7 @@ def get_best_model_path(
             model_type,
             dataset_name=dataset_name,
             dataset_count=dataset_count,
+            study_name=study_name,
         )
     )
     matching_models: list[tuple[str, int]] = []
@@ -978,47 +978,3 @@ def get_best_model_path(
         key=lambda candidate: candidate[1],
     )
     return best_model_path, last_epoch
-
-
-@beartype
-def get_last_training_batch_timedelta(
-    model_name: str, rank: int, project_root: str = "."
-) -> float:
-    """Return seconds between the last two structured train observations."""
-    metrics_path = (
-        f"{dataset_artifact_prefix(project_root, model_name)}-training-full.csv"
-    )
-
-    if os.path.exists(metrics_path):
-        from sequifier.training.metrics import (
-            validate_metrics_csv_header,
-            validate_metrics_csv_row,
-        )
-
-        observations = []
-        with open(metrics_path, "r", encoding="utf-8", newline="") as file:
-            reader = csv.DictReader(file)
-            validate_metrics_csv_header(reader.fieldnames, metrics_path)
-            for row in reader:
-                validate_metrics_csv_row(row, metrics_path)
-                if row.get("metric") != "loss" or row.get("target") != "__total__":
-                    continue
-                timestamp = row.get("timestamp_utc")
-                session_id = row.get("session_id")
-                if timestamp and session_id:
-                    observations.append((session_id, timestamp))
-
-        latest_session = observations[-1][0] if observations else None
-        timestamps = [
-            datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            for session_id, timestamp in observations
-            if session_id == latest_session
-        ]
-
-        if len(timestamps) < 2:
-            raise ValueError(
-                "Not enough structured training observations found to calculate "
-                "a timedelta."
-            )
-        return (timestamps[-1] - timestamps[-2]).total_seconds()
-    raise FileNotFoundError(f"Training metrics file not found: {metrics_path}")

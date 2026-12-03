@@ -557,6 +557,10 @@ class ResolvedSequifierConfig(ConfigModel):
         return self.run.outputs
 
     @property
+    def study_name(self):
+        return self.run.study_name
+
+    @property
     def project_root(self) -> str:
         return self.run.project_root
 

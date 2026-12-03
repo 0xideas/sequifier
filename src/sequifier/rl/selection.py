@@ -1,7 +1,6 @@
 """Comparable policy evaluations and durable best candidates."""
 
 from dataclasses import dataclass
-from uuid import uuid4
 
 import torch
 
@@ -103,7 +102,7 @@ def stage_candidate(
     weights = candidate.require_weights()
     identity = None
     if weights is not selected_weights and weight_fingerprint(weights) != selected_hash:
-        path = artifacts.commits / f"{uuid4().hex}.best.pt"
+        path = artifacts.commit_path(".best.pt")
         atomic_save(path, weights)
         identity = {"path": str(path), "sha256": file_checksum(path)}
     return {

@@ -264,7 +264,9 @@ class TrainingEngine:
 
         def stage():
             artifacts = PhaseArtifacts.for_phase(
-                run.config.outputs.phase_directory, index, phase.name
+                run.config,
+                phase.name,
+                model_name=run.checkpoints.store.checkpoint_model_name,
             )
             result = PhaseResult.from_phase(
                 index,

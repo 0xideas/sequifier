@@ -1,9 +1,10 @@
 """Shared configuration defaults and run-seed resolution."""
 
 import secrets
+from pathlib import Path
 from typing import Annotated, Any, TypeAlias
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
 
 class ConfigModel(BaseModel):
@@ -26,3 +27,12 @@ def resolve_run_seed(value: Any) -> int:
 
 
 RunSeed: TypeAlias = Annotated[SeedInteger, BeforeValidator(resolve_run_seed)]
+
+
+def directory_name(value: str) -> str:
+    if not value or Path(value).name != value or value == "..":
+        raise ValueError(f"Expected a single directory name: {value!r}")
+    return value
+
+
+StudyName: TypeAlias = Annotated[str, AfterValidator(directory_name)]

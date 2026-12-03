@@ -15,22 +15,32 @@ from sequifier.io.atomic import atomic_copy, write_json_atomic
 @dataclass(frozen=True)
 class PhaseArtifacts:
     model: Path
+    report: Path
+    telemetry: Path
+    commits: Path
 
     @classmethod
-    def for_phase(cls, directory, index, name, filename="model.pt"):
-        return cls(Path(directory) / f"{index:03d}-{name}" / filename)
+    def for_phase(cls, config, name, *, model_name=None):
+        from sequifier.logging_paths import artifact_directory
 
-    @property
-    def commits(self):
-        return self.model.parent / "commits"
+        owner = model_name or config.model_name
 
-    @property
-    def report(self):
-        return self.model.with_name("report.json")
+        def directory(category):
+            return artifact_directory(
+                config.project_root, category, config.study_name, owner
+            ).resolve()
 
-    @property
-    def telemetry(self):
-        return self.model.parent / "telemetry" / "records.sqlite3"
+        checkpoints = directory("checkpoints")
+        prefix = f"{owner}-{name}"
+        return cls(
+            checkpoints / f"{prefix}-final.pt",
+            directory("outputs/training") / f"{prefix}-report.json",
+            directory("logs") / f"{prefix}-telemetry.sqlite3",
+            checkpoints / f"{name}-commits",
+        )
+
+    def commit_path(self, suffix=".pt"):
+        return self.commits / f"{self.model.stem}-{uuid4().hex}{suffix}"
 
     def describe(self):
         return {"actor_path": str(self.model), "report_path": str(self.report)}
@@ -53,7 +63,7 @@ class PhaseCommit:
     ):
         from sequifier.artifacts.model_artifact import save_model_artifact
 
-        path = artifacts.commits / f"{uuid4().hex}.pt"
+        path = artifacts.commit_path()
         save_model_artifact(model, path)
         report = result.report(artifacts.model, checkpoint_path)
         sidecars = {} if sidecars is None else sidecars
@@ -141,16 +151,16 @@ class PhaseCommit:
 
     def publish(self):
         report = self.report_result()
-        artifacts = PhaseArtifacts(Path(report["model_path"]))
-        path = artifacts.model
+        path = Path(report["model_path"])
+        report_path = Path(report["provenance"]["report_path"])
         if not path.is_file() or file_checksum(path) != self.model_sha256:
             atomic_copy(self.model_path, path)
         try:
-            if json.loads(artifacts.report.read_text(encoding="utf-8")) == report:
+            if json.loads(report_path.read_text(encoding="utf-8")) == report:
                 return
         except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
             pass
-        write_json_atomic(artifacts.report, report)
+        write_json_atomic(report_path, report)
 
 
 class CommittedPhases(Sequence[PhaseCommit]):

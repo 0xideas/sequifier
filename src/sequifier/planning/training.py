@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
-from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
+from sequifier.artifacts.phase import PhaseCommit
 from sequifier.artifacts.reports import (
     publish_run_report,
     report_files,
@@ -163,9 +163,8 @@ def load_report(config, checkpoint):
 
 def phase_outputs(report):
     for phase in report["phases"]:
-        artifacts = PhaseArtifacts(Path(phase["model_path"]))
-        yield artifacts.model
-        yield artifacts.report
+        yield Path(phase["model_path"])
+        yield Path(phase["provenance"]["report_path"])
 
 
 def publication_observations(config, report, selection):

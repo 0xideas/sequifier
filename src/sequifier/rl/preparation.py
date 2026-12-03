@@ -104,7 +104,6 @@ class PolicyGroupPreparation:
             config,
             config.checkpoint_path,
             dependencies.protected_paths,
-            phase_offset=config.phase_offset,
             group=group,
         )
         adapters = (

@@ -21,8 +21,6 @@ search spaces using the same paths as the training schema.
 base_config_path: train.yaml
 run:
   study_name: transformer-width-search
-  outputs:
-    trial_config_directory: configs/hp-search
 method: bayesian
 trials: 40
 parameters:
@@ -86,8 +84,6 @@ to tune a PPO phase named `online_control` after supervised pretraining:
 base_config_path: train-supervised-ppo.yaml
 run:
   study_name: control-search
-  outputs:
-    trial_config_directory: configs/hp-search
 method: bayesian
 trials: 20
 pruning_warmup_iterations: 3
@@ -220,7 +216,6 @@ parameters:
 | `run.project_root` | `str` | No | Base value | Root used by the search and written to every generated training config. |
 | `additional_config_paths` | `list[str]` or `null` | No | `null` | Complementary direct fragments of the search config. Relative paths resolve against the entry config's `run.project_root` (or `.` if omitted); recursive composition and duplicate fields are rejected. |
 | `run.study_name` | `str` | Yes | - | Study name and generated-run prefix. |
-| `run.outputs.trial_config_directory` | `str` | Yes | - | Directory, under `run.project_root`, for generated trial configs. |
 | `method` | `bayesian`, `random`, or `grid` | No | `bayesian` | Optuna TPE, random, or exhaustive finite-grid sampling. |
 | `trials` | `int` | Except grid | - | Target total number of completed or pruned runs in the persisted study. |
 | `sampler_seed` | `int` or `null` | No | `null` | Sampler seed. Training seeds belong in canonical `parameters`. |
@@ -272,7 +267,9 @@ configuration-related command flag: it validates the canonical base without
 loading metadata-derived values, so all required authored fields must already
 be present.
 
-Generated canonical training configs are written below
-`run.outputs.trial_config_directory`. The Optuna SQLite study is persisted at
-`state/optuna/[study_name].db` under `run.project_root`, allowing later
-invocations to continue toward the configured total.
+The search writes each sampled config to `configs/<study>/<trial>.yaml`.
+Replaying it with `sequifier train` uses the same `logs/<study>/<trial>/`
+directory, published model under `models/<study>/`, and checkpoints under
+`checkpoints/<study>/<trial>/`. See [training artifacts](../training/artifacts.md)
+for individual filenames. The Optuna database and lock live at
+`state/optuna/<study>.db` and `state/optuna/<study>.db.lock`.

@@ -19,7 +19,7 @@ from sequifier.artifacts.run_checkpoint import select_run_checkpoint
 from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.fingerprints import setting_difference
-from sequifier.rl.checkpoint import phase_actor_path, policy_model_artifact
+from sequifier.rl.checkpoint import policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
     ActorRepresentation,
@@ -186,25 +186,17 @@ class RunCheckpoint:
 
     def validate(self, config, *, previous_commit=None):
         validate_finite_state(self.incoming_actor, "incoming_actor")
-        for position, record in enumerate(self.completed):
+        for record in self.completed:
             result = PhaseResult.model_validate(record.result)
-            phase = config.phases[position]
-            index = config.phase_offset + position
-            path = phase_actor_path(config.outputs.phase_directory, index, phase.name)
+            artifacts = PhaseArtifacts.for_phase(config, result.name)
+            for key, path in artifacts.describe().items():
+                require_equal(path, result.provenance[key], f"resume.{key}")
             require_equal(
-                str(path), result.provenance["actor_path"], "resume.actor_path"
+                str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
-            require_equal(
-                str(path.with_name("report.json")),
-                result.provenance["report_path"],
-                "resume.report_path",
-            )
-            require_equal(str(path), record.result["model_path"], "resume.model_path")
             if sidecar := record.sidecars.get("telemetry"):
                 require_equal(
-                    str(PhaseArtifacts(path).telemetry),
-                    sidecar["path"],
-                    "resume.telemetry.path",
+                    str(artifacts.telemetry), sidecar["path"], "resume.telemetry.path"
                 )
             validate_finite_state(record.result, "completed_phase")
         incoming_identity = weight_fingerprint(self.incoming_actor)
@@ -224,9 +216,7 @@ class RunCheckpoint:
             ContractVersions.POLICY_PHASE_STATE,
         )
         artifacts = PhaseArtifacts.for_phase(
-            config.outputs.phase_directory,
-            self.next_phase_index,
-            config.phases[self.phase_index].name,
+            config, config.phases[self.phase_index].name
         )
         require_equal(
             str(artifacts.telemetry), state["telemetry_path"], "resume.telemetry.path"
@@ -358,10 +348,14 @@ class RunCheckpoint:
         )
 
     def finish_phase(
-        self, execution: PhaseExecution, telemetry_position, evaluation, checkpoint
+        self,
+        execution: PhaseExecution,
+        telemetry_position,
+        evaluation,
+        checkpoint,
+        artifacts,
     ):
         actor, result = execution.actor, execution.result
-        artifacts = PhaseArtifacts(Path(result.provenance["actor_path"]))
         sidecars = {}
         if telemetry_position is not None:
             sidecars["telemetry"] = {

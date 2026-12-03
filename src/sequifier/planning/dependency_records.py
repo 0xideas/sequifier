@@ -199,9 +199,12 @@ def _records(root, errors):
             and "report.json" in files
         ):
             yield "train", base / "report.json"
-        elif base.parent.name == "runs" and base.parent.parent.name == "checkpoints":
-            if "manifest.json" in files:
-                yield "train", base / "manifest.json"
+        elif (
+            base.parent.name == "checkpoints"
+            or base.parent.parent.name == "checkpoints"
+        ):
+            if f"{base.name}.json" in files:
+                yield "train", base / f"{base.name}.json"
             if "report.path" in files:
                 yield "train", base / "report.path"
 

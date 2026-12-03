@@ -279,7 +279,6 @@ def execute_policy(
             config,
             config.checkpoint_path,
             preparation.dependencies.protected_paths,
-            phase_offset=config.phase_offset,
             group=True,
         )
     dependencies = preparation.dependencies
@@ -343,6 +342,7 @@ def execute_policy(
         config.project_root,
         config.model_name,
         strategy.rank,
+        study_name=config.study_name,
         rank_specific=strategy.world_size > 1,
     )
     logger.info(f"Starting training for {config.model_name}, run {identity.run_id}")
@@ -387,7 +387,9 @@ def execute_policy(
     from sequifier.io.output_paths import phase_checkpoint_path
 
     def phase_path(phase):
-        return phase_checkpoint_path(config.project_root, config.model_name, phase.name)
+        return phase_checkpoint_path(
+            config.project_root, config.model_name, phase.name, config.study_name
+        )
 
     def save_checkpoint(state=None, *, commit=None):
         phase = config.phases[
@@ -422,6 +424,7 @@ def execute_policy(
             config.project_root,
             config.model_name,
             identity.run_id,
+            config.study_name,
         )
         if current_state:
             if "global_step_offset" in current_state:
@@ -480,9 +483,7 @@ def execute_policy(
                 }
             )
 
-        artifacts = PhaseArtifacts.for_phase(
-            config.outputs.phase_directory, phase_index, phase.name
-        )
+        artifacts = PhaseArtifacts.for_phase(config, phase.name)
         telemetry_position = (
             current_state["telemetry_position"] if current_state else None
         )
@@ -556,19 +557,20 @@ def execute_policy(
                 }
             }
         )
+        execution = replace(execution, result=result)
         return PhaseOutcome(
-            (replace(execution, result=result), telemetry_position, evaluation),
-            result.stop_scope,
+            (execution, telemetry_position, evaluation, artifacts), result.stop_scope
         )
 
     def commit_phase(transition, outcome):
         nonlocal actor
-        execution, position, evaluation = outcome.result
+        execution, position, evaluation, artifacts = outcome.result
         actor = execution.actor
+        checkpoint = phase_path(transition.phase)
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, position, evaluation, phase_path(transition.phase)
+                execution, position, evaluation, checkpoint, artifacts
             ),
         )
         save_checkpoint(commit=commit)

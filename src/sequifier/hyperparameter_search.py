@@ -8,7 +8,9 @@ import subprocess
 import sys
 import time
 import warnings
+from collections import deque
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import groupby
 from pathlib import Path
 from typing import Any, Union
@@ -25,9 +27,11 @@ torch._dynamo.config.suppress_errors = True
 from sequifier.config.hyperparameter_search_config import (  # noqa: E402
     load_hyperparameter_search_config,
 )
-from sequifier.helpers import get_last_training_batch_timedelta  # noqa: E402
 from sequifier.io.yaml import TrainModelDumper  # noqa: E402
-from sequifier.logging_paths import model_log_directory  # noqa: E402
+from sequifier.logging_paths import (  # noqa: E402
+    artifact_directory,
+    model_log_directory,
+)
 from sequifier.training.metrics import (  # noqa: E402
     VALIDATION_FIELDS,
     validate_metrics_csv_header,
@@ -43,6 +47,33 @@ class TrialObservation:
     value: float
     step: int
     completed_epochs: int
+    training_table: Path
+    session_id: str
+
+    def pruning_timeout(self, phase):
+        # A policy update can include a full rollout before the next checkpoint.
+        if phase.algorithm != "supervised":
+            return 600.0
+        times = deque(maxlen=2)
+        try:
+            with self.training_table.open(encoding="utf-8", newline="") as file:
+                reader = csv.DictReader(line for line in file if line.endswith("\n"))
+                validate_metrics_csv_header(reader.fieldnames, self.training_table)
+                for row in reader:
+                    validate_metrics_csv_row(row, self.training_table)
+                    if (
+                        row["session_id"] != self.session_id
+                        or row["phase"] != phase.name
+                    ):
+                        continue
+                    if row["metric"] == "loss" and row["target"] == "__total__":
+                        timestamp = row["timestamp_utc"].replace("Z", "+00:00")
+                        times.append(datetime.fromisoformat(timestamp))
+            if len(times) == 2:
+                return 30 + 2 * (times[1] - times[0]).total_seconds()
+        except (FileNotFoundError, ValueError):
+            pass
+        return 60.0
 
 
 class TrialEvaluations:
@@ -55,13 +86,15 @@ class TrialEvaluations:
         self.supervised = self.phase.algorithm == "supervised"
         self.direction = self.monitor.direction if self.monitor else "min"
         name = run_config.run.model_name
-        directory = model_log_directory(root, name)
-        self.paths = [directory / f"{name}-validation-full.csv"]
+        self.study_name = run_config.run.study_name
+        self.log_directory = model_log_directory(root, name, self.study_name)
+        self.paths = [self.log_directory / f"{name}-validation-full.csv"]
         if self.supervised and self.monitor:
             # Coordinated groups write dataset-specific files when multiple
             # datasets share the group. Both layouts record the dataset and part.
             self.paths.append(
-                directory / f"{name}-{self.monitor.dataset}-validation-full.csv"
+                self.log_directory
+                / f"{name}-{self.monitor.dataset}-validation-full.csv"
             )
         self.seen: set[str] = set()
         self.completed_epochs = 0
@@ -98,10 +131,12 @@ class TrialEvaluations:
                     stream.seek(offset - len(previous))
                     if stream.read(len(previous)) != previous:
                         stream.seek(len(header))
+                prefix = path.name.removesuffix("-validation-full.csv")
+                training_table = path.with_name(f"{prefix}-training-full.csv")
                 for row in csv.DictReader(self._lines(stream, path), fieldnames=names):
                     if None not in row.values():
                         validate_metrics_csv_row(row, path)
-                        yield row
+                        yield {**row, "training_table": training_table}
 
     def observations(self):
         if self.monitor is None:
@@ -156,7 +191,13 @@ class TrialEvaluations:
             step = int(
                 selected["global_step"] if self.supervised else selected["iteration"]
             )
-            yield TrialObservation(value, step, self.completed_epochs)
+            yield TrialObservation(
+                value,
+                step,
+                self.completed_epochs,
+                selected["training_table"],
+                selected["session_id"],
+            )
 
 
 @beartype
@@ -197,12 +238,11 @@ def objective(
     run_name = run_config.run.model_name
     evaluations = TrialEvaluations(run_config, config.run.project_root)
 
-    config_path = os.path.join(
-        config.run.project_root,
-        config.run.outputs.trial_config_directory,
-        f"{run_name}.yaml",
+    config_path = (
+        artifact_directory(config.run.project_root, "configs", evaluations.study_name)
+        / f"{run_name}.yaml"
     )
-    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
 
     final_phase = run_config.ordered_phases[-1]
     if not config.evaluation_script_path and evaluations.monitor is None:
@@ -228,7 +268,7 @@ def objective(
             sort_keys=False,
         )
 
-    log_dir = model_log_directory(config.run.project_root, run_name)
+    log_dir = evaluations.log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
     prune_path = (log_dir / f"{run_name}.prune").resolve()
     prune_path.unlink(missing_ok=True)
@@ -285,18 +325,10 @@ def objective(
                 ready = observation.step >= (warmup or 0)
             if ready and trial.should_prune():
                 prune_path.touch()
-                # Policy updates can include a full rollout before the next checkpoint.
-                timeout = 600.0
-                if evaluations.supervised:
-                    try:
-                        seconds = get_last_training_batch_timedelta(
-                            run_name, 0, config.run.project_root
-                        )
-                        timeout = 2 * seconds + 30
-                    except (ValueError, FileNotFoundError):
-                        timeout = 60.0
                 try:
-                    exit_code = process.wait(timeout=timeout)
+                    exit_code = process.wait(
+                        timeout=observation.pruning_timeout(evaluations.phase)
+                    )
                 except subprocess.TimeoutExpired:
                     kill_training()
                     raise optuna.TrialPruned() from None
@@ -324,8 +356,10 @@ def objective(
             kill_training()
         prune_path.unlink(missing_ok=True)
 
+    from sequifier.io.output_paths import run_manifest_path
+
     report_path = Path(config.run.project_root) / (
-        run_config.run.outputs.report_path or f"checkpoints/{run_name}.json"
+        run_config.run.outputs.report_path or run_manifest_path(run_config.run)
     )
     report = json.loads(report_path.read_text())
     phases = report["phases"]

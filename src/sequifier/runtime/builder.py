@@ -246,7 +246,6 @@ class RunBuilder:
             config,
             destination,
             dependencies.protected_paths,
-            phase_offset=phase_offset,
             group=not publication.standalone,
             checkpoint_model_name=checkpoint_model_name,
         )

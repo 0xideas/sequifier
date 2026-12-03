@@ -12,8 +12,7 @@ All paths are relative to `run.project_root` unless absolute.
 | --- | --- |
 | `run.outputs.model_path` | `models/<model_name>.pt` |
 | `run.outputs.report_path` | `checkpoints/<model_name>.json` |
-| `run.outputs.phase_directory` | `outputs/training/<model_name>/phases` |
-| `run.recovery.resume.checkpoint_path` | `checkpoints/runs/<model_name>/<model_name>-latest.pt` |
+| `run.recovery.resume.checkpoint_path` | `checkpoints/<model_name>/<model_name>-latest.pt` |
 
 The final model and recovery checkpoint paths must have a `.pt` extension. Every runner publishes this
 portable model independently of the optional
@@ -22,16 +21,26 @@ training retains its existing `<model>-best-<epoch>` and `<model>-last-<epoch>`
 exports. The canonical final model follows the final executed phase's
 `model_selection.handoff`.
 
-Every completed phase publishes `<phase_directory>/<index:03d>-<name>/model.pt`
-and `report.json`. Each checkpoint save replaces
-`checkpoints/<model_name>-<phase_name>.pt` and updates the rolling run checkpoint.
-The phase file retains the latest recovery point for that phase, including its
+Each completed phase publishes the following artifacts. Study trials insert
+`<study>/` immediately before `<model_name>/` and use the trial name as
+`<model_name>`.
+
+| Artifact | Standalone path |
+| --- | --- |
+| Selected phase model | `checkpoints/<model_name>/<model_name>-<phase>-final.pt` |
+| Phase recovery checkpoint | `checkpoints/<model_name>/<model_name>-<phase>.pt` |
+| Phase report | `outputs/training/<model_name>/<model_name>-<phase>-report.json` |
+| Policy telemetry | `logs/<model_name>/<model_name>-<phase>-telemetry.sqlite3` |
+
+Every checkpoint save updates both the phase recovery file and the rolling run
+checkpoint. A phase named `latest` uses `<model_name>-latest-checkpoint.pt` for
+its phase recovery file. The phase file retains the latest recovery point for that phase, including its
 completed handoff. To resume from a phase file, set
 `run.recovery.resume.checkpoint_path` to that file. Subsequent phases write their
 own files and update the default rolling checkpoint. Other custom checkpoint
 paths under `checkpoints/` serve as rolling destinations.
 
-Phase trees, logging directories and collection output directories are reserved
+Phase commit directories, logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
 and cannot overlap reserved namespaces or source data. Validation runs before
 publication, including generated phase destinations and symlink escapes.
@@ -86,7 +95,7 @@ and sampling state and records the initialization source.
 ## Reports and discovery
 
 Sequifier writes one run manifest to `checkpoints/<model_name>.json` by default.
-Set `run.outputs.report_path` to publish it at a custom path. Common fields identify the logical run, current session,
+Study trials use `checkpoints/<study>/<trial>/<trial>.json`. Set `run.outputs.report_path` to publish the manifest at a custom path. Common fields identify the logical run, current session,
 status, completion reason, final model, checkpoint, exports and completed phases.
 Ordinary budget completion uses `completion_reason: normal_completion` for all
 runners and phase reports. Earlier reports can also contain `completed` for this outcome.

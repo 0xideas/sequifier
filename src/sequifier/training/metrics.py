@@ -186,7 +186,7 @@ def validate_metrics_csv_row(row, path):
         raise ValueError(f"Unsupported metrics schema in {path}")
 
 
-def progress_after(commits, offset, project_root, model_name, run_id):
+def progress_after(commits, offset, project_root, model_name, run_id, study_name=None):
     """Continue the committed run timeline, including pre-global-clock checkpoints."""
     if not commits:
         return offset
@@ -195,7 +195,7 @@ def progress_after(commits, offset, project_root, model_name, run_id):
         return clocks["global_step"]
 
     names = {commit.result["name"] for commit in commits}
-    directory = model_log_directory(project_root, model_name)
+    directory = model_log_directory(project_root, model_name, study_name)
     for path in directory.glob("*-full.csv"):
         with path.open(encoding="utf-8", newline="") as stream:
             for row in csv.DictReader(stream):
@@ -242,8 +242,8 @@ def _legacy_condensed_fields(path, fields):
     return None
 
 
-def model_metric_tables(project_root, model_name):
-    directory = model_log_directory(project_root, model_name)
+def model_metric_tables(project_root, model_name, study_name=None):
+    directory = model_log_directory(project_root, model_name, study_name)
     for path in directory.glob("*.csv"):
         for suffix, fields in METRIC_SCHEMAS.items():
             if path.name.endswith(suffix):
@@ -373,6 +373,7 @@ class StructuredMetricWriters:
         rank: int,
         *,
         class_share_columns: Iterable[str] = (),
+        study_name: str | None = None,
         dataset_name: str | None = None,
         dataset_count: int = 1,
         validation_enabled: bool = True,
@@ -382,6 +383,7 @@ class StructuredMetricWriters:
             model_name,
             dataset_name=dataset_name,
             dataset_count=dataset_count,
+            study_name=study_name,
         )
         self.model_name = model_name
         self.phase = ""

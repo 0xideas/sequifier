@@ -14,7 +14,7 @@ from loguru import logger
 from plotly.subplots import make_subplots
 
 from sequifier.helpers import configure_logger
-from sequifier.logging_paths import dataset_artifact_prefix
+from sequifier.logging_paths import model_log_directory
 from sequifier.training.metrics import (
     TOTAL_TARGET,
     validate_metrics_csv_header,
@@ -233,24 +233,37 @@ def resolve_models(args: argparse.Namespace) -> tuple[list[str], Optional[str]]:
         return models, None
 
     name = models[0]
-    logs_dir = os.path.join(args.project_root, "logs")
-    if os.path.isdir(os.path.join(logs_dir, name)) or not os.path.isdir(logs_dir):
+    study = Path(args.project_root) / "logs" / name
+    if any(study.glob("*.log")):
         return models, None
-
-    pattern = re.compile(rf"^{re.escape(name)}-run-(\d+)$")
+    pattern = re.compile(rf"{re.escape(name)}-run-(\d+)")
     runs = [
-        (int(match.group(1)), entry)
-        for entry in os.listdir(logs_dir)
-        if (match := pattern.fullmatch(entry))
-        and os.path.isdir(os.path.join(logs_dir, entry))
+        (int(match[1]), entry.name)
+        for entry in study.glob("*")
+        if (match := pattern.fullmatch(entry.name)) and entry.is_dir()
     ]
-    return ([run for _, run in sorted(runs)] or models), (name if runs else None)
+    return ([run for _, run in sorted(runs)], name) if runs else (models, None)
+
+
+def _log_study(root, model):
+    """Prefer a direct model unless the caller selected its study."""
+    logs = Path(root) / "logs"
+    study, _, index = model.rpartition("-run-")
+    if (logs / model).is_dir():
+        return None
+    if study and index.isdigit() and (logs / study / model).is_dir():
+        return study
+    return None
 
 
 @beartype
-def get_metrics_filepaths(args: argparse.Namespace, model: str) -> tuple[str, str]:
+def get_metrics_filepaths(
+    args: argparse.Namespace, model: str, study_name: str | None = None
+) -> tuple[str, str]:
     """Return canonical single-dataset metric paths for a model."""
-    prefix = dataset_artifact_prefix(args.project_root, model)
+    if study_name is None:
+        study_name = _log_study(args.project_root, model)
+    prefix = model_log_directory(args.project_root, model, study_name) / model
     training_file = f"{prefix}-training-full.csv"
     validation_file = f"{prefix}-validation-full.csv"
     missing = [
@@ -263,19 +276,17 @@ def get_metrics_filepaths(args: argparse.Namespace, model: str) -> tuple[str, st
     return training_file, validation_file
 
 
-def _model_plot_data(args, model):
+def _model_plot_data(args, model, study_name=None):
     """Match native phase tables to the same logical run before plotting them."""
     parser = StructuredMetricsParser(model)
-    logs = Path(args.project_root) / "logs"
-    phase_directory = re.compile(re.escape(model) + r"-phase-\d{3,}")
-    parent = logs / model
+    parent = model_log_directory(args.project_root, model, study_name)
     tables = []
-    directories = [
-        parent,
-        *sorted(
-            path for path in logs.iterdir() if phase_directory.fullmatch(path.name)
-        ),
-    ]
+    directories = [parent]
+    if study_name is None:
+        phase_group = re.compile(re.escape(model) + r"-phase-\d{3,}")
+        directories.extend(
+            sorted(p for p in parent.parent.iterdir() if phase_group.fullmatch(p.name))
+        )
     for directory in directories:
         for path in sorted(directory.glob("*-training-full.csv")):
             prefix = path.name.removesuffix("-training-full.csv")
@@ -287,7 +298,7 @@ def _model_plot_data(args, model):
 
     parent_rows = [rows[-1] for directory, _, rows in tables if directory == parent]
     if not parent_rows:
-        training, validation = get_metrics_filepaths(args, model)
+        training, validation = get_metrics_filepaths(args, model, study_name)
         return format_plot_data(
             parser.parse_files(training, validation),
             args.bucket_training_batches,
@@ -738,11 +749,12 @@ def visualize_training(args: argparse.Namespace) -> None:
 
     for model in models:
         # Route visualization events to the current model's operational logs.
-        configure_logger(args.project_root, model, rank=0)
+        study_name = report_name or _log_study(args.project_root, model)
+        configure_logger(args.project_root, model, rank=0, study_name=study_name)
 
         logger.info(f"Parsing structured metrics for model: {model}")
         try:
-            all_data[model] = _model_plot_data(args, model)
+            all_data[model] = _model_plot_data(args, model, study_name)
         except (DataContinuityError, FileNotFoundError) as error:
             invalid_runs[model] = str(error).removeprefix(f"[{model}]: ")
             logger.warning(f"Skipping invalid training run '{model}': {error}")
