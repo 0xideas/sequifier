@@ -96,10 +96,7 @@ def phase_checkpoint_path(project_root, model_name, phase_name, study_name=None)
 
 
 def run_manifest_path(config):
-    study = config.study_name
-    root = artifact_directory(
-        config.project_root, "checkpoints", study, config.model_name if study else None
-    )
+    root = artifact_directory(config.project_root, "checkpoints", config.study_name)
     return (root / f"{config.model_name}.json").resolve()
 
 

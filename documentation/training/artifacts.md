@@ -102,7 +102,7 @@ and sampling state and records the initialization source.
 ## Reports and discovery
 
 Sequifier writes one run manifest to `checkpoints/<model_name>.json` by default.
-Study trials use `checkpoints/<study>/<trial>/<trial>.json`. Set `run.outputs.report_path` to publish the manifest at a custom path. Common fields identify the logical run, current session,
+Study trials use `checkpoints/<study>/<trial>.json`. Set `run.outputs.report_path` to publish the manifest at a custom path. Common fields identify the logical run, current session,
 status, completion reason, final model, checkpoint, exports and completed phases.
 Ordinary budget completion uses `completion_reason: normal_completion` for all
 runners and phase reports. Earlier reports can also contain `completed` for this outcome.
