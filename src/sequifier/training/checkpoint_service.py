@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from sequifier.artifacts.dependencies import DependencyManifest
-from sequifier.artifacts.model_artifact import build_model_artifact
+from sequifier.artifacts.model_artifact import (
+    ModelExecutionConfig,
+    build_model_artifact,
+)
 from sequifier.artifacts.model_export import model_execution_config
 from sequifier.artifacts.phase import PhaseCommit, PhasePublication
 from sequifier.artifacts.resume import (
@@ -24,6 +27,7 @@ from sequifier.artifacts.run_checkpoint import (
     phase_contract,
 )
 from sequifier.contract_versions import ContractVersions
+from sequifier.fingerprints import setting_difference
 from sequifier.integration.contexts import CheckpointSaved, CheckpointSaving
 from sequifier.training.loader_state import LoaderStateService
 
@@ -78,12 +82,10 @@ class CheckpointCompatibility:
             callbacks=callbacks,
         )
         current = self._resume_settings(current_config, callbacks=callbacks)
-        mismatches = self._mismatches(saved, current)
-        if mismatches:
+        if mismatch := setting_difference(saved, current, ""):
             raise ValueError(
                 "Checkpoint model/dataset topology or training plan does not match "
-                "the current run. Use model initialization for a new run. "
-                + "; ".join(mismatches[:20])
+                "the current run. Use model initialization for a new run. " + mismatch
             )
 
     @staticmethod
@@ -141,7 +143,7 @@ class CheckpointCompatibility:
             for source in phase["sources"] + phase["evaluation_sources"]:
                 source.pop("parts", None)
         return {
-            "model": execution,
+            "model": ModelExecutionConfig(execution).contract(),
             "initialization_provenance": {
                 "backbone": config.execution.backbone.model_dump(
                     mode="python", exclude={"architecture", "repository"}
@@ -166,46 +168,6 @@ class CheckpointCompatibility:
             "datasets": datasets,
             "training_plan": phases,
         }
-
-    @classmethod
-    def _mismatches(
-        cls,
-        saved: Any,
-        current: Any,
-        path: str = "",
-    ) -> list[str]:
-        if isinstance(saved, Mapping) and isinstance(current, Mapping):
-            mismatches: list[str] = []
-            for key in sorted(set(saved) | set(current), key=str):
-                child_path = f"{path}.{key}" if path else str(key)
-                if key not in saved:
-                    mismatches.append(f"{child_path}: missing from checkpoint")
-                elif key not in current:
-                    mismatches.append(f"{child_path}: missing from current run")
-                else:
-                    mismatches.extend(
-                        cls._mismatches(saved[key], current[key], child_path)
-                    )
-            return mismatches
-        if isinstance(saved, (list, tuple)) and isinstance(current, (list, tuple)):
-            if len(saved) != len(current):
-                return [
-                    f"{path}: checkpoint length={len(saved)}, "
-                    f"current length={len(current)}"
-                ]
-            mismatches = []
-            for index, (saved_item, current_item) in enumerate(zip(saved, current)):
-                mismatches.extend(
-                    cls._mismatches(
-                        saved_item,
-                        current_item,
-                        f"{path}[{index}]",
-                    )
-                )
-            return mismatches
-        if saved != current:
-            return [f"{path}: checkpoint={saved!r}, current={current!r}"]
-        return []
 
 
 class CheckpointService:

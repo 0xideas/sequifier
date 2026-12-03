@@ -28,7 +28,7 @@ from sequifier.config.composition import (
     load_composed_yaml_config,
     merge_component_patch,
 )
-from sequifier.config.naming import ConfigModel, RunSeed
+from sequifier.config.naming import ConfigModel, RunSeed, StudyName
 from sequifier.config.train_config import SequifierConfig, load_train_config_with_source
 from sequifier.config.training_resolution import (
     initialization_model_config,
@@ -544,14 +544,9 @@ def _compile_value(expression: Any, base: Any, path: ComponentPath) -> _Compiled
     return _LiteralValue(expression)
 
 
-class SearchOutputSettings(ConfigModel):
-    trial_config_directory: str = Field(min_length=1)
-
-
 class SearchRunSettings(ConfigModel):
     project_root: str = Field(min_length=1)
-    study_name: str = Field(min_length=1)
-    outputs: SearchOutputSettings
+    study_name: StudyName
 
 
 def _monitor_identity(candidate, phase, monitor):
@@ -651,15 +646,14 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             if self.evaluation_inference_config_path:
                 path = Path(self.evaluation_inference_config_path)
                 path = (path if path.exists() else root / path).resolve()
-                identity["inference_config"] = str(path)
-                identity["inference_config_sha256"] = file_checksum(path)
+                identity["inference_config"] = load_composed_yaml_config(str(path))
             return identity
         return self._objective_identity
 
     @model_validator(mode="after")
     @beartype
     def validate_search_controls(self):
-        reserved_parameters = {"model_name", "project_root"} & set(
+        reserved_parameters = {"model_name", "study_name", "project_root"} & set(
             self.parameters.get("run", {})
         )
         if reserved_parameters:
@@ -858,6 +852,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
         values["run"]["model_name"] = (
             f"{self.run.study_name}-run-{run_index:0{len(str(trial_count))}d}"
         )
+        values["run"]["study_name"] = self.run.study_name
         outputs = values["run"].get("outputs", {})
         run_name = values["run"]["model_name"]
 
@@ -868,17 +863,16 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                     path.with_name(f"{path.stem}-{run_name}{path.suffix}")
                 )
 
-        for key in ("model_path", "report_path"):
-            scope_file(outputs, key)
-        if outputs.get("phase_directory"):
-            outputs["phase_directory"] = os.path.join(
-                outputs["phase_directory"], run_name
-            )
+        # Trial models always use the study layout, including replays of the sampled YAML.
+        outputs.pop("model_path", None)
+        scope_file(outputs, "report_path")
         recovery = values["run"].get("recovery", {}).get("resume") or {}
-        scope_file(recovery, "checkpoint_path")
-        for phase in values["phases"].values():
-            collection = phase.get("collection") or {}
-            scope_file(collection.get("output") or {}, "manifest_path")
+        if location := recovery.get("checkpoint_path"):
+            path = Path(location)
+            recovery["checkpoint_path"] = str(
+                Path("checkpoints", self.run.study_name, run_name)
+                / f"{run_name}-{path.name}"
+            )
         return values
 
     @beartype

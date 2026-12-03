@@ -35,14 +35,14 @@ earlier action fields; inactive fields use `inactive_value` with zero likelihood
 
 ### Reuse a backbone with new inputs and targets
 
-Configure the same repository and backbone architecture in the producing and
-consuming runs. In the downstream model, declare the ingestion, decoder, and
+Backbone repositories live under the run’s rollout directory at
+`backbones/<backbone_id>/`. Runs sharing that directory can reuse a revision
+by configuring the same backbone ID and architecture. In the downstream model, declare the ingestion, decoder, and
 policy binding for the new task. For example, add this under `model.backbone`:
 
 ```yaml
 repository:
   backbone_id: shared-control
-  path: checkpoints/backbones/shared-control
   load_policy: required
   publish: true
 ```

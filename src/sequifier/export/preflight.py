@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import platform
@@ -16,6 +15,7 @@ from pathlib import Path
 from sequifier.artifacts.manifests import write_manifest
 from sequifier.artifacts.model_export import model_execution_config
 from sequifier.contract_versions import ContractVersions
+from sequifier.fingerprints import fingerprint
 from sequifier.model.execution import ModelExecution
 
 PREFLIGHT_SEED = 20260910
@@ -131,13 +131,9 @@ def ensure_export_preflight(config, distributed):
         try:
             contract = model_execution_config(replace(execution, interfaces=interfaces))
             description = preflight_description(config, contract)
-            encoded = json.dumps(
-                description, sort_keys=True, separators=(",", ":"), allow_nan=False
-            ).encode()
-            fingerprint = hashlib.sha256(encoded).hexdigest()
             cache = Path(config.project_root) / ".sequifier" / "export-preflight"
             cache.mkdir(parents=True, exist_ok=True)
-            record_path = cache / f"{fingerprint}.json"
+            record_path = cache / f"{fingerprint(description, ordered=True)}.json"
             if record_path.exists():
                 record = json.loads(record_path.read_text())
                 cached_description = record.get("description")
@@ -192,7 +188,6 @@ def ensure_export_preflight(config, distributed):
                         raise RuntimeError((result.stderr or result.stdout)[-16000:])
                     record = {
                         "success": True,
-                        "fingerprint": fingerprint,
                         "description": description,
                         "diagnostics": result.stdout[-16000:],
                     }

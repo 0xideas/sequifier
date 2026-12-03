@@ -121,7 +121,6 @@ Policy `scale` can use the model distribution or a fixed value.
 | `sampler_seed` |
 | `method: random` |
 | `run.study_name` |
-| `run.outputs.trial_config_directory` |
 | `evaluation_script_path` |
 | `evaluation_inference_config_path` |
 | `$choices` |

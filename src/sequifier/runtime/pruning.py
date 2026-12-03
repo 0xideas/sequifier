@@ -16,7 +16,9 @@ def pruning_requested(config, strategy):
             Path(marker)
             if marker
             else (
-                model_log_directory(config.project_root, config.model_name)
+                model_log_directory(
+                    config.project_root, config.model_name, config.study_name
+                )
                 / f"{config.model_name}.prune"
             )
         )

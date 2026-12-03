@@ -196,13 +196,17 @@ class JointActionDistribution:
     def mode(self):
         return self.select(True, None)
 
-    def _score(self, decision: ActionDecision, fields):
+    def _score(self, decision: ActionDecision, fields, details=None):
         score = self.context.new_zeros(
             self.batch,
             dtype=torch.float32 if self.context.device.type == "mps" else torch.float64,
         )
         for name, (distribution, active) in fields.items():
-            score = score + self.field_log_prob(name, distribution, decision, active)
+            part = self.field_log_prob(name, distribution, decision, active)
+            if details is not None:
+                mode = distribution.mode() if name in self.support else None
+                details[name] = (part, mode)
+            score = score + part
         return score.float()
 
     def field_log_prob(self, name, distribution, decision, active, valid=None):
@@ -240,7 +244,7 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
-    def _shared_real_log_prob(self, decision, field):
+    def _shared_real_log_prob(self, decision, field, details):
         names = self.plan.order
         outputs = self.plan.outputs(
             self.decoder,
@@ -278,13 +282,15 @@ class JointActionDistribution:
             if decision.components
             else None
         )
-        return (
-            distribution.log_prob(values, latent=latents, component=components)
-            .sum(-1)
-            .float()
-        )
+        parts = distribution.log_prob(values, latent=latents, component=components)
+        if details is not None:
+            details.update(
+                (name, (part, None))
+                for name, part in zip(names, parts.unbind(-1), strict=True)
+            )
+        return parts.sum(-1).float()
 
-    def log_prob(self, actions: ActionDecision | Mapping[str, Tensor]):
+    def log_prob(self, actions: ActionDecision | Mapping[str, Tensor], *, details=None):
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
             raise ValueError("joint likelihood requires every action field")
@@ -305,13 +311,14 @@ class JointActionDistribution:
                 or decision.components.keys() == decision.values.keys()
             )
         ):
-            return self._shared_real_log_prob(decision, field)
+            return self._shared_real_log_prob(decision, field, details)
         return self._score(
             decision,
             {
                 name: (distribution, self.active_mask(name, decision))
                 for name, distribution in self.field_distributions(decision)
             },
+            details,
         )
 
     def field_probabilities(self, fields):

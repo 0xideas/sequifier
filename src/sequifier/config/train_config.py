@@ -514,7 +514,7 @@ def resolve_phases(authored_phases, sources, *, seed: int):
 class ResolvedSequifierConfig(ConfigModel):
     """Compiled run, model, source, phase, and publication records."""
 
-    _command_identity: str | None = PrivateAttr(default=None)
+    _command_identity: dict | None = PrivateAttr(default=None)
     _rollout_plan: Any = PrivateAttr(default=None)
     _random_seed_inputs: tuple | None = PrivateAttr(default=None)
     _prepared_inputs: Any = PrivateAttr(default=None)
@@ -527,6 +527,7 @@ class ResolvedSequifierConfig(ConfigModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     execution: ModelExecution
+    backbone_repository_path: str | None = None
     run: RunSettings
     model_metadata_paths: dict[str, str] = Field(default_factory=dict)
     dataset_training: dict[str, ResolvedDatasetTrainingSpec]
@@ -555,6 +556,10 @@ class ResolvedSequifierConfig(ConfigModel):
     @property
     def outputs(self) -> OutputSettings:
         return self.run.outputs
+
+    @property
+    def study_name(self):
+        return self.run.study_name
 
     @property
     def project_root(self) -> str:

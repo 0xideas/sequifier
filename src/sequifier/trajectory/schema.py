@@ -1,5 +1,6 @@
 """Inspectable forecast and policy collection records."""
 
+import json
 from typing import Any
 
 from pydantic import (
@@ -15,7 +16,6 @@ from pydantic import (
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.rollout_config import TrajectoryInputBinding
-from sequifier.fingerprints import fingerprint
 from sequifier.io.values import DomainValue
 
 
@@ -133,7 +133,11 @@ class Trajectory(Record):
         origin = self.metadata.get("seed_origin")
         keys = ("dataset", "sequenceId", "itemPosition")
         if isinstance(origin, dict) and all(key in origin for key in keys):
-            return fingerprint({key: origin[key] for key in keys})
+            return json.dumps(
+                {key: origin[key] for key in keys},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         return None
 
 

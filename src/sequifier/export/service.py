@@ -52,6 +52,7 @@ def export_paths(config, options):
                     config.model_name,
                     f"{suffix}-{options.epoch}",
                     extension,
+                    study_name=config.study_name,
                     dataset_name=dataset,
                     dataset_count=len(datasets),
                 ).resolve()

@@ -27,6 +27,10 @@ class ResolvedPolicyRun:
         return self.parent.outputs
 
     @property
+    def study_name(self):
+        return self.parent.study_name
+
+    @property
     def project_root(self):
         return self.parent.project_root
 

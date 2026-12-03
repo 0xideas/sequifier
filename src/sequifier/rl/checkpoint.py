@@ -12,15 +12,10 @@ from sequifier.artifacts.model_artifact import (
     save_model_artifact,
 )
 from sequifier.artifacts.model_config import model_execution_from_model_config
-from sequifier.artifacts.phase import PhaseArtifacts
 from sequifier.config.inference_common import ResolvedInferenceModel
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.rl.attachment import attachment_report, bind_policy
 from sequifier.rl.policy import Policy
-
-
-def phase_actor_path(directory, index, name):
-    return PhaseArtifacts.for_phase(directory, index, name).model
 
 
 def validate_policy_weights(policy: Policy) -> None:

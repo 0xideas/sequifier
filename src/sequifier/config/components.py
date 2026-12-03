@@ -5,6 +5,7 @@ from itertools import product
 from typing import Annotated, Any, Literal, Optional, TypeAlias, Union
 
 from pydantic import (
+    AfterValidator,
     ConfigDict,
     Field,
     RootModel,
@@ -17,7 +18,7 @@ from pydantic import (
 
 from sequifier.config.identifiers import validate_module_dict_key
 from sequifier.config.initialization_config import ModelInitializationConfig
-from sequifier.config.naming import ConfigModel, SeedInteger
+from sequifier.config.naming import ConfigModel, SeedInteger, directory_name
 from sequifier.config.probabilities import ProbabilityDistribution
 from sequifier.typechecking import beartype
 
@@ -1067,8 +1068,7 @@ IngestionSpecConfig = IngestionComponentConfig | dict[str, IngestionComponentCon
 
 
 class BackboneRepositoryConfig(ConfigModel):
-    backbone_id: StrictStr = Field(..., min_length=1)
-    path: str
+    backbone_id: Annotated[StrictStr, AfterValidator(directory_name)]
     load_policy: Literal["if_exists", "required"] = "if_exists"
     publish: bool = True
     conflict_policy: Literal["compare_and_swap"] = "compare_and_swap"

@@ -1,5 +1,4 @@
 import contextlib
-import hashlib
 import json
 import uuid
 from collections.abc import Iterator
@@ -12,6 +11,7 @@ from pydantic import BaseModel
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.fingerprints import fingerprint, setting_difference
 from sequifier.io.atomic import atomic_save, write_json_atomic
 from sequifier.typechecking import beartype
 
@@ -43,21 +43,7 @@ def canonical_architecture(architecture: Any) -> dict[str, Any]:
 
 @beartype
 def architecture_fingerprint(architecture: Any) -> str:
-    payload = json.dumps(
-        canonical_architecture(architecture),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
-@beartype
-def resolve_repository_path(path: str, project_root: str) -> Path:
-    repository_path = Path(path)
-    if not repository_path.is_absolute():
-        repository_path = Path(project_root) / repository_path
-    return repository_path.resolve()
+    return fingerprint(canonical_architecture(architecture))
 
 
 @beartype
@@ -102,13 +88,15 @@ def latest_pointer(repository_path: Path) -> dict[str, Any] | None:
 
 @beartype
 def select_revision(
-    backbone_config: Any, project_root: str, *, revision_id: str | None = None
+    backbone_config: Any, directory: str | None, *, revision_id: str | None = None
 ) -> dict[str, Any] | None:
     repository = backbone_config.repository
     if repository is None:
         return None
 
-    repository_path = resolve_repository_path(repository.path, project_root)
+    if directory is None:
+        raise ValueError("A configured backbone repository requires a directory.")
+    repository_path = Path(directory)
     pointer = latest_pointer(repository_path) if revision_id is None else None
     if revision_id is None and pointer is None:
         if repository.load_policy == "required":
@@ -134,25 +122,13 @@ def select_revision(
         manifest.get("format_version"),
         ContractVersions.BACKBONE_MANIFEST,
     )
-    expected_fingerprint = architecture_fingerprint(backbone_config.architecture)
-    manifest_architecture = manifest.get("architecture")
-    try:
-        manifest_fingerprint = architecture_fingerprint(manifest_architecture)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"Backbone revision {revision_id!r} has an invalid architecture."
-        ) from exc
     checks = {
         "artifact_type": (manifest.get("artifact_type"), ARTIFACT_TYPE),
         "backbone_id": (manifest.get("backbone_id"), repository.backbone_id),
         "revision_id": (manifest.get("revision_id"), revision_id),
-        "architecture_fingerprint": (
-            manifest.get("architecture_fingerprint"),
-            expected_fingerprint,
-        ),
-        "manifest_architecture_fingerprint": (
-            manifest_fingerprint,
-            expected_fingerprint,
+        "architecture": (
+            manifest.get("architecture"),
+            canonical_architecture(backbone_config.architecture),
         ),
     }
     if pointer is not None:
@@ -161,9 +137,9 @@ def select_revision(
             pointer.get("parent_revision_id"),
         )
     mismatches = [
-        f"{name}: found {actual!r}, expected {expected!r}"
+        diff
         for name, (actual, expected) in checks.items()
-        if actual != expected
+        if (diff := setting_difference(actual, expected, name))
     ]
     if mismatches:
         raise ValueError(
@@ -263,7 +239,7 @@ def _publication_result(directory, parent_revision_id):
 def publish_revision(
     backbone: nn.Module,
     backbone_config: Any,
-    project_root: str,
+    directory: str | None,
     *,
     parent_revision_id: str | None,
     source_run_id: str,
@@ -272,7 +248,7 @@ def publish_revision(
     return _publish_state(
         backbone.state_dict(),
         backbone_config,
-        project_root,
+        directory,
         parent_revision_id,
         source_run_id,
         {"source_epoch": source_epoch},
@@ -289,7 +265,7 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
     return _publish_state(
         state,
         config.execution.backbone,
-        config.project_root,
+        config.backbone_repository_path,
         parent_revision_id,
         run_id,
         {
@@ -314,7 +290,7 @@ def _committed_ancestors(revisions_path, revision_id, stop):
 
 
 def _publish_state(
-    state, backbone_config, project_root, parent_revision_id, source_run_id, selection
+    state, backbone_config, directory, parent_revision_id, source_run_id, selection
 ):
     repository = backbone_config.repository
     if repository is None:
@@ -323,7 +299,7 @@ def _publish_state(
     if not repository.publish:
         return {"success": False, "reason": "publication_disabled"}
 
-    repository_path = resolve_repository_path(repository.path, project_root)
+    repository_path = Path(directory)
     revisions_path = repository_path / "revisions"
     revisions_path.mkdir(parents=True, exist_ok=True)
 
@@ -367,7 +343,6 @@ def _publish_state(
             "backbone_id": repository.backbone_id,
             "revision_id": revision_id,
             "parent_revision_id": parent_revision_id,
-            "architecture_fingerprint": architecture_fingerprint(architecture),
             "architecture": architecture,
             "source_run_id": source_run_id,
             **selection,

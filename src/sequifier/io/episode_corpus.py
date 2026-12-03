@@ -107,12 +107,12 @@ def episode_projection(reader, policy):
     )
 
 
-def source_metadata(source, readers, policy):
+def source_metadata(source, readers, policy, cache_root):
     if not isinstance(source, ResolvedSequenceSource) or not readers:
         return [episode_metadata(_load(reader), policy) for reader in readers]
     reader = readers[0]
     key = episode_projection(reader, policy)
-    path = cache_path(source.project_root, "episodes", [source.cache_key, key])
+    path = cache_path(cache_root, "episodes", [source.cache_key, key])
     saved = None
     if isinstance(reader.table, IndexedEpisodeTable):
         saved = reader.table.view.view.get("policy_episodes", {}).get(key)
@@ -141,13 +141,12 @@ class EpisodeCorpus:
         *,
         cache_owner=None,
         records=None,
+        cache_root=None,
     ):
         sources = tuple(sources)
         resolved = [s for s in sources if isinstance(s, ResolvedSequenceSource)]
         self.cache_root = (
-            resolved[0].project_root
-            if resolved and len(resolved) == len(sources)
-            else None
+            cache_root if resolved and len(resolved) == len(sources) else None
         )
         self.source_identity = (
             fingerprint([s.cache_key for s in resolved]) if self.cache_root else None
@@ -168,7 +167,7 @@ class EpisodeCorpus:
                 selected = source_episodes(source, config)
             else:
                 selected = [source]
-            rows = source_metadata(source, selected, config)
+            rows = source_metadata(source, selected, config, self.cache_root)
             readers.extend(selected)
             records.extend(rows)
         return EpisodeRecords(tuple(readers), tuple(records))

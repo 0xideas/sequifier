@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.fingerprints import setting_difference
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import atomic_path, file_lock, write_json_atomic
 from sequifier.io.output_paths import (
@@ -22,6 +23,7 @@ from sequifier.planning.artifacts import (
     differences,
     files_under,
     observe,
+    verified_file,
 )
 
 _DIRECTORY = ".sequifier-inference"
@@ -90,6 +92,7 @@ class InferenceWorkspace:
         self.previous_outputs = ()
         self.pending_parts: set[tuple[str, int]] | None = None
         self.parts = {}
+        self.observations_changed = False
 
     @property
     def work(self):
@@ -117,26 +120,27 @@ class InferenceWorkspace:
                 for i, name in enumerate(self.record["outputs"])
             }
         current = observe(self.record["outputs"], saved)
-        return [
+        missing = [
             Path(name)
             for name, value in current.items()
-            if not value
-            or not saved.get(name)
-            or value["sha256"] != saved[name]["sha256"]
+            if not verified_file(saved.get(name), value)
             or _read(_control(Path(name)) / "owner.json") != self.record["id"]
         ]
+
+        if not missing and self.record["state"] == "complete" and current != saved:
+            self.record["output_files"] = current
+            self.observations_changed = True
+        return missing
 
     def staged(self, index):
         path = self.work / f"output-{index}"
         expected = self.record.get("staged_files", {}).get(str(path))
         current = observe([path], self.record.get("staged_files"))[str(path)]
-        if not expected:
-            return (
-                self.record["state"] == "ready"
-                and path.is_file()
-                and "staged_files" not in self.record
-            )
-        return current and current["sha256"] == expected["sha256"]
+        return verified_file(expected, current)
+
+    def clean_staging(self):
+        if "rollout" not in self.record["request"] and self.work.exists():
+            shutil.rmtree(self.work)
 
     def publish(self):
         """Serialize overlapping output sets, including another run's sidecars."""
@@ -165,10 +169,10 @@ class InferenceWorkspace:
                 paths, self.record.get("output_files")
             )
             self.record["state"] = "complete"
-            self.save()
             if "rollout" not in self.record["request"]:
-                for i in range(len(paths)):
-                    (self.work / f"output-{i}").unlink(missing_ok=True)
+                self.record.pop("staged_files", None)
+            self.save()
+            self.clean_staging()
         return True
 
 
@@ -220,9 +224,10 @@ def _plan_inference(request, primary, directory, identity):
     previous = None
     previous_outputs = ()
     reason = "no previous execution"
+    refreshed = False
     if record is not None:
-        if record["request"] != identity:
-            reason = "inference settings changed"
+        if diff := setting_difference(record["request"], identity, ordered=True):
+            reason = f"inference settings changed: {diff}"
         elif "input_files" not in record:
             reason = (
                 "previous inputs were not fingerprinted"
@@ -234,6 +239,9 @@ def _plan_inference(request, primary, directory, identity):
             current = observed_inputs(record)
             changes = differences(saved, current)
             reason = f"input changed: {brief(changes)}" if changes else ""
+            if not changes and current != saved:
+                record["input_files"] = current
+                refreshed = True
         if reason:
             previous = InferenceWorkspace(directory, record).work
             previous_request = record["request"]
@@ -256,6 +264,7 @@ def _plan_inference(request, primary, directory, identity):
             "seed": request.run.reproducibility.seed,
         }
     work = InferenceWorkspace(directory, record, previous)
+    work.observations_changed = refreshed
     work.previous_outputs = previous_outputs
     decision = Decision("run " + request.task, reason or "interrupted execution")
     if record["state"] in {"complete", "ready"}:
@@ -331,6 +340,10 @@ def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
         if decision.action in {"skip", "publish"}:
             if decision.action == "publish" and not work.publish():
                 raise RuntimeError("Missing staged inference output")
+            if decision.action == "skip":
+                if work.observations_changed:
+                    work.save()
+                work.clean_staging()
             logger.info(f"Reusing inference at '{primary}'")
             yield None
             return

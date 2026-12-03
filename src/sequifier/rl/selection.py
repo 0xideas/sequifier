@@ -1,7 +1,6 @@
 """Comparable policy evaluations and durable best candidates."""
 
 from dataclasses import dataclass
-from uuid import uuid4
 
 import torch
 
@@ -15,7 +14,7 @@ from sequifier.config.policy_plan import (
     PolicyImitationPhaseConfig,
     PolicyPhase,
 )
-from sequifier.fingerprints import file_checksum, fingerprint
+from sequifier.fingerprints import file_checksum
 from sequifier.io.atomic import atomic_save
 
 
@@ -32,7 +31,7 @@ def policy_evaluation_identity(
     validation,
     adapter,
     reference: str | None,
-) -> str:
+) -> dict:
     evaluation = phase.evaluation.model_dump(
         mode="json", exclude={"cadence", "before_phase", "on_snapshot", "sources"}
     )
@@ -51,7 +50,11 @@ def policy_evaluation_identity(
         ):
             contract["score_scale"] = phase.reward_scale
     else:
-        contract.update(algorithm=phase.algorithm, validation=validation)
+        contract.update(
+            algorithm=phase.algorithm,
+            validation=validation,
+            sources=[ref.source for ref in (phase.evaluation.sources or phase.sources)],
+        )
         if isinstance(phase, PolicyImitationPhaseConfig):
             contract["loss"] = phase.loss.model_dump(mode="json")
         if isinstance(phase, DPOPhaseConfig):
@@ -60,11 +63,11 @@ def policy_evaluation_identity(
                 beta=phase.beta,
                 chunk_size=phase.scoring_chunk_size,
             )
-    return fingerprint(contract)
+    return contract
 
 
 def load_candidate(
-    commit: PhaseCommit | None, evaluation_identity: str
+    commit: PhaseCommit | None, evaluation_identity: dict
 ) -> PolicyCandidate:
     if commit is None:
         return PolicyCandidate()
@@ -87,18 +90,19 @@ def load_candidate(
     )
 
 
-def stage_candidate(
+def save_candidate(
     artifacts: PhaseArtifacts,
     candidate: PolicyCandidate,
-    evaluation_identity: str,
-    selected_weight_hash: str,
+    evaluation_identity: dict,
+    selected_weights: dict,
+    selected_hash: str,
 ) -> dict | None:
     if candidate.metric is None:
         return None
     weights = candidate.require_weights()
     identity = None
-    if weight_fingerprint(weights) != selected_weight_hash:
-        path = artifacts.commits / f"{uuid4().hex}.best.pt"
+    if weights is not selected_weights and weight_fingerprint(weights) != selected_hash:
+        path = artifacts.best_weights
         atomic_save(path, weights)
         identity = {"path": str(path), "sha256": file_checksum(path)}
     return {

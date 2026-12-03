@@ -97,8 +97,22 @@ action at position zero, which supplies context only.
 | 1 | O1 | A0 | R0 |
 | 2 | O2 | A1 | R1 |
 
-Set `output.manifest_path` for inference, or `collection.output.manifest_path`
-for PPO and GRPO. The manifest records paths and byte lengths for the temporal
+Set `output.manifest_path` for inference. For PPO and GRPO training, set
+`collection.output: {}` on each phase whose trajectories you want to publish.
+A single run stores its rollouts under `rollouts/<model-name>/`. A search trial
+uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the project root.
+
+| Path within the run | Contents |
+| --- | --- |
+| `collections/<phase>/manifest.json` | Public manifest for the latest committed version |
+| `collections/<phase>/batches/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
+| `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet`, `sequence-metadata.parquet`, and the recovery `manifest.json` |
+| `collections/<phase>/prepared/<fingerprint>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
+| `collections/<phase>/prepared/.sequifier-preprocessing/` | Per-fingerprint preparation locks and resumable partial workspaces |
+| `cache/policy-data/v1/<kind>/<fingerprint>.json` | Derived offline policy data |
+| `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
+
+The manifest records paths and byte lengths for the temporal
 rows and per-sequence metadata files. The latter holds `sequenceName`, `groupId`, and
 static inputs once per sequence. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the

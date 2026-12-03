@@ -59,5 +59,5 @@ def weight_fingerprint(weights: Mapping[str, Tensor]) -> str:
             value = value.reshape(())
         digest.update(name.encode())
         digest.update(str((value.dtype, tuple(value.shape))).encode())
-        digest.update(value.reshape(-1).view(torch.uint8).numpy().tobytes())
+        digest.update(value.reshape(-1).view(torch.uint8).numpy())
     return digest.hexdigest()

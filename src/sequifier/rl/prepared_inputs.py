@@ -216,6 +216,7 @@ class PreparedTrainingInputs:
                 "sources": {name: source.cache_key for name, source in sources.items()},
                 "policy": _data_policy_contract(policy),
                 "episode_cache_size": config.episode_cache_size,
+                "cache_root": config.cache_root,
             }
         )
         partition_key = fingerprint(
@@ -243,6 +244,7 @@ class PreparedTrainingInputs:
                 policy,
                 config.episode_cache_size,
                 preference_manifests=self._preference_manifests,
+                cache_root=config.cache_root,
                 episode_records=self._episode_records.setdefault(catalog_key, {}),
                 cache_owner=self,
             )

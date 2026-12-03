@@ -150,7 +150,7 @@ def compile_phase_group(config, phases, index, inputs):
 
     phase = phases[0]
     checkpoint = phase_checkpoint_path(
-        config.project_root, config.model_name, phase.name
+        config.project_root, config.model_name, phase.name, config.study_name
     )
     resume = config.run.recovery.resume.model_copy(
         update={"checkpoint_path": str(checkpoint), "policy": "never"}

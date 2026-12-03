@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable, Set
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -12,6 +10,7 @@ import torch
 from torch import nn
 
 from sequifier.artifacts.state_dict import canonical_parameter_name
+from sequifier.fingerprints import fingerprint
 from sequifier.model.parameter_groups import semantic_batches
 from sequifier.typechecking import beartype
 
@@ -300,8 +299,7 @@ class ParameterCatalog:
             }
             for descriptor in self._descriptors
         ]
-        encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
+        return fingerprint(payload)
 
 
 @beartype

@@ -81,40 +81,32 @@ class PolicyReferences:
         declaration = self.config.phases[recovery.phase_index].reference_config
         if declaration is None:
             return None, None
-        if recovery.phase_state is not None:
-            weights, identity = (
-                recovery.phase_state["reference"],
-                recovery.phase_state["reference_identity"],
-            )
-        elif declaration.source == "artifact":
+        if declaration.source == "phase_start":
+            weights, identity = recovery.incoming_actor, recovery.incoming_weight_hash
+        elif recovery.phase_state is not None:
+            weights = recovery.phase_state["reference"]
+            identity = recovery.reference_contract[str(index)]
+        else:
             weights, identity = self._artifact(declaration.path)
             require_equal(
                 recovery.reference_contract[str(index)],
                 identity,
                 "reference.artifact.weights",
             )
-        else:
-            weights = recovery.incoming_actor
-            identity = weight_fingerprint(weights)
         reference = deepcopy(actor).eval().requires_grad_(False)
         reference.network.load_state_dict(weights, strict=True)
         return reference, identity
 
 
 def validate_reference_state(phase, recovery, index):
-    state = recovery.phase_state
-    if state is not None:
-        reference = phase.reference_config
-        if (reference is None) != (state["reference"] is None):
-            raise ValueError("checkpoint reference disagrees with the phase")
-        if reference is not None:
-            identity = weight_fingerprint(state["reference"])
-            require_equal(
-                identity, state["reference_identity"], "resume.embedded_reference"
-            )
-            expected = (
-                weight_fingerprint(recovery.incoming_actor)
-                if reference.source == "phase_start"
-                else recovery.reference_contract[str(index)]
-            )
-            require_equal(expected, identity, "resume.reference.weights")
+    weights = recovery.phase_state["reference"]
+    reference = phase.reference_config
+    embedded = reference is not None and reference.source == "artifact"
+    if embedded != (weights is not None):
+        raise ValueError("checkpoint reference disagrees with the phase")
+    if embedded:
+        require_equal(
+            recovery.reference_contract[str(index)],
+            weight_fingerprint(weights),
+            "resume.reference.weights",
+        )

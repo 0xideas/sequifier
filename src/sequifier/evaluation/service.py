@@ -16,6 +16,7 @@ from sequifier.helpers import construct_index_maps
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
+from sequifier.training.metrics import class_shares
 from sequifier.training.plan import CompiledSupervisedPhase
 from sequifier.training.runtime import DatasetRuntimeRegistry, build_source_runtime
 
@@ -211,8 +212,7 @@ class EvaluationService:
                         target: torch.zeros(
                             (), device=context.device, dtype=torch.int64
                         )
-                        for target in dataset.interface.categorical_hashing
-                        if target in dataset.interface.target_decoder_ids
+                        for target in dataset.interface.target_decoder_ids
                     }
                     accuracy_counts = {
                         target: torch.zeros_like(count)
@@ -325,9 +325,13 @@ class EvaluationService:
                             raise RuntimeError(
                                 "Prepared validation batch is missing loss targets."
                             )
+                        length = max(value.shape[1] for value in output.logits.values())
+                        if set(dataset.interface.static_target_columns) == set(targets):
+                            valid_mask = valid_mask.any(dim=1, keepdim=True)
                         for target in correct_counts.keys() | class_counts.keys():
                             logits = output.logits[target]
-                            length = logits.shape[1]
+                            if logits.ndim == 3 and logits.shape[1] == 1 and length > 1:
+                                logits = logits.expand(-1, length, -1)
                             mask = valid_mask[:, -length:].bool()
                             if logits.ndim == 4:
                                 layout = (
@@ -382,8 +386,9 @@ class EvaluationService:
                             )
                     accuracies = {
                         target: float(correct.item())
-                        / max(1, int(accuracy_counts[target].item()))
+                        / int(accuracy_counts[target].item())
                         for target, correct in correct_counts.items()
+                        if accuracy_counts[target].item()
                     }
                     if baseline_accounting is None:
                         reduced_sums, reduced_count = (
@@ -424,23 +429,10 @@ class EvaluationService:
                             and torch.distributed.is_initialized()
                         ):
                             torch.distributed.all_reduce(counts)
-                        total_count = int(counts.sum().item())
-                        decoder_ids = dataset.interface.target_decoder_ids[target]
-                        distributions[target] = [
-                            {
-                                "class_id": decoder_ids[index],
-                                "class_label": index_maps[target][decoder_ids[index]],
-                                "count": int(value.item()),
-                                "total_count": total_count,
-                                "share": (
-                                    float(value.item()) / total_count
-                                    if total_count
-                                    else 0.0
-                                ),
-                            }
-                            for index, value in enumerate(counts)
-                            if value.item()
-                        ]
+                        ids = dataset.interface.target_decoder_ids[target]
+                        distributions[target] = class_shares(
+                            ids, index_maps[target], counts.tolist()
+                        )
                     results[source_config.source] = EvaluationSourceResult(
                         source=source_config.source,
                         dataset=source_config.dataset,

@@ -48,6 +48,7 @@ class MetricsService:
                             )
                         )
                     ),
+                    study_name=config.study_name,
                     dataset_name=name,
                     dataset_count=dataset_count,
                     validation_enabled=name in evaluated,

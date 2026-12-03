@@ -23,7 +23,6 @@ from sequifier.artifacts.reports import (
     run_report,
 )
 from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.fingerprints import fingerprint
 from sequifier.helpers import configure_determinism, configure_logger
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.rl.checkpoint import (
@@ -54,7 +53,6 @@ from sequifier.rl.selection import (
     load_candidate,
     policy_evaluation_identity,
 )
-from sequifier.rl.telemetry import TelemetryJournal
 from sequifier.runtime.plan import (
     PhaseOutcome,
     RunIdentity,
@@ -73,12 +71,11 @@ if TYPE_CHECKING:
 def _plan_contract(config):
     from sequifier.artifacts.run_checkpoint import (
         phase_contract,
-        training_plan_identity,
+        training_resume_settings,
     )
 
     return {
-        "resolved_run": training_plan_identity(config.parent),
-        "resume_identity": training_plan_identity(config.parent, for_resume=True),
+        "resume_settings": training_resume_settings(config.parent),
         "seed": config.parent.seed,
         "phase_offset": config.phase_offset,
         "phases": [phase_contract(phase) for phase in config.phases],
@@ -248,13 +245,14 @@ def execute_policy(
             backbone_revision = on_writer(
                 strategy,
                 lambda: select_revision(
-                    config.parent.execution.backbone, config.project_root
+                    config.parent.execution.backbone,
+                    config.parent.backbone_repository_path,
                 ),
             )
         elif pinned := recovery.initialization.get("backbone_parent_revision_id"):
             backbone_revision = select_revision(
                 config.parent.execution.backbone,
-                config.project_root,
+                config.parent.backbone_repository_path,
                 revision_id=pinned,
             )
     parent_revision_id = backbone_revision["revision_id"] if backbone_revision else None
@@ -281,7 +279,6 @@ def execute_policy(
             config,
             config.checkpoint_path,
             preparation.dependencies.protected_paths,
-            phase_offset=config.phase_offset,
             group=True,
         )
     dependencies = preparation.dependencies
@@ -345,6 +342,7 @@ def execute_policy(
         config.project_root,
         config.model_name,
         strategy.rank,
+        study_name=config.study_name,
         rank_specific=strategy.world_size > 1,
     )
     logger.info(f"Starting training for {config.model_name}, run {identity.run_id}")
@@ -389,7 +387,9 @@ def execute_policy(
     from sequifier.io.output_paths import phase_checkpoint_path
 
     def phase_path(phase):
-        return phase_checkpoint_path(config.project_root, config.model_name, phase.name)
+        return phase_checkpoint_path(
+            config.project_root, config.model_name, phase.name, config.study_name
+        )
 
     def save_checkpoint(state=None, *, commit=None):
         phase = config.phases[
@@ -424,6 +424,7 @@ def execute_policy(
             config.project_root,
             config.model_name,
             identity.run_id,
+            config.study_name,
         )
         if current_state:
             if "global_step_offset" in current_state:
@@ -438,7 +439,7 @@ def execute_policy(
                 )
 
         dependencies.revalidate()
-        incoming_weight_hash = weight_fingerprint(actor.network.state_dict())
+        incoming_weight_hash = recovery.incoming_weight_hash
         initialization = {}
         if phase.uses_actor_history:
             from sequifier.model.history_transfer import history_components
@@ -474,51 +475,40 @@ def execute_policy(
 
         def commit(state):
             representation.validate_actor(actor, f"phases.{phase.name}.actor")
-            save_checkpoint(
-                {
-                    **state,
-                    "telemetry_path": str(artifacts.telemetry),
-                    "global_step_offset": step_offset,
-                }
-            )
+            save_checkpoint({**state, "global_step_offset": step_offset})
 
-        artifacts = PhaseArtifacts.for_phase(
-            config.outputs.phase_directory, phase_index, phase.name
+        artifacts = PhaseArtifacts.for_phase(config, phase.name)
+        history = {
+            key: list(current_state["history"][key]) if writer and current_state else []
+            for key in ("metrics", "evaluations", "continuations")
+        }
+        context = PhaseContext(
+            config,
+            phase_identity,
+            phase,
+            actor,
+            data[position] if data else None,
+            reference,
+            reference_identity,
+            current_state,
+            commit,
+            optimizations[position],
+            history,
+            adapter_contract,
+            metrics=metrics,
+            strategy=strategy,
+            precision=precision,
+            global_step_offset=step_offset,
+            continuation=recovery.continuation
+            if transition.continues_optimizer
+            else None,
+            preserve_optimizer=transition.preserves_optimizer,
+            incoming_best=incoming_best,
         )
-        telemetry_position = (
-            current_state["telemetry_position"] if current_state else None
-        )
-        with TelemetryJournal.open(
-            artifacts.telemetry, telemetry_position, writer=writer
-        ) as telemetry:
-            context = PhaseContext(
-                config,
-                phase_identity,
-                phase,
-                actor,
-                data[position] if data else None,
-                reference,
-                reference_identity,
-                current_state,
-                commit,
-                optimizations[position],
-                telemetry,
-                adapter_contract,
-                metrics=metrics,
-                strategy=strategy,
-                precision=precision,
-                global_step_offset=step_offset,
-                continuation=recovery.continuation
-                if transition.continues_optimizer
-                else None,
-                preserve_optimizer=transition.preserves_optimizer,
-                incoming_best=incoming_best,
-            )
-            with compiled_policies(
-                config.parent.run.execution.policy_compile_mode, actor, reference
-            ):
-                execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)
-            telemetry_position = telemetry.commit()
+        with compiled_policies(
+            config.parent.run.execution.policy_compile_mode, actor, reference
+        ):
+            execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)
         representation.validate_actor(
             execution.actor, f"phases.{phase.name}.selected_actor"
         )
@@ -550,30 +540,28 @@ def execute_policy(
                 "provenance": {
                     **result.provenance,
                     **distribution,
-                    "config_fingerprint": fingerprint(phase.model_dump(mode="json")),
                     "resolved_phase": phase.model_dump(mode="json"),
-                    "representation_fingerprint": representation.identity,
                     "incoming_weight_hash": incoming_weight_hash,
                     **initialization,
                     **artifacts.describe(),
                     "resource_accounting": prepared.accounting.snapshot(),
-                    "source_provenance": data_identity,
                 }
             }
         )
+        execution = replace(execution, result=result)
         return PhaseOutcome(
-            (replace(execution, result=result), telemetry_position, evaluation),
-            result.stop_scope,
+            (execution, history, evaluation, artifacts), result.stop_scope
         )
 
     def commit_phase(transition, outcome):
         nonlocal actor
-        execution, position, evaluation = outcome.result
+        execution, history, evaluation, artifacts = outcome.result
         actor = execution.actor
+        checkpoint = phase_path(transition.phase)
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, position, evaluation, phase_path(transition.phase)
+                execution, history, evaluation, checkpoint, artifacts
             ),
         )
         save_checkpoint(commit=commit)
@@ -627,9 +615,6 @@ def execute_policy(
             resume=config.resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            plan=plan,
-            plan_fingerprint=fingerprint(plan),
-            representation_fingerprint=representation.identity,
             input_selection=dependencies.selection(),
             source_provenance=data_identity,
             reference_provenance=recovery.reference_contract,

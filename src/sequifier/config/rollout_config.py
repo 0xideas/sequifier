@@ -46,8 +46,7 @@ class CoordinateSeed(ConfigModel):
     itemPosition: int = Field(strict=True, ge=0)
 
 
-class SequenceOutput(ConfigModel):
-    manifest_path: str = Field(min_length=1)
+class SequenceOutputColumns(ConfigModel):
     mask_column: str | None = Field(default=None, min_length=1)
     action_columns: dict[str, str] = Field(default_factory=dict)
 
@@ -60,6 +59,10 @@ class SequenceOutput(ConfigModel):
         if not all(names) or len(names) != len(set(names)):
             raise ValueError("Sequence output aliases must be nonempty and distinct")
         return self
+
+
+class SequenceOutput(SequenceOutputColumns):
+    manifest_path: str = Field(min_length=1)
 
 
 class RolloutSelection(ConfigModel):

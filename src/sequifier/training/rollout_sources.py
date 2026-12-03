@@ -12,6 +12,7 @@ from sequifier.config.train_config import (
     SequencePartSpecModel,
 )
 from sequifier.fingerprints import fingerprint
+from sequifier.io.output_paths import collection_directory
 from sequifier.runtime.plan import continuation_groups
 from sequifier.training.distributed_strategy import on_writer
 
@@ -94,15 +95,10 @@ class PendingGroup:
                         f"Uncommitted rollout producer {source.phase!r}"
                     ) from None
                 provenance = commit.result["provenance"]
-                key = (
-                    "committed_sequence_manifest"
-                    if "committed_sequence_manifest" in provenance
-                    else "sequence_manifest"
-                )
-                path = Path(provenance[key])
+                path = Path(provenance["committed_sequence_manifest"])
                 verify_artifact(
                     path,
-                    provenance[key + "_sha256"],
+                    provenance["committed_sequence_manifest_sha256"],
                     "Committed rollout manifest changed",
                 )
                 from sequifier.config.policy_train_config import SequenceSourceConfig
@@ -121,6 +117,7 @@ class PendingGroup:
                         root,
                         parent.seed,
                         source_dependencies,
+                        collection_directory(parent, source.phase),
                     )
                     spec = DatasetPartSpecModel(
                         type="prepared", metadata_config_path=str(metadata)
@@ -149,10 +146,14 @@ class PendingGroup:
         return group, dependencies
 
 
-def _prepare_on_writer(strategy, manifest, config_path, root, seed, dependencies):
+def _prepare_on_writer(
+    strategy, manifest, config_path, root, seed, dependencies, collection
+):
     def prepare():
         dependencies.add(config_path)
-        metadata = prepare_source(manifest, config_path, root, seed, dependencies)
+        metadata = prepare_source(
+            manifest, config_path, root, seed, dependencies, collection
+        )
         return metadata, dependencies.identity
 
     metadata, recorded = prepare() if strategy is None else on_writer(strategy, prepare)
@@ -160,7 +161,7 @@ def _prepare_on_writer(strategy, manifest, config_path, root, seed, dependencies
     return metadata
 
 
-def prepare_source(manifest, config_path, root, seed, dependencies):
+def prepare_source(manifest, config_path, root, seed, dependencies, collection):
     from sequifier.config.command_ownership import PreprocessingSeed
     from sequifier.config.preprocess_config import PreprocessorModel
     from sequifier.config.sequence_import_config import (
@@ -194,7 +195,7 @@ def prepare_source(manifest, config_path, root, seed, dependencies):
             "project_root": str(root),
         }
     )
-    output = manifest.parent / (manifest.name + ".parts") / "prepared" / key
+    output = collection / "prepared" / key
     values["indexed_output_path"] = str(output)
     if values.get("operation") == "prepare_policy":
         select_policy_input(values, manifest, source_format="sequifier.sequence-data")

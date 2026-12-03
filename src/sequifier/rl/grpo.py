@@ -33,16 +33,6 @@ def validate_grpo_adapter(adapter, phase, exact):
         require_parallel_group_start(adapter)
 
 
-def scale_evaluation_score(result, phase):
-    if phase.evaluation.monitor.metric == "score_mean":
-        score = torch.tensor(
-            result["score_mean"] * phase.reward_scale, dtype=torch.float32
-        )
-        if not torch.isfinite(score):
-            raise ValueError("GRPO evaluation score exceeds finite FP32 range")
-        result["score_mean"] = result["selection_value"] = float(score)
-
-
 def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
     actor, phase = context.actor.eval(), context.phase
     session = PhaseSession(context)
@@ -115,9 +105,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             )
             resources.callback(workers.close)
 
-        session.evaluate_initial(
-            session.evaluate_online, adapter, adjust=scale_evaluation_score
-        )
+        session.evaluate_initial(session.evaluate_online, adapter)
         while groups < phase.budget.groups and not session.stopping.triggered:
             count = min(
                 phase.collection.groups_per_iteration, phase.budget.groups - groups
@@ -206,10 +194,8 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     }
                 )
                 del buffer, scores
-            evaluation_start = perf_counter()
 
             def training_metrics():
-                record["evaluation_seconds"] = perf_counter() - evaluation_start
                 record.update(image_cache_statistics(actor, context.reference))
                 release_image_cache_entries(actor, context.reference)
                 return record
@@ -218,9 +204,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 online=True,
                 final=groups == phase.budget.groups,
                 training=training_metrics,
-                evaluate=lambda: session.evaluate_online(
-                    adapter, adjust=scale_evaluation_score
-                ),
+                evaluate=lambda: session.evaluate_online(adapter),
                 checkpoint=lambda: dict(
                     groups=groups,
                     env_steps=env_steps,

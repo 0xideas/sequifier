@@ -215,7 +215,7 @@ class TrainingEngine:
         return publish_revision(
             network.backbone,
             run.config.execution.backbone,
-            run.config.project_root,
+            run.config.backbone_repository_path,
             parent_revision_id=run.state.backbone_parent_revision_id,
             source_run_id=run.state.run_id,
             source_epoch=epoch,
@@ -262,9 +262,11 @@ class TrainingEngine:
         )
         from sequifier.training.distributed_strategy import on_writer
 
-        def stage():
+        def save_selected_model():
             artifacts = PhaseArtifacts.for_phase(
-                run.config.outputs.phase_directory, index, phase.name
+                run.config,
+                phase.name,
+                model_name=run.checkpoints.store.checkpoint_model_name,
             )
             result = PhaseResult.from_phase(
                 index,
@@ -280,11 +282,10 @@ class TrainingEngine:
                 },
                 provenance={
                     "resolved_seed": phase.seed,
-                    "source_provenance": run.dependencies.identity,
                     **artifacts.describe(),
                 },
             )
-            return PhaseCommit.stage(
+            return PhaseCommit.save_model(
                 artifacts,
                 result,
                 checkpoint_path=run.checkpoints.store.path_for(None, state.phase_index),
@@ -293,7 +294,7 @@ class TrainingEngine:
                 ),
             )
 
-        return on_writer(run.distributed, stage)
+        return on_writer(run.distributed, save_selected_model)
 
     def run(self, run: Any) -> RunResult:
         config = run.config
@@ -386,9 +387,7 @@ class TrainingEngine:
                     target_losses={
                         name: float(value.item()) for name, value in targets.items()
                     },
-                    learning_rate=float(
-                        run.optimization.optimizer.param_groups[0]["lr"]
-                    ),
+                    learning_rate=window["learning_rate"],
                     seconds_per_batch=window["seconds"] / window["batches"],
                 )
             )
@@ -633,6 +632,9 @@ class TrainingEngine:
                     for name, value in loss.accounting_sums.items():
                         window["sums"][name] += value
                     window["count"] += loss.accounting_count.to(window["count"].dtype)
+                    window["learning_rate"] = float(
+                        run.optimization.optimizer.param_groups[0]["lr"]
+                    )
                     window["batches"] += 1
                     window["seconds"] += time.perf_counter() - started
                     if window["part"] != runtime_batch.part:

@@ -861,7 +861,11 @@ def resolve_training_run(
     sequences, preferences = (
         sources.policy_sources(phases, prepared_inputs) if has_policy else ({}, {})
     )
+    from sequifier.io.output_paths import rollout_directory
+
+    rollout_root = rollout_directory(config.run)
     policy_data = PolicyDataSettings(
+        cache_root=str(rollout_root / "cache"),
         project_root=str(root),
         sources=sequences,
         preferences=preferences,
@@ -884,9 +888,6 @@ def resolve_training_run(
                 name = settings.environment
                 if isinstance(name, str):
                     settings.environment = config.environments[name]
-            if phase.collection.output:
-                output = phase.collection.output
-                output.manifest_path = str((root / output.manifest_path).resolve())
         reference = phase.reference_config
         if reference and reference.path:
             reference.path = str((root / reference.path).resolve())
@@ -1024,6 +1025,11 @@ def resolve_training_run(
     resolved = ResolvedSequifierConfig(
         run=config.run,
         execution=execution,
+        backbone_repository_path=(
+            str(rollout_root / "backbones" / repository.backbone_id)
+            if (repository := execution.backbone.repository)
+            else None
+        ),
         model_metadata_paths=metadata_paths,
         dataset_training=datasets,
         training_plan=resolved_phases,

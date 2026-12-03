@@ -18,7 +18,8 @@ from sequifier.artifacts.reports import PhaseResult
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
 from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.rl.checkpoint import phase_actor_path, policy_model_artifact
+from sequifier.fingerprints import setting_difference
+from sequifier.rl.checkpoint import policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
     ActorRepresentation,
@@ -26,7 +27,7 @@ from sequifier.rl.run_state import (
     PhaseExecution,
     require_equal,
 )
-from sequifier.rl.selection import stage_candidate
+from sequifier.rl.selection import save_candidate
 from sequifier.runtime.plan import new_run_id
 from sequifier.runtime.random_state import capture_rng_state
 
@@ -35,10 +36,6 @@ def validate_policy_resume(config, current, saved, payload):
     from copy import deepcopy
 
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
-    from sequifier.artifacts.run_checkpoint import (
-        phase_contract,
-        training_plan_identity,
-    )
 
     active = len(payload["completed"])
     state = payload["phase_state"] or {}
@@ -59,35 +56,22 @@ def validate_policy_resume(config, current, saved, payload):
         active,
         progress,
     )
-    same_command = payload.get("command_identity") and (
-        payload["command_identity"] == config.parent._command_identity
+    same_command = payload.get("command_identity") and not setting_difference(
+        payload["command_identity"], config.parent._command_identity, ordered=True
     )
-    # The planner reconciles publication-only changes separately.
-    if not same_command and "resume_identity" in saved:
+    if not same_command:
         require_equal(
-            current["resume_identity"], saved["resume_identity"], "resume.plan"
+            saved.get("resume_settings"),
+            current["resume_settings"],
+            "resume.plan",
+            ordered=True,
         )
-    elif not same_command and saved["resolved_run"] != current["resolved_run"]:
-        # Legacy checkpoints store the local phases but only a hash of the parent.
-        # Reconstruct that hash with the saved phases before relaxing their fields.
-        phases = [phase_contract(p) for p in config.parent.training_plan]
-        start = config.phase_offset
-        if start + len(saved["phases"]) <= len(phases):
-            phases[start : start + len(saved["phases"])] = saved["phases"]
-        if (
-            training_plan_identity(config.parent, phases=phases)
-            != saved["resolved_run"]
-        ):
-            raise ValueError(
-                "Cannot verify changes against this legacy policy plan digest. "
-                "Resume with its original settings and save a new checkpoint first."
-            )
     for key in ("seed", "phase_offset", "initialize_from"):
         require_equal(current[key], saved[key], f"resume.plan.{key}")
     previous, requested = deepcopy(saved["phases"]), deepcopy(current["phases"])
     normalize_phases(previous)
     normalize_phases(requested)
-    require_equal(requested, previous, "resume.plan.phases")
+    require_equal(previous, requested, "resume.plan.phases", ordered=True)
 
 
 @dataclass
@@ -107,12 +91,20 @@ class RunCheckpoint:
     continuation: OptimizerContinuation | None = None
     stopped: bool = False
     run_id: str = field(default_factory=new_run_id)
-    command_identity: str | None = None
+    command_identity: dict | None = None
     input_selection: dict = field(default_factory=dict)
 
     @property
     def phase_index(self):
         return len(self.completed)
+
+    @property
+    def incoming_weight_hash(self):
+        return (
+            self.completed[-1].result["selected_weight_hash"]
+            if self.completed
+            else self.initialization["weight_hash"]
+        )
 
     @property
     def next_phase_index(self):
@@ -179,11 +171,6 @@ class RunCheckpoint:
                 ),
                 completed=completed,
             )
-            require_equal(
-                checkpoint.representation.identity,
-                payload["representation_fingerprint"],
-                "resume.representation_fingerprint",
-            )
             if data_identity is not None:
                 checkpoint.validate_dependencies(data_identity)
             checkpoint.command_identity = config.parent._command_identity
@@ -199,32 +186,18 @@ class RunCheckpoint:
 
     def validate(self, config, *, previous_commit=None):
         validate_finite_state(self.incoming_actor, "incoming_actor")
-        for position, record in enumerate(self.completed):
+        for record in self.completed:
             result = PhaseResult.model_validate(record.result)
-            phase = config.phases[position]
-            index = config.phase_offset + position
-            path = phase_actor_path(config.outputs.phase_directory, index, phase.name)
+            artifacts = PhaseArtifacts.for_phase(config, result.name)
+            for key, path in artifacts.describe().items():
+                require_equal(path, result.provenance[key], f"resume.{key}")
             require_equal(
-                str(path), result.provenance["actor_path"], "resume.actor_path"
+                str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
-            require_equal(
-                str(path.with_name("report.json")),
-                result.provenance["report_path"],
-                "resume.report_path",
-            )
-            require_equal(str(path), record.result["model_path"], "resume.model_path")
-            if sidecar := record.sidecars.get("telemetry"):
-                require_equal(
-                    str(PhaseArtifacts(path).telemetry),
-                    sidecar["path"],
-                    "resume.telemetry.path",
-                )
             validate_finite_state(record.result, "completed_phase")
         incoming_identity = weight_fingerprint(self.incoming_actor)
         require_equal(
-            self.completed[-1].result["selected_weight_hash"]
-            if self.completed
-            else self.initialization["weight_hash"],
+            self.incoming_weight_hash,
             incoming_identity,
             "resume.incoming_actor",
         )
@@ -238,16 +211,12 @@ class RunCheckpoint:
             state.get("version"),
             ContractVersions.POLICY_PHASE_STATE,
         )
-        artifacts = PhaseArtifacts.for_phase(
-            config.outputs.phase_directory,
-            self.next_phase_index,
-            config.phases[self.phase_index].name,
-        )
-        require_equal(
-            str(artifacts.telemetry), state["telemetry_path"], "resume.telemetry.path"
-        )
-        if not isinstance(state["telemetry_position"], str):
-            raise ValueError("phase checkpoint requires a committed telemetry position")
+        for key in ("metrics", "evaluations", "continuations"):
+            rows = state["history"][key]
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict) for row in rows
+            ):
+                raise ValueError(f"Invalid policy checkpoint history for {key}")
         transaction = state["transaction"]
         if (
             not isinstance(transaction, int) or isinstance(transaction, bool)
@@ -332,12 +301,6 @@ class RunCheckpoint:
             active = {
                 "index": self.next_phase_index,
                 "transaction": state["transaction"],
-                "sidecars": {
-                    "telemetry": {
-                        "path": state["telemetry_path"],
-                        "position": state["telemetry_position"],
-                    }
-                },
             }
         return phase_boundary(
             self.run_id,
@@ -366,7 +329,6 @@ class RunCheckpoint:
                     if f.name not in {"representation", "completed"}
                 },
                 "interface": self.representation.interface,
-                "representation_fingerprint": self.representation.identity,
                 "completed": self.completed.records(),
             },
             model,
@@ -374,29 +336,34 @@ class RunCheckpoint:
         )
 
     def finish_phase(
-        self, execution: PhaseExecution, telemetry_position, evaluation, checkpoint
+        self,
+        execution: PhaseExecution,
+        history,
+        evaluation,
+        checkpoint,
+        artifacts,
     ):
         actor, result = execution.actor, execution.result
-        require_equal(
-            result.selected_weight_hash,
-            weight_fingerprint(execution.weights),
-            "handoff.selected_actor",
-        )
-        artifacts = PhaseArtifacts(Path(result.provenance["actor_path"]))
         sidecars = {}
-        if telemetry_position is not None:
-            sidecars["telemetry"] = {
-                "path": str(artifacts.telemetry),
-                "position": telemetry_position,
-            }
-        candidate = stage_candidate(
-            artifacts, execution.best, evaluation, result.selected_weight_hash
+        candidate = save_candidate(
+            artifacts,
+            execution.best,
+            evaluation,
+            execution.weights,
+            result.selected_weight_hash,
         )
         if candidate is not None:
             sidecars["policy_selection"] = candidate
-        commit = PhaseCommit.stage(
+        provenance = dict(result.provenance)
+        if result.algorithm in {"ppo", "grpo"}:
+            for key in ("evaluations", "continuations"):
+                provenance[key] = history[key]
+        report_result = result.model_copy(
+            update={"metrics": tuple(history["metrics"]), "provenance": provenance}
+        )
+        commit = PhaseCommit.save_model(
             artifacts,
-            result,
+            report_result,
             checkpoint_path=checkpoint,
             model=policy_model_artifact(
                 actor,

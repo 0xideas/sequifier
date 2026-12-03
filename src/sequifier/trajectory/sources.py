@@ -10,7 +10,7 @@ from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import fingerprint
+from sequifier.fingerprints import file_checksum, fingerprint
 
 if TYPE_CHECKING:
     from sequifier.io.images import ImageStore
@@ -29,6 +29,8 @@ def committed_parquet_path(directory, entry):
         raise ValueError(f"Expected a committed Parquet file: {path}")
     if stat.st_size != entry.get("size_bytes"):
         raise ValueError(f"Committed Parquet file size changed: {path}")
+    if file_checksum(path) != entry.get("sha256"):
+        raise ValueError(f"Committed Parquet file content changed: {path}")
     return path
 
 

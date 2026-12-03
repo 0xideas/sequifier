@@ -1,8 +1,8 @@
 """Imitation learning from recorded joint actions, including return conditioning."""
 
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 
@@ -14,9 +14,11 @@ from sequifier.io.tensors import TensorRecord
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
 from sequifier.rl.imitation_loss import ImitationLoss
+from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
+from sequifier.training.metrics import TOTAL_TARGET
 
 
 def action_nll(actor, batch):
@@ -33,21 +35,43 @@ class DecisionBatch(TensorRecord):
     history: SequifierInputs
     actions: dict[str, torch.Tensor]
     remaining: torch.Tensor
+    previous: dict[str, torch.Tensor] | None = None
 
 
-def decision_batch(dataset, indices):
+def decision_batch(dataset, indices, *, baseline_position=None):
     view = PolicyWindowView(dataset.config)
     histories, labels, remaining = [], [], []
+    previous = {
+        action: []
+        for action in dataset.config.previous_action_inputs.values()
+        if baseline_position is not None
+        and dataset.config.actions[action].type == "real"
+    }
     for index in indices:
         episode, step = dataset.locate(index)
         actions, returns = dataset._episode_labels(episode)
         histories.append(view.episode_rows(dataset.episodes[episode], step, returns))
         labels.append(actions[step])
+        if previous and baseline_position is not None:
+            history = histories[-1].previous
+            prior = (
+                history[baseline_position]
+                if len(history) >= -baseline_position
+                else None
+            )
+            for name in previous:
+                previous[name].append(float(prior[name]) if prior else float("nan"))
         remaining.append(dataset.episodes.metadata(episode).length - step)
     return DecisionBatch(
         view.batch(histories),
         action_batch(labels, dataset.config, omit_missing=True),
         torch.tensor(remaining),
+        {
+            name: torch.tensor(values, dtype=torch.float64)
+            for name, values in previous.items()
+        }
+        if previous
+        else None,
     )
 
 
@@ -79,19 +103,35 @@ def training_scores(actor, data, indices, objective):
 
 
 @torch.no_grad()
-def evaluate_imitation(actor, dataset, batch_size, objective, strategy=None):
+def imitation_accounting(actor, dataset, indices, batch_size, objective):
     actor.eval()
-    total = 0.0
+    accounting = MetricAccounting()
+    for group in minibatches(indices, batch_size):
+        batch = decision_batch(
+            dataset,
+            group,
+            baseline_position=actor.config.decision_position
+            if objective.criterion is not None
+            else None,
+        )
+        with device_batch(batch, actor.device) as device:
+            decision_losses(
+                actor,
+                device,
+                partial(objective, accounting=accounting, previous=device.previous),
+            )
+    return accounting
+
+
+def evaluate_imitation(actor, dataset, batch_size, objective, strategy=None):
     indices = (
         range(strategy.rank, len(dataset), strategy.world_size)
         if strategy
         else range(len(dataset))
     )
-    for indices in minibatches(indices, batch_size):
-        with device_batch(decision_batch(dataset, indices), actor.device) as batch:
-            total += float(decision_losses(actor, batch, objective).sum())
-            del batch
-    return total / len(dataset)
+    accounting = imitation_accounting(actor, dataset, indices, batch_size, objective)
+    key = f"validation_{objective.config.metric}", TOTAL_TARGET
+    return accounting.totals.get(key, (0.0, 0))[0] / len(dataset)
 
 
 def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, OfflineData]):
@@ -121,22 +161,17 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         )
 
     def evaluate(**record):
-        started = time.monotonic()
-        with session.rounds.scope():
-            score = evaluate_imitation(
+        session.evaluate_sources(
+            len(data.validation),
+            lambda indices: imitation_accounting(
                 actor,
                 data.validation,
+                indices,
                 phase.evaluation.batch_size,
                 objective,
-                session.strategy,
-            )
-        score = session.strategy.sum(score)
-        session.record_evaluation(
-            score,
-            elapsed_seconds=time.monotonic() - started,
+            ),
             epochs_completed=batches.epoch,
             **record,
-            **{phase.evaluation.monitor.metric: score},
         )
 
     session.epoch = batches.epoch
@@ -146,28 +181,25 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         position = batches.position
         group = batches.next()
         session.zero_grad()
-        total = 0.0
+        local = MetricAccounting()
         count = (
             len(group) if data.windows is None else data.windows.decision_count(group)
         )
         for microbatch in minibatches(group, phase.batch_size):
             indices, scale = session.partition(microbatch, position)
             position += len(microbatch)
-            with training_scores(actor, data, indices, objective) as scores:
+            measured = partial(objective, accounting=local if scale else None)
+            with training_scores(actor, data, indices, measured) as scores:
                 loss = scores.sum() * scale / count
                 if not torch.isfinite(loss):
                     raise ValueError("non-finite imitation learning action loss")
                 session.optimization["actor"].backward(loss)
-                total += float(loss.detach())
                 del scores
+        metrics = local.reduced(session.strategy).observation(actor)
         session.step()
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
-            training={
-                f"training_{phase.loss.metric}": session.strategy.sum(total)
-                / session.strategy.world_size,
-                "scored_decisions": count,
-            },
+            training={**metrics, "scored_decisions": count},
             evaluate=evaluate,
             checkpoint=lambda: {"batch_order": batches.state_dict()},
         )

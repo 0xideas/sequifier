@@ -1,7 +1,9 @@
 """Preference pairs over declared episode sources."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
+from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_corpus import EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
@@ -12,9 +14,21 @@ class PreferenceData:
     training: "PreferenceDataset"
     validation: "PreferenceDataset"
 
-    @property
+    validation_sizes: tuple[int, ...] = ()
+
+    @cached_property
     def contract(self):
-        return [{"pairs": len(part)} for part in (self.training, self.validation)]
+        validation = self.validation
+        return [
+            {"pairs": len(self.training)},
+            {
+                "pairs": len(validation),
+                "episodes": validation.fitting_dataset().cache_key,
+                "selection": fingerprint(
+                    [pair.model_dump(mode="json") for pair in validation.pairs]
+                ),
+            },
+        ]
 
     def fitting_dataset(self):
         return self.training.fitting_dataset()
@@ -149,7 +163,12 @@ def prepare_preferences(run, phase, catalog, cache, membership):
         ]
 
     pairs = [pair for ref in phase.sources for pair in select(ref)]
-    validation = [pair for ref in phase.evaluation.sources for pair in select(ref)]
+    validation = []
+    validation_sizes = []
+    for ref in phase.evaluation.sources:
+        pairs_for_source = select(ref)
+        validation.extend(pairs_for_source)
+        validation_sizes.append(len(pairs_for_source))
     if not pairs or not validation:
         raise ValueError("Preference views must be nonempty")
     for pair in (*pairs, *validation):
@@ -159,6 +178,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     result = PreferenceData(
         PreferenceDataset(pairs, corpora, config),
         PreferenceDataset(validation, corpora, config, held_out=True),
+        tuple(validation_sizes),
     )
     cache[key] = result
     return result

@@ -43,6 +43,11 @@ def observe(paths, previous=None):
     return result
 
 
+def verified_file(previous, current):
+    digest = (previous or {}).get("sha256")
+    return bool(digest and current and digest == current.get("sha256"))
+
+
 def differences(previous, current):
     return [
         path

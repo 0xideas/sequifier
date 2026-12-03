@@ -8,7 +8,7 @@ from pathlib import Path
 from loguru import logger
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import fingerprint
+from sequifier.fingerprints import compact_settings
 from sequifier.io.atomic import write_json_atomic
 
 WORKSPACE_DIR = ".sequifier-preprocessing"
@@ -100,21 +100,19 @@ def preparation_identity(config, files, previous, exclude_settings, ordered_fiel
     if previous and config.run.reproducibility._requested_random:
         config = config.model_copy(deep=True)
         config.run.reproducibility.seed = previous["seed"]
-    signature = fingerprint(
-        {
-            "indexed_version": ContractVersions.INDEXED_SEQUENCES,
-            "settings": config.model_dump(
-                mode="json",
-                exclude={
-                    "reprocess": True,
-                    "indexed_output_path": True,
-                    **(exclude_settings or {}),
-                },
-            ),
-            "split_order": list(config.splits),
-            **ordered_fields,
-            "files": files,
-        }
+    settings = config.model_dump(
+        mode="json",
+        exclude={
+            "reprocess": True,
+            "indexed_output_path": True,
+            **(exclude_settings or {}),
+        },
     )
-    identity = {"signature": signature, "seed": config.run.reproducibility.seed}
-    return config, identity
+    return config, {
+        "seed": settings["run"]["reproducibility"].pop("seed"),
+        "settings": settings,
+        "split_order": list(config.splits),
+        **ordered_fields,
+        "files": compact_settings(files, ordered=False),
+        "indexed_version": ContractVersions.INDEXED_SEQUENCES,
+    }

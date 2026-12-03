@@ -11,6 +11,7 @@ from sequifier.rl.offline_windows import ImitationWindows
 class OfflineData:
     training: EpisodeDecisions
     validation: EpisodeDecisions
+    validation_sizes: tuple[int, ...] = ()
     windows: ImitationWindows | None = field(default=None, init=False)
     decision_reason: str | None = field(default=None, init=False)
     transitions: tuple[IQLTransitionDataset, IQLTransitionDataset] | None = field(
@@ -34,6 +35,7 @@ class OfflineData:
             }
             for part in (self.training, self.validation)
         ]
+        contract[1]["selection"] = self.validation.cache_key
         if self.windows is not None:
             contract[0]["training_view"] = self.windows.contract
         elif self.decision_reason is not None:
@@ -44,7 +46,7 @@ class OfflineData:
         return contract
 
     def for_imitation(self, policy, attention, support):
-        data = OfflineData(self.training, self.validation)
+        data = OfflineData(self.training, self.validation, self.validation_sizes)
         if policy.decision_position != -1:
             data.decision_reason = "policy.decision_position is not the final position"
         elif attention != "causal":
@@ -74,6 +76,8 @@ def prepare_offline(run, phase, catalog, cache, membership):
     )
     if key in cache:
         return cache[key]
+
+    validation_sizes = []
 
     def select(refs, *, held_out=False):
         from sequifier.io.episode_corpus import EpisodeView
@@ -117,6 +121,8 @@ def prepare_offline(run, phase, catalog, cache, membership):
                         )
             validate_reward_coverage(part)
             views.append(part.episodes)
+            if held_out:
+                validation_sizes.append(len(part))
         return EpisodeDecisions(
             EpisodeView.combine(views),
             catalog.config,
@@ -132,7 +138,7 @@ def prepare_offline(run, phase, catalog, cache, membership):
         raise ValueError(
             f"phases.{phase.name}: nonempty train and validation partitions required"
         )
-    data = OfflineData(training, validation)
+    data = OfflineData(training, validation, tuple(validation_sizes))
     cache[key] = data
     return data
 
@@ -152,7 +158,9 @@ def prepare_iql(run, phase, catalog, cache, membership):
     decisions = prepare_offline(run, phase, catalog, cache, membership)
     key = ("iql", id(decisions))
     if key not in cache:
-        data = OfflineData(decisions.training, decisions.validation)
+        data = OfflineData(
+            decisions.training, decisions.validation, decisions.validation_sizes
+        )
         data.prepare_transitions()
         cache[key] = data
     return cache[key]

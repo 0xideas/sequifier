@@ -1,6 +1,7 @@
 """Fixed-dataset categorical IQL as a phase-local actor/value/twin-Q runtime."""
 
 import math
+from functools import partial
 from typing import cast
 
 import torch
@@ -8,8 +9,10 @@ from torch import nn
 from torch.distributed.tensor import DTensor
 
 from sequifier.artifacts.state_dict import canonicalize_state_dict
-from sequifier.config.policy_plan import IQLPhaseConfig
-from sequifier.io.iql_dataset import IQLTransitionDataset
+from sequifier.config.policy_plan import ImitationLossConfig, IQLPhaseConfig
+from sequifier.rl.batching import batches as minibatches
+from sequifier.rl.imitation_loss import ImitationLoss
+from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
@@ -74,52 +77,45 @@ def _polyak(target, source, rate):
             target_buffer.copy_(buffers[name])
 
 
-def _evaluate(
-    actor,
-    value,
-    critic,
-    dataset: IQLTransitionDataset,
-    batch_size,
-    gamma,
-    device,
-    strategy=None,
-):
-    totals = {"action_nll": 0.0, "bellman_residual": 0.0, "value": 0.0, "q_min": 0.0}
-    with torch.no_grad():
-        positions = (
-            range(strategy.rank, len(dataset), strategy.world_size)
-            if strategy
-            else range(len(dataset))
-        )
-        for start in range(0, len(positions), batch_size):
-            indices = positions[start : start + batch_size]
-            with device_batch(dataset.batch(indices), device) as batch:
-                action = batch.action
-                v = value(batch.current)
-                q = torch.minimum(*critic(batch.current, action))
-                nll = -actor.evaluate_actions(batch.current, action)
-                successor_value = torch.zeros_like(v)
-                if batch.bootstrap.any():
-                    successor_value[batch.bootstrap] = value(
-                        batch.successor.select_rows(batch.bootstrap)
-                    )
-                totals["action_nll"] += float(nll.sum())
-                totals["bellman_residual"] += float(
-                    (q - batch.reward - gamma * successor_value).abs().sum()
+def score_actions(actor, batch, objective, accounting):
+    return actor.role_call(
+        batch.current,
+        batch.action,
+        imitation_loss=partial(objective, accounting=accounting),
+        remaining=torch.ones_like(batch.reward, dtype=torch.long),
+    )
+
+
+@torch.no_grad()
+def iql_accounting(session, dataset, positions, objective):
+    actor, phase = session.context.actor, session.context.phase
+    value, critic = session.calls["value"], session.calls["critic"]
+    accounting = MetricAccounting()
+    for indices in minibatches(positions, phase.evaluation.batch_size):
+        with device_batch(dataset.batch(indices), actor.device) as batch:
+            v = value(batch.current)
+            q = torch.minimum(*critic(batch.current, batch.action))
+            score_actions(actor, batch, objective, accounting)
+            successor_value = torch.zeros_like(v)
+            if batch.bootstrap.any():
+                successor_value[batch.bootstrap] = value(
+                    batch.successor.select_rows(batch.bootstrap)
                 )
-                totals["value"] += float(v.sum())
-                totals["q_min"] += float(q.sum())
-                del batch, action
-    result = {key: value / len(dataset) for key, value in totals.items()}
-    if not all(math.isfinite(value) for value in result.values()):
-        raise ValueError("non-finite IQL held-out likelihood or critic diagnostics")
-    return result
+            residual = (q - batch.reward - phase.gamma * successor_value).abs()
+            for name, tensor in (
+                ("bellman_residual", residual),
+                ("value", v),
+                ("q_min", q),
+            ):
+                accounting.add(f"validation_{name}", tensor.sum(), tensor.numel())
+    return accounting
 
 
 def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
     actor, phase = context.actor.eval(), context.phase
     data = context.data.prepare_transitions()
     session = PhaseSession(context)
+    objective = ImitationLoss(ImitationLossConfig(), actor.config.actions)
     value = session.calls["value"]
     critic = session.calls["critic"]
     q1, q2 = cast(TwinQ, session.modules["critic"])
@@ -130,17 +126,9 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         raise ValueError("IQL optimizer clocks disagree with committed updates")
 
     def evaluate(**record):
-        session.evaluate_validation(
-            lambda: _evaluate(
-                actor,
-                value,
-                critic,
-                data[1],
-                phase.evaluation.batch_size,
-                phase.gamma,
-                actor.device,
-                session.strategy,
-            ),
+        session.evaluate_sources(
+            len(data[1]),
+            lambda indices: iql_accounting(session, data[1], indices, objective),
             **record,
         )
 
@@ -153,6 +141,7 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         )
         indices, scale = session.partition(indices)
         scale *= len(indices) / phase.batch_size
+        accounting = MetricAccounting()
         with device_batch(data[0].batch(indices), actor.device) as batch:
             with torch.no_grad():
                 qbar = torch.minimum(
@@ -182,9 +171,10 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
             ).mean()
             first, second = critic(batch.current, batch.action)
             q_loss = ((first - target).square() + (second - target).square()).mean()
-            actor_loss = -(
-                weight * actor.evaluate_actions(batch.current, batch.action)
-            ).mean()
+            action_nll = score_actions(
+                actor, batch, objective, accounting if scale else None
+            )
+            actor_loss = (weight * action_nll).mean()
             losses = {"value": v_loss, "critic": q_loss, "actor": actor_loss}
             session.zero_grad()
             for role, loss in losses.items():
@@ -196,24 +186,22 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         _polyak(session.networks["target_q1"], q1, phase.target_update_rate)
         _polyak(session.networks["target_q2"], q2, phase.target_update_rate)
 
-        def global_mean(tensor):
-            return (
-                session.strategy.sum(float(tensor.mean()) * scale)
-                / session.strategy.world_size
+        if scale:
+            diagnostics = {f"{role}_loss": loss for role, loss in losses.items()}
+            diagnostics.update(
+                advantage_mean=advantage.mean(),
+                weight_mean=weight.mean(),
+                weight_cap_fraction=(weight >= phase.max_advantage_weight)
+                .float()
+                .mean(),
             )
-
-        training_losses = {
-            f"{role}_loss": global_mean(loss.detach()) for role, loss in losses.items()
-        }
+            for name, mean in diagnostics.items():
+                accounting.add(name, float(mean.detach()) * len(indices), len(indices))
         session.complete_update(
             final=update == phase.budget.iterations,
             training={
-                **training_losses,
-                "advantage_mean": global_mean(advantage),
-                "weight_mean": global_mean(weight),
-                "weight_cap_fraction": global_mean(
-                    (weight >= phase.max_advantage_weight).float()
-                ),
+                **accounting.reduced(session.strategy).observation(actor),
+                "scored_decisions": phase.batch_size,
             },
             evaluate=evaluate,
         )

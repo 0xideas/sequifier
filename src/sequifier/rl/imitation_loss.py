@@ -32,14 +32,33 @@ class ImitationLoss:
                 raise ValueError("unit_interval requires two finite bounds per action")
             self.criterion = unreduced_criterion(config.criterion)
 
-    def __call__(self, distribution, actions, remaining):
-        if self.criterion is None and self.config.horizons is None:
-            return -distribution.log_prob(actions)
+    def _coordinates(self, value, name, distribution):
+        if self.config.coordinates == "unit_interval":
+            field = distribution.plan.fields[name].spec
+            return (value - field.lower) / (field.upper - field.lower)
+        if name in distribution.statistics:
+            return normalize_values(value, distribution.statistics[name])
+        return value
 
+    def __call__(
+        self, distribution, actions, remaining, *, accounting=None, previous=None
+    ):
+        evaluating = not torch.is_grad_enabled()
+        metric = ("validation_" if evaluating else "training_") + self.config.metric
         expert = distribution.plan.from_record(actions)
         valid = [remaining > offset for offset in range(len(self.horizons))]
-        losses = {}
-        if self.criterion is None:
+        losses, modes = {}, {}
+        baseline_fields = {}
+        baseline_available = torch.ones_like(remaining, dtype=torch.bool)
+        joint = None
+        if self.criterion is None and self.config.horizons is None:
+            details = {}
+            joint = -distribution.log_prob(actions, details=details)
+            for name, (part, mode) in details.items():
+                losses[name] = -part
+                if mode is not None:
+                    modes[name] = mode
+        elif self.criterion is None:
             for name, field in distribution.field_distributions(expert):
                 losses[name] = -distribution.field_log_prob(
                     name,
@@ -48,23 +67,72 @@ class ImitationLoss:
                     distribution.active_mask(name, expert),
                     valid[self.offsets[name]],
                 )
+                if name in distribution.support:
+                    modes[name] = field.mode()
         else:
             predicted = distribution.select_decision(True, None)
             for name, value in predicted.values.items():
                 target = torch.where(
                     valid[self.offsets[name]], expert.values[name], value.detach()
                 )
-                if self.config.coordinates == "unit_interval":
-                    field = distribution.plan.fields[name].spec
-                    width = field.upper - field.lower
-                    value = (value - field.lower) / width
-                    target = (target - field.lower) / width
-                elif name in distribution.statistics:
-                    stats = distribution.statistics[name]
-                    value = normalize_values(value, stats)
-                    target = normalize_values(target, stats)
-                losses[name] = self.criterion(value, target)
+                target = self._coordinates(target, name, distribution)
+                losses[name] = self.criterion(
+                    self._coordinates(value, name, distribution), target
+                )
+                if accounting is not None and previous and name in previous:
+                    prior = previous[name]
+                    available = torch.isfinite(prior) & valid[self.offsets[name]]
+                    baseline = self.criterion(
+                        self._coordinates(prior, name, distribution), target
+                    )
+                    baseline_fields[name] = torch.where(available, baseline, 0)
+                    baseline_available &= available | ~valid[self.offsets[name]]
+                    accounting.add(
+                        "baseline_loss",
+                        baseline_fields[name].sum(),
+                        available.sum(),
+                        name,
+                    )
 
+        if accounting is not None and baseline_fields.keys() == losses.keys():
+            baseline = self.reduce_horizons(baseline_fields, valid, remaining)
+            accounting.add(
+                "baseline_loss",
+                baseline[baseline_available].sum(),
+                baseline_available.sum(),
+            )
+
+        if joint is None:
+            joint = self.reduce_horizons(losses, valid, remaining)
+
+        # Report each field over its own valid, active decisions, before objective weights.
+        if accounting is None:
+            return joint
+        accounting.add(metric, joint.detach().sum(), joint.numel())
+        for name, loss in losses.items():
+            mask = valid[self.offsets[name]]
+            active = distribution.active_mask(name, expert)
+            if active is not None:
+                mask = mask & active
+            accounting.add(
+                metric, torch.where(mask, loss.detach(), 0).sum(), mask.sum(), name
+            )
+            if name in modes and evaluating:
+                predicted = modes[name][mask]
+                accounting.add(
+                    "accuracy",
+                    (predicted == expert.values[name][mask]).sum(),
+                    predicted.numel(),
+                    name,
+                )
+                counts = torch.bincount(
+                    predicted.cpu(),
+                    minlength=len(distribution.plan.fields[name].spec.values),
+                )
+                accounting.add_predictions(name, counts.tolist())
+        return joint
+
+    def reduce_horizons(self, losses, valid, remaining):
         total = torch.zeros_like(remaining, dtype=torch.float32)
         count = torch.zeros_like(remaining)
         for mask, horizon in zip(valid, self.horizons, strict=True):
