@@ -1,4 +1,4 @@
-"""Atomically export canonical episodes as checksummed raw Parquet shards."""
+"""Atomically export canonical episodes as raw Parquet shards."""
 
 import json
 import os
@@ -47,7 +47,7 @@ def episode_table(sequence, episode, layout, policy, *, first_position=None):
 
 
 def import_sequences(config) -> Path:
-    """Commit canonical columnar episodes as checksummed raw Parquet shards."""
+    """Commit canonical columnar episodes as raw Parquet shards."""
     destination = (Path(config.project_root) / config.output_path).absolute()
     with preprocessing_workspace(
         destination, indexed=False, resume=not config.reprocess
@@ -101,7 +101,7 @@ def _write_import(config, destination, work):
     )
     stage = work / "publication"
     stage.mkdir()
-    tables, shards, seen = [], [], set()
+    tables, shards = [], []
 
     names_by_id = {}
     sequence_seeds = {}
@@ -129,7 +129,6 @@ def _write_import(config, destination, work):
         ):
             name = row[SEQUENCE_NAME_COLUMN]
             register_sequence_name(names_by_id, row["sequenceId"], name)
-            seen.add(name)
         record_shard(path)
 
     def flush():
@@ -148,11 +147,9 @@ def _write_import(config, destination, work):
             record_shard(path)
             tables.clear()
 
-    for index in range(len(seen), len(references)):
+    completed = sum(len(shard["sequences"]) for shard in shards)
+    for index in range(completed, len(references)):
         episode = references[index].load()
-        if episode.episode_id in seen:
-            raise ValueError("duplicate episode IDs in sequence import")
-        seen.add(episode.episode_id)
         seq = episode.sequence_id if episode.sequence_id is not None else index
         register_sequence_name(names_by_id, seq, episode.episode_id)
         context = episode.context

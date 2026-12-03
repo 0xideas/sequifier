@@ -117,10 +117,7 @@ class JointActionDistribution:
             return CategoricalActionDistribution(
                 output.index_select(-1, self.support[name]), validate=self.validate
             )
-        location = output.squeeze(-1)
-        stats = self.statistics.get(name)
-        if stats is not None:
-            location = denormalize_values(location, stats)
+        location = self._real_location(name, output, field)
         scale = (
             self.route.prediction_scale(name)
             if field.scale == "model"
@@ -129,6 +126,12 @@ class JointActionDistribution:
         return RealPredictionDistribution(
             location, scale, field, validate=self.validate
         )
+
+    def _real_location(self, name, output, field):
+        location = output.squeeze(-1)
+        if field.location_space == "target" and name in self.statistics:
+            return denormalize_values(location, self.statistics[name])
+        return location
 
     def active_mask(self, name, decision: ActionDecision):
         active = None
@@ -236,6 +239,50 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
+    def _shared_real_log_prob(self, decision, field):
+        names = self.plan.order
+        outputs = self.plan.outputs(
+            self.decoder,
+            self.context,
+            self.valid,
+            self.statistics,
+            decision,
+            self.support,
+        )
+        locations = []
+        for name, output in outputs:
+            output = self.decoder.resolve_target(name, output)
+            locations.append(self._real_location(name, output, field))
+        if field.scale == "model":
+            scales = [
+                torch.as_tensor(
+                    self.route.prediction_scale(name), device=self.context.device
+                ).reshape(())
+                for name in names
+            ]
+            scale = torch.stack(scales)
+        else:
+            scale = field.scale.fixed
+        distribution = RealPredictionDistribution(
+            torch.stack(locations, dim=-1), scale, field, validate=self.validate
+        )
+        values = torch.stack([decision.values[name] for name in names], dim=-1)
+        latents = (
+            torch.stack([decision.latents[name] for name in names], dim=-1)
+            if decision.latents
+            else None
+        )
+        components = (
+            torch.stack([decision.components[name] for name in names], dim=-1)
+            if decision.components
+            else None
+        )
+        return (
+            distribution.log_prob(values, latent=latents, component=components)
+            .sum(-1)
+            .float()
+        )
+
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor]):
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
@@ -245,6 +292,19 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
+        field = self.plan.shared_real_field
+        if (
+            field is not None
+            and (
+                not decision.latents
+                or decision.latents.keys() == decision.values.keys()
+            )
+            and (
+                not decision.components
+                or decision.components.keys() == decision.values.keys()
+            )
+        ):
+            return self._shared_real_log_prob(decision, field)
         return self._score(
             decision,
             {

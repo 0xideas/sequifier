@@ -14,7 +14,7 @@ from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
     SequenceImportConfig,
 )
-from sequifier.fingerprints import fingerprint, reuse_checksums
+from sequifier.fingerprints import fingerprint
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import file_lock, write_json_atomic
 from sequifier.io.preprocessing_workspace import WORKSPACE_DIR
@@ -23,7 +23,7 @@ from sequifier.planning.artifacts import (
     brief,
     differences,
     files_under,
-    observe,
+    observe_stats,
     read_record,
 )
 
@@ -129,7 +129,7 @@ def directory_members(path):
     if (path / "dataset.json").is_file():
         manifest = json.loads((path / "dataset.json").read_bytes())
         if manifest.get("format") == "sequifier.indexed-sequences":
-            return [path / name for name in ["dataset.json", *manifest["checksums"]]]
+            return [path / name for name in ["dataset.json", *manifest["members"]]]
     if (path / "manifest.json").is_file():
         manifest = json.loads((path / "manifest.json").read_bytes())
         if manifest.get("format") == "sequifier.sequence-data":
@@ -141,49 +141,8 @@ def directory_members(path):
     return []
 
 
-def legacy_indexed(config, dest, inputs):
-    """An existing indexed publication identifies both its preparation and every split."""
-    from sequifier.io.preprocessing_workspace import preparation_identity
-
-    if (
-        not isinstance(config, (PreprocessorModel, PreparePolicyConfig))
-        or not config.indexed_output_path
-    ):
-        return False
-    manifest = read_record(dest / "dataset.json")
-    if not manifest or manifest.get("format") != "sequifier.indexed-sequences":
-        return False
-    previous = manifest.get("provenance", {}).get("preparation")
-    if not previous:
-        return False
-    ordered, exclude = {}, {}
-    if isinstance(config, PreparePolicyConfig):
-        ordered = {
-            "action_order": list(config.policy_binding.actions),
-            "feedback_order": list(config.policy_binding.feedback),
-        }
-        if "execution" not in config.run.model_fields_set:
-            exclude = {"run": {"execution": True}}
-    checksums = {str(Path(p).resolve()): v["sha256"] for p, v in inputs.items() if v}
-    effective, expected = preparation_identity(
-        config, checksums, previous, exclude, ordered
-    )
-    if config.run.reproducibility._requested_random:
-        config.run.reproducibility.seed = effective.run.reproducibility.seed
-    if expected != previous:
-        return False
-    files = observe(dest / name for name in manifest["checksums"])
-    return all(
-        value
-        and value["sha256"] == manifest["checksums"][str(Path(path).relative_to(dest))]
-        for path, value in files.items()
-    )
-
-
 def preprocessing_decision(config, dest, saved, signature, inputs, windows):
     if not saved:
-        if legacy_indexed(config, dest, inputs):
-            return Decision("skip")
         reason = "no verified preprocessing record"
     elif changed := differences(saved["inputs"], inputs):
         reason = f"source changed: {brief(changed)}"
@@ -191,7 +150,7 @@ def preprocessing_decision(config, dest, saved, signature, inputs, windows):
         reason = "preprocessing settings changed"
     elif not (outputs := saved.get("outputs")):
         reason = "interrupted preprocessing"
-    elif missing := differences(outputs, observe(outputs, outputs)):
+    elif missing := differences(outputs, observe_stats(outputs)):
         reason = f"output missing or changed: {brief(missing)}"
     else:
         return Decision("skip")
@@ -239,9 +198,8 @@ def validate_destination(dest, inputs, owned, *, directory, exclusive):
 
 
 def verify_inputs(config, inputs):
-    with reuse_checksums(inputs):
-        if differences(inputs, observe(input_files(config), inputs)):
-            raise ValueError("Preprocessing inputs changed during execution")
+    if inputs != observe_stats(input_files(config)):
+        raise ValueError("Preprocessing inputs changed during execution")
 
 
 def replace_publication(config, execute, dest, control, record_path, pending):
@@ -297,7 +255,14 @@ def reconcile(config, execute, *, preview):
         backup = control / f"{dest.name}.previous"
         if not preview and backup.exists() and not dest.exists():
             backup.rename(dest)
-        settings = config.model_dump(mode="json", exclude={"reprocess"})
+        excluded = (
+            config.execution_exclusion()
+            if isinstance(config, PreparePolicyConfig)
+            else {}
+        )
+        settings = config.model_dump(
+            mode="json", exclude={"reprocess": True, **excluded}
+        )
         reproducibility = getattr(config.run, "reproducibility", None)
         if reproducibility and reproducibility._requested_random:
             settings["run"]["reproducibility"]["seed"] = "random"
@@ -306,8 +271,7 @@ def reconcile(config, execute, *, preview):
         # Split and action declaration order affects the stored representation.
         signature = fingerprint(json.dumps(settings))
         validation_only = set()
-        with reuse_checksums(saved.get("inputs")):
-            inputs = observe(input_files(config, validation_only), saved.get("inputs"))
+        inputs = observe_stats(input_files(config, validation_only))
         if absent := [name for name, digest in inputs.items() if not digest]:
             raise FileNotFoundError(f"Missing preprocessing input: {brief(absent)}")
         decision = preprocessing_decision(
@@ -361,7 +325,7 @@ def reconcile(config, execute, *, preview):
             paths = directory_members(dest)
         elif windows:
             paths = list(window_outputs(config, dest))
-        outputs = observe(paths)
+        outputs = observe_stats(paths)
         if not outputs or not all(outputs.values()):
             raise ValueError(f"Preprocessing did not produce all outputs for {dest}")
         write_json_atomic(record_path, {**record, "outputs": outputs})

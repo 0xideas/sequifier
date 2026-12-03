@@ -2,16 +2,20 @@
 
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import torch
 
 from sequifier.config.policy_plan import PolicyImitationPhaseConfig
-from sequifier.io.policy_dataset import imitation_example
+from sequifier.io.actions import action_batch
+from sequifier.io.batch import SequifierInputs
+from sequifier.io.policy_window import PolicyWindowView
+from sequifier.io.tensors import TensorRecord
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
-from sequifier.rl.window_storage import collated_windows
+from sequifier.rl.window_storage import device_batch
 
 
 def action_nll(actor, batch):
@@ -23,18 +27,37 @@ def _action_nll(actor, batch):
     return -actor.evaluate_actions(batch.model_inputs, actions).float()
 
 
+@dataclass(frozen=True)
+class DecisionBatch(TensorRecord):
+    history: SequifierInputs
+    actions: dict[str, torch.Tensor]
+
+
+def decision_batch(dataset, indices):
+    view = PolicyWindowView(dataset.config)
+    histories, labels = [], []
+    for index in indices:
+        episode, step = dataset.locate(index)
+        actions, returns = dataset._episode_labels(episode)
+        histories.append(view.episode_rows(dataset.episodes[episode], step, returns))
+        labels.append(actions[step])
+    return DecisionBatch(
+        view.batch(histories), action_batch(labels, dataset.config, omit_missing=True)
+    )
+
+
 @contextmanager
 def training_scores(actor, data, indices):
     if data.windows is not None:
-        with collated_windows(data.windows.examples(indices), actor.device) as batch:
+        with device_batch(data.windows.batch(indices), actor.device) as batch:
             yield -actor.evaluate_actions(
                 batch.history, batch.actions, positions=(batch.rows, batch.positions)
             )
     else:
-        with collated_windows(
-            (imitation_example(data.training, index) for index in indices), actor.device
+        with device_batch(
+            decision_batch(data.training, indices), actor.device
         ) as batch:
-            yield _action_nll(actor, batch)
+            yield -actor.evaluate_actions(batch.history, batch.actions).float()
 
 
 @torch.no_grad()
@@ -47,10 +70,10 @@ def evaluate_imitation(actor, dataset, batch_size, strategy=None):
         else range(len(dataset))
     )
     for indices in minibatches(indices, batch_size):
-        with collated_windows(
-            (imitation_example(dataset, i) for i in indices), actor.device
-        ) as batch:
-            total += float(_action_nll(actor, batch).sum())
+        with device_batch(decision_batch(dataset, indices), actor.device) as batch:
+            total += float(
+                -actor.evaluate_actions(batch.history, batch.actions).float().sum()
+            )
             del batch
     return total / len(dataset)
 

@@ -6,13 +6,17 @@ length, prediction bindings, preprocessing or the algorithm that will consume it
 
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Annotated, TypeAlias
 
+import numpy as np
 import polars as pl
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    InstanceOf,
     JsonValue,
+    PlainSerializer,
     StrictBool,
     StrictInt,
     TypeAdapter,
@@ -141,6 +145,12 @@ class EpisodeDecision:
     truncated: bool | None
 
 
+MediaColumn: TypeAlias = Annotated[
+    InstanceOf[np.ndarray],
+    PlainSerializer(lambda array: array.tolist(), return_type=list, when_used="json"),
+]
+
+
 class SequenceEpisode(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
@@ -148,7 +158,7 @@ class SequenceEpisode(BaseModel):
     episode_id: str = Field(min_length=1)
     context: tuple[ContextObservation, ...] = ()
     first_position: StrictInt = Field(default=0, ge=0)
-    observations: dict[str, tuple[JsonValue, ...]] = Field(min_length=1)
+    observations: dict[str, MediaColumn | tuple[JsonValue, ...]] = Field(min_length=1)
     observation_masks: tuple[StrictBool, ...] = ()
     incoming_actions: tuple[dict[str, DomainValue] | None, ...]
     static_inputs: dict[str, JsonValue] = Field(default_factory=dict)
@@ -166,7 +176,11 @@ class SequenceEpisode(BaseModel):
             not length
             or len(self.observation_masks) != rows
             or any(
-                len(values) != rows or any(value is None for value in values)
+                len(values) != rows
+                or (
+                    not isinstance(values, np.ndarray)
+                    and any(value is None for value in values)
+                )
                 for values in self.observations.values()
             )
         ):

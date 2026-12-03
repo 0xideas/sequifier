@@ -22,6 +22,7 @@ from sequifier.planning.artifacts import (
     brief,
     differences,
     observe,
+    observe_stats,
     read_record,
 )
 
@@ -100,12 +101,12 @@ def embedded_references(config, committed):
 
 
 def changed_dependencies(dependencies, saved):
-    inputs = observe(dependencies, saved.get("inputs"))
+    inputs = observe_stats(dependencies)
     optional = set(saved.get("embedded_references", ()))
     changed = [
         p
         for p, value in inputs.items()
-        if (value and value["sha256"] != dependencies[p])
+        if (value and value != dependencies[p])
         or (
             not value
             and p not in optional
@@ -184,8 +185,11 @@ def publication_observations(config, report, selection):
             if k in previous
         }
     auxiliary = auxiliary_outputs(report)
+    trajectory_files = {
+        path for path, entry in auxiliary.items() if entry.get("trajectory")
+    }
     outputs = [
-        *auxiliary,
+        *(auxiliary.keys() - trajectory_files),
         *report["exports"],
         *phase_outputs(report),
         *(p for files in external.values() for p in files),
@@ -198,8 +202,11 @@ def publication_observations(config, report, selection):
         "identity": config._command_identity,
         "seed": config.seed,
         "checkpoint": file_stamp(report["checkpoint_path"]),
-        "inputs": observe(report["source_provenance"], previous.get("inputs")),
-        "outputs": observe(outputs, previous.get("outputs")),
+        "inputs": report["source_provenance"],
+        "outputs": {
+            **observe(outputs, previous.get("outputs")),
+            **observe_stats(trajectory_files),
+        },
         "export": config.run.export.model_dump(mode="json"),
     }
 
@@ -482,7 +489,7 @@ def training_plan(config):
     auxiliary = saved.get("auxiliary", {})
     previous = {p: saved_outputs[p] for p in auxiliary}
     changed_auxiliary = differences(previous, observe(auxiliary, previous))
-    lost_data = [p for p in changed_auxiliary if "sha256" in auxiliary[p]]
+    lost_data = [p for p in changed_auxiliary if auxiliary[p].get("trajectory")]
     if lost_data:
         return fresh(f"collected sequence data missing or changed: {brief(lost_data)}")
     return publication_plan(config, report, changed_auxiliary)

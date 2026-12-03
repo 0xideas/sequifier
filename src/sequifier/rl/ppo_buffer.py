@@ -8,8 +8,8 @@ import torch
 
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.actions import action_batch
-from sequifier.rl.history import frame_storage_bytes, history_inputs
-from sequifier.rl.window_storage import collated_windows
+from sequifier.rl.history import frame_storage_bytes, history_batch, history_inputs
+from sequifier.rl.window_storage import device_batch
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,9 @@ class PPORolloutBuffer:
             raise ValueError("PPO cannot update from another policy generation")
 
     def window(self, reference):
+        return history_inputs(self.spec, self.window_frames(reference))
+
+    def window_frames(self, reference):
         frame = self.frames[reference]
         start = reference
         while (
@@ -67,7 +70,7 @@ class PPORolloutBuffer:
             if self.frames[start - 1].step_id + 1 != self.frames[start].step_id:
                 raise ValueError("PPO frame history is discontinuous")
             start -= 1
-        return history_inputs(self.spec, self.frames[start : reference + 1])
+        return self.frames[start : reference + 1]
 
     def batch(self, indices, device):
         with self.batch_scope(indices, device) as batch:
@@ -76,8 +79,12 @@ class PPORolloutBuffer:
     @contextmanager
     def batch_scope(self, indices, device):
         indices = [int(index) for index in indices]
-        with collated_windows(
-            (self.window(self.decisions[index].frame) for index in indices), device
+        with device_batch(
+            history_batch(
+                self.spec,
+                (self.window_frames(self.decisions[index].frame) for index in indices),
+            ),
+            device,
         ) as inputs:
             yield (
                 inputs,

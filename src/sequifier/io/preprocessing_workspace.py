@@ -102,6 +102,7 @@ def preparation_identity(config, files, previous, exclude_settings, ordered_fiel
         config.run.reproducibility.seed = previous["seed"]
     signature = fingerprint(
         {
+            "indexed_version": ContractVersions.INDEXED_SEQUENCES,
             "settings": config.model_dump(
                 mode="json",
                 exclude={

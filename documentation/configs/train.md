@@ -745,6 +745,14 @@ policy_bindings:
 A real action must explicitly choose `scale: model` or `scale: {fixed: 0.1}`.
 The latter bypasses the model scale for that policy without deleting its learned
 parameter. A fixed policy scale does not require a model distribution entry.
+For bounded real actions, `location_space: latent` uses the decoder output
+directly as the Gaussian location before applying the bound transform. The
+default, `location_space: target`, first applies the stored target mean and
+standard deviation when target normalization is enabled. Existing policy
+artifacts use this default. Both modes score actions in physical units and
+interpret the Gaussian scale in latent units. Observation and feedback
+normalization are independent of this setting.
+
 Categorical actions declare `values` and cannot configure real scales or bounds.
 `GaussianNLLLoss` uses the model's Gaussian distribution and its scale; policy
 bounds, point masses and activity conditions apply only to policy likelihoods.

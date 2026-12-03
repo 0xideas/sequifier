@@ -580,7 +580,7 @@ initialize_from: models/mixed.pt
 model_interface: actor
 ```
 
-The operation atomically publishes one Parquet decision table and its checksummed manifest.
+The operation atomically publishes the decision table, per-sequence metadata, and a manifest recording both Parquet file sizes.
 See [policy learning](../policy-learning.md#optional-committed-import) and
 [import-policy-sequences.yaml](../example_inputs/configs/import-policy-sequences.yaml).
 
@@ -597,8 +597,9 @@ their original representation. Training and evaluation phases can reference
 the recorded split views directly. Both pathways retain the integer `sequenceId` for joins.
 Use a distinct signed 64-bit integer for each sequence across sources you combine.
 Rows for the same sequence share its ID. IDs may have gaps and arrive in any order.
-An optional `sequenceName` labels that sequence across its rows and must be unique
-across sequences. Its default is the string representation of `sequenceId`.
+An optional `sequenceName` labels that sequence across its rows. Its default is the
+string representation of `sequenceId`. A DPO span's episode label must identify
+one eligible episode in its named source.
 
 ```yaml
 preprocessing_data_path: data/events.csv
@@ -635,6 +636,14 @@ are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
 columns such as a timestamp. These columns keep their recorded types. Sequence
 manifests carry rewards, boundary flags and any recorded `__collection`
 diagnostics through preparation automatically.
+Policy preparation uses `run.execution.data_loading.num_workers` for episode-level
+parallelism. Set it to 1 to run inline. An omitted or zero value uses the CPU
+count, capped by the number of episodes in each pass. Within-sequence fitting
+and fitting on all data combine auditing and fitting in one pass, followed by
+encoding. Training-only between-sequence and cutoff splits audit first, fit the
+training intervals next, and encode last. Fully frozen feature metadata skips
+fitting. Changing the worker count preserves split membership and permits resume.
+
 For a single input, `preprocessing_data_path` can supply the location in YAML
 or Python while `source.columns` supplies feature roles when needed.
 The CLI's `--preprocessing-data-path` replaces the source location. In a training

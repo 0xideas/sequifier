@@ -98,8 +98,8 @@ action at position zero, which supplies context only.
 | 2 | O2 | A1 | R1 |
 
 Set `output.manifest_path` for inference, or `collection.output.manifest_path`
-for PPO and GRPO. The manifest references checksummed Parquet files for temporal
-rows and per-sequence metadata. The latter holds `sequenceName`, `groupId`, and
+for PPO and GRPO. The manifest records paths and byte lengths for the temporal
+rows and per-sequence metadata files. The latter holds `sequenceName`, `groupId`, and
 static inputs once per sequence. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the

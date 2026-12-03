@@ -35,6 +35,7 @@ class ActionFieldConfig(PolicyConfigBase):
     type: Literal["categorical", "real"]
     values: list[DomainValue] = Field(default_factory=list)
     scale: Literal["model"] | FixedActionScale | None = None
+    location_space: Literal["target", "latent"] = "target"
     lower: float | None = None
     upper: float | None = None
     active_when: dict[str, list[DomainValue]] = Field(default_factory=dict)
@@ -44,6 +45,12 @@ class ActionFieldConfig(PolicyConfigBase):
     @model_validator(mode="after")
     def validate_distribution(self):
         if self.type == "real":
+            if (
+                self.location_space == "latent"
+                and self.lower is None
+                and self.upper is None
+            ):
+                raise ValueError("latent location_space requires a bounded real action")
             if self.values:
                 raise ValueError("real actions cannot declare categorical values")
             if self.scale is None:
@@ -51,13 +58,14 @@ class ActionFieldConfig(PolicyConfigBase):
                     "real actions require scale: model or scale: {fixed: ...}"
                 )
         elif (
-            self.scale is not None
+            self.location_space != "target"
+            or self.scale is not None
             or self.lower is not None
             or self.upper is not None
             or self.atoms
         ):
             raise ValueError(
-                "categorical actions cannot configure real scale, bounds, or atoms"
+                "categorical actions cannot configure a real location, scale, bounds, or atoms"
             )
         if len({type(value) for value in self.values}) > 1:
             raise ValueError("categorical action values must all have the same type")

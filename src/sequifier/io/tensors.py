@@ -59,6 +59,11 @@ class TensorRecord:
             ),
         )
 
+    def select_rows(self: Record, indices: torch.Tensor) -> Record:
+        return cast(
+            Record, _map_tensors(self, lambda value: gather_tensor(value, indices))
+        )
+
     def pin_memory(self: Record) -> Record:
         return cast(Record, _map_tensors(self, lambda value: value.pin_memory()))
 

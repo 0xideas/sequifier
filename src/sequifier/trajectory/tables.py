@@ -5,7 +5,6 @@ from __future__ import annotations
 import tempfile
 from bisect import bisect_right
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -41,8 +40,9 @@ REWARD_COLUMN = "reward"
 TRANSITION_FLAGS = ("terminated", "truncated")
 
 
-def scan_tables(paths: tuple[Path, ...]):
+def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     scans = []
+    types = {}
     for path in paths:
         if path.suffix.lower() == ".csv":
             scan = pl.scan_csv(path, infer_schema_length=None)
@@ -51,6 +51,13 @@ def scan_tables(paths: tuple[Path, ...]):
         else:
             raise ValueError("table sources require CSV or Parquet files")
         schema = scan.collect_schema()
+        for name in consistent:
+            if name in schema and schema[name] != pl.Null:
+                if types.setdefault(name, schema[name]) != schema[name]:
+                    raise ValueError(
+                        f"{path}: inconsistent source type for policy column {name!r}: "
+                        f"{schema[name]} differs from {types[name]}"
+                    )
         if "sequenceId" in schema:
             if not schema["sequenceId"].is_integer():
                 raise ValueError("sequenceId must contain non-null integers")
@@ -66,11 +73,15 @@ class IndexedTable:
     and sorting happen once; cache misses never filter the original source.
     """
 
-    def __init__(self, data, sequence_column, *, bounds=None):
+    def __init__(self, data, sequence_column, *, bounds=None, directory=None):
         import pyarrow.parquet as pq
 
-        self.directory = tempfile.TemporaryDirectory(prefix="sequifier-episodes-")
-        self.path = Path(self.directory.name) / "episodes.parquet"
+        self.directory = None
+        if directory is None:
+            self.directory = tempfile.TemporaryDirectory(prefix="sequifier-episodes-")
+            directory = self.directory.name
+        self.path = Path(directory) / "episodes.parquet"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         order = (
             [sequence_column, "itemPosition"]
             if "itemPosition" in data.collect_schema()
@@ -94,12 +105,6 @@ class IndexedTable:
                     self.ranges[identity][1] = offset + 1
                 offset += 1
         table.close()
-
-    @cached_property
-    def split_content_keys(self):
-        from sequifier.io.partitioning import table_content_keys
-
-        return table_content_keys(pl.scan_parquet(self.path))
 
     def load(self, identity):
         import pyarrow.parquet as pq
@@ -293,6 +298,20 @@ def model_decoder(metadata, actions):
 
 
 @dataclass(frozen=True)
+class EpisodeRows:
+    rows: pl.DataFrame
+    static: pl.DataFrame | None
+
+    def columns_at(self, positions, columns):
+        if missing := set(columns) - set(self.rows.columns):
+            raise ValueError(f"Missing recorded columns: {sorted(missing)}")
+        offset = positions[0] - self.rows["itemPosition"][0]
+        if offset < 0 or offset + len(positions) > len(self.rows):
+            raise ValueError("Source columns do not cover the requested observations")
+        return self.rows.slice(offset, len(positions)).select(columns)
+
+
+@dataclass(frozen=True)
 class TableEpisodeReference:
     source: SequenceSourceConfig
     policy: PolicyEpisodeSpec
@@ -313,42 +332,18 @@ class TableEpisodeReference:
             return self.table.training_coordinates(self.sequence_id, model_view)
         return self.windows or ()
 
-    @property
-    def content_key(self):
-        if isinstance(self.table, IndexedEpisodeTable):
-            return self.table.view.dataset["sequences"][str(self.sequence_id)].get(
-                "content_key"
-            )
-        return None
-
-    @property
-    def split_content_key(self):
-        if self.prepared or not isinstance(self.table, IndexedTable):
-            return None
-        key = self.table.split_content_keys[self.sequence_id]
-        if self.static_table is not None:
-            return key, self.static_table.split_content_keys[self.sequence_id]
-        return key
-
-    @property
-    def used_for_fitting(self) -> bool:
-        return (
-            isinstance(self.table, IndexedEpisodeTable)
-            and self.sequence_id in self.table.view.fitted_sequences
-        )
-
     def source_columns(self, positions, columns):
         """Read auxiliary fields at the same contiguous observation coordinates."""
         rows = self.table.load(self.sequence_id)
-        if missing := set(columns) - set(rows.columns):
-            raise ValueError(f"Missing recorded columns: {sorted(missing)}")
-        offset = positions[0] - rows["itemPosition"][0]
-        if offset < 0 or offset + len(positions) > len(rows):
-            raise ValueError("Source columns do not cover the requested observations")
-        return rows.slice(offset, len(positions)).select(columns)
+        return EpisodeRows(rows, None).columns_at(positions, columns)
 
-    def load(self) -> SequenceEpisode:
-        data = ordered_sequence_rows(self.table.load(self.sequence_id))
+    def read_rows(self):
+        static = self.static_table.load(self.sequence_id) if self.static_table else None
+        return EpisodeRows(self.table.load(self.sequence_id), static)
+
+    def load(self, rows=None, *, compact_media=False) -> SequenceEpisode:
+        rows = self.read_rows() if rows is None else rows
+        data = ordered_sequence_rows(rows.rows)
         decode = model_decoder(
             self.metadata if self.prepared or self.source.encoding == "model" else None,
             self.policy.actions,
@@ -386,9 +381,7 @@ class TableEpisodeReference:
                 )
             if not isinstance(self.table, IndexedEpisodeTable):
                 data = data.filter(pl.col("itemPosition") < high)
-        static_data = None
-        if self.static_table is not None:
-            static_data = self.static_table.load(self.sequence_id)
+        static_data = rows.static
         if self.image_store is not None:
             import torch
 
@@ -458,7 +451,37 @@ class TableEpisodeReference:
             seed_context=context,
             ordered=True,
             allow_fragment=self.prepared,
+            compact_media=compact_media,
         )
+
+
+def dense_media_column(series):
+    """Expose rectangular Arrow pixel buffers without allocating Python pixel objects."""
+    import numpy as np
+    import pyarrow as pa
+
+    array = series.to_arrow()
+    shape = [len(array)]
+    while pa.types.is_nested(array.type):
+        if array.null_count:
+            raise ValueError(f"{series.name}: null media frame")
+        if pa.types.is_fixed_size_list(array.type):
+            size = array.type.list_size
+        else:
+            lengths = array.value_lengths().to_numpy()
+            size = int(lengths[0])
+            if not (lengths == size).all():
+                raise ValueError(f"{series.name}: inconsistent media dimensions")
+        shape.append(size)
+        array = array.flatten()
+    if array.null_count:
+        raise ValueError(f"{series.name}: null media value")
+    dtype = np.bool_ if series.name.startswith("__image_mask:") else np.uint8
+    # Own the compact backing store so a cached slice cannot retain a
+    # whole Arrow row group and its resident byte count stays accurate.
+    values = np.empty(shape, dtype=dtype)
+    values.reshape(-1)[:] = array.to_numpy(zero_copy_only=False)
+    return values
 
 
 def table_episode(
@@ -478,6 +501,7 @@ def table_episode(
     seed_context=(),
     ordered=False,
     allow_fragment=False,
+    compact_media=False,
 ) -> SequenceEpisode:
     """Read an episode using the policy's canonical feature names."""
     if not ordered:
@@ -566,9 +590,13 @@ def table_episode(
         return entries[0]
 
     first_position = data["itemPosition"][0]
+    selected_actions = list(action_columns)
+    if ACTION_METADATA in data.columns:
+        selected_actions.append(ACTION_METADATA)
+    action_rows = data.select(selected_actions)
     incoming = tuple(
         action_at(row) if i or complete[0] else None
-        for i, row in enumerate(data.iter_rows(named=True))
+        for i, row in enumerate(action_rows.iter_rows(named=True))
     )
     if static_data is not None:
         if len(static_data) != 1:
@@ -640,7 +668,12 @@ def table_episode(
         masks = masks[offset:]
 
     # Strict boolean and length checks belong to TransitionColumns/SequenceEpisode.
-    observation_values = {name: values(name, feature_value) for name in observations}
+    observation_values = {
+        name: dense_media_column(data[name])
+        if compact_media and name.startswith(("__image:", "__image_mask:"))
+        else values(name, feature_value)
+        for name in observations
+    }
     data = data.slice(1)
     transitions = {
         field: optional_values(field, lambda value, _: value)
@@ -674,7 +707,13 @@ def table_episode(
     )
 
 
-def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
+def table_episodes(
+    resolved: ResolvedSequenceSource,
+    policy: PolicyEpisodeSpec,
+    *,
+    directory=None,
+    consistent=(),
+):
     from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
 
     paths = resolved.paths
@@ -737,15 +776,17 @@ def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
             rows, bounds = prepared_table(resolved, windows=windows)
             data = rows.lazy()
         else:
-            data = scan_tables(paths)
+            data = scan_tables(paths, consistent=consistent)
             if manifest.get("sequence_metadata"):
+                if static_path is None:
+                    raise ValueError("Sequence metadata requires a static table path")
                 identities = pl.scan_parquet(static_path).select(
                     "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
                 )
                 data = data.join(identities, on="sequenceId", validate="m:1")
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
             raise ValueError("policy tables require sequenceId and itemPosition")
-        table = IndexedTable(data, "sequenceId", bounds=bounds)
+        table = IndexedTable(data, "sequenceId", bounds=bounds, directory=directory)
         metadata = resolved.metadata
         if (
             prepared
@@ -760,7 +801,11 @@ def table_episodes(resolved: ResolvedSequenceSource, policy: PolicyEpisodeSpec):
 
     static_table = None
     if static_path:
-        static_table = IndexedTable(scan_tables((Path(static_path),)), "sequenceId")
+        static_table = IndexedTable(
+            scan_tables((Path(static_path),)),
+            "sequenceId",
+            directory=directory / "static" if directory else None,
+        )
         if (
             any(end - start != 1 for start, end in static_table.ranges.values())
             or not table.ranges.keys() <= static_table.ranges.keys()

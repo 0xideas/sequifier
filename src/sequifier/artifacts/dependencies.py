@@ -1,15 +1,14 @@
-"""Content identities for inputs consumed by training."""
+"""Filesystem versions and locations of inputs consumed by training."""
 
-import hashlib
 import json
 from pathlib import Path
 
-from sequifier.fingerprints import file_checksum
+from sequifier.fingerprints import file_stamp
 
 
 class DependencyManifest:
     def __init__(self):
-        self.identity: dict[str, str] = {}
+        self.identity: dict[str, dict] = {}
         self.roots: set[Path] = set()
         self._media: dict[Path, tuple[str, ...]] = {}
         self._paths: dict[Path, Path] = {}
@@ -33,7 +32,7 @@ class DependencyManifest:
             },
         }
 
-    def _record(self, path, resolved, checksum, *, validation_only=False):
+    def _record(self, path, resolved, version, *, validation_only=False):
         name = str(resolved)
         if validation_only and name not in self.identity:
             self.validation_only.add(name)
@@ -41,26 +40,24 @@ class DependencyManifest:
             self.validation_only.discard(name)
         if self._paths.setdefault(path, resolved) != resolved:
             raise ValueError(f"Training dependency moved: {path}")
-        if self.identity.setdefault(str(resolved), checksum) != checksum:
+        if self.identity.setdefault(str(resolved), version) != version:
             raise ValueError(f"Training dependency changed during preparation: {path}")
 
-    def add(self, path, checksum=None, *, validation_only=False):
+    def add(self, path, version=None, *, validation_only=False):
         path = Path(path).absolute()
         resolved = path.resolve()
-        if checksum is None:
-            checksum = self.identity.get(str(resolved)) or file_checksum(resolved)
-        self._record(path, resolved, checksum, validation_only=validation_only)
-        return checksum
+        if version is None:
+            version = {"stat": file_stamp(resolved)}
+        self._record(path, resolved, version, validation_only=validation_only)
+        return version
 
     def read_json(self, path: Path):
-        """Track the exact bytes used to interpret a manifest."""
-        content = path.read_bytes()
-        self.add(path, hashlib.sha256(content).hexdigest())
-        return json.loads(content)
+        self.add(path)
+        return json.loads(path.read_bytes())
 
-    def include(self, checksums):
-        for path, checksum in checksums.items():
-            self.add(path, checksum)
+    def include(self, versions):
+        for path, version in versions.items():
+            self.add(path, version)
 
     def include_files(self, other, paths):
         for path in paths:
@@ -73,19 +70,19 @@ class DependencyManifest:
                 validation_only=str(resolved) in other.validation_only,
             )
 
-    def add_reference(self, path, checkpoint_checksum):
+    def add_reference(self, path, checkpoint_version):
         resolved = str(path.resolve())
-        if checkpoint_checksum is None and resolved in self._embedded_references:
+        if checkpoint_version is None and resolved in self._embedded_references:
             # A later phase can still need this same file to create its reference.
-            self.add(path, file_checksum(path))
+            self.add(path)
             self._embedded_references.remove(resolved)
             return
         try:
             self.add(path)
         except FileNotFoundError:
-            if checkpoint_checksum is None:
+            if checkpoint_version is None:
                 raise
-            self.add(path, checkpoint_checksum)
+            self.add(path, checkpoint_version)
             self._embedded_references.add(resolved)
 
     def add_prepared_split(
@@ -103,10 +100,10 @@ class DependencyManifest:
             files = tuple(path / shard["path"] for shard in metadata["batch_files"])
         elif form == "indexed":
             view = IndexedView.load(path)
-            verified = view.verify(include_media=include_media)
+            files = view.input_files(include_media=include_media)
             checked = view.validation_only_files()
-            for file, checksum in verified.items():
-                self.add(file, checksum, validation_only=file in checked)
+            for file in files:
+                self.add(file, validation_only=file in checked)
             return (path,)
         else:
             files = (path,)
@@ -147,14 +144,14 @@ class DependencyManifest:
         for path, resolved in self._paths.items():
             if path.resolve() != resolved:
                 raise ValueError(f"Training dependency moved: {path}")
-        for path, checksum in self.identity.items():
+        for path, version in self.identity.items():
             try:
-                current = file_checksum(path)
+                current = {"stat": file_stamp(path)}
             except FileNotFoundError:
                 if path in self._embedded_references:
                     continue
                 raise
-            if current != checksum:
+            if current != version:
                 raise ValueError(f"Training dependency changed: {path}")
 
 
@@ -221,12 +218,12 @@ def policy_dependencies(
         reference = phase.reference_config
         if reference and reference.path:
             path = Path(config.project_root) / reference.path
-            checksum = (
+            version = (
                 saved.get(str(path.resolve()))
                 if saved is not None and index < committed_reference_count
                 else None
             )
-            manifest.add_reference(path, checksum)
+            manifest.add_reference(path, version)
     return manifest
 
 

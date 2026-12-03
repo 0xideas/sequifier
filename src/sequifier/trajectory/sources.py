@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING
 
 from sequifier.artifacts.dependencies import DependencyManifest
@@ -13,6 +14,22 @@ from sequifier.fingerprints import fingerprint
 
 if TYPE_CHECKING:
     from sequifier.io.images import ImageStore
+
+
+def committed_parquet_path(directory, entry):
+    if (
+        not isinstance(entry, dict)
+        or not isinstance(entry.get("path"), str)
+        or not entry["path"]
+    ):
+        raise ValueError("each manifest entry requires a nonempty path")
+    path = directory / entry["path"]
+    stat = path.stat()
+    if not S_ISREG(stat.st_mode):
+        raise ValueError(f"Expected a committed Parquet file: {path}")
+    if stat.st_size != entry.get("size_bytes"):
+        raise ValueError(f"Committed Parquet file size changed: {path}")
+    return path
 
 
 def _source_files(source, root, metadata, dependencies):
@@ -39,18 +56,9 @@ def _source_files(source, root, metadata, dependencies):
         entries = manifest.get("shards")
         if not isinstance(entries, list) or not entries:
             raise ValueError("source manifest requires a nonempty shards list")
-        paths = []
-        for entry in entries:
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("path"), str)
-                or not entry["path"]
-            ):
-                raise ValueError("each manifest entry requires a nonempty path")
-            path = manifest_path.parent / entry["path"]
-            if dependencies.add(path) != entry.get("sha256"):
-                raise ValueError(f"sequence shard checksum disagrees with {path}")
-            paths.append(path)
+        paths = [
+            committed_parquet_path(manifest_path.parent, entry) for entry in entries
+        ]
     if not paths or len({path.resolve() for path in paths}) != len(paths):
         raise ValueError("sources require nonempty, unique paths")
     return paths, manifest
@@ -77,7 +85,7 @@ class ResolvedSequenceSource:
                 "project_root": str(self.project_root),
                 "paths": [str(path) for path in self.paths],
                 "kind": self.kind,
-                "checksums": self.dependencies.identity,
+                "files": self.dependencies.identity,
             }
         )
 
@@ -88,8 +96,8 @@ class ResolvedSequenceSource:
             "source": self.declaration.model_dump(mode="json"),
             "project_root": str(self.project_root),
             "files": [
-                {"path": path, "sha256": checksum}
-                for path, checksum in sorted(self.dependencies.identity.items())
+                {"path": path, **version}
+                for path, version in sorted(self.dependencies.identity.items())
             ],
         }
 
@@ -121,9 +129,9 @@ def resolve_source(
                 "committed sequence data already declares its encoding and boundaries"
             )
         entry = manifest["sequence_metadata"]
-        static_path = (root / source.manifest_path).parent / entry["path"]
-        if dependencies.add(static_path) != entry["sha256"]:
-            raise ValueError("Sequence metadata checksum mismatch")
+        static_path = committed_parquet_path(
+            (root / source.manifest_path).parent, entry
+        )
         kind = "table"
     if kind == "auto":
         suffixes = {path.resolve().suffix.lower() for path in paths}

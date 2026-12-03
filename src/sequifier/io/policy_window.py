@@ -4,13 +4,17 @@ from collections.abc import Mapping, Sequence
 
 import torch
 
-from sequifier.config.column_names import NEXT_ACTION_OFFSET
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.contract_versions import ContractVersions
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.io.batch import ModelEncodedPolicyInputs, SequifierInputs
-from sequifier.io.policy_materialization import DESIRED_RETURN, materialize_history
+from sequifier.io.policy_materialization import (
+    DESIRED_RETURN,
+    HistoryRows,
+    materialize_histories,
+)
 from sequifier.io.preprocessing import normalize_values
 
 PREVIOUS_ACTION = "__policy_previous_action"
@@ -71,6 +75,13 @@ class PolicyWindowView:
     def __init__(self, config: ResolvedPolicyBinding):
         self.config = config
         self._categorical_codecs = {}
+        self.uses_previous = bool(config.previous_action_inputs) or (
+            config.input_schema is not None
+            and any(
+                item.key == INCOMING_ACTION_PRESENT
+                for item in config.input_schema.inputs
+            )
+        )
         self.view = ModelWindowView(config.context_length, "policy", NEXT_ACTION_OFFSET)
         self.resolved = resolve_window_view(
             StoredWindowLayout(
@@ -84,6 +95,11 @@ class PolicyWindowView:
     def episode_inputs(
         self, episode, step: int, returns, *, history_start=None
     ) -> SequifierInputs:
+        return self.batch(
+            [self.episode_rows(episode, step, returns, history_start=history_start)]
+        )
+
+    def episode_rows(self, episode, step, returns, *, history_start=None):
         """Expose one causal decision from a validated episode in either lifecycle."""
         if self.config.return_conditioned and returns is None:
             from sequifier.io.episode_features import return_labels
@@ -95,37 +111,53 @@ class PolicyWindowView:
         start = max(0, step + 1 - self.config.context_length)
         if history_start is not None:
             start = max(start, history_start)
+        budgets = returns[start : step + 1] if returns is not None else None
+        return self._episode_slice(episode, start, step, budgets, history_start)
+
+    def _episode_slice(self, episode, start, step, budgets, history_start=None):
         previous = [
-            action_index(value, self.config) if value is not None else None
+            self.previous_action(value)
             for value in episode.incoming_actions[start : step + 1]
         ]
         return self._with_context(
             episode,
             [episode.observation(position) for position in range(start, step + 1)],
             previous,
-            returns[start : step + 1] if returns is not None else None,
+            budgets,
             list(episode.observation_masks[start : step + 1]),
             prefix_limit=None if history_start is None else max(0, -history_start),
         )
 
+    def previous_action(self, value):
+        if value is not None and self.config.previous_action_inputs:
+            return action_index(value, self.config)
+        return value
+
     def successor_inputs(self, episode, step: int) -> SequifierInputs:
+        return self.batch([self.successor_rows(episode, step)])
+
+    def successor_rows(self, episode, step, returns=None):
         """Read the next observation with its incoming action."""
+        start = max(0, step + 2 - self.config.context_length)
         budgets = None
         if self.config.return_conditioned:
             from sequifier.io.episode_features import return_labels
             from sequifier.trajectory.returns import remaining_return
 
-            length = episode.return_length(self.config.returns.finite_horizon)
-            if length is None:
-                raise ValueError("conditioned successors require a known reward tail")
-            returns = return_labels(episode, length, self.config.returns.gamma)
+            if returns is None:
+                length = episode.return_length(self.config.returns.finite_horizon)
+                if length is None:
+                    raise ValueError(
+                        "conditioned successors require a known reward tail"
+                    )
+                returns = return_labels(episode, length, self.config.returns.gamma)
             following = remaining_return(
                 returns[step],
                 episode.transitions.rewards[step],
                 self.config.returns.gamma,
             )
-            budgets = [*returns[: step + 1], following]
-        return self.episode_inputs(episode, step + 1, budgets)
+            budgets = [*returns[start : step + 1], following]
+        return self._episode_slice(episode, start, step + 1, budgets)
 
     def _with_context(
         self, episode, observations, previous, budgets, masks, *, prefix_limit=None
@@ -139,9 +171,7 @@ class PolicyWindowView:
             observations = [step.observation for step in prefix] + observations
             masks = [step.masked for step in prefix] + masks
             lagged = [step.previous_action for step in prefix]
-            previous = [
-                action_index(a, self.config) if a is not None else None for a in lagged
-            ] + previous
+            previous = [self.previous_action(a) for a in lagged] + previous
             if budgets is not None:
                 earlier = []
                 remaining = budgets[0]
@@ -149,7 +179,7 @@ class PolicyWindowView:
                     remaining = step.return_before(remaining, self.config.returns.gamma)
                     earlier.append(remaining)
                 budgets = earlier[::-1] + list(budgets)
-        return self.inputs(
+        return self.rows(
             observations, previous, budgets, episode.static_inputs, masks=masks
         )
 
@@ -162,6 +192,30 @@ class PolicyWindowView:
         *,
         masks=None,
     ) -> SequifierInputs:
+        return self.batch(
+            [
+                self.rows(
+                    observations,
+                    previous_actions,
+                    desired_returns,
+                    static_inputs,
+                    masks=masks,
+                )
+            ]
+        )
+
+    def batch(self, histories):
+        return materialize_histories(self.config, histories, self._categorical_codecs)
+
+    def rows(
+        self,
+        observations,
+        previous_actions,
+        desired_returns,
+        static_inputs,
+        *,
+        masks=None,
+    ):
         config = self.config
         if config.return_conditioned:
             if desired_returns is None or len(desired_returns) != len(observations):
@@ -173,11 +227,15 @@ class PolicyWindowView:
                 {**row, DESIRED_RETURN: value}
                 for row, value in zip(observations[start:], desired_returns[start:])
             ]
-        return materialize_history(
-            config,
-            observations,
-            previous_actions,
-            static_inputs,
-            codecs=self._categorical_codecs,
-            masks=masks,
+        rows = observations[-config.context_length :]
+        previous = previous_actions[-config.context_length :]
+        masks = (
+            masks[-config.context_length :]
+            if masks is not None
+            else [row.get(config.raw_mask_column, False) for row in rows]
         )
+        if len(masks) != len(rows) or any(mask not in (True, False) for mask in masks):
+            raise ValueError("Observation masks must align with the history")
+        if self.uses_previous and len(previous) != len(rows):
+            raise ValueError("lagged actions must align with the observation history")
+        return HistoryRows(rows, previous, static_inputs, masks)

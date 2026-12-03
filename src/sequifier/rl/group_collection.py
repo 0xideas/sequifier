@@ -4,8 +4,6 @@ from dataclasses import dataclass, field, replace
 
 import torch
 
-from sequifier.fingerprints import fingerprint
-from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
 from sequifier.rl.collection import PolicyCursor, stream_seed
 from sequifier.rl.environment import OnlineStepResult, validate_start_token
 from sequifier.rl.grpo_buffer import GRPOTrajectory, SealedGroupBuffer
@@ -111,7 +109,6 @@ class GroupCollection:
             raise ValueError("complete GRPO groups exceed the minimum buffer estimate")
         self.seed = context.identity.grpo_seed(restart_stream)
         self.used, self.executed = 0, 0
-        self.initial = {}
         self.cursors = set()
         self.storage = storage
         self.window_bytes = 0
@@ -153,7 +150,7 @@ class GroupCollection:
             self.adapter,
             self.context.run.policy.units,
             stream_seed(self.seed, f"group-{group}-actions", sample),
-            defer_device_transfer=deferred,
+            batch_histories=deferred,
         )
         self.cursors.add(cursor)
         return GroupTrajectory(
@@ -177,38 +174,6 @@ class GroupCollection:
     def environment_seed(self, group, sample):
         return stream_seed(self.seed, f"group-{group}-environment", sample)
 
-    def validate_initial(self, trajectory):
-        cursor = trajectory.cursor
-        inputs = cursor.inputs
-        static = set(cursor.actor.config.static_columns)
-        # reset() has one valid position. Include the full shape while avoiding
-        # expansion of context_length copies of padded image pixels.
-        identity = fingerprint(
-            {
-                "features": {
-                    key: {
-                        "shape": list(value.shape),
-                        "values": (value if key in static else value[:, -1:]).tolist(),
-                    }
-                    for key, value in inputs.inputs.items()
-                },
-                "metadata": {
-                    key: value.tolist()
-                    for key, value in inputs.metadata.items()
-                    if not key.startswith(IMAGE_CACHE_PREFIX)
-                },
-                "units": dict(cursor.units),
-            }
-        )
-        if (
-            trajectory.group in self.initial
-            and self.initial[trajectory.group] != identity
-        ):
-            raise ValueError(
-                "GRPO group members have different canonical initial histories or units"
-            )
-        self.initial[trajectory.group] = identity
-
     def seal_group(self, trajectories):
         if len(trajectories) != self.phase.collection.group_size:
             raise ValueError("GRPO cannot seal an incomplete group")
@@ -227,10 +192,13 @@ class GroupCollection:
         )
 
     def finish(self, groups):
-        return SealedGroupBuffer(
-            groups,
-            self.generation,
-            self.phase.collection.group_size,
-            self.context.reference_identity,
-            self.used,
-        ), self.executed
+        return (
+            SealedGroupBuffer(
+                groups,
+                self.generation,
+                self.phase.collection.group_size,
+                self.context.reference_identity,
+                self.used,
+            ),
+            self.executed,
+        )

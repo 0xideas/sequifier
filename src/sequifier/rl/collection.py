@@ -48,10 +48,10 @@ class PolicyCursor:
         seed,
         *,
         strict_vocabulary=True,
-        defer_device_transfer=False,
+        batch_histories=False,
     ):
         self.actor, self.adapter, self.units = actor, adapter, units
-        self.defer_device_transfer = defer_device_transfer
+        self.batch_histories = batch_histories
         self.history = PolicyHistory(
             actor.config.model_copy(update={"input_encoding": "raw"}),
             strict_vocabulary=strict_vocabulary,
@@ -70,8 +70,10 @@ class PolicyCursor:
         return self._inputs
 
     def refresh(self):
+        if self.batch_histories:
+            return
         inputs = self.history.inputs()
-        moved = inputs if self.defer_device_transfer else inputs.to(self.actor.device)
+        moved = inputs.to(self.actor.device)
         if self._window_storage.accounting is not None:
             seen = set()
             size = tensor_storage_bytes(moved, seen)

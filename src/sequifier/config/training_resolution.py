@@ -70,47 +70,6 @@ class TrainingPart:
     split: str | None = None
 
 
-@dataclass(frozen=True)
-class IndexedSelection:
-    source: str
-    view: IndexedView
-
-    def validate_holdout(self, training, phase):
-        view = self.view
-        policy = phase.algorithm != "supervised"
-        keys = view.selection_keys() if policy else {}
-        bounds = {} if policy else view.split_bounds()
-        for candidate in training:
-            other = candidate.view
-            same_store = other.manifest_path.resolve() == view.manifest_path.resolve()
-            if other.path.resolve() == view.path.resolve():
-                overlap = "split manifest"
-            elif policy:
-                overlap = next(
-                    (
-                        key
-                        for key, values in other.selection_keys().items()
-                        if not values.isdisjoint(keys[key])
-                    ),
-                    None,
-                )
-            elif same_store and any(
-                seq in bounds and max(low, bounds[seq][0]) < min(high, bounds[seq][1])
-                for seq, (low, high) in other.split_bounds().items()
-            ):
-                overlap = "target positions"
-            else:
-                overlap = None
-            if overlap:
-                raise ValueError(
-                    f"{phase.name}: {candidate.source} overlaps held-out {self.source} at {overlap}"
-                )
-            if policy and same_store and view.is_fitting_split:
-                raise ValueError(
-                    f"{phase.name}: the frozen metadata was fitted on held-out {self.source}"
-                )
-
-
 def _view_members(dataset, name, view):
     parts = view.parts or list(dataset.sources)
     for part in parts:
@@ -318,7 +277,7 @@ class TrainingSources:
                 raise ValueError(
                     f"{path}: training requires a split with recorded membership"
                 )
-            view.verify()
+            view.validate_resources()
             self._views[path] = view
         return self._views[path]
 
@@ -381,6 +340,23 @@ class TrainingSources:
             selection_weight=ref.selection_weight or 1.0,
             batches_per_selection=ref.batches_per_selection or accumulation_batches,
         )
+
+    def validate_policy_holdout(self, phase, sequences):
+        for ref in phase.data_sources.evaluation:
+            if ref.source in self.partitions:
+                continue  # Generated views are checked after partition selection.
+            part = self.parts[ref.source]
+            view = part.indexed
+            source = sequences[ref.source]
+            if view is None and source.split and part.metadata is not None:
+                index = part.metadata.named_split_index(source.split)
+                path = self.root / part.metadata.split_paths[index]
+                if is_indexed_view(path):
+                    view = self.indexed_view(path)
+            if view is not None and view.is_fitting_split:
+                raise ValueError(
+                    f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
+                )
 
     def policy_sources(self, phases, prepared_inputs):
         sequences, preferences = {}, {}
@@ -663,50 +639,6 @@ def _fit_input_metadata(
     return DatasetMetadata.model_validate(values)
 
 
-def _validate_indexed_phase_coverage(sources, phases, sequences, prepared_inputs):
-    def selections(phase, role):
-        refs = phase.data_sources
-        selected = refs.training if role == "training" else refs.evaluation
-        for ref in sources.expand(selected):
-            part = sources.parts[ref.source]
-            if part.indexed is not None:
-                yield IndexedSelection(ref.source, part.indexed)
-                continue
-            if phase.algorithm == "supervised":
-                paths = [sources.split_path(ref.source)]
-            else:
-                source = sequences[ref.source]
-                if source.format != "prepared" and source.split is None:
-                    continue
-                paths = prepared_inputs.source(
-                    source, sources.root, metadata=part.metadata
-                ).paths
-            for path in paths:
-                if is_indexed_view(path):
-                    yield IndexedSelection(
-                        ref.source, sources.indexed_view(Path(path).resolve())
-                    )
-
-    supervised = []
-    for phase in phases:
-        if phase.algorithm == "supervised":
-            training = list(selections(phase, "training"))
-            supervised.extend(training)
-            for held in selections(phase, "validation"):
-                held.validate_holdout(training, phase)
-    for phase in phases:
-        if phase.algorithm == "supervised" or phase.source_kind != "sequence":
-            continue
-        training = list(selections(phase, "training"))
-        if training and not phase.data_sources.evaluation:
-            raise ValueError(
-                f"{phase.name}: indexed policy data requires explicit evaluation.sources "
-                "selecting a recorded held-out view"
-            )
-        for held in selections(phase, "validation"):
-            held.validate_holdout([*supervised, *training], phase)
-
-
 def initialization_model_config(path: Path):
     from sequifier.artifacts.model_artifact import read_execution_artifact
 
@@ -945,6 +877,8 @@ def resolve_training_run(
         phase.optimization = phase.optimization_configs()
         phase.model_interface = phase_interface(config, phase)
         _resolve_phase_sources(sources, phase, sequences, preferences)
+        if phase.source_kind == "sequence":
+            sources.validate_policy_holdout(phase, sequences)
         if isinstance(phase, OnlinePhaseConfig):
             for settings in (phase.collection, phase.evaluation):
                 name = settings.environment
@@ -956,8 +890,6 @@ def resolve_training_run(
         reference = phase.reference_config
         if reference and reference.path:
             reference.path = str((root / reference.path).resolve())
-
-    _validate_indexed_phase_coverage(sources, phases, sequences, prepared_inputs)
 
     from sequifier.runtime.plan import validate_continuation
 

@@ -57,7 +57,6 @@ def collect_groups(
                     ),
                     f"group-{group_index}-sample-{sample}",
                 )
-                collection.validate_initial(state)
                 result = None
                 for _ in range(phase.collection.max_steps):
                     frame = cursor.history.current

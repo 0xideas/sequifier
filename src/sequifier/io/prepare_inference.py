@@ -254,7 +254,7 @@ def _prepare_inference(
 
 
 def encode_seed_context(payload, metadata, observations):
-    from sequifier.io.prepare_policy import _mask_features
+    from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import CONTEXT_RECORDS
 
     context = CONTEXT_RECORDS.validate_json(payload)
@@ -284,7 +284,7 @@ def encode_seed_context(payload, metadata, observations):
 
 def _encode_recorded_features(rows, columns, metadata):
     from sequifier.io.feature_fitting import FittedColumns
-    from sequifier.io.prepare_policy import _encoded_observation
+    from sequifier.io.policy_preprocessing import _encoded_observation
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
@@ -323,7 +323,7 @@ def _prepare_structured_rollout(
 ):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
-    from sequifier.io.prepare_policy import _mask_features
+    from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import (
         DOMAIN_OBSERVATIONS,
         DOMAIN_STATIC,
@@ -467,7 +467,7 @@ def resolve_inference_view(config, *, skip_metadata=False):
             raise ValueError(
                 "Indexed inference requires original preprocessing metadata"
             )
-        view.verify()
+        view.validate_resources()
     return view
 
 

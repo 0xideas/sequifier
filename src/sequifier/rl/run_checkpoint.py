@@ -185,7 +185,7 @@ class RunCheckpoint:
                 "resume.representation_fingerprint",
             )
             if data_identity is not None:
-                checkpoint.validate_dependencies(config, data_identity)
+                checkpoint.validate_dependencies(data_identity)
             checkpoint.command_identity = config.parent._command_identity
             checkpoint.plan = plan
             checkpoint.validate(config, previous_commit=previous_commit)
@@ -194,14 +194,7 @@ class RunCheckpoint:
         except (KeyError, TypeError, AttributeError, IndexError) as exc:
             raise ValueError(f"malformed policy run checkpoint: {exc}") from exc
 
-    def validate_dependencies(self, config, data_identity):
-        if config.actor_initialization == "history_only":
-            path = str((Path(config.project_root) / config.initialize_from).resolve())
-            require_equal(
-                self.initialization["transfer"]["source_sha256"],
-                data_identity[path],
-                "resume.initialize_from.sha256",
-            )
+    def validate_dependencies(self, data_identity):
         require_equal(data_identity, self.data_identity, "resume.data")
 
     def validate(self, config, *, previous_commit=None):

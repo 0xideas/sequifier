@@ -34,6 +34,7 @@ class TrainModelDumper(yaml.Dumper):
         return super(TrainModelDumper, self).increase_indent(flow, False)
 
 
+TrainModelDumper.add_representer(tuple, yaml.representer.SafeRepresenter.represent_list)
 TrainModelDumper.add_representer(StoredWindowLayout, represent_sequifier_object)
 TrainModelDumper.add_representer(ModelWindowView, represent_sequifier_object)
 TrainModelDumper.add_multi_representer(BaseModel, represent_sequifier_object)

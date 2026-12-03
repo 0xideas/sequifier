@@ -37,13 +37,6 @@ class PreferenceManifest(BaseModel):
     format: Literal["sequifier.preference-pairs"]
     pairs: list[PreferencePair] = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def unique_ids(self):
-        ids = [pair.pair_id for pair in self.pairs]
-        if len(ids) != len(set(ids)):
-            raise ValueError("preference pair IDs must be unique")
-        return self
-
 
 def load_preferences(path):
     return PreferenceManifest.model_validate(

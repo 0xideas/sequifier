@@ -132,7 +132,7 @@ class RunCheckpoint:
     loader_state: LoaderState
     integration_state: IntegrationState
     training_config: Any
-    dependencies: dict[str, str]
+    dependencies: dict[str, dict]
     input_selection: dict = field(default_factory=dict)
 
     def validate(self) -> None:
