@@ -2,6 +2,7 @@
 
 import math
 import time
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
@@ -20,7 +21,6 @@ from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
 from sequifier.rl.selection import PolicyCandidate
-from sequifier.rl.telemetry import TelemetryJournal
 from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoints_due
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.pruning import pruning_requested
@@ -140,7 +140,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     resume_state: dict | None
     commit: Callable[[dict], None]
     optimization: PhaseOptimization
-    telemetry: TelemetryJournal
+    history: dict[str, list[dict]]
     adapter_contract: dict
     precision: PrecisionPolicy
     metrics: "PolicyMetrics | None" = None
@@ -233,7 +233,6 @@ class PhaseSession:
         self._count_stopping = True
         self.last_checkpoint_time = time.monotonic()
         self.last_snapshot_time = self.last_checkpoint_time
-        self.telemetry = context.telemetry
         self.monitor = context.phase.evaluation.monitor
         selection = self.state["selection"] if self.state else {}
         self.best = (
@@ -404,12 +403,16 @@ class PhaseSession:
                 self.transaction,
             )
 
+    def record_history(self, kind, record):
+        if self.strategy.rank == 0:
+            self.context.history[kind].append(deepcopy(record))
+
     def record_evaluation(self, metric, *, elapsed_seconds, **record):
         self.observe(metric, elapsed_seconds=elapsed_seconds, **record)
-        self.telemetry.append("metrics", {"transaction": self.transaction, **record})
+        self.record_history("metrics", {"transaction": self.transaction, **record})
 
     def record_training(self, *, elapsed_seconds, final=False, **record):
-        self.telemetry.append("metrics", {"transaction": self.transaction, **record})
+        self.record_history("metrics", {"transaction": self.transaction, **record})
         if self.context.metrics is not None:
             self.context.metrics.record(
                 self, record, elapsed_seconds=elapsed_seconds, final=final
@@ -505,7 +508,7 @@ class PhaseSession:
         return {f"{role}_optimizer_steps": steps for role, steps in self.steps.items()}
 
     def record_continuation(self, **record):
-        self.telemetry.append(
+        self.record_history(
             "continuations", {"transaction": self.transaction, **record}
         )
 
@@ -534,7 +537,7 @@ class PhaseSession:
         self.observe(
             result["selection_value"], elapsed_seconds=result["seconds"], **record
         )
-        self.telemetry.append("evaluations", record)
+        self.record_history("evaluations", record)
 
     def partition(self, indices, offset=0):
         """A valid forward on an empty rank contributes zero to the global sum."""
@@ -591,7 +594,9 @@ class PhaseSession:
                 "metric_window": self.context.metrics.window
                 if self.context.metrics
                 else None,
-                "telemetry_position": self.telemetry.commit(),
+                "history": {
+                    key: list(rows) for key, rows in self.context.history.items()
+                },
                 "reference": self.strategy.capture_model_state(
                     self.context.reference.network
                 )

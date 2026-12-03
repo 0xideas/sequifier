@@ -194,10 +194,6 @@ class RunCheckpoint:
             require_equal(
                 str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
-            if sidecar := record.sidecars.get("telemetry"):
-                require_equal(
-                    str(artifacts.telemetry), sidecar["path"], "resume.telemetry.path"
-                )
             validate_finite_state(record.result, "completed_phase")
         incoming_identity = weight_fingerprint(self.incoming_actor)
         require_equal(
@@ -215,14 +211,12 @@ class RunCheckpoint:
             state.get("version"),
             ContractVersions.POLICY_PHASE_STATE,
         )
-        artifacts = PhaseArtifacts.for_phase(
-            config, config.phases[self.phase_index].name
-        )
-        require_equal(
-            str(artifacts.telemetry), state["telemetry_path"], "resume.telemetry.path"
-        )
-        if not isinstance(state["telemetry_position"], str):
-            raise ValueError("phase checkpoint requires a committed telemetry position")
+        for key in ("metrics", "evaluations", "continuations"):
+            rows = state["history"][key]
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict) for row in rows
+            ):
+                raise ValueError(f"Invalid policy checkpoint history for {key}")
         transaction = state["transaction"]
         if (
             not isinstance(transaction, int) or isinstance(transaction, bool)
@@ -307,12 +301,6 @@ class RunCheckpoint:
             active = {
                 "index": self.next_phase_index,
                 "transaction": state["transaction"],
-                "sidecars": {
-                    "telemetry": {
-                        "path": state["telemetry_path"],
-                        "position": state["telemetry_position"],
-                    }
-                },
             }
         return phase_boundary(
             self.run_id,
@@ -350,18 +338,13 @@ class RunCheckpoint:
     def finish_phase(
         self,
         execution: PhaseExecution,
-        telemetry_position,
+        history,
         evaluation,
         checkpoint,
         artifacts,
     ):
         actor, result = execution.actor, execution.result
         sidecars = {}
-        if telemetry_position is not None:
-            sidecars["telemetry"] = {
-                "path": str(artifacts.telemetry),
-                "position": telemetry_position,
-            }
         candidate = save_candidate(
             artifacts,
             execution.best,
@@ -371,9 +354,16 @@ class RunCheckpoint:
         )
         if candidate is not None:
             sidecars["policy_selection"] = candidate
+        provenance = dict(result.provenance)
+        if result.algorithm in {"ppo", "grpo"}:
+            for key in ("evaluations", "continuations"):
+                provenance[key] = history[key]
+        report_result = result.model_copy(
+            update={"metrics": tuple(history["metrics"]), "provenance": provenance}
+        )
         commit = PhaseCommit.save_model(
             artifacts,
-            result,
+            report_result,
             checkpoint_path=checkpoint,
             model=policy_model_artifact(
                 actor,

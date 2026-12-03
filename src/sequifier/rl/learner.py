@@ -53,7 +53,6 @@ from sequifier.rl.selection import (
     load_candidate,
     policy_evaluation_identity,
 )
-from sequifier.rl.telemetry import TelemetryJournal
 from sequifier.runtime.plan import (
     PhaseOutcome,
     RunIdentity,
@@ -475,49 +474,40 @@ def execute_policy(
 
         def commit(state):
             representation.validate_actor(actor, f"phases.{phase.name}.actor")
-            save_checkpoint(
-                {
-                    **state,
-                    "telemetry_path": str(artifacts.telemetry),
-                    "global_step_offset": step_offset,
-                }
-            )
+            save_checkpoint({**state, "global_step_offset": step_offset})
 
         artifacts = PhaseArtifacts.for_phase(config, phase.name)
-        telemetry_position = (
-            current_state["telemetry_position"] if current_state else None
+        history = {
+            key: list(current_state["history"][key]) if writer and current_state else []
+            for key in ("metrics", "evaluations", "continuations")
+        }
+        context = PhaseContext(
+            config,
+            phase_identity,
+            phase,
+            actor,
+            data[position] if data else None,
+            reference,
+            reference_identity,
+            current_state,
+            commit,
+            optimizations[position],
+            history,
+            adapter_contract,
+            metrics=metrics,
+            strategy=strategy,
+            precision=precision,
+            global_step_offset=step_offset,
+            continuation=recovery.continuation
+            if transition.continues_optimizer
+            else None,
+            preserve_optimizer=transition.preserves_optimizer,
+            incoming_best=incoming_best,
         )
-        with TelemetryJournal.open(
-            artifacts.telemetry, telemetry_position, writer=writer
-        ) as telemetry:
-            context = PhaseContext(
-                config,
-                phase_identity,
-                phase,
-                actor,
-                data[position] if data else None,
-                reference,
-                reference_identity,
-                current_state,
-                commit,
-                optimizations[position],
-                telemetry,
-                adapter_contract,
-                metrics=metrics,
-                strategy=strategy,
-                precision=precision,
-                global_step_offset=step_offset,
-                continuation=recovery.continuation
-                if transition.continues_optimizer
-                else None,
-                preserve_optimizer=transition.preserves_optimizer,
-                incoming_best=incoming_best,
-            )
-            with compiled_policies(
-                config.parent.run.execution.policy_compile_mode, actor, reference
-            ):
-                execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)
-            telemetry_position = telemetry.commit()
+        with compiled_policies(
+            config.parent.run.execution.policy_compile_mode, actor, reference
+        ):
+            execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)
         representation.validate_actor(
             execution.actor, f"phases.{phase.name}.selected_actor"
         )
@@ -559,18 +549,18 @@ def execute_policy(
         )
         execution = replace(execution, result=result)
         return PhaseOutcome(
-            (execution, telemetry_position, evaluation, artifacts), result.stop_scope
+            (execution, history, evaluation, artifacts), result.stop_scope
         )
 
     def commit_phase(transition, outcome):
         nonlocal actor
-        execution, position, evaluation, artifacts = outcome.result
+        execution, history, evaluation, artifacts = outcome.result
         actor = execution.actor
         checkpoint = phase_path(transition.phase)
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, position, evaluation, checkpoint, artifacts
+                execution, history, evaluation, checkpoint, artifacts
             ),
         )
         save_checkpoint(commit=commit)

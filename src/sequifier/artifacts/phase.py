@@ -15,7 +15,6 @@ from sequifier.io.atomic import write_json_atomic
 class PhaseArtifacts:
     model: Path
     report: Path
-    telemetry: Path
     best_weights: Path
 
     @classmethod
@@ -34,8 +33,7 @@ class PhaseArtifacts:
         return cls(
             checkpoints / f"{prefix}-final.pt",
             directory("outputs/training") / f"{prefix}-report.json",
-            directory("logs") / f"{prefix}-telemetry.sqlite3",
-            checkpoints / f"{prefix}-best.pt",
+            checkpoints / f"{name}-commits" / f"{prefix}-final-best.pt",
         )
 
     def describe(self):
@@ -123,31 +121,8 @@ class PhaseCommit:
     def model_identity(self):
         return {"path": self.model_path, "sha256": self.model_sha256}
 
-    def report_result(self):
-        result = dict(self.result)
-        if result["algorithm"] == "supervised":
-            return result
-        from sequifier.rl.telemetry import TelemetryJournal
-
-        sidecar = self.sidecars.get("telemetry")
-        history = (
-            TelemetryJournal.read(Path(sidecar["path"]), sidecar["position"])
-            if sidecar
-            else {}
-        )
-        result["metrics"] = history.get("metrics", [])
-        if result["algorithm"] in {"ppo", "grpo"}:
-            result["provenance"] = {
-                **result["provenance"],
-                **{
-                    key: history.get(key, [])
-                    for key in ("evaluations", "continuations")
-                },
-            }
-        return result
-
     def publish_report(self):
-        report = self.report_result()
+        report = self.result
         report_path = Path(report["provenance"]["report_path"])
         try:
             if json.loads(report_path.read_text(encoding="utf-8")) == report:

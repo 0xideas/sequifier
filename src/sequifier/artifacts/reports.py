@@ -126,7 +126,7 @@ def run_report(
         "artifact_type": "sequifier_run_manifest",
         "model_path": str(outputs.model_path),
         "checkpoint_path": str(checkpoint),
-        "phases": [commit.report_result() for commit in commits],
+        "phases": [commit.result for commit in commits],
         "run_id": identity.run_id,
         "session_id": identity.session_id,
         "status": status,
@@ -163,7 +163,7 @@ def completed_run_report(config, checkpoint, run_id, commits):
         or report.get("run_id") != run_id
         or report.get("model_path") != str(outputs.model_path)
         or report.get("checkpoint_path") != str(checkpoint)
-        or report.get("phases") != [commit.report_result() for commit in commits]
+        or report.get("phases") != [commit.result for commit in commits]
     ):
         return None
     exports = report.get("exports")

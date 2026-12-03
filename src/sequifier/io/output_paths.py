@@ -187,12 +187,15 @@ def validate_training_destinations(
             files.append(snapshot)
         phase_files = [artifacts.model, artifacts.report]
         if phase.algorithm != "supervised":
+            if artifacts.best_weights.parent.is_symlink():
+                raise ValueError(
+                    f"phase output is a symlink: {artifacts.best_weights.parent}"
+                )
             phase_files.append(artifacts.best_weights)
-        for path in (*phase_files, artifacts.telemetry):
+        for path in phase_files:
             if path.is_symlink():
                 raise ValueError(f"phase output is a symlink: {path}")
         files.extend(phase_files)
-        require_file_destinations([artifacts.telemetry])
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
             manifest_path = (root / output.manifest_path).resolve()
