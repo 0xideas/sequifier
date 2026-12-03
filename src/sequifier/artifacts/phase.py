@@ -32,7 +32,7 @@ class PhaseArtifacts:
         prefix = f"{owner}-{name}"
         return cls(
             checkpoints / f"{prefix}-final.pt",
-            directory("outputs/training") / f"{prefix}-report.json",
+            directory("logs") / f"{name}-report.json",
             checkpoints / f"{name}-commits" / f"{prefix}-final-best.pt",
         )
 

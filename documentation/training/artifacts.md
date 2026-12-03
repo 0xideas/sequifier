@@ -30,7 +30,7 @@ Each completed phase publishes the following artifacts. Study trials insert
 | Selected phase model | `checkpoints/<model_name>/<model_name>-<phase>-final.pt` |
 | Best policy weights (when different from the selected weights) | `checkpoints/<model_name>/<phase>-commits/<model_name>-<phase>-final-best.pt` |
 | Phase recovery checkpoint | `checkpoints/<model_name>/<model_name>-<phase>.pt` |
-| Phase report | `outputs/training/<model_name>/<model_name>-<phase>-report.json` |
+| Phase report | `logs/<model_name>/<phase>-report.json` |
 
 Policy checkpoints include the active phase’s metric history. Completed phase results retain those metrics,
 plus evaluation and continuation records for PPO and GRPO, so reports can be regenerated directly.

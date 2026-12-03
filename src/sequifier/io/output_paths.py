@@ -194,7 +194,11 @@ def validate_training_destinations(
         snapshot = phase_checkpoint_path(root, owner, phase.name, config.study_name)
         if snapshot != checkpoint or not group:
             files.append(snapshot)
-        phase_files = [artifacts.model, artifacts.report]
+        # The reserved log directory already protects its phase reports.
+        require_file_destinations([artifacts.report])
+        if artifacts.report.is_symlink():
+            raise ValueError(f"phase output is a symlink: {artifacts.report}")
+        phase_files = [artifacts.model]
         if phase.algorithm != "supervised":
             if artifacts.best_weights.parent.is_symlink():
                 raise ValueError(
