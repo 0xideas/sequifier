@@ -28,7 +28,12 @@ class ActionForward(nn.Module):
         generator=None,
         entropy=False,
         positions=None,
+        imitation_loss=None,
+        remaining=None,
     ):
+        if imitation_loss is not None:
+            distribution = self.policy.distribution(inputs, positions=positions)
+            return imitation_loss(distribution, actions, remaining)
         return self.policy.score_distribution(
             inputs,
             actions,

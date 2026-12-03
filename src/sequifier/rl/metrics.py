@@ -55,7 +55,9 @@ class PolicyMetrics:
                 (
                     name
                     for name in (
-                        "training_action_nll",
+                        f"training_{context.phase.loss.metric}"
+                        if context.phase.algorithm == "policy_imitation"
+                        else "training_action_nll",
                         "actor_loss",
                         "training_dpo_loss",
                         "loss",

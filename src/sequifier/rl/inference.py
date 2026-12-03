@@ -44,7 +44,7 @@ def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
         policy = OnnxPolicy(config._model, config.device)
     spec = policy.config
     if not spec.return_conditioned and config.desired_return is not None:
-        raise ValueError("behavior cloning has no desired-return input")
+        raise ValueError("a desired-return input requires a return-conditioned policy")
     required = set(spec.observation_columns + spec.static_columns)
     if spec.return_conditioned and config.desired_return is None:
         required.add(config.desired_return_column)

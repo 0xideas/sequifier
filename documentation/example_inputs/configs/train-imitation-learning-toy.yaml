@@ -45,7 +45,7 @@ policy_bindings:
         initial: start
 run:
   project_root: .
-  model_name: toy-bc
+  model_name: toy-imitation-learning
   reproducibility:
     seed: 1010
     enforce_determinism: false
@@ -62,7 +62,7 @@ datasets:
     partition:
       validation_fraction: 0.2
 phases:
-  behavior_cloning:
+  imitation_learning:
     algorithm: policy_imitation
     sources:
     - source: demonstrations.train
@@ -81,4 +81,4 @@ phases:
     budget:
       epochs: 30
 plan:
-- behavior_cloning
+- imitation_learning

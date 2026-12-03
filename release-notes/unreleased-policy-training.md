@@ -1,7 +1,7 @@
 # Multi-phase categorical policy training (unreleased)
 
 - One `SequifierConfig` authoring schema with `training_plan.phases`, CLI dispatch and Python `run_training` entry point
-  support ordered imitation, IQL, PPO, DPO and GRPO phases with natural budgets.
+  support ordered imitation learning, IQL, PPO, DPO and GRPO phases with natural budgets.
 - A frozen architecture/interface/codec/normalization/context/units contract spans
   phases. Selected actors are copied at handoff; compatible native phases may explicitly
   continue optimizer/critic state. Mixed plans reset optimization at handoffs.

@@ -9,7 +9,12 @@ from sequifier.artifacts.model_artifact import read_execution_artifact
 from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit, verify_artifact
 from sequifier.artifacts.reports import HandoffCandidate
 from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.config.policy_plan import DPOPhaseConfig, GRPOPhaseConfig, PolicyPhase
+from sequifier.config.policy_plan import (
+    DPOPhaseConfig,
+    GRPOPhaseConfig,
+    PolicyImitationPhaseConfig,
+    PolicyPhase,
+)
 from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.io.atomic import atomic_save
 
@@ -47,6 +52,8 @@ def policy_evaluation_identity(
             contract["score_scale"] = phase.reward_scale
     else:
         contract.update(algorithm=phase.algorithm, validation=validation)
+        if isinstance(phase, PolicyImitationPhaseConfig):
+            contract["loss"] = phase.loss.model_dump(mode="json")
         if isinstance(phase, DPOPhaseConfig):
             contract.update(
                 reference=reference,

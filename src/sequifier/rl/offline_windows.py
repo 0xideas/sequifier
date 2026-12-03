@@ -1,4 +1,4 @@
-"""Causal imitation views over a partition's executable decisions."""
+"""Causal imitation learning views over a partition's executable decisions."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -34,6 +34,7 @@ class DecisionWindow:
 class RecordedActionBatch(TensorRecord):
     history: SequifierInputs
     actions: dict[str, torch.Tensor]
+    remaining: torch.Tensor
     rows: torch.Tensor
     positions: torch.Tensor
 
@@ -83,7 +84,7 @@ class ImitationWindows:
                 coordinates = source.training_coordinates(model_view)
                 if source.metadata is None:
                     raise ValueError(
-                        "Prepared imitation windows require source metadata"
+                        "Prepared imitation learning windows require source metadata"
                     )
                 offset = max(1, source.metadata.max_target_offset)
             else:
@@ -156,7 +157,7 @@ class ImitationWindows:
 
     def batch(self, indices):
         context = self.view.config.context_length
-        histories, labels, rows, positions = [], [], [], []
+        histories, labels, rows, positions, remaining = [], [], [], [], []
         for row, index in enumerate(indices):
             window = self.windows[index]
             episode = self.decisions.episodes[window.episode]
@@ -168,11 +169,13 @@ class ImitationWindows:
                 )
             )
             labels.extend(actions[window.first_decision : window.end + 1])
+            remaining.extend(len(episode.actions) - step for step in window.steps)
             rows.extend([row] * count)
             positions.extend(range(context - count, context))
         return RecordedActionBatch(
             self.view.batch(histories),
             action_batch(labels, self.decisions.config, omit_missing=True),
+            torch.tensor(remaining),
             torch.tensor(rows),
             torch.tensor(positions),
         )

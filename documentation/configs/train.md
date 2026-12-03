@@ -1,6 +1,6 @@
 # Train Command Guide
 
-For trajectory-backed categorical BC, return-conditioned imitation, and offline
+For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
 IQL and online PPO through the same commands, see [policy learning](../policy-learning.md).
 
 `sequifier train` trains one shared transformer backbone through one or more
@@ -765,7 +765,7 @@ must match; only newly declared scale parameters receive fresh initialization.
 
 Each phase owns `batch_size` (32 by default), `accumulation_batches` (1), and
 `optimization.<role>`. Supervised phases have the single role `model`, meaning
-the trainable model parameters. Imitation, DPO and GRPO have `actor`; PPO also
+the trainable model parameters. Imitation learning, DPO and GRPO have `actor`; PPO also
 has `value`; IQL has `actor`, `value`, and `critic`. Unknown roles fail validation.
 Omitted roles use Adam, learning rate 0.0003 and gradient clip 1.0. Set
 `gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
@@ -839,7 +839,7 @@ Policy OneCycleLR derives the maximum optimizer-update budget below. An explicit
 
 | Algorithm | Optimizer updates per role |
 | --- | --- |
-| Imitation | epochs × ceil(training examples / (batch_size × accumulation_batches)) |
+| Imitation learning | epochs × ceil(training examples / (batch_size × accumulation_batches)) |
 | IQL / DPO | iterations |
 | PPO | optimization_epochs × sum(ceil(rollout size / (batch_size × accumulation_batches))) |
 | GRPO | optimization_epochs × sum(ceil(group trajectories / (batch_size × accumulation_batches))) |
@@ -1397,7 +1397,7 @@ datasets:
 Reference `events.train` in phase `sources` and `events.validation` in
 `evaluation.sources`. Within a supervised phase, training and evaluation views
 from the same store must have disjoint target ranges. They may use different
-positions in the same sequence. For indexed offline imitation and IQL, select the recorded
+positions in the same sequence. For indexed offline imitation learning and IQL, select the recorded
 evaluation view explicitly. Use episode-group splits when policy evaluation
 measures performance on unseen episodes. For mixed plans, exclude the policy
 holdout from supervised training and feature fitting. The indexed loader builds

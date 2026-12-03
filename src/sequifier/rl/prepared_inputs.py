@@ -264,7 +264,7 @@ class PreparedTrainingInputs:
                 if phase.algorithm == "policy_imitation":
                     if not isinstance(part, OfflineData):
                         raise ValueError(
-                            "imitation requires an offline decision dataset"
+                            "imitation learning requires an offline decision dataset"
                         )
                     support = execution.interface(
                         policy.interface_name

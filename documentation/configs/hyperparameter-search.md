@@ -105,7 +105,8 @@ parameters:
 | Final phase | Default search objective |
 | --- | --- |
 | Supervised | Loss on the monitored evaluation source |
-| Imitation or IQL | Minimize held-out action negative log-likelihood |
+| Imitation learning | Minimize the configured validation action loss |
+| IQL | Minimize held-out action negative log-likelihood |
 | DPO | Minimize held-out preference loss |
 | PPO | Maximize mean completed return by default, or use the configured episode monitor |
 | GRPO | Maximize mean score |
@@ -224,7 +225,7 @@ parameters:
 | `trials` | `int` | Except grid | - | Target total number of completed or pruned runs in the persisted study. |
 | `sampler_seed` | `int` or `null` | No | `null` | Sampler seed. Training seeds belong in canonical `parameters`. |
 | `prune_trials` | `bool` | No | `true` | Enables cooperative pruning. Distributed pruning remains experimental. |
-| `pruning_warmup_epochs` | `int` or `null` | No | `null` | Completed epochs before pruning a supervised or imitation objective phase. |
+| `pruning_warmup_epochs` | `int` or `null` | No | `null` | Completed epochs before pruning a supervised or imitation learning objective phase. |
 | `pruning_warmup_batches` | `int` or `null` | No | `null` | Global training steps before pruning a supervised objective phase. |
 | `pruning_warmup_iterations` | `int` or `null` | No | `null` | Updates completed in the policy objective phase before pruning. Choose one warmup unit per search. |
 | `evaluation_metrics` | `list[str]` or `null` | No | `null` | Metric names expected from a custom evaluation script. |

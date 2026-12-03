@@ -1,6 +1,6 @@
 # Training artifacts
 
-Supervised learning, policy imitation, IQL, PPO, DPO, GRPO and mixed plans use the
+Supervised learning, imitation learning, IQL, PPO, DPO, GRPO and mixed plans use the
 same output, checkpoint, report and scalar metric formats. Sequifier checks
 generated artifact formats when it loads them.
 
@@ -115,7 +115,7 @@ files retain the byte positions referenced by older recovery checkpoints. Named 
 observations use `metric`, `target`, `value` and `is_primary`; policy observations
 use `target: __total__`. Policy rows name the dataset and view in `dataset` and
 `part` when the observation can be attributed to each. Online observations leave
-both empty. The phase report records the policy interface in `provenance.model_interface`. Imitation rows record the sampler epoch (zero at initial evaluation, then one-based).
+both empty. The phase report records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
 Within a `run_id`, `global_step` advances once per supervised training batch or
 completed policy iteration. It carries across phase transitions, optimizer resets,
 and checkpoint recovery. Metrics from the same training position share a step,
@@ -131,7 +131,7 @@ target has a column. The primary metric, target and value also appear together.
 | Phase | Validation measures available in the wide table |
 |---|---|
 | Supervised | Total and per-target loss, baseline loss, and per-target accuracy when recorded |
-| Policy imitation | Held-out action negative log likelihood |
+| Imitation learning | Held-out action loss for the configured criterion |
 | IQL | Held-out action negative log likelihood, Bellman residual, value estimate and minimum Q estimate |
 | DPO | Preference accuracy, margin, DPO loss and chosen/rejected sequence lengths |
 | PPO and GRPO | Completed return and length, return spread and range, censoring, timeouts, success rate when available, and GRPO score when evaluated |
