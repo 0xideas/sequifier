@@ -102,9 +102,7 @@ def _computation(kind, path, record):
         kinds = {p: "model export" for p in record["exports"]}
         for phase in record.get("phases", ()):
             kinds[phase["model_path"]] = "phase model"
-        outputs = _artefacts(
-            saved.get("outputs", record.get("export_checksums", {})), kinds=kinds
-        )
+        outputs = _artefacts(saved.get("outputs", {}), kinds=kinds)
         if stamp := saved.get("checkpoint"):
             outputs.append(
                 Artefact(
@@ -201,12 +199,11 @@ def _records(root, errors):
             and "report.json" in files
         ):
             yield "train", base / "report.json"
-        elif (
-            base.parent.name == "runs"
-            and base.parent.parent.name == "checkpoints"
-            and "manifest.json" in files
-        ):
-            yield "train", base / "manifest.json"
+        elif base.parent.name == "runs" and base.parent.parent.name == "checkpoints":
+            if "manifest.json" in files:
+                yield "train", base / "manifest.json"
+            if "report.path" in files:
+                yield "train", base / "report.path"
 
 
 def recorded_computations(root, errors):
@@ -217,6 +214,10 @@ def recorded_computations(root, errors):
                 path.is_symlink() and not path.resolve().is_relative_to(root)
             ):
                 raise ValueError("Record is outside this project or unavailable")
+            if kind == "train" and path.name == "report.path":
+                path = (root / json.loads(path.read_bytes())).resolve()
+                if not path.is_relative_to(root):
+                    raise ValueError("Report outside project")
             content = path.read_bytes()
             parsed = _computation(kind, path, json.loads(content))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

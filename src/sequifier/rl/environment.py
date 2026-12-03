@@ -11,7 +11,6 @@ from sequifier.contract_versions import (
     ContractVersions,
     require_contract_version,
 )
-from sequifier.fingerprints import fingerprint
 from sequifier.integration.factories import load_factory
 from sequifier.io.values import (
     DomainValue,
@@ -266,9 +265,8 @@ def adapter_identity(adapter, expected=None):
         "module": type(adapter).__module__,
         "class": type(adapter).__qualname__,
         "protocol": adapter.protocol,
-        "implementation_fingerprint": fingerprint(
-            [adapter.protocol_version, adapter.implementation_id]
-        ),
+        "protocol_version": adapter.protocol_version,
+        "implementation_id": adapter.implementation_id,
         "capabilities": asdict(adapter.capabilities),
     }
     if expected is not None and identity != expected:

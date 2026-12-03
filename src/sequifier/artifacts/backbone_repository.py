@@ -1,5 +1,4 @@
 import contextlib
-import hashlib
 import json
 import uuid
 from collections.abc import Iterator
@@ -12,6 +11,7 @@ from pydantic import BaseModel
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.fingerprints import fingerprint, setting_difference
 from sequifier.io.atomic import atomic_save, write_json_atomic
 from sequifier.typechecking import beartype
 
@@ -43,13 +43,7 @@ def canonical_architecture(architecture: Any) -> dict[str, Any]:
 
 @beartype
 def architecture_fingerprint(architecture: Any) -> str:
-    payload = json.dumps(
-        canonical_architecture(architecture),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+    return fingerprint(canonical_architecture(architecture))
 
 
 @beartype
@@ -134,25 +128,13 @@ def select_revision(
         manifest.get("format_version"),
         ContractVersions.BACKBONE_MANIFEST,
     )
-    expected_fingerprint = architecture_fingerprint(backbone_config.architecture)
-    manifest_architecture = manifest.get("architecture")
-    try:
-        manifest_fingerprint = architecture_fingerprint(manifest_architecture)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"Backbone revision {revision_id!r} has an invalid architecture."
-        ) from exc
     checks = {
         "artifact_type": (manifest.get("artifact_type"), ARTIFACT_TYPE),
         "backbone_id": (manifest.get("backbone_id"), repository.backbone_id),
         "revision_id": (manifest.get("revision_id"), revision_id),
-        "architecture_fingerprint": (
-            manifest.get("architecture_fingerprint"),
-            expected_fingerprint,
-        ),
-        "manifest_architecture_fingerprint": (
-            manifest_fingerprint,
-            expected_fingerprint,
+        "architecture": (
+            manifest.get("architecture"),
+            canonical_architecture(backbone_config.architecture),
         ),
     }
     if pointer is not None:
@@ -161,9 +143,9 @@ def select_revision(
             pointer.get("parent_revision_id"),
         )
     mismatches = [
-        f"{name}: found {actual!r}, expected {expected!r}"
+        diff
         for name, (actual, expected) in checks.items()
-        if actual != expected
+        if (diff := setting_difference(actual, expected, name))
     ]
     if mismatches:
         raise ValueError(
@@ -367,7 +349,6 @@ def _publish_state(
             "backbone_id": repository.backbone_id,
             "revision_id": revision_id,
             "parent_revision_id": parent_revision_id,
-            "architecture_fingerprint": architecture_fingerprint(architecture),
             "architecture": architecture,
             "source_run_id": source_run_id,
             **selection,

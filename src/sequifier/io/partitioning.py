@@ -1,11 +1,16 @@
 """Deterministic partitions with explicit grouping constraints."""
 
-import hashlib
 import heapq
 import random
 from collections import Counter
 
-from sequifier.helpers import assign_sequence_to_split
+import numpy as np
+
+from sequifier.helpers import (
+    assign_sequence_to_split,
+    sequence_split_rank,
+    split_for_rank,
+)
 
 
 def split_components(records, leakage_keys, validation_fraction, seed):
@@ -87,19 +92,16 @@ def sequence_split_overrides(sequence_ids, leakage_keys, fractions, seed):
         )
 
     counts: Counter[int] = Counter()
-    candidates: dict[int, list[tuple[int, int]]] = {
+    thresholds = np.cumsum(fractions)
+    candidates: dict[int, list[tuple[bytes, int]]] = {
         split: [] for split in range(len(fractions))
     }
     candidate_limit = len(fractions)
     for sequence_id in unique_sequence_ids:
-        split = assign_sequence_to_split(sequence_id, fractions, seed)
+        rank = sequence_split_rank(sequence_id, seed)
+        split = split_for_rank(rank, thresholds)
         counts[split] += 1
-        digest_value = int.from_bytes(
-            hashlib.sha256(f"{seed}:{sequence_id}".encode("utf-8")).digest(),
-            byteorder="big",
-            signed=False,
-        )
-        candidate = (digest_value, sequence_id)
+        candidate = (rank, sequence_id)
         if len(candidates[split]) < candidate_limit:
             heapq.heappush(candidates[split], candidate)
         elif candidate > candidates[split][0]:

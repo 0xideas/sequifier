@@ -38,13 +38,14 @@ from sequifier.artifacts.reports import (
 )
 from sequifier.artifacts.run_checkpoint import (
     checkpoint_path,
+    phase_contract,
     select_run_checkpoint,
-    training_plan_identity,
+    training_resume_settings,
     write_checkpoint_files,
 )
 from sequifier.config.components import ResumeConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum
+from sequifier.fingerprints import file_checksum, setting_difference
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -167,48 +168,41 @@ def _prepare_plan(config, groups, revision, state, completed):
     return manifest, last_data_phase
 
 
-def learning_plan_identity(config, *, for_resume=False):
-    plan_identity = training_plan_identity(config, for_resume=for_resume)
-    if config._rollout_plan is not None:
-        from sequifier.fingerprints import fingerprint
+def learning_resume_settings(config):
+    from sequifier.artifacts.resume import normalize_phases, normalize_run
 
+    settings = training_resume_settings(config)
+    settings["phases"] = [phase_contract(p) for p in config.training_plan]
+    normalize_phases(settings["phases"])
+    if config._rollout_plan is not None:
         authored = config._rollout_plan.model_dump(
             mode="json", exclude={"run": {"recovery", "retrain"}}
         )
-        if authored["run"]["execution"].get("distribution") is None:
-            authored["run"]["execution"].pop("distribution", None)
-        if for_resume:
-            from sequifier.artifacts.resume import normalize_phases, normalize_run
-
-            # Deferred source layouts have not been opened yet.
-            normalize_run(authored, folder_inputs=True)
-            normalize_phases([authored["phases"][name] for name in authored["plan"]])
-        plan_identity = fingerprint(
-            {"resolved_prefix": plan_identity, "authored_plan": authored}
-        )
-    return plan_identity
+        normalize_run(authored, folder_inputs=True)
+        normalize_phases([authored["phases"][name] for name in authored["plan"]])
+        settings["deferred"] = authored
+    return settings
 
 
-def validate_learning_resume(config, state, plan_identity, resume_identity, budgets):
-    same_command = state.get("command_identity") and (
-        state["command_identity"] == config._command_identity
+def validate_learning_resume(config, state, settings, budgets):
+    from sequifier.artifacts.resume import validate_budget_changes
+
+    same_command = state.get("command_identity") and not setting_difference(
+        state["command_identity"], config._command_identity, ordered=True
     )
-    if "resume_identity" in state:
-        from sequifier.artifacts.resume import validate_budget_changes
-
-        if not same_command and state["resume_identity"] != resume_identity:
-            raise ValueError("learning run checkpoint differs from the requested plan")
-        completed = state["completed"]
-        active_index = len(completed)
-        if completed and completed[-1]["result"]["stop_scope"] == "end_plan":
-            active_index = None
-        # The native checkpoint verifies the active phase's exact progress.
-        validate_budget_changes(state["phase_budgets"], budgets, active_index)
-    elif not same_command and state.get("plan") != plan_identity:
+    if not same_command and (
+        diff := setting_difference(state.get("resume_settings"), settings, ordered=True)
+    ):
         raise ValueError(
-            "Cannot verify changes against this legacy mixed-plan digest. "
-            "Resume with its original settings and save a new checkpoint first."
+            f"learning run checkpoint differs from the requested plan: {diff}"
         )
+    completed = state["completed"]
+    active = (
+        None
+        if completed and completed[-1]["result"]["stop_scope"] == "end_plan"
+        else len(completed)
+    )
+    validate_budget_changes(state.get("phase_budgets", []), budgets, active)
 
 
 def _run_learning_plan(config, prepared, environment):
@@ -220,7 +214,6 @@ def _run_learning_plan(config, prepared, environment):
     checkpoint = checkpoint_path(config)
     state = {
         "artifact_type": "sequifier_learning_run",
-        "command_identity": getattr(config, "_command_identity", None),
         "format_version": ContractVersions.LEARNING_RUN_STATE,
         "completed": [],
         "active": None,
@@ -260,18 +253,16 @@ def _run_learning_plan(config, prepared, environment):
         )
     ]
     config.training_plan = [phase for group in groups for phase in group.phases]
-    plan_identity = learning_plan_identity(config)
-    resume_identity = learning_plan_identity(config, for_resume=True)
+    resume_settings = learning_resume_settings(config)
     if config._rollout_plan is not None:
         groups.extend(PendingGroup.planned(config, len(config.training_plan)))
     phases = [phase for group in groups for phase in group.phases]
     budgets = [phase.budget.model_dump() for phase in phases]
     if resuming:
-        validate_learning_resume(config, state, plan_identity, resume_identity, budgets)
+        validate_learning_resume(config, state, resume_settings, budgets)
     state["command_identity"] = config._command_identity
-    state["resume_identity"] = resume_identity
+    state["resume_settings"] = resume_settings
     state["phase_budgets"] = budgets
-    state["plan"] = plan_identity
     state["seed"] = config.seed
 
     revision = None
@@ -554,7 +545,6 @@ def _run_learning_plan(config, prepared, environment):
                 identity.run_id,
                 completed[-1].result,
             ),
-            plan_fingerprint=plan_identity,
             resource_accounting=prepared.accounting.snapshot(),
         )
         publish_run_report(manifest_report, config)

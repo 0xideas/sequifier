@@ -11,8 +11,9 @@ from typing import Any
 import torch
 
 from sequifier.artifacts.model_artifact import ModelArtifact
+from sequifier.artifacts.resume import has_folder_inputs, normalize_run
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.io.atomic import atomic_save
+from sequifier.io.atomic import atomic_copy, atomic_path, atomic_save
 from sequifier.io.output_paths import checkpoint_run_directory, phase_checkpoint_path
 
 
@@ -48,9 +49,9 @@ def phase_contract(phase):
     }
 
 
-def training_plan_identity(config, *, for_resume=False, phases=None):
-    """Fingerprint the resolved plan independently of how recovery was requested."""
-    from sequifier.fingerprints import fingerprint
+def training_resume_settings(config):
+    """Compare update settings while keeping fitted model and dataset metadata compact."""
+    from sequifier.fingerprints import compact_settings
 
     values = config.model_dump(
         mode="json",
@@ -63,39 +64,16 @@ def training_plan_identity(config, *, for_resume=False, phases=None):
             "training_plan": True,
         },
     )
-    # Keep the default publication location stable in existing recovery digests.
-    from sequifier.io.output_paths import run_manifest_path
-
-    if values["run"]["outputs"]["report_path"] == str(run_manifest_path(config)):
-        values["run"]["outputs"]["report_path"] = str(
-            (
-                Path(config.project_root)
-                / "outputs/training"
-                / config.model_name
-                / "report.json"
-            ).resolve()
-        )
     execution = values["run"]["execution"]
     if (
         execution.get("supervised")
         or config.run.execution.distribution_settings.strategy == "local"
     ):
         execution.pop("distribution", None)
-    values["training_plan"] = (
-        [phase_contract(phase) for phase in config.training_plan]
-        if phases is None
-        else phases
-    )
-    if for_resume:
-        from sequifier.artifacts.resume import (
-            has_folder_inputs,
-            normalize_phases,
-            normalize_run,
-        )
-
-        normalize_run(values, folder_inputs=has_folder_inputs(config))
-        normalize_phases(values["training_plan"])
-    return fingerprint(values)
+    normalize_run(values, folder_inputs=has_folder_inputs(config))
+    for key in ("execution", "dataset_training", "normalization_by_interface"):
+        values[key] = compact_settings(values[key])
+    return values
 
 
 @dataclass(frozen=True)
@@ -271,9 +249,12 @@ def load_run_checkpoint(path: str | Path) -> RunCheckpoint:
 
 def write_checkpoint_files(payload, phase_path: Path, rolling_path: Path | None):
     """Serialize a single captured state to the phase and rolling destinations."""
-    atomic_save(phase_path, payload)
-    if rolling_path is not None and rolling_path != phase_path:
-        atomic_save(rolling_path, payload)
+    if rolling_path is None or rolling_path == phase_path:
+        atomic_save(phase_path, payload)
+        return
+    with atomic_path(rolling_path, durable=True) as temporary:
+        torch.save(payload, temporary)
+        atomic_copy(temporary, phase_path)
 
 
 def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Path:

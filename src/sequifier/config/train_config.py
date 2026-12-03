@@ -514,7 +514,7 @@ def resolve_phases(authored_phases, sources, *, seed: int):
 class ResolvedSequifierConfig(ConfigModel):
     """Compiled run, model, source, phase, and publication records."""
 
-    _command_identity: str | None = PrivateAttr(default=None)
+    _command_identity: dict | None = PrivateAttr(default=None)
     _rollout_plan: Any = PrivateAttr(default=None)
     _random_seed_inputs: tuple | None = PrivateAttr(default=None)
     _prepared_inputs: Any = PrivateAttr(default=None)

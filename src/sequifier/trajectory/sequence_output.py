@@ -4,7 +4,6 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from itertools import islice
 from pathlib import Path
-from shutil import copyfile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -16,7 +15,7 @@ from sequifier.contract_versions import ContractVersions
 from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import decode_action
-from sequifier.io.atomic import atomic_path, write_json_atomic
+from sequifier.io.atomic import atomic_copy, write_json_atomic
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table, sequence_table
 
@@ -66,8 +65,11 @@ def trajectory_layout(trajectory, output=None, mask_column=None):
 def trajectory_rows(trajectory, layout, policy=None, previous=None):
     metadata = action_record_layout(policy) if policy else None
     seed = trajectory.seed
+    coordinates = trajectory_coordinates(
+        trajectory.episode_id, 0, trajectory.seed_group
+    )
     initial = layout.row(
-        trajectory_coordinates(trajectory.episode_id, 0, trajectory.seed_group),
+        coordinates,
         {name: seed.observations[name][-1] for name in trajectory.observation_columns},
         seed.static_inputs,
         action=previous,
@@ -85,9 +87,7 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
             else arrival.action
         )
         row = layout.row(
-            trajectory_coordinates(
-                trajectory.episode_id, position, trajectory.seed_group
-            ),
+            {**coordinates, "itemPosition": position},
             {
                 name: arrival.observation[name]
                 for name in trajectory.observation_columns
@@ -105,15 +105,16 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
 
 def _store_parquet(source, manifest, destination_scope: DestinationScope = nullcontext):
     # Inference repair addresses a previously published output by its stable name.
-    name = uuid4().hex if destination_scope is nullcontext else file_checksum(source)
+    checksum = file_checksum(source)
+    name = uuid4().hex if destination_scope is nullcontext else checksum
     parts = manifest.with_name(manifest.name + ".parts")
     destination = parts / (name + ".parquet")
     with destination_scope(destination) as staged:
-        with atomic_path(staged, durable=True) as temporary:
-            copyfile(source, temporary)
+        atomic_copy(source, staged)
     return {
         "path": str(destination.relative_to(manifest.parent)),
         "size_bytes": source.stat().st_size,
+        "sha256": checksum,
     }
 
 

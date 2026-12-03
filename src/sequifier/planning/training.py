@@ -7,11 +7,15 @@ from pathlib import Path
 
 from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
-from sequifier.artifacts.reports import publish_run_report
+from sequifier.artifacts.reports import (
+    publish_run_report,
+    report_files,
+    write_run_report,
+)
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
 from sequifier.contract_versions import ContractVersions
 from sequifier.export.service import ExportOptions, ExportService, export_paths
-from sequifier.fingerprints import file_stamp
+from sequifier.fingerprints import compact_settings, file_stamp, setting_difference
 from sequifier.io.output_paths import (
     policy_graph_paths,
     run_manifest_path,
@@ -24,12 +28,11 @@ from sequifier.planning.artifacts import (
     observe,
     observe_stats,
     read_record,
+    verified_file,
 )
 
 
 def command_identity(authored, metadata):
-    from sequifier.fingerprints import fingerprint
-
     settings = authored.model_dump(
         mode="json",
         exclude={
@@ -41,13 +44,13 @@ def command_identity(authored, metadata):
             }
         },
     )
-    # Ordering within e.g. action bindings, dataset parts and feature groups matters.
-    return fingerprint(
-        [
-            json.dumps(settings),
-            {k: v.model_dump(mode="json") for k, v in metadata.items()},
-        ]
-    )
+    return {
+        "settings": settings,
+        "metadata": {
+            name: compact_settings(value.model_dump(mode="json"))
+            for name, value in metadata.items()
+        },
+    }
 
 
 def completed_request(run, identity, *, preview):
@@ -70,7 +73,7 @@ def completed_request(run, identity, *, preview):
         report = load_report(run, checkpoint)
         saved = report.get("computation", {})
         if (
-            saved.get("identity") != identity
+            setting_difference(saved.get("identity"), identity, ordered=True)
             or saved.get("seed") is None
             or saved.get("checkpoint") != file_stamp(checkpoint)
             or report["model_path"] != run.outputs.model_path
@@ -79,10 +82,17 @@ def completed_request(run, identity, *, preview):
             return False
         if changed_dependencies(report["source_provenance"], saved):
             return False
-        if differences(saved["outputs"], observe(saved["outputs"], saved["outputs"])):
+        current = observe(saved["outputs"], saved["outputs"])
+        if differences(saved["outputs"], current) or any(
+            not verified_file(saved["outputs"].get(p), current.get(p))
+            for p in report["exports"]
+        ):
             return False
         if outdated_reports(run, report):
             return False
+        if not preview and current != saved["outputs"]:
+            saved["outputs"] = current
+            write_run_report(run, report)
         Decision("skip").show("train")
         return True
 
@@ -106,12 +116,7 @@ def changed_dependencies(dependencies, saved):
     changed = [
         p
         for p, value in inputs.items()
-        if (value and value != dependencies[p])
-        or (
-            not value
-            and p not in optional
-            and ("inputs" not in saved or saved["inputs"].get(p))
-        )
+        if (value and value != dependencies[p]) or (not value and p not in optional)
     ]
     for path, target in saved.get("links", {}).items():
         if str(Path(path).resolve()) != target:
@@ -126,9 +131,9 @@ def changed_dependencies(dependencies, saved):
 
 def outdated_reports(config, report):
     stale = []
-    for path in report_paths(config):
+    for path, content in report_files(config, report):
         try:
-            valid = read_record(path) == report
+            valid = read_record(path) == content
         except (UnicodeDecodeError, json.JSONDecodeError):
             valid = False
         if not valid:
@@ -136,13 +141,9 @@ def outdated_reports(config, report):
     return stale
 
 
-def report_paths(config):
-    return [Path(config.outputs.report_path)]
-
-
 def load_report(config, checkpoint):
     for path in [
-        *report_paths(config),
+        Path(config.outputs.report_path),
         run_manifest_path(config),
         checkpoint.parent / "manifest.json",
     ]:
@@ -202,7 +203,6 @@ def publication_observations(config, report, selection):
         "identity": config._command_identity,
         "seed": config.seed,
         "checkpoint": file_stamp(report["checkpoint_path"]),
-        "inputs": report["source_provenance"],
         "outputs": {
             **observe(outputs, previous.get("outputs")),
             **observe_stats(trajectory_files),
@@ -308,7 +308,7 @@ def checkpoint_mismatch(config, envelope):
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
         from sequifier.runtime.plan import continuation_groups
         from sequifier.training.coordinator import (
-            learning_plan_identity,
+            learning_resume_settings,
             validate_learning_resume,
         )
         from sequifier.training.phase_runners import (
@@ -340,8 +340,7 @@ def checkpoint_mismatch(config, envelope):
                 validate_learning_resume(
                     compiled,
                     envelope["recovery"],
-                    learning_plan_identity(compiled),
-                    learning_plan_identity(compiled, for_resume=True),
+                    learning_resume_settings(compiled),
                     budgets,
                 )
             except ValueError as error:
@@ -460,11 +459,12 @@ def training_plan(config):
     changed = changed_dependencies(dependencies, {**selection, **saved})
     if changed:
         return fresh(f"training input changed: {brief(changed)}")
-    if identity is None or identity != config._command_identity:
+    change = setting_difference(identity, config._command_identity, ordered=True)
+    if identity is None or change:
         # Automatic reuse follows the authored command. A required checkpoint
         # follows the native runner's exact-resume compatibility rules.
         if identity is not None and resume.policy != "required":
-            return fresh("training settings changed")
+            return fresh(f"training settings changed: {change}")
         if envelope is None:
             envelope = read_checkpoint(checkpoint)
         if reason := checkpoint_mismatch(config, envelope):
@@ -500,12 +500,10 @@ def publication_plan(config, report, changed_auxiliary):
     expected = requested_exports(config, report)
     saved_outputs = saved.get("outputs", {})
     current = observe([*expected, *phase_outputs(report)], saved_outputs)
-    checksums = report.get("export_checksums", {})
     missing = [
         path
         for path in expected
-        if not current[str(path)]
-        or current[str(path)]["sha256"] != checksums.get(str(path))
+        if not verified_file(saved_outputs.get(str(path)), current[str(path)])
     ]
     for graph, files in saved.get("external_files", {}).items():
         path = Path(graph)
@@ -513,7 +511,7 @@ def publication_plan(config, report, changed_auxiliary):
             previous = {p: saved_outputs[p] for p in files}
             if differences(previous, observe(files, previous)):
                 missing.append(path)
-    export_changed = bool(saved) and saved.get(
+    export_changed = "export" in saved and saved.get(
         "export"
     ) != config.run.export.model_dump(mode="json")
     if export_changed:
@@ -545,12 +543,7 @@ def publication_plan(config, report, changed_auxiliary):
     changed_phases = [
         p
         for p in phase_outputs(report)
-        if not current[str(p)]
-        or (
-            saved_outputs
-            and current[str(p)]["sha256"]
-            != (saved_outputs.get(str(p)) or {}).get("sha256")
-        )
+        if not verified_file(saved_outputs.get(str(p)), current[str(p)])
     ]
     stale_reports = outdated_reports(config, report)
     if (
@@ -559,7 +552,7 @@ def publication_plan(config, report, changed_auxiliary):
         or changed_auxiliary
         or export_changed
         or stale_reports
-        or set(checksums) != set(map(str, expected))
+        or set(report["exports"]) != set(map(str, expected))
     ):
         reason = "requested publication is missing or changed"
         return TrainingPlan(
@@ -604,14 +597,7 @@ def repair_publication(config, plan):
         == config.run.export.model_dump(mode="json")
         and set(report["exports"]) == set(map(str, requested_exports(config, report)))
     ):
-        from sequifier.io.atomic import write_json_atomic
-
-        for path in report_paths(config):
-            if (
-                not path.is_file()
-                or path.read_bytes() != (json.dumps(report, indent=2) + "\n").encode()
-            ):
-                write_json_atomic(path, report)
+        write_run_report(config, report)
         return
     if requested or plan.phases or plan.auxiliary:
         envelope = read_checkpoint(checkpoint_path(config, for_read=True))
@@ -639,7 +625,7 @@ def repair_publication(config, plan):
                             **{
                                 key: value
                                 for key, value in report.items()
-                                if key not in ("computation", "export_checksums")
+                                if key != "computation"
                             },
                             "transfer": report["initialization"]["transfer"],
                         },

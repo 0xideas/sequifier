@@ -128,12 +128,20 @@ def assign_sequence_to_split(
     sequence_id: int, split_ratios: list[float], seed: int
 ) -> int:
     """Deterministically assign one sequenceId to a split index."""
-    digest = hashlib.sha256(f"{seed}:{sequence_id}".encode("utf-8")).digest()
-    hash_value = int.from_bytes(digest[:8], byteorder="big", signed=False) / 2**64
-    split_index = int(
-        np.searchsorted(np.cumsum(split_ratios), hash_value, side="right")
+    return split_for_rank(
+        sequence_split_rank(sequence_id, seed), np.cumsum(split_ratios)
     )
-    return min(split_index, len(split_ratios) - 1)
+
+
+def sequence_split_rank(sequence_id, seed):
+    return hashlib.sha256(f"{seed}:{sequence_id}".encode()).digest()
+
+
+def split_for_rank(digest, thresholds):
+    fraction = int.from_bytes(digest[:8], "big") / 2**64
+    return min(
+        int(np.searchsorted(thresholds, fraction, side="right")), len(thresholds) - 1
+    )
 
 
 @beartype

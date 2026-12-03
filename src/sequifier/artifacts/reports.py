@@ -10,9 +10,9 @@ from torch import Tensor
 
 from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import file_checksum
 from sequifier.io.atomic import write_json_atomic
-from sequifier.io.output_paths import run_manifest_path
+from sequifier.io.output_paths import report_locator, run_manifest_path
+from sequifier.planning.artifacts import observe, verified_file
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -166,23 +166,21 @@ def completed_run_report(config, checkpoint, run_id, commits):
         or report.get("phases") != [commit.report_result() for commit in commits]
     ):
         return None
-    checksums = report.get("export_checksums", {})
     exports = report.get("exports")
     if (
         not isinstance(exports, list)
-        or not all(isinstance(item, str) for item in exports)
+        or not all(isinstance(p, str) for p in exports)
         or str(outputs.model_path) not in exports
-        or not isinstance(checksums, dict)
-        or (checksums and set(checksums) != set(exports))
     ):
         return None
-    for export in exports:
-        if not Path(export).is_file() or (
-            export in checksums and file_checksum(export) != checksums[export]
-        ):
-            return None
+    saved = report.get("computation", {}).get("outputs", {})
+    current = observe(exports, saved)
+    if any(
+        not verified_file(saved.get(path), value) for path, value in current.items()
+    ):
+        return None
     if source != path:
-        write_json_atomic(path, report)
+        write_run_report(config, report)
     for commit in commits:
         commit.publish()
     return report
@@ -190,20 +188,27 @@ def completed_run_report(config, checkpoint, run_id, commits):
 
 def publish_run_report(report, config):
     """Publish the run manifest at its resolved destination."""
-    destination = Path(config.outputs.report_path).resolve()
     report = dict(report)
     parent = getattr(config, "parent", config)
     selection = report.pop("input_selection", None)
-    if getattr(parent, "_command_identity", None):
+    if report.get("artifact_type") == "sequifier_run_manifest":
         from sequifier.planning.training import publication_observations
 
-        saved = publication_observations(parent, report, selection)
-        report["computation"] = saved
-        report["export_checksums"] = {
-            path: saved["outputs"][path]["sha256"] for path in report["exports"]
-        }
+        report["computation"] = publication_observations(parent, report, selection)
     else:
-        report["export_checksums"] = {
-            path: file_checksum(path) for path in report["exports"]
-        }
-    write_json_atomic(destination, report)
+        report["computation"] = {"outputs": observe(report["exports"])}
+    write_run_report(config, report)
+
+
+def report_files(config, report):
+    destination = Path(config.outputs.report_path).resolve()
+    if report.get("artifact_type") == "sequifier_run_manifest" and (
+        locator := report_locator(config)
+    ):
+        yield locator, str(destination.relative_to(Path(config.project_root).resolve()))
+    yield destination, report
+
+
+def write_run_report(config, report):
+    for path, content in report_files(config, report):
+        write_json_atomic(path, content)

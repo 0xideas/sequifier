@@ -651,8 +651,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             if self.evaluation_inference_config_path:
                 path = Path(self.evaluation_inference_config_path)
                 path = (path if path.exists() else root / path).resolve()
-                identity["inference_config"] = str(path)
-                identity["inference_config_sha256"] = file_checksum(path)
+                identity["inference_config"] = load_composed_yaml_config(str(path))
             return identity
         return self._objective_identity
 

@@ -601,7 +601,9 @@ class StructuredMetricWriters:
         )
         if full is None or condensed is None:
             raise ValueError("Metric tables are disabled for this dataset")
-        context = {key: common[key] for key in FULL_COMMON_FIELDS}
+        context = {
+            key: value for key, value in common.items() if key in FULL_COMMON_FIELDS
+        }
         measurements = [(name, TOTAL_TARGET, value) for name, value in totals.items()]
         for name, fields in targets.items():
             measurements.extend(

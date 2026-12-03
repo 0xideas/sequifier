@@ -280,7 +280,6 @@ class TrainingEngine:
                 },
                 provenance={
                     "resolved_seed": phase.seed,
-                    "source_provenance": run.dependencies.identity,
                     **artifacts.describe(),
                 },
             )

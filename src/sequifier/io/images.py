@@ -17,6 +17,7 @@ import torch
 
 from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.helpers import normalize_path
 from sequifier.io.sequence import validate_sequence_ids
 
@@ -32,11 +33,6 @@ class _VideoIndex:
     keyframes: tuple[int, ...]
     seek_pts: tuple[int, ...]
     by_pts: dict[int, int]
-
-
-def _media_signature(path: Path) -> dict[str, int]:
-    stat = path.stat()
-    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
 def _civil_milliseconds(value: datetime) -> int:
@@ -118,18 +114,16 @@ def media_files(path: str, project_root: str) -> list[Path]:
 def _signature(path: str, project_root: str) -> str:
     digest = hashlib.sha256()
     for file in media_files(path, project_root):
-        stat = file.stat()
-        digest.update(f"{file.name}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode())
+        digest.update(f"{file.name}\0{file_checksum(file)}\n".encode())
     return digest.hexdigest()
 
 
 def _preconditioning_signature(
     source: PreconditioningImageConfig, project_root: str
 ) -> str:
-    digest = hashlib.sha256()
-    for name, path in sorted(source.views.items()):
-        digest.update(f"{name}\0{_signature(path, project_root)}\n".encode())
-    return digest.hexdigest()
+    return fingerprint(
+        {name: _signature(path, project_root) for name, path in source.views.items()}
+    )
 
 
 def _item_times_signature(item_times: dict[int, list[int]]) -> str:
@@ -259,7 +253,7 @@ def _scan_video(path: Path) -> dict[str, Any]:
                 )
             return {
                 "version": ContractVersions.VIDEO_FRAME_INDEX,
-                "media": _media_signature(path),
+                "media": file_checksum(path),
                 "time_base": [base.numerator, base.denominator] if base else None,
                 "frame_count": len(stamps),
                 "pts": stamps,
@@ -331,7 +325,7 @@ def validate_sources(
         raise ValueError("Image sources require at least one sequence")
     manifest: dict[str, Any] = {"image_sources": {}, "preconditioning_image": None}
     video_index_paths: dict[str, dict[int, str]] = {}
-    for name, source in sources.items():
+    for view_index, (name, source) in enumerate(sources.items()):
         if source.path is None:
             raise ValueError(f"Image view {name!r} needs a source path")
         index, timing, filename_mode = _index(
@@ -414,8 +408,7 @@ def validate_sources(
                 assert video_index_dir is not None
                 directory = Path(normalize_path(video_index_dir, project_root))
                 directory.mkdir(parents=True, exist_ok=True)
-                view_id = hashlib.sha256(name.encode()).hexdigest()[:16]
-                relative = f"{video_index_dir}/{view_id}-{sequence_id}.json"
+                relative = f"{video_index_dir}/view-{view_index}-{sequence_id}.json"
                 destination = Path(normalize_path(relative, project_root))
                 temporary = destination.with_suffix(".json.tmp")
                 with temporary.open("w") as file:
@@ -653,7 +646,7 @@ class ImageStore:
                         time_base = [base.numerator, base.denominator] if base else None
                     if (
                         not isinstance(record, dict)
-                        or record.get("media") != _media_signature(path)
+                        or record.get("media") != file_checksum(path)
                         or record.get("time_base") != time_base
                         or not isinstance(record.get("pts"), list)
                         or record.get("frame_count") != len(record["pts"])

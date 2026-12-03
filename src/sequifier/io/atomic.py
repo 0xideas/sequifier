@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +27,11 @@ def atomic_path(path, *, durable=False):
                 os.close(descriptor)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def atomic_copy(source, destination):
+    with atomic_path(destination, durable=True) as temporary:
+        shutil.copyfile(source, temporary)
 
 
 def atomic_save(path, payload, *, durable=True):

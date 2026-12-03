@@ -14,7 +14,8 @@ from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
     SequenceImportConfig,
 )
-from sequifier.fingerprints import fingerprint
+from sequifier.contract_versions import ContractVersions
+from sequifier.fingerprints import setting_difference
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import file_lock, write_json_atomic
 from sequifier.io.preprocessing_workspace import WORKSPACE_DIR
@@ -141,13 +142,15 @@ def directory_members(path):
     return []
 
 
-def preprocessing_decision(config, dest, saved, signature, inputs, windows):
+def preprocessing_decision(config, dest, saved, settings, inputs, windows):
     if not saved:
         reason = "no verified preprocessing record"
+    elif saved.get("version") != ContractVersions.PREPROCESSING_RECEIPT:
+        reason = "preprocessing record format changed"
     elif changed := differences(saved["inputs"], inputs):
         reason = f"source changed: {brief(changed)}"
-    elif signature != saved["settings"]:
-        reason = "preprocessing settings changed"
+    elif diff := setting_difference(saved["settings"], settings, ordered=True):
+        reason = f"preprocessing settings changed: {diff}"
     elif not (outputs := saved.get("outputs")):
         reason = "interrupted preprocessing"
     elif missing := differences(outputs, observe_stats(outputs)):
@@ -269,13 +272,12 @@ def reconcile(config, execute, *, preview):
             if saved.get("seed") is not None:
                 reproducibility.seed = saved["seed"]
         # Split and action declaration order affects the stored representation.
-        signature = fingerprint(json.dumps(settings))
         validation_only = set()
         inputs = observe_stats(input_files(config, validation_only))
         if absent := [name for name, digest in inputs.items() if not digest]:
             raise FileNotFoundError(f"Missing preprocessing input: {brief(absent)}")
         decision = preprocessing_decision(
-            config, dest, saved, signature, inputs, windows
+            config, dest, saved, settings, inputs, windows
         )
         if decision.action == "skip":
             decision.show("preprocess")
@@ -300,14 +302,16 @@ def reconcile(config, execute, *, preview):
             )
             return
         record = {
+            "version": ContractVersions.PREPROCESSING_RECEIPT,
             "validation_only": sorted(validation_only),
-            "settings": signature,
+            "settings": settings,
             "seed": reproducibility.seed if reproducibility else None,
             "inputs": inputs,
         }
         # Preserve partial work for an unchanged interrupted computation.
         reset = saved and (
-            signature != saved["settings"]
+            saved.get("version") != record["version"]
+            or setting_difference(saved["settings"], settings, ordered=True)
             or differences(saved["inputs"], inputs)
             or saved.get("outputs")
         )

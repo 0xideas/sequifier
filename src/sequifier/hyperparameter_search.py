@@ -509,6 +509,8 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
 
 
 def _bind_study_objective(study, identity):
+    from sequifier.fingerprints import setting_difference
+
     key = "sequifier_objective"
     stored = study.user_attrs.get(key)
     if stored is None:
@@ -520,9 +522,9 @@ def _bind_study_objective(study, identity):
                 "The persisted study has trials without a recorded objective identity. Use a new study name."
             )
         study.set_user_attr(key, identity)
-    elif stored != identity:
+    elif diff := setting_difference(stored, identity, ordered=True):
         raise ValueError(
-            "The persisted study uses a different objective metric or evaluation source"
+            f"The persisted study uses a different objective metric or evaluation source: {diff}"
         )
 
 

@@ -23,7 +23,6 @@ from sequifier.artifacts.reports import (
     run_report,
 )
 from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.fingerprints import fingerprint
 from sequifier.helpers import configure_determinism, configure_logger
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.rl.checkpoint import (
@@ -73,12 +72,11 @@ if TYPE_CHECKING:
 def _plan_contract(config):
     from sequifier.artifacts.run_checkpoint import (
         phase_contract,
-        training_plan_identity,
+        training_resume_settings,
     )
 
     return {
-        "resolved_run": training_plan_identity(config.parent),
-        "resume_identity": training_plan_identity(config.parent, for_resume=True),
+        "resume_settings": training_resume_settings(config.parent),
         "seed": config.parent.seed,
         "phase_offset": config.phase_offset,
         "phases": [phase_contract(phase) for phase in config.phases],
@@ -438,7 +436,7 @@ def execute_policy(
                 )
 
         dependencies.revalidate()
-        incoming_weight_hash = weight_fingerprint(actor.network.state_dict())
+        incoming_weight_hash = recovery.incoming_weight_hash
         initialization = {}
         if phase.uses_actor_history:
             from sequifier.model.history_transfer import history_components
@@ -550,14 +548,11 @@ def execute_policy(
                 "provenance": {
                     **result.provenance,
                     **distribution,
-                    "config_fingerprint": fingerprint(phase.model_dump(mode="json")),
                     "resolved_phase": phase.model_dump(mode="json"),
-                    "representation_fingerprint": representation.identity,
                     "incoming_weight_hash": incoming_weight_hash,
                     **initialization,
                     **artifacts.describe(),
                     "resource_accounting": prepared.accounting.snapshot(),
-                    "source_provenance": data_identity,
                 }
             }
         )
@@ -627,9 +622,6 @@ def execute_policy(
             resume=config.resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            plan=plan,
-            plan_fingerprint=fingerprint(plan),
-            representation_fingerprint=representation.identity,
             input_selection=dependencies.selection(),
             source_provenance=data_identity,
             reference_provenance=recovery.reference_contract,

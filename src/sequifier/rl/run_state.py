@@ -3,6 +3,7 @@
 import math
 import time
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
 
 import torch
@@ -12,7 +13,7 @@ from sequifier.artifacts.model_artifact import ModelExecutionConfig
 from sequifier.artifacts.reports import HandoffCandidate, PhaseResult
 from sequifier.config.policy_plan import PhaseConfig
 from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import fingerprint
+from sequifier.fingerprints import fingerprint, setting_difference
 from sequifier.rl.compilation import compile_critics
 from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
@@ -44,17 +45,10 @@ PhaseType = TypeVar("PhaseType", bound=PhaseConfig)
 DataType = TypeVar("DataType")
 
 
-def require_equal(expected, actual, field):
+def require_equal(expected, actual, field, *, ordered=False):
     """Locate the first mismatching contract field rather than a generic failure."""
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        if expected.keys() != actual.keys():
-            raise ValueError(
-                f"{field}: expected fields {sorted(expected)}, received {sorted(actual)}"
-            )
-        for key in expected:
-            require_equal(expected[key], actual[key], f"{field}.{key}")
-    elif expected != actual:
-        raise ValueError(f"{field}: expected {expected!r}, received {actual!r}")
+    if diff := setting_difference(expected, actual, field, ordered=ordered):
+        raise ValueError(diff)
 
 
 @dataclass(frozen=True)
@@ -69,9 +63,9 @@ class ActorRepresentation:
             actor.interface_name,
         )
 
-    @property
+    @cached_property
     def identity(self):
-        return fingerprint((self.interface, self.execution.identity))
+        return fingerprint((self.interface, self.execution.contract()))
 
     def validate_actor(self, actor, field="actor"):
         actual = type(self).from_actor(actor)
@@ -84,8 +78,10 @@ class ActorRepresentation:
             ]
         else:
             values.pop("embedding_layer_names", None)
-        comparable = type(self)(ModelExecutionConfig(values), actual.interface)
-        require_equal(self.identity, comparable.identity, field)
+        require_equal(self.interface, actual.interface, field)
+        require_equal(
+            self.execution.contract(), ModelExecutionConfig(values).contract(), field
+        )
 
 
 @dataclass(frozen=True)
@@ -600,8 +596,8 @@ class PhaseSession:
                     self.context.reference.network
                 )
                 if self.context.reference is not None
+                and self.context.phase.reference_config.source == "artifact"
                 else None,
-                "reference_identity": self.context.reference_identity,
                 "random": random,
             }
         )

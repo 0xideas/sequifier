@@ -37,7 +37,10 @@ class ModelExecutionConfig:
 
     @property
     def identity(self) -> str:
-        """Fingerprint the portable contract with its execution order and typed labels."""
+        return fingerprint(self.contract())
+
+    def contract(self):
+        """Preserve execution order and typed labels in structural comparisons."""
 
         def component_values(component):
             values = dict(component)
@@ -78,7 +81,7 @@ class ModelExecutionConfig:
                 for column, labels in interface["id_maps"].items()
             }
             interfaces.append((name, values))
-        return fingerprint({**self.values, "interfaces": interfaces})
+        return {**self.values, "interfaces": interfaces}
 
 
 @dataclass(frozen=True)

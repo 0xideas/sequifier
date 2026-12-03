@@ -4,13 +4,12 @@ import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from shutil import copyfile
 from uuid import uuid4
 
 from sequifier.artifacts.reports import PhaseResult
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.fingerprints import file_checksum, fingerprint
-from sequifier.io.atomic import atomic_path, write_json_atomic
+from sequifier.io.atomic import atomic_copy, write_json_atomic
 
 
 @dataclass(frozen=True)
@@ -145,8 +144,7 @@ class PhaseCommit:
         artifacts = PhaseArtifacts(Path(report["model_path"]))
         path = artifacts.model
         if not path.is_file() or file_checksum(path) != self.model_sha256:
-            with atomic_path(path, durable=True) as temporary:
-                copyfile(self.model_path, temporary)
+            atomic_copy(self.model_path, path)
         try:
             if json.loads(artifacts.report.read_text(encoding="utf-8")) == report:
                 return

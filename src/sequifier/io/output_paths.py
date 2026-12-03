@@ -87,6 +87,18 @@ def run_manifest_path(config):
     ).resolve()
 
 
+def report_locator(config):
+    destination = Path(config.outputs.report_path).resolve()
+    if destination != run_manifest_path(config) and destination.is_relative_to(
+        Path(config.project_root).resolve()
+    ):
+        return (
+            checkpoint_run_directory(config.project_root, config.model_name)
+            / "report.path"
+        )
+    return None
+
+
 def policy_graph_paths(config):
     """Place one graph per policy-bound interface beside the canonical model."""
     prediction = config.run.export.prediction
@@ -123,6 +135,8 @@ def validate_training_destinations(
     if not group:
         directories.append(phase_root)
         files.extend([config.outputs.model_path, config.outputs.report_path])
+        if locator := report_locator(config):
+            files.append(locator)
     from sequifier.logging_paths import model_log_directory
 
     directories.append(
