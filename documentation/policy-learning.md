@@ -270,7 +270,13 @@ threads per simulator, and `parallel.timeout_seconds` (default `120`) sets respo
 deadlines from dispatch. Worker factories/configurations must be importable and
 picklable; custom Python entry points require a `__main__` guard.
 
-An adapter must explicitly declare `supports_parallel_group_start = True` before
+PPO accepts the same `collection.parallel` settings. Each rank keeps up to
+`workers` live environments, capped by its share of the iteration horizon.
+The learner batches action and value inference, computes advantages within each
+trajectory, and normalizes over the collection. Exact checkpoints retain each
+slot's environment snapshot, history, and action RNG state.
+
+A GRPO adapter must explicitly declare `supports_parallel_group_start = True` before
 workers can be enabled. This promises that a portable group token restores the
 same scenario in an independent adapter instance and that `create_group_start`
 depends on its seed/configuration, not the live trajectory. Existing adapters
@@ -308,6 +314,13 @@ monitor is `mean_completed_return`/`max`; `mean_completed_length` and `success_r
 are supported. Censored episodes and unavailable metrics are explicit. GRPO uses
 `score_mean`/`max`, including declared horizons and the fixed reward scale.
 Online intervals count completed collection/update iterations.
+
+For parallel seeded PPO or GRPO evaluation, set `evaluation.parallel` to
+`{workers: 4, inference_batch_size: 4}`. It accepts the same per-worker
+thread and response timeout settings as `collection.parallel`. Each active
+seed has its own simulator slot, history and action RNG. The actor batches
+their decisions on the evaluation device and the report lists episodes in seed
+order. The overall `evaluation.timeout_seconds` includes worker startup.
 
 ## ONNX export
 

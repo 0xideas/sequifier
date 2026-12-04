@@ -63,31 +63,51 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
         identity = adapter_identity(
             adapter, context.adapter_contract[f"{context.index}.training"]
         )
-        collector = PPOCollector(
-            actor,
-            value,
-            adapter,
-            phase,
+        seed = (
             stream_seed(context.identity.sampling_seed, "ppo-rank", strategy.rank)
             if distributed
-            else context.identity.sampling_seed,
-            stream=strategy.rank if distributed else None,
+            else context.identity.sampling_seed
         )
+        stream = strategy.rank if distributed else None
+        snapshot_owner = adapter
+        count = len(
+            range(
+                strategy.rank,
+                min(phase.budget.env_steps, phase.collection.env_steps_per_iteration),
+                strategy.world_size,
+            )
+        )
+        if phase.collection.parallel is not None and count:
+            from sequifier.rl.parallel_ppo_collector import ParallelPPOCollector
+
+            collector = ParallelPPOCollector(
+                actor,
+                value,
+                adapter,
+                phase,
+                seed,
+                stream=stream,
+                count=min(phase.collection.parallel.workers, count),
+                identity=identity,
+            )
+            snapshot_owner = collector
+        else:
+            collector = PPOCollector(actor, value, adapter, phase, seed, stream=stream)
         if state:
             require_equal(state["adapter_identity"], identity, "ppo.adapter_identity")
             exact = context.run.resume.mode == "exact"
+            if state["collector"] is not None:
+                collector.load_state_dict(state["collector"], exact=exact)
             if exact and state["collector"] is not None:
                 if state["environment_state"] is None:
                     raise ValueError(
                         "exact PPO resume requires an embedded environment snapshot"
                     )
-                adapter.restore_state(deepcopy(state["environment_state"]))
+                snapshot_owner.restore_state(deepcopy(state["environment_state"]))
                 if not snapshots_equal(
-                    adapter.snapshot_state(), state["environment_state"]
+                    snapshot_owner.snapshot_state(), state["environment_state"]
                 ):
                     raise ValueError("PPO adapter did not restore its snapshot exactly")
-            if state["collector"] is not None:
-                collector.load_state_dict(state["collector"], exact=exact)
             session.record_continuation(
                 mode=context.run.resume.mode, trajectory_equivalent=exact
             )
@@ -96,7 +116,7 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
             environment_state = None
             if collector.reset_count and adapter.capabilities.exact_snapshot:
                 require_exact_snapshot(adapter)
-                environment_state = adapter.snapshot_state()
+                environment_state = snapshot_owner.snapshot_state()
                 if not isinstance(environment_state, dict) or not snapshots_equal(
                     environment_state, environment_state
                 ):
@@ -176,13 +196,23 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                     "env_steps": env_steps,
                     "policy_version": actor.ppo_policy_version,
                     "episodes": episodes,
+                    **(
+                        {
+                            "simulator_workers": min(
+                                count, phase.collection.parallel.workers
+                            ),
+                            "rollout_inference_batch_size": phase.collection.parallel.inference_batch_size,
+                        }
+                        if phase.collection.parallel
+                        else {}
+                    ),
                 },
                 evaluate=lambda: session.evaluate_online(adapter, env_steps=env_steps),
                 checkpoint=checkpoint_payload,
             )
     finally:
         if collector is not None:
-            collector.cursor.close()
+            collector.close()
         adapter.close()
     return session.finish(
         {

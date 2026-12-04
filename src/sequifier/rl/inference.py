@@ -34,21 +34,30 @@ from sequifier.trajectory.schema import SeedHistory
 from sequifier.trajectory.tables import project_prepared_rows
 
 
+def load_inference_policy(model, device):
+    if model.onnx_schema is None:
+        return load_policy(model, device=device)
+    from sequifier.rl.onnx_policy import OnnxPolicy
+
+    return OnnxPolicy(model, device)
+
+
 def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
     configure_determinism(config.seed, config.enforce_determinism)
-    if config._model.onnx_schema is None:
-        policy = load_policy(config._model, device=config.device)
+    if config.run.execution.parallel is None:
+        policy = load_inference_policy(config._model, config.device)
+        spec = policy.config
     else:
-        from sequifier.rl.onnx_policy import OnnxPolicy
+        from sequifier.rl.attachment import bind_policy
 
-        policy = OnnxPolicy(config._model, config.device)
-    spec = policy.config
+        policy = None
+        spec = bind_policy(config._model.execution, config._model.interface_name)
     if not spec.return_conditioned and config.desired_return is not None:
         raise ValueError("a desired-return input requires a return-conditioned policy")
     required = set(spec.observation_columns + spec.static_columns)
     if spec.return_conditioned and config.desired_return is None:
         required.add(config.desired_return_column)
-    with _policy_input_frames(policy, config) as frames:
+    with _policy_input_frames(spec, config) as frames:
         first = next((frame for frame in frames if len(frame[0])), None)
         if first is None:
             raise ValueError("policy inference input must be nonempty")
@@ -89,6 +98,7 @@ def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
             )
         predict_policy(
             policy,
+            spec,
             frames,
             config,
             policy_row_key(first_rows, spec),
@@ -96,8 +106,7 @@ def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
 
 
 @contextmanager
-def _policy_input_frames(policy, config):
-    spec = policy.config
+def _policy_input_frames(spec, config):
     if config.input_layout == "raw":
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
@@ -117,7 +126,7 @@ def _policy_input_frames(policy, config):
             required_columns=(
                 name
                 for name in spec.observation_columns
-                if name in policy.interface.column_data_types
+                if name in spec.transforms.column_data_types
             ),
             passthrough_columns=auxiliary - set(spec.observation_columns),
             optional_passthrough=tuple(spec.actions) if uses_feedback else (),
@@ -402,11 +411,11 @@ def infer_rollout(policy, history, config, identity):
 
 
 @torch.no_grad()
-def predict_policy(policy, frames, config, row_key):
+def predict_policy(policy, spec, frames, config, row_key):
     from sequifier.infer import inference_output_path, reserve_prediction_part
     from sequifier.io.indexed_sequences import WINDOW_CHUNK_SIZE
 
-    spec = policy.config.model_copy(update={"input_encoding": "model"})
+    spec = spec.model_copy(update={"input_encoding": "model"})
     action_dtypes = {
         name: pl.Series(field.values).dtype
         if field.type == "categorical"
@@ -415,8 +424,21 @@ def predict_policy(policy, frames, config, row_key):
     }
     model = Path(config.model_paths[0]).stem
     windows = policy_windows(frames, spec, config, row_key)
-    generator = action_generator(policy.device, config.seed)
-    predictions = _prediction_rows(policy, windows, config, generator)
+    batches = _prediction_batches(windows, config)
+    if config.run.execution.parallel is None:
+        predictions = chain.from_iterable(
+            score_policy_batch(
+                policy,
+                batch,
+                config.action_selection == "deterministic",
+                config.output_probabilities,
+            )
+            for batch in batches
+        )
+    else:
+        from sequifier.rl.parallel_inference import parallel_prediction_batches
+
+        predictions = parallel_prediction_batches(config, batches)
     reserved, existing_files = set(), set()
     target_types = {name: field.type for name, field in spec.actions.items()}
     for part, chunk in enumerate(
@@ -460,31 +482,37 @@ def predict_policy(policy, frames, config, row_key):
         logger.info(f"Wrote {len(records)} policy predictions to '{destination}'")
 
 
-def _prediction_rows(policy, windows, config, generator):
-    while batch := list(islice(windows, config.inference_batch_size)):
+def _prediction_batches(windows, config):
+    from sequifier.rl.collection import stream_seed
+
+    for index, batch in enumerate(
+        iter(lambda: list(islice(windows, config.inference_batch_size)), [])
+    ):
         _, histories, identities = zip(*batch)
-        inputs = cast(SequifierInputs, collate_model_inputs(histories)).to(
-            policy.device
+        seed = stream_seed(config.seed, "offline-actions", index)
+        yield cast(SequifierInputs, collate_model_inputs(histories)), identities, seed
+
+
+@torch.no_grad()
+def score_policy_batch(policy, batch, deterministic, probabilities):
+    inputs, identities, seed = batch
+    actions, scores, conditional = policy.predict_actions(
+        inputs.to(policy.device),
+        deterministic,
+        action_generator(policy.device, seed),
+        probabilities=probabilities,
+    )
+    scores = scores.tolist() if scores is not None else None
+    conditional = {name: values.tolist() for name, values in conditional.items()}
+    rows = []
+    for index, (identity, action) in enumerate(zip(identities, actions, strict=True)):
+        record = {**identity, **action}
+        if scores is not None:
+            record["action_log_probability"] = scores[index]
+        rows.append(
+            (record, {name: values[index] for name, values in conditional.items()})
         )
-        actions, scores, probabilities = policy.predict_actions(
-            inputs,
-            config.action_selection == "deterministic",
-            generator,
-            probabilities=config.output_probabilities,
-        )
-        for index, (identity, action) in enumerate(
-            zip(identities, actions, strict=True)
-        ):
-            record = {**identity, **action}
-            if scores is not None:
-                record["action_log_probability"] = float(scores[index])
-            yield (
-                record,
-                {
-                    name: values[index].tolist()
-                    for name, values in probabilities.items()
-                },
-            )
+    return rows
 
 
 def policy_row_key(data, spec):

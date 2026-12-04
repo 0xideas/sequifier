@@ -205,7 +205,8 @@ class CollectedSequences:
                 details = {
                     "policy_version": buffer.policy_version,
                     "scaled_reward": step.reward,
-                    "collection_end": i == len(buffer.decisions) - 1,
+                    "collection_end": i == len(buffer.decisions) - 1
+                    or i in buffer.collection_ends,
                 }
                 if self.output.include_scores:
                     details.update(

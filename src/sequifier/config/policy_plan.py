@@ -253,10 +253,18 @@ class PPOSequenceOutput(SequenceOutputColumns):
     include_scores: bool = False
 
 
+class ParallelCollection(ConfigModel):
+    workers: int = Field(ge=2)
+    inference_batch_size: int = Field(default=32, gt=0)
+    timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    threads_per_worker: int = Field(default=1, gt=0)
+
+
 class PPOCollection(OnlineCollection):
     output: PPOSequenceOutput | None = None
     env_steps_per_iteration: int = Field(gt=0)
     allow_partial_rollout: bool = True
+    parallel: ParallelCollection | None = None
 
 
 class PPOBudget(ConfigModel):
@@ -268,13 +276,6 @@ class GroupBudget(ConfigModel):
     max_env_steps: int | None = Field(default=None, gt=0)
 
 
-class ParallelCollection(ConfigModel):
-    workers: int = Field(ge=2)
-    inference_batch_size: int = Field(default=32, gt=0)
-    timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
-    threads_per_worker: int = Field(default=1, gt=0)
-
-
 class GroupCollection(OnlineCollection):
     groups_per_iteration: int = Field(default=1, gt=0)
     group_size: int = Field(default=4, ge=2)
@@ -284,6 +285,7 @@ class GroupCollection(OnlineCollection):
 
 
 class EvaluationEpisodesConfig(ConfigModel):
+    parallel: ParallelCollection | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     seeds: list[int] = Field(min_length=1)
     max_episode_steps: int = Field(gt=0)
@@ -307,10 +309,10 @@ class OnlineEvaluationMonitor(ConfigModel):
 
 class OnlineEvaluationConfig(EvaluationEpisodesConfig, PolicyEvaluationTriggers):
     @model_validator(mode="after")
-    def serial_evaluation(self):
+    def validate_batch_size(self):
         if self.batch_size != 1:
             raise ValueError(
-                "online evaluation runs serial episodes; evaluation.batch_size must be 1"
+                "evaluation.batch_size must be 1; configure evaluation.parallel.inference_batch_size for batched online evaluation"
             )
         return self
 

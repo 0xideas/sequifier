@@ -92,6 +92,47 @@ class StaticReadout(nn.Module):
         return {name: blocks[self.target_indices[name]] for name in targets}
 
 
+class JointTargetsReadout(nn.Module):
+    """Parallel slot queries cross-attend to the observation tokens."""
+
+    def __init__(self, width, support, config):
+        super().__init__()
+        from sequifier.model.backbone import TransformerBackbone
+
+        self.width = width
+        self.support = support
+        self.slot_index = {
+            name: index for index, slot in enumerate(config.slots) for name in slot
+        }
+        self.register_buffer(
+            "queries",
+            TransformerBackbone._sinusoidal_positions(
+                len(config.slots), width, 10000.0
+            ),
+            persistent=False,
+        )
+        layer = nn.TransformerDecoderLayer(
+            width,
+            config.num_heads,
+            config.feedforward_dim,
+            config.dropout,
+            activation="relu",
+            norm_first=True,
+            batch_first=True,
+        )
+        self.decoder = nn.TransformerDecoder(
+            layer, config.num_layers, norm=nn.LayerNorm(width)
+        )
+
+    def forward(self, x, targets):
+        memory = x.reshape(-1, self.support, self.width)
+        queries = self.queries.to(memory.dtype).expand(memory.shape[0], -1, -1)
+        hidden = self.decoder(queries, memory).reshape(
+            *x.shape[:-1], len(self.queries), self.width
+        )
+        return {name: hidden[..., self.slot_index[name], :] for name in targets}
+
+
 class DepthReadout(nn.Module):
     """Seed one learned query per physical slot and jointly refine the children."""
 

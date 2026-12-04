@@ -808,6 +808,30 @@ class DepthLayoutDecoderComponentConfig(
     pass
 
 
+class JointTargetsConfig(DecoderComponentBase, ColumnDecoderConfig):
+    """One parallel query per slot of real or categorical targets."""
+
+    type: Literal["joint_targets"]
+    slots: list[list[str]] = Field(min_length=1)
+    num_layers: int = Field(gt=0)
+    num_heads: int = Field(gt=0)
+    feedforward_dim: int = Field(gt=0)
+    dropout: float = Field(default=0.0, ge=0, lt=1)
+
+    @model_validator(mode="after")
+    def validate_slots(self):
+        fields = [name for slot in self.slots for name in slot]
+        if not fields or any(len(slot) != len(self.slots[0]) for slot in self.slots):
+            raise ValueError(
+                "joint_targets slots must have the same nonzero target count"
+            )
+        _validate_column_list_unique(fields, "joint_targets slot fields")
+        if self.target_columns is not None and set(fields) != set(self.target_columns):
+            raise ValueError("joint_targets slots must cover the decoder targets")
+        self.target_columns = fields
+        return self
+
+
 class CompositeDecoderComponentConfig(DecoderComponentBase):
     type: Literal["composite"]
     branches: dict[str, BranchDecodingConfig] = Field(..., min_length=1)
@@ -834,6 +858,7 @@ DecoderComponentConfig = Annotated[
         StaticReadoutDecoderComponentConfig,
         DepthLayoutDecoderComponentConfig,
         AutoregressiveTransformerDecoderComponentConfig,
+        JointTargetsConfig,
         CompositeDecoderComponentConfig,
     ],
     Field(discriminator="type"),

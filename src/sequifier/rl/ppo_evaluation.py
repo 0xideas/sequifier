@@ -4,12 +4,16 @@ import signal
 import statistics
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import torch
 
-from sequifier.rl.collection import PolicyCursor, stream_seed
+from sequifier.io.actions import action_record, decode_action
+from sequifier.rl.collection import PolicyCursor, PolicyDecision, stream_seed
 from sequifier.rl.environment import adapter_identity, load_online_adapter
+from sequifier.rl.history import history_batch
+from sequifier.rl.simulator_workers import SimulatorWorkers
+from sequifier.rl.window_storage import device_batch
 from sequifier.runtime.random_state import capture_rng_state, restore_rng_state
 
 
@@ -52,6 +56,136 @@ def _deadline(seconds):
             )
 
 
+def _episode(seed, cursor, completed):
+    result = cursor.last_result
+    return {
+        "seed": seed,
+        "return": cursor.episode_return,
+        "length": cursor.episode_length,
+        "completed": completed,
+        "censored": not completed,
+        "success": result.success if result is not None and completed else None,
+    }
+
+
+def _serial_episodes(actor, evaluation, adapter, episodes):
+    for index, seed in enumerate(evaluation.seeds):
+        cursor = PolicyCursor(
+            actor,
+            adapter,
+            evaluation.environment.units,
+            stream_seed(seed, "evaluation-actions", 0),
+        )
+        completed = False
+        try:
+            cursor.reset(
+                adapter.reset(stream_seed(seed, "evaluation-reset", 0)),
+                f"evaluation-{index}",
+            )
+            for _ in range(evaluation.max_episode_steps):
+                step = cursor.step(
+                    cursor.decide(
+                        deterministic=evaluation.action_selection == "deterministic"
+                    )
+                )
+                if cursor.ended:
+                    completed = step.terminated
+                    break
+        finally:
+            episodes[index] = _episode(seed, cursor, completed)
+            cursor.close()
+
+
+@torch.no_grad()
+def _batch_decisions(actor, cursors, deterministic):
+    inputs = history_batch(
+        cursors[0].history.spec, (cursor.history.frames for cursor in cursors)
+    )
+    with device_batch(inputs, actor.device) as batch:
+        records, scores, _ = actor.action_scores(
+            batch,
+            deterministic=deterministic,
+            generator=[cursor.generator for cursor in cursors],
+            entropy=False,
+        )
+        records = {name: tensor.cpu() for name, tensor in records.items()}
+        for row, score in enumerate(scores.tolist()):
+            action = action_record(records, row)
+            yield PolicyDecision(
+                decode_action(action, actor.config), action, score, 0, 0
+            )
+
+
+def _step_slots(actor, active, workers, deterministic, width):
+    slots = sorted(active)
+    decisions = {}
+    for start in range(0, len(slots), width):
+        group = slots[start : start + width]
+        batch = _batch_decisions(actor, [active[i][1] for i in group], deterministic)
+        for slot, decision in zip(group, batch, strict=True):
+            workers.send(slot, "step", decision.domain_action)
+            decisions[slot] = decision
+    for slot, decision in decisions.items():
+        active[slot][1].accept_step(decision, workers.receive(slot))
+
+
+def _parallel_episodes(actor, evaluation, workers, episodes):
+    # Slot ownership can change after any step. Seed streams and result ordering
+    # belong to the requested episode index, independent of slot assignment.
+    active = {}
+    next_index = 0
+    deterministic = evaluation.action_selection == "deterministic"
+
+    def finish(slot):
+        index, cursor = active.pop(slot)
+        episodes[index] = _episode(
+            evaluation.seeds[index],
+            cursor,
+            cursor.last_result is not None and cursor.last_result.terminated,
+        )
+        cursor.close()
+
+    try:
+        while active or next_index < len(evaluation.seeds):
+            resetting = []
+            for slot in range(len(workers)):
+                if slot in active or next_index == len(evaluation.seeds):
+                    continue
+                index = next_index
+                seed = evaluation.seeds[index]
+                cursor = PolicyCursor(
+                    actor,
+                    None,
+                    evaluation.environment.units,
+                    stream_seed(seed, "evaluation-actions", 0),
+                    batch_histories=True,
+                )
+                active[slot] = (index, cursor)
+                next_index += 1
+                reset_seed = stream_seed(seed, "evaluation-reset", 0)
+                workers.send(slot, "reset", reset_seed)
+                resetting.append(slot)
+            for slot in resetting:
+                index, cursor = active[slot]
+                cursor.reset(workers.receive(slot), f"evaluation-{index}")
+            _step_slots(
+                actor,
+                active,
+                workers,
+                deterministic,
+                evaluation.parallel.inference_batch_size,
+            )
+            for slot, (_, cursor) in list(active.items()):
+                if (
+                    cursor.ended
+                    or cursor.episode_length >= evaluation.max_episode_steps
+                ):
+                    finish(slot)
+    finally:
+        for slot in list(active):
+            finish(slot)
+
+
 def evaluate_policy(
     actor,
     evaluation,
@@ -73,67 +207,39 @@ def evaluate_policy(
     saved_random = capture_rng_state(actor.device)
     training_modes = {module: module.training for module in actor.modules()}
     started = time.monotonic()
-    adapter = None
-    episodes = []
+    records = {}
     timed_out = False
     try:
         actor.eval()
-        with _deadline(evaluation.timeout_seconds):
+        with ExitStack() as cleanup, _deadline(evaluation.timeout_seconds):
             adapter = load_online_adapter(evaluation.environment)
             if adapter is forbidden_adapter:
-                adapter = None  # The training owner must retain and close it.
                 raise ValueError(
                     "evaluation factory returned the live training adapter"
                 )
-            if expected_identity is not None:
-                adapter_identity(adapter, expected_identity)
-            for index, seed in enumerate(evaluation.seeds):
-                cursor = PolicyCursor(
-                    actor,
-                    adapter,
-                    evaluation.environment.units,
-                    stream_seed(seed, "evaluation-actions", 0),
+            cleanup.callback(adapter.close)
+            if options := getattr(evaluation, "parallel", None):
+                workers = SimulatorWorkers(
+                    evaluation.environment,
+                    min(options.workers, len(evaluation.seeds)),
+                    options.timeout_seconds,
+                    options.threads_per_worker,
+                    adapter_identity(adapter, expected_identity),
+                    mode="evaluation",
                 )
-                completed_episode = False
-                try:
-                    cursor.reset(
-                        adapter.reset(stream_seed(seed, "evaluation-reset", 0)),
-                        f"evaluation-{index}",
-                    )
-                    for _ in range(evaluation.max_episode_steps):
-                        step = cursor.step(
-                            cursor.decide(
-                                deterministic=evaluation.action_selection
-                                == "deterministic"
-                            )
-                        )
-                        if cursor.ended:
-                            completed_episode = step.terminated
-                            break
-                finally:
-                    episodes.append(
-                        {
-                            "seed": seed,
-                            "return": cursor.episode_return,
-                            "length": cursor.episode_length,
-                            "completed": completed_episode,
-                            "censored": not completed_episode,
-                            "success": cursor.last_result.success
-                            if completed_episode and cursor.last_result is not None
-                            else None,
-                        }
-                    )
-                    cursor.close()
+                cleanup.callback(workers.close)
+                _parallel_episodes(actor, evaluation, workers, records)
+            else:
+                if expected_identity is not None:
+                    adapter_identity(adapter, expected_identity)
+                _serial_episodes(actor, evaluation, adapter, records)
     except EvaluationTimeout:
         timed_out = True
     finally:
-        try:
-            if adapter is not None:
-                adapter.close()
-        finally:
-            for module, training in training_modes.items():
-                module.training = training
-            restore_rng_state(actor.device, saved_random)
+        for module, training in training_modes.items():
+            module.training = training
+        restore_rng_state(actor.device, saved_random)
+    episodes = [records[index] for index in sorted(records)]
     completed = [episode for episode in episodes if episode["completed"]]
     returns = [episode["return"] for episode in completed]
     lengths = [episode["length"] for episode in completed]

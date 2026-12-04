@@ -29,7 +29,7 @@ def require_parallel_group_start(adapter):
         )
 
 
-def _serve(connection, spec, threads):
+def _serve(connection, spec, threads, mode):
     adapter = None
     request = 0
     try:
@@ -37,9 +37,17 @@ def _serve(connection, spec, threads):
 
         torch.set_num_threads(threads)
         adapter = load_online_adapter(spec)
-        require_parallel_group_start(adapter)
+        if mode == "grpo":
+            require_parallel_group_start(adapter)
+            operations = {"reset_group": adapter.reset_group, "step": adapter.step}
+        else:
+            operations = {"reset": adapter.reset, "step": adapter.step}
+            if adapter.capabilities.exact_snapshot:
+                operations.update(
+                    snapshot_state=adapter.snapshot_state,
+                    restore_state=adapter.restore_state,
+                )
         connection.send((request, True, adapter_identity(adapter)))
-        operations = {"reset_group": adapter.reset_group, "step": adapter.step}
         while True:
             request, method, args = connection.recv()
             if method == "close":
@@ -65,7 +73,9 @@ def _serve(connection, spec, threads):
 class SimulatorWorkers:
     """One in-flight request per worker; never retries an issued environment action."""
 
-    def __init__(self, spec, count, timeout, threads, expected_identity):
+    def __init__(
+        self, spec, count, timeout, threads, expected_identity, *, mode="grpo"
+    ):
         self.timeout = timeout
         self.connections, self.processes = [], []
         self.pending, self.sequence = {}, 0
@@ -77,8 +87,8 @@ class SimulatorWorkers:
                 parent, child = context.Pipe()
                 process = context.Process(
                     target=_serve,
-                    args=(child, spec, threads),
-                    name=f"sequifier-grpo-simulator-{index}",
+                    args=(child, spec, threads, mode),
+                    name=f"sequifier-{mode}-simulator-{index}",
                 )
                 try:
                     process.start()
@@ -107,7 +117,13 @@ class SimulatorWorkers:
             raise RuntimeError(
                 "simulator is closed or already has an in-flight request"
             )
-        if method not in {"reset_group", "step"}:
+        if method not in {
+            "reset_group",
+            "step",
+            "reset",
+            "snapshot_state",
+            "restore_state",
+        }:
             raise ValueError(f"unsupported simulator operation: {method}")
         self.sequence += 1
         self.pending[index] = (self.sequence, method, time.monotonic() + self.timeout)

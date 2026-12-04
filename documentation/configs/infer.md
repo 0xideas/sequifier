@@ -38,6 +38,33 @@ PyTorch (`.pt`) or ONNX (`.onnx`) model.
 sequifier infer --config-path configs/infer.yaml
 ```
 
+## Parallel offline inference
+
+Set `run.execution.parallel.devices` to allocate one worker process per device slot.
+For example, the following configuration uses two GPUs. Repeating `cpu` allocates
+multiple CPU processes.
+
+```yaml
+run:
+  execution:
+    parallel:
+      devices: [cuda:0, cuda:1]
+    batch_size: 32
+```
+
+Forecast and embedding workers first divide the models in `artifact.paths` among the slots. With extra
+slots, workers share a model's sorted PT or Parquet input shards, or the batches
+of an indexed view. Output part numbers identify the same inputs as in serial
+execution. Sampling and dropout use independent random streams for each model
+and partition. Keep the device list and seed fixed to replay a stochastic run.
+
+For offline policy inference, each device slot loads the selected actor. The
+coordinator builds complete decision histories and distributes consecutive batches
+round-robin. Predictions and categorical probabilities retain their input order
+and output part boundaries. Policy sampling derives a stream from the run seed
+and batch index, so changing worker count preserves the draws for a fixed batch
+size and device type. A rollout from a single seed executes sequentially.
+
 ## Start here: ONNX
 
 > **GPU ONNX inference requires `onnxruntime-gpu`.** If you set `run.execution.device: cuda`,

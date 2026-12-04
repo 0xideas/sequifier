@@ -11,6 +11,7 @@ from sequifier.model.decoder_features import (
     DepthReadout,
     FeatureReadout,
     GroupedReadout,
+    JointTargetsReadout,
     StaticReadout,
     TemporalConvReadout,
 )
@@ -891,6 +892,7 @@ def resolve_decoding_plan(hparams: ResolvedModelInterface) -> DecodingPlan:
         if branch_config.type not in {
             *DECODER_HIDDEN_DIMS,
             "depth_layout",
+            "joint_targets",
             "static_readout",
             "grouped",
             "feature_pool",
@@ -1035,6 +1037,11 @@ def build_target_decoding(
                     hparams.depth_layouts[branch_config.layout],
                     branch_config,
                 )
+            elif branch_config.type == "joint_targets":
+                width = model_dim
+                readout = JointTargetsReadout(
+                    width, hparams.decoder.support_length, branch_config
+                )
             elif branch_config.type == "temporal_conv":
                 width = branch_config.channels
                 readout = TemporalConvReadout(
@@ -1062,6 +1069,18 @@ def build_target_decoding(
                     name: hash_codecs[name] for name in targets if name in hash_codecs
                 },
             )
+            if branch_config.type == "joint_targets":
+                # Real coordinates at the same slot position share a regression head.
+                # Categorical targets retain their own vocabulary or hash projection.
+                heads = branches[branch.name].output_layers
+                for axis in zip(*branch_config.slots, strict=True):
+                    real_targets = [
+                        name
+                        for name in axis
+                        if hparams.target_column_types[name] == "real"
+                    ]
+                    for name in real_targets[1:]:
+                        heads[name] = heads[real_targets[0]]
         else:
             branches[branch.name] = TargetDecoderBranch(
                 target_columns=list(branch.target_columns),

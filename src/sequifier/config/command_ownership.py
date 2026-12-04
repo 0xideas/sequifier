@@ -12,7 +12,12 @@ class CommandRunSettings(Settings):
     project_root: str = "."
 
 
+class InferenceParallelSettings(Settings):
+    devices: list[str] = Field(min_length=2)
+
+
 class InferenceExecutionSettings(Settings):
+    parallel: InferenceParallelSettings | None = None
     device: str = "cpu"
     batch_size: int = Field(default=1, gt=0)
 

@@ -190,17 +190,22 @@ def _execute_inference(config):
         infer_policy(config)
         return
 
+    _seed_inference(config)
+    infer_worker(config)
+
+
+def _seed_inference(config):
     configure_determinism(config.seed, config.enforce_determinism)
     # Seed once for this CLI run, before creating any ORT sessions.
     # ORT takes a signed int32. Preserve all 32 bits of the authored seed.
     ort_seed = config.seed if config.seed < 2**31 else config.seed - 2**32
     onnxruntime.set_seed(ort_seed)
 
-    infer_worker(config)
-
 
 @beartype
-def load_pt_dataset(data_path: str, start_pct: float, end_pct: float) -> Iterator[Any]:
+def load_pt_dataset(
+    data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
+) -> Iterator[Any]:
     """Yield a percentage slice of sorted top-level PT files."""
     pt_files = sorted(Path(data_path).glob("*.pt"))
 
@@ -208,7 +213,7 @@ def load_pt_dataset(data_path: str, start_pct: float, end_pct: float) -> Iterato
     start_idx = int(total * start_pct / 100)
     end_idx = int(total * end_pct / 100)
 
-    for pt_file in pt_files[start_idx:end_idx]:
+    for pt_file in pt_files[start_idx + partition[0] : end_idx : partition[1]]:
         from sequifier.config.depth_layout import DepthLayoutRegistryModel
         from sequifier.config.metadata import validate_persisted_metadata_versions
         from sequifier.io.pt_payload import load_pt_payload
@@ -230,7 +235,7 @@ def load_pt_dataset(data_path: str, start_pct: float, end_pct: float) -> Iterato
 
 @beartype
 def load_parquet_folder_dataset(
-    data_path: str, start_pct: float, end_pct: float
+    data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
 ) -> Iterator[Any]:
     """Yield a percentage slice of sorted top-level Parquet files."""
     parquet_files = sorted(Path(data_path).glob("*.parquet"))
@@ -239,7 +244,9 @@ def load_parquet_folder_dataset(
     start_idx = int(total * start_pct / 100)
     end_idx = int(total * end_pct / 100)
 
-    for parquet_file in parquet_files[start_idx:end_idx]:
+    for parquet_file in parquet_files[
+        start_idx + partition[0] : end_idx : partition[1]
+    ]:
         yield pl.read_parquet(parquet_file)
 
 
@@ -558,7 +565,7 @@ def _windowed_inference_batch(
     raise TypeError(f"Unsupported preprocessed inference chunk: {type(data).__name__}")
 
 
-def _indexed_inference_batches(config):
+def _indexed_inference_batches(config, partition=(0, 1)):
     from sequifier.objectives import get_objective_class
 
     view = config._indexed_view
@@ -586,7 +593,11 @@ def _indexed_inference_batches(config):
             forecast,
         )
     return view.tensor_batches(
-        metadata, config.input_columns, config.storage_layout.window_length, entries
+        metadata,
+        config.input_columns,
+        config.storage_layout.window_length,
+        entries,
+        partition=partition,
     )
 
 
@@ -594,6 +605,8 @@ def _indexed_inference_batches(config):
 def infer_worker(
     config: ResolvedInferenceConfig,
     percentage_limits: tuple[float, float] = (0.0, 100.0),
+    *,
+    partition=(0, 1),
 ):
     """Load data, instantiate models, and run the configured inference mode."""
     indexed = getattr(config, "_indexed_view", None) is not None
@@ -614,6 +627,10 @@ def infer_worker(
             )
             config._indexed_view = view
             return infer_worker(config, percentage_limits)
+    if config.run.execution.parallel is not None:
+        from sequifier.io.parallel_inference import run_parallel_inference
+
+        return run_parallel_inference(config, percentage_limits)
     logger.info(f"Reading data from '{config.data_path}'...")
     is_folder_input = not indexed and os.path.isdir(
         normalize_path(config.data_path, config.project_root)
@@ -642,13 +659,15 @@ def infer_worker(
         if not needs_part(config, Path(model.path).stem):
             continue
         if indexed:
-            dataset = _indexed_inference_batches(config)
+            dataset = _indexed_inference_batches(config, partition)
         elif is_folder_input:
             if config.read_format == "pt":
-                dataset = load_pt_dataset(config.data_path, start_pct, end_pct)
+                dataset = load_pt_dataset(
+                    config.data_path, start_pct, end_pct, partition
+                )
             elif config.read_format == "parquet":
                 dataset = load_parquet_folder_dataset(
-                    config.data_path, start_pct, end_pct
+                    config.data_path, start_pct, end_pct, partition
                 )
 
         if dataset is None:
@@ -677,9 +696,13 @@ def infer_worker(
                 validate_probability_destinations(
                     config, model_id, inferer.target_column_types, part_count
                 )
-            infer_generative(config, inferer, model_id, dataset, column_data_types)
+            infer_generative(
+                config, inferer, model_id, dataset, column_data_types, partition
+            )
         if config.task == "embedding":
-            infer_embedding(config, inferer, model_id, dataset, column_data_types)
+            infer_embedding(
+                config, inferer, model_id, dataset, column_data_types, partition
+            )
 
     logger.info("--- Inference Complete ---")
 
@@ -906,12 +929,14 @@ def infer_embedding(
     model_id: str,
     dataset: Union[list[Any], Iterator[Any]],
     column_data_types: dict[str, torch.dtype],
+    partition=(0, 1),
 ) -> None:
     """Write embeddings for each dataset chunk."""
     data_path = config.data_path
     if data_path is None:
         raise ValueError("data_path must be provided or resolved from metadata")
-    for data_id, data in enumerate(dataset):
+    for local_index, data in enumerate(dataset):
+        data_id = partition[0] + local_index * partition[1]
         if not needs_part(config, model_id, data_id):
             continue
         prediction_length = inferer.prediction_length
@@ -1039,6 +1064,7 @@ def infer_generative(
     model_id: str,
     dataset: Union[list[Any], Iterator[Any]],
     column_data_types: dict[str, torch.dtype],
+    partition=(0, 1),
 ):
     """Write generative predictions/probabilities for each dataset chunk."""
     if config.rollout is not None:
@@ -1047,7 +1073,8 @@ def infer_generative(
     data_path = config.data_path
     if data_path is None:
         raise ValueError("data_path must be provided or resolved from metadata")
-    for data_id, data in enumerate(dataset):
+    for local_index, data in enumerate(dataset):
+        data_id = partition[0] + local_index * partition[1]
         if not needs_part(config, model_id, data_id):
             continue
         if config.autoregressive_generation and isinstance(data, pl.DataFrame):
@@ -1219,6 +1246,10 @@ def infer_generative(
                                 target_column
                             )
                         )
+                        if layout is None:
+                            raise ValueError(
+                                f"Depth probabilities require a layout for {target_column}"
+                            )
                         labels = [
                             f"{label}[{i + layout.position_base}]"
                             for i in range(layout.max_depth_length)
@@ -1713,6 +1744,13 @@ class Inferer:
                 raise ValueError(
                     f"Requested ONNX providers are unavailable: {execution_providers}"
                 )
+            if config.device.startswith("cuda:"):
+                execution_providers = [
+                    (
+                        "CUDAExecutionProvider",
+                        {"device_id": int(config.device.split(":")[1])},
+                    )
+                ]
             kwargs = {}
             if config.infer_with_dropout:
                 session_options = onnxruntime.SessionOptions()
