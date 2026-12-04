@@ -4,7 +4,7 @@ import multiprocessing
 import os
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import Lock
 
 import torch
@@ -48,21 +48,40 @@ def create_preprocess_pool(processes):
 
 def ordered_worker_results(processes, function, jobs, *, initializer=None, args=()):
     """Bound outstanding work and propagate a worker exit to the coordinator."""
-    executor = ProcessPoolExecutor(
+    with _executor(processes, initializer, args) as pool:
+        yield from _ordered_results([pool], processes, function, jobs)
+
+
+def ordered_slot_results(initializer, slot_args, function, jobs):
+    """Pin each slot to its own initialized process and assign jobs round-robin."""
+    with ExitStack() as stack:
+        pools = [
+            stack.enter_context(_executor(1, initializer, args)) for args in slot_args
+        ]
+        yield from _ordered_results(pools, len(pools), function, jobs)
+
+
+@contextmanager
+def _executor(processes, initializer, args):
+    pool = ProcessPoolExecutor(
         processes,
         mp_context=multiprocessing.get_context("spawn"),
         initializer=_initialize_worker,
         initargs=(initializer, args),
     )
-    pending = deque()
     try:
-        for job in jobs:
-            # ProcessPoolExecutor starts children lazily in submit().
-            with _spawn_environment():
-                pending.append(executor.submit(function, job))
-            if len(pending) == 2 * processes:
-                yield pending.popleft().result()
-        for result in pending:
-            yield result.result()
+        yield pool
     finally:
-        executor.shutdown(wait=True, cancel_futures=True)
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _ordered_results(pools, processes, function, jobs):
+    pending = deque()
+    for index, job in enumerate(jobs):
+        # ProcessPoolExecutor starts children lazily in submit().
+        with _spawn_environment():
+            pending.append(pools[index % len(pools)].submit(function, job))
+        if len(pending) == 2 * processes:
+            yield pending.popleft().result()
+    for result in pending:
+        yield result.result()

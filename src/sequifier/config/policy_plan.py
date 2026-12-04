@@ -285,6 +285,7 @@ class GroupCollection(OnlineCollection):
 
 
 class EvaluationEpisodesConfig(ConfigModel):
+    parallel: ParallelCollection | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     seeds: list[int] = Field(min_length=1)
     max_episode_steps: int = Field(gt=0)
@@ -308,10 +309,10 @@ class OnlineEvaluationMonitor(ConfigModel):
 
 class OnlineEvaluationConfig(EvaluationEpisodesConfig, PolicyEvaluationTriggers):
     @model_validator(mode="after")
-    def serial_evaluation(self):
+    def validate_batch_size(self):
         if self.batch_size != 1:
             raise ValueError(
-                "online evaluation runs serial episodes; evaluation.batch_size must be 1"
+                "evaluation.batch_size must be 1; configure evaluation.parallel.inference_batch_size for batched online evaluation"
             )
         return self
 

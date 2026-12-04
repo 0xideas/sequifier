@@ -315,6 +315,13 @@ are supported. Censored episodes and unavailable metrics are explicit. GRPO uses
 `score_mean`/`max`, including declared horizons and the fixed reward scale.
 Online intervals count completed collection/update iterations.
 
+For parallel seeded PPO or GRPO evaluation, set `evaluation.parallel` to
+`{workers: 4, inference_batch_size: 4}`. It accepts the same per-worker
+thread and response timeout settings as `collection.parallel`. Each active
+seed has its own simulator slot, history and action RNG. The actor batches
+their decisions on the evaluation device and the report lists episodes in seed
+order. The overall `evaluation.timeout_seconds` includes worker startup.
+
 ## ONNX export
 
 To publish the selected actor after imitation learning, IQL, PPO, GRPO, DPO, or a mixed

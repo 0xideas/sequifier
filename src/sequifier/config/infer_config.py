@@ -299,10 +299,11 @@ def _resolve_policy_inference(
     request: PolicyInferenceConfig,
 ) -> ResolvedPolicyInferenceConfig:
     (model_path,) = request.model_paths
-    if model_path.lower().endswith(".onnx") and request.device.split(":")[0] not in {
-        "cpu",
-        "cuda",
-    }:
+    parallel = request.run.execution.parallel
+    devices = parallel.devices if parallel else [request.device]
+    if model_path.lower().endswith(".onnx") and any(
+        device.split(":")[0] not in {"cpu", "cuda"} for device in devices
+    ):
         raise ValueError("ONNX policy inference requires CPU or CUDA")
     model = ResolvedInferenceModel.load(
         normalize_path(model_path, request.project_root),
