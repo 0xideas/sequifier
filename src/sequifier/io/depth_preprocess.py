@@ -172,28 +172,23 @@ def _merged_items(
     capacity: int,
     stop_key: tuple[int, int] | None = None,
 ) -> Generator[RawItem, None, None]:
-    """Merge sorted files, spilling intermediate runs only beyond the fan-in limit."""
-    if len(files) <= _MERGE_FAN_IN:
-        yield from _merge_streams(
-            [
-                _file_items(path, read_format, columns, capacity, stop_key)
-                for path in files
-            ]
-        )
-        return
+    streams = [
+        _file_items(path, read_format, columns, capacity, stop_key) for path in files
+    ]
+    yield from _bounded_merge(streams)
 
+
+def _bounded_merge(streams):
+    """Merge lazy generators, spilling only beyond the open-file limit."""
+    if len(streams) <= _MERGE_FAN_IN:
+        yield from _merge_streams(streams)
+        return
     with tempfile.TemporaryDirectory(prefix="depth-merge-") as directory:
         paths = []
-        for start in range(0, len(files), _MERGE_FAN_IN):
+        for start in range(0, len(streams), _MERGE_FAN_IN):
             path = Path(directory) / f"first-{start}.run"
-            group = files[start : start + _MERGE_FAN_IN]
             with path.open("wb") as file:
-                for item in _merge_streams(
-                    [
-                        _file_items(source, read_format, columns, capacity, stop_key)
-                        for source in group
-                    ]
-                ):
+                for item in _merge_streams(streams[start : start + _MERGE_FAN_IN]):
                     pickle.dump(item, file, protocol=pickle.HIGHEST_PROTOCOL)
             paths.append(path)
         generation = 0
@@ -506,6 +501,11 @@ class DepthFitPlan:
                     features.observe(frame, [name], self.rules)
         return features
 
+    def fit_file(self, read_format, required, stop, path):
+        return self.observe_items(
+            _file_items(path, read_format, required, self.layout.max_depth_length, stop)
+        )
+
     def fit_parquet_group(self, path, required, group):
         return self.observe_items(
             _file_items(
@@ -533,6 +533,17 @@ class DepthItemEncoder:
     @property
     def layout(self):
         return self.layouts[self.layout_name]
+
+    def physical_item(self, item):
+        domain = {column: item.rows[0][column] for column in self.shallow}
+        for column in self.layout.columns:
+            dense = [None] * self.layout.max_depth_length
+            for row in item.rows:
+                dense[row[self.layout.position_column] - self.layout.position_base] = (
+                    row[column]
+                )
+            domain[column] = dense
+        return domain
 
     def encode(self, item):
         rows, curriculum = _validated_item_rows(
@@ -683,17 +694,83 @@ def _render_depth_windows(
     return expected
 
 
-def _render_parquet_sequence(job):
+def _index_source(job):
+    """Store each selected item once, retaining a byte range per sequence."""
+    path, destination, read_format, required, capacity, stop = job
+    ranges = {}
+    with destination.open("wb") as out:
+        for item in _file_items(path, read_format, required, capacity, stop):
+            start = out.tell()
+            pickle.dump(item, out, protocol=pickle.HIGHEST_PROTOCOL)
+            if item.sequence_id not in ranges:
+                ranges[item.sequence_id] = [destination, start, 0]
+            ranges[item.sequence_id][2] = out.tell()
+    return ranges
+
+
+def _read_sequence_run(path, start, stop):
+    with path.open("rb") as source:
+        source.seek(start)
+        while source.tell() < stop:
+            yield pickle.load(source)
+
+
+def _encoded_sequence(encoder, passthrough, items):
+    from sequifier.config.depth_layout import depth_mask_metadata_key
+    from sequifier.io.sample_order import curriculum_storage_column
+    from sequifier.io.sequence import DOMAIN_OBSERVATIONS
+
+    records = []
+    for item in items:
+        values, mask, curriculum = encoder.encode(item)
+        record = {
+            "sequenceId": item.sequence_id,
+            "itemPosition": item.position,
+            depth_mask_metadata_key(encoder.layout_name): mask.tolist(),
+            **{
+                column: value.tolist() if isinstance(value, np.ndarray) else value
+                for column, value in values.items()
+            },
+        }
+        record[DOMAIN_OBSERVATIONS] = encoder.physical_item(item)
+        for column in passthrough:
+            value = item.rows[0][column]
+            if any(row[column] != value for row in item.rows[1:]):
+                raise ValueError(
+                    f"{column}: passthrough values disagree for outer item {(item.sequence_id, item.position)}"
+                )
+            record[column] = value
+        if curriculum is not None:
+            record.update(
+                (curriculum_storage_column(column), value)
+                for column, value in zip(encoder.curriculum, curriculum)
+            )
+        records.append(record)
+    return pl.DataFrame(records)
+
+
+def _encode_sequence_run(job):
+    encoder, passthrough, entries, destination = job
+    items = _bounded_merge([_read_sequence_run(*entry) for entry in entries])
+    with closing(items):
+        _encoded_sequence(encoder, passthrough, items).write_parquet(destination)
+    return destination
+
+
+def _render_depth_sequence(job):
     encoder = job["encoder"]
     sequence = job["sequence"]
-    items = _file_items(
-        job["path"],
-        "parquet",
-        job["required"],
-        encoder.layout.max_depth_length,
-        row_groups=job["row_groups"],
-        sequence_id=sequence[0],
-    )
+    if "runs" in job:
+        items = _bounded_merge([_read_sequence_run(*entry) for entry in job["runs"]])
+    else:
+        items = _file_items(
+            job["path"],
+            "parquet",
+            job["required"],
+            encoder.layout.max_depth_length,
+            row_groups=job["row_groups"],
+            sequence_id=sequence[0],
+        )
 
     def shard_path(split, index):
         return (
@@ -852,6 +929,7 @@ def preprocess_depth(owner, selected_columns):
     first_positions = {}
     selected_count = 0
     previous = None
+    multi_file = len(files) > 1 and owner.num_workers > 1
     parallel_groups = None
     parallel_audits = None
     if (
@@ -972,19 +1050,25 @@ def preprocess_depth(owner, selected_columns):
         rules,
         fit_end,
     )
-    if parallel_groups is not None and existing is None:
+    if (multi_file or parallel_groups is not None) and existing is None:
         from sequifier.preprocess import _create_preprocess_pool
 
-        workers = min(owner.num_workers, len(parallel_groups))
+        partitions = files if multi_file else parallel_groups
+        assert partitions is not None
+        workers = min(owner.num_workers, len(partitions))
         logger.info(
             "Depth metadata fit: {} source partitions across {} workers",
-            len(parallel_groups),
+            len(partitions),
             workers,
         )
         features = FeatureStatistics()
         with _create_preprocess_pool(workers) as pool:
-            worker = partial(fit_plan.fit_parquet_group, files[0], required)
-            for summary in pool.imap(worker, parallel_groups):
+            worker = (
+                partial(fit_plan.fit_file, config.read_format, required, selected_stop)
+                if multi_file
+                else partial(fit_plan.fit_parquet_group, files[0], required)
+            )
+            for summary in pool.imap(worker, partitions):
                 features.merge(summary)
         check_sources()
     else:
@@ -1008,55 +1092,61 @@ def preprocess_depth(owner, selected_columns):
         cardinality=owner.cardinality_config,
     )
 
-    def physical_item(item):
-        domain = {column: item.rows[0][column] for column in shallow}
-        for column in layout.columns:
-            dense = [None] * layout.max_depth_length
-            for row in item.rows:
-                dense[row[layout.position_column] - layout.position_base] = row[column]
-            domain[column] = dense
-        return domain
+    def index_sources(pool, directory):
+        sequence_runs = {}
+        jobs = (
+            (
+                path,
+                Path(directory) / f"{index}.run",
+                config.read_format,
+                required,
+                layout.max_depth_length,
+                selected_stop,
+            )
+            for index, path in enumerate(files)
+        )
+        for ranges in pool.imap(_index_source, jobs):
+            for sid, entry in ranges.items():
+                sequence_runs.setdefault(sid, []).append(entry)
+        return sequence_runs
 
     if owner.output.indexed:
         from itertools import groupby
 
-        from sequifier.config.depth_layout import depth_mask_metadata_key
-        from sequifier.io.sample_order import curriculum_storage_column
-        from sequifier.io.sequence import DOMAIN_OBSERVATIONS
-
         owner._export_metadata(fitted)
-        for sid, items in groupby(selected_items(), key=lambda item: item.sequence_id):
-            records = []
-            for item in items:
-                values, mask, curriculum = encoder.encode(item)
-                record = {
-                    "sequenceId": sid,
-                    "itemPosition": item.position,
-                    depth_mask_metadata_key(name): mask.tolist(),
-                    **{
-                        column: value.tolist()
-                        if isinstance(value, np.ndarray)
-                        else value
-                        for column, value in values.items()
-                    },
-                }
-                record[DOMAIN_OBSERVATIONS] = physical_item(item)
-                for column in config.indexed_passthrough:
-                    value = item.rows[0][column]
-                    if any(row[column] != value for row in item.rows[1:]):
-                        raise ValueError(
-                            f"{column}: passthrough values disagree for outer item {(sid, item.position)}"
-                        )
-                    record[column] = value
-                if curriculum is not None:
-                    record.update(
-                        (curriculum_storage_column(column), value)
-                        for column, value in zip(
-                            configured_curriculum_columns, curriculum
-                        )
+        if multi_file:
+            from sequifier.preprocess import _create_preprocess_pool
+
+            with (
+                tempfile.TemporaryDirectory(dir=scratch_root) as directory,
+                _create_preprocess_pool(
+                    min(owner.num_workers, max(len(files), len(sequence_counts)))
+                ) as pool,
+            ):
+                ranges = index_sources(pool, directory)
+                jobs = (
+                    (
+                        encoder,
+                        config.indexed_passthrough,
+                        ranges[sid],
+                        Path(directory) / f"{sid}.parquet",
                     )
-                records.append(record)
-            owner.output.write_sequences(pl.DataFrame(records), assignments)
+                    for sid in sequence_counts
+                )
+                for destination in pool.imap(_encode_sequence_run, jobs):
+                    owner.output.write_sequences(
+                        pl.read_parquet(destination), assignments
+                    )
+                    destination.unlink()
+            check_sources()
+        else:
+            for _, items in groupby(
+                selected_items(), key=lambda item: item.sequence_id
+            ):
+                owner.output.write_sequences(
+                    _encoded_sequence(encoder, config.indexed_passthrough, items),
+                    assignments,
+                )
         return
 
     owner._write_or_validate_resume_manifest(selected_columns, "pt", fitted)
@@ -1064,7 +1154,7 @@ def preprocess_depth(owner, selected_columns):
     # been committed. The ledger also ties completed shards to this source set.
     ledger_path = scratch_root / "depth-shards.json"
     source_identity = [list(entry) for entry in source_snapshot]
-    parallel_render = parallel_groups is not None
+    parallel_render = multi_file or parallel_groups is not None
     ledger_versions = {
         "serial": ContractVersions.SERIAL_DEPTH_LEDGER,
         "parallel": ContractVersions.PARALLEL_DEPTH_LEDGER,
@@ -1083,8 +1173,7 @@ def preprocess_depth(owner, selected_columns):
             )
         if mode == "parallel" and not parallel_render:
             raise ValueError(
-                "Depth parallel resume requires the original Parquet row groups "
-                "and num_workers > 1"
+                "Depth parallel resume requires the original input partitions and num_workers > 1"
             )
         parallel_render = mode == "parallel"
     else:
@@ -1108,7 +1197,7 @@ def preprocess_depth(owner, selected_columns):
                 {
                     "sequenceId": item.sequence_id,
                     "itemPosition": item.position,
-                    DOMAIN_OBSERVATIONS: physical_item(item),
+                    DOMAIN_OBSERVATIONS: encoder.physical_item(item),
                 }
                 for item in batch
             ],
@@ -1170,8 +1259,8 @@ def preprocess_depth(owner, selected_columns):
     if parallel_render:
         from sequifier.preprocess import _create_preprocess_pool
 
-        row_group_audits = parallel_audits
-        assert row_group_audits is not None
+        row_group_audits = parallel_audits or []
+
         check_sources()
         # A worker can be interrupted after replacing a payload but before its
         # result reaches the parent ledger. Such files have no committed record.
@@ -1183,40 +1272,53 @@ def preprocess_depth(owner, selected_columns):
                 stale.unlink()
         expected_shards = set()
 
-        def render_jobs():
-            for index, sequence in enumerate(sequences):
-                sid = sequence[0]
-                yield {
-                    "path": files[0],
-                    "row_groups": [
-                        audit.index for audit in row_group_audits if sid in audit.counts
-                    ],
-                    "required": required,
-                    "sequence": sequence,
-                    "sequence_index": index,
-                    "encoder": encoder,
-                    "split_paths": owner.split_paths,
-                    "scratch_root": scratch_root,
-                    "completed": completed,
-                    "plan": owner.window_plan,
-                    "batches_per_file": config.batches_per_file,
-                }
+        with tempfile.TemporaryDirectory(
+            prefix="depth-sequences-", dir=scratch_root
+        ) as directory:
 
-        logger.info(
-            "Depth windows: {} sequences across {} workers",
-            len(sequence_counts),
-            min(owner.num_workers, len(sequence_counts)),
-        )
-        with _create_preprocess_pool(
-            min(owner.num_workers, len(sequence_counts))
-        ) as pool:
-            for names, records in pool.imap_unordered(
-                _render_parquet_sequence, render_jobs()
-            ):
-                expected_shards.update(names)
-                ledger["shards"].update(records)
-                commit_ledger()
-        check_sources()
+            def render_jobs():
+                for index, sequence in enumerate(sequences):
+                    sid = sequence[0]
+                    yield {
+                        **(
+                            {"runs": sequence_runs[sid]}
+                            if multi_file
+                            else {
+                                "path": files[0],
+                                "row_groups": [
+                                    audit.index
+                                    for audit in row_group_audits
+                                    if sid in audit.counts
+                                ],
+                            }
+                        ),
+                        "required": required,
+                        "sequence": sequence,
+                        "sequence_index": index,
+                        "encoder": encoder,
+                        "split_paths": owner.split_paths,
+                        "scratch_root": scratch_root,
+                        "completed": completed,
+                        "plan": owner.window_plan,
+                        "batches_per_file": config.batches_per_file,
+                    }
+
+            logger.info(
+                "Depth windows: {} sequences across {} workers",
+                len(sequence_counts),
+                min(owner.num_workers, len(sequence_counts)),
+            )
+            with _create_preprocess_pool(
+                min(owner.num_workers, max(len(sequence_counts), len(files)))
+            ) as pool:
+                sequence_runs = index_sources(pool, directory) if multi_file else {}
+                for names, records in pool.imap_unordered(
+                    _render_depth_sequence, render_jobs()
+                ):
+                    expected_shards.update(names)
+                    ledger["shards"].update(records)
+                    commit_ledger()
+            check_sources()
     else:
 
         def record_shard(filename, record):

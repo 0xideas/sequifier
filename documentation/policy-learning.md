@@ -270,7 +270,13 @@ threads per simulator, and `parallel.timeout_seconds` (default `120`) sets respo
 deadlines from dispatch. Worker factories/configurations must be importable and
 picklable; custom Python entry points require a `__main__` guard.
 
-An adapter must explicitly declare `supports_parallel_group_start = True` before
+PPO accepts the same `collection.parallel` settings. Each rank keeps up to
+`workers` live environments, capped by its share of the iteration horizon.
+The learner batches action and value inference, computes advantages within each
+trajectory, and normalizes over the collection. Exact checkpoints retain each
+slot's environment snapshot, history, and action RNG state.
+
+A GRPO adapter must explicitly declare `supports_parallel_group_start = True` before
 workers can be enabled. This promises that a portable group token restores the
 same scenario in an independent adapter instance and that `create_group_start`
 depends on its seed/configuration, not the live trajectory. Existing adapters

@@ -691,13 +691,15 @@ class IndexedView:
                 validate_sequence_ids(frame)
             return frame
 
-    def tensor_batches(self, metadata, columns, width, entries=None):
+    def tensor_batches(
+        self, metadata, columns, width, entries=None, *, partition=(0, 1)
+    ):
         if entries is None:
             chunks = WindowIndex(self, width).chunks()
         else:
             rows = iter(entries)
             chunks = iter(lambda: list(islice(rows, WINDOW_CHUNK_SIZE)), [])
-        for chunk in chunks:
+        for chunk in islice(chunks, partition[0], None, partition[1]):
             yield self.tensor_batch(chunk, metadata, columns, width)
 
     def tensor_batch(self, entries, metadata: DatasetMetadata, columns, width):

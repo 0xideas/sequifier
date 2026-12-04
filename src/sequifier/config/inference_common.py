@@ -107,6 +107,12 @@ class InferenceExecutionConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_resources(self):
+        if self.run.execution.parallel and (
+            self.task == "policy" or self.rollout is not None
+        ):
+            raise ValueError(
+                "parallel inference requires offline forecast or embedding"
+            )
         if self.output_path is not None and len(self.model_paths) != 1:
             raise ValueError("output_path requires exactly one model path")
         rollout = self.rollout

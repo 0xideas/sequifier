@@ -46,6 +46,7 @@ class PPORolloutBuffer:
     advantages: tuple[float, ...]
     targets: tuple[float, ...]
     estimated_bytes: int
+    collection_ends: frozenset[int] = frozenset()
 
     def __len__(self):
         return len(self.decisions)

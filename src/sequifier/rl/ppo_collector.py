@@ -74,52 +74,73 @@ class PPOCollector:
                     if result.terminated
                     else float(self.value(self.cursor.inputs)[0])
                 )
-                if not torch.isfinite(
-                    torch.tensor(successor_value, dtype=torch.float32)
-                ):
-                    raise ValueError("non-finite PPO successor value")
-                successor_reference = builder.append_frame(self.cursor.history.current)
-                reward = float(result.reward) * self.phase.reward_scale
-                if not torch.isfinite(
-                    torch.tensor([reward, successor_value], dtype=torch.float32)
-                ).all():
-                    raise ValueError("reward or successor V exceeds finite FP32 range")
-                builder.append(
-                    PPODecision(
-                        current_reference,
-                        successor_reference,
-                        decision.action,
-                        decision.domain_action,
-                        decision.log_probability,
-                        decision.value,
-                        decision.entropy,
-                        reward,
-                        float(result.reward),
-                        successor_value,
-                        result.terminated,
-                        result.truncated,
-                        current.episode_id,
-                        current.step_id,
-                        policy_version,
-                    )
+                current_reference = self.record(
+                    builder,
+                    current_reference,
+                    decision,
+                    result,
+                    successor_value,
+                    current,
+                    completed,
                 )
-                current_reference = successor_reference
-                if self.cursor.ended:
-                    completed.append(
-                        {
-                            "episode_id": current.episode_id,
-                            "return": self.cursor.episode_return,
-                            "length": self.cursor.episode_length,
-                            "terminated": result.terminated,
-                            "truncated": result.truncated,
-                            "success": result.success,
-                        }
-                    )
         return builder.seal(
             self.phase.gamma,
             self.phase.gae_lambda,
             self.phase.normalize_advantages if normalize is None else normalize,
         ), completed
+
+    def record(
+        self,
+        builder,
+        current_reference,
+        decision,
+        result,
+        successor_value,
+        current,
+        completed,
+    ):
+        if not torch.isfinite(torch.tensor(successor_value, dtype=torch.float32)):
+            raise ValueError("non-finite PPO successor value")
+        successor_reference = builder.append_frame(self.cursor.history.current)
+        reward = float(result.reward) * self.phase.reward_scale
+        if not torch.isfinite(
+            torch.tensor([reward, successor_value], dtype=torch.float32)
+        ).all():
+            raise ValueError("reward or successor V exceeds finite FP32 range")
+        builder.append(
+            PPODecision(
+                current_reference,
+                successor_reference,
+                decision.action,
+                decision.domain_action,
+                decision.log_probability,
+                decision.value,
+                decision.entropy,
+                reward,
+                float(result.reward),
+                successor_value,
+                result.terminated,
+                result.truncated,
+                current.episode_id,
+                current.step_id,
+                builder.version,
+            )
+        )
+        if self.cursor.ended:
+            completed.append(
+                {
+                    "episode_id": current.episode_id,
+                    "return": self.cursor.episode_return,
+                    "length": self.cursor.episode_length,
+                    "terminated": result.terminated,
+                    "truncated": result.truncated,
+                    "success": result.success,
+                }
+            )
+        return successor_reference
+
+    def close(self):
+        self.cursor.close()
 
     def state_dict(self):
         return {

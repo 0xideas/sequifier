@@ -277,7 +277,7 @@ PT output.
 | Field | Type | Mandatory | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `run.reproducibility.seed` | `int` | No | `1010` | Random seed for reproducibility. |
-| `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Depth preprocessing parallelizes a single Parquet file only when it has multiple row groups and `max_rows` is unset. |
+| `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Depth preprocessing supports multi-file CSV and Parquet inputs and uncapped single Parquet files with multiple row groups. |
 | `batches_per_file` | `int` | No | `1024` | Buffer flush threshold per split. For flat input, counts sequence-window groups in PT and Parquet output (including merged output); a byte limit can flush earlier. For depth input, counts windows in PT output. |
 | `process_by_file` | `bool` | No | `true` | Memory optimization. If `true`, processes one input file at a time. |
 
@@ -521,8 +521,10 @@ split extraction. Materialization encodes each item once and uses bounded
 windows and output batches; `batches_per_file` bounds the number of windows
 accumulated per split. For a single Parquet file with multiple row groups and
 no `max_rows`, this adapter uses `run.execution.data_loading.num_workers` to parallelize auditing, metadata
-fitting, and window materialization. Other depth inputs use the sequential
-merge path.
+fitting, and window materialization. For multi-file inputs, workers fit the selected
+items by file and materialize PT windows by sequence. Temporary runs index the
+items by sequence so a worker can read just the relevant byte ranges from each
+source. The global coordinate audit still checks items beyond `max_rows`.
 
 Child positions map to physical slots by subtracting `position_base`. Without
 `allow_gaps`, occupied slots must be a prefix starting at zero. Tail padding is

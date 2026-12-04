@@ -253,10 +253,18 @@ class PPOSequenceOutput(SequenceOutputColumns):
     include_scores: bool = False
 
 
+class ParallelCollection(ConfigModel):
+    workers: int = Field(ge=2)
+    inference_batch_size: int = Field(default=32, gt=0)
+    timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    threads_per_worker: int = Field(default=1, gt=0)
+
+
 class PPOCollection(OnlineCollection):
     output: PPOSequenceOutput | None = None
     env_steps_per_iteration: int = Field(gt=0)
     allow_partial_rollout: bool = True
+    parallel: ParallelCollection | None = None
 
 
 class PPOBudget(ConfigModel):
@@ -266,13 +274,6 @@ class PPOBudget(ConfigModel):
 class GroupBudget(ConfigModel):
     groups: int = Field(gt=0)
     max_env_steps: int | None = Field(default=None, gt=0)
-
-
-class ParallelCollection(ConfigModel):
-    workers: int = Field(ge=2)
-    inference_batch_size: int = Field(default=32, gt=0)
-    timeout_seconds: float = Field(default=120.0, gt=0, allow_inf_nan=False)
-    threads_per_worker: int = Field(default=1, gt=0)
 
 
 class GroupCollection(OnlineCollection):

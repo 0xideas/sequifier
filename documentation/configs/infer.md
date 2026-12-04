@@ -38,6 +38,26 @@ PyTorch (`.pt`) or ONNX (`.onnx`) model.
 sequifier infer --config-path configs/infer.yaml
 ```
 
+## Parallel forecast and embedding inference
+
+Set `run.execution.parallel.devices` to allocate one worker process per device slot.
+For example, the following configuration uses two GPUs. Repeating `cpu` allocates
+multiple CPU processes.
+
+```yaml
+run:
+  execution:
+    parallel:
+      devices: [cuda:0, cuda:1]
+    batch_size: 32
+```
+
+Workers first divide the models in `artifact.paths` among the slots. With extra
+slots, workers share a model's sorted PT or Parquet input shards, or the batches
+of an indexed view. Output part numbers identify the same inputs as in serial
+execution. Sampling and dropout use independent random streams for each model
+and partition. Keep the device list and seed fixed to replay a stochastic run.
+
 ## Start here: ONNX
 
 > **GPU ONNX inference requires `onnxruntime-gpu`.** If you set `run.execution.device: cuda`,
