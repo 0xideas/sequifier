@@ -423,9 +423,14 @@ def load_inferer_config(
     from sequifier.config.command_ownership import apply_run_overrides
 
     config_values, cli_values = apply_run_overrides(config_values, cli_values)
-    from sequifier.config.inference_request import REQUESTS, inference_overrides
+    from sequifier.config.inference_request import (
+        REQUESTS,
+        inference_overrides,
+        normalize_request_inputs,
+    )
 
     composed = merge_config_fragments((config_values, inference_overrides(cli_values)))
+    normalize_request_inputs(composed)
     from sequifier.config.command_ownership import bind_request_seed
 
     public_request = REQUESTS.validate_python(
