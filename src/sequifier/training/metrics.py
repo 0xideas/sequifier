@@ -193,7 +193,7 @@ def model_metric_tables(project_root, model_name, study_name=None):
                 break
 
 
-def restore_metric_positions(tables, run_id, positions, missing_offset=None):
+def restore_metric_positions(tables, run_id, positions):
     tables = list(tables)
     sizes = {path.name: path.stat().st_size for path, _ in tables if path.is_file()}
     for name, offset in positions.items():
@@ -202,8 +202,9 @@ def restore_metric_positions(tables, run_id, positions, missing_offset=None):
         if sizes.get(name, 0) < offset:
             raise ValueError(f"Metric table shorter than checkpoint position: {name}")
     for path, fields in tables:
-        offset = positions.get(path.name, missing_offset)
-        if offset is None or sizes.get(path.name, 0) == offset:
+        # A table first created after a mixed-run boundary has no committed rows.
+        offset = positions.get(path.name, 0)
+        if sizes.get(path.name, 0) == offset:
             continue
         with atomic_path(path, durable=True) as temporary:
             with path.open("rb") as source, temporary.open("wb") as target:
@@ -222,8 +223,11 @@ def restore_metric_positions(tables, run_id, positions, missing_offset=None):
                 if offset == 0:
                     writer.writeheader()
                 with path.open(encoding="utf-8", newline="") as source:
-                    source.seek(offset)
-                    rows = csv.DictReader(source, fieldnames=fields if offset else None)
+                    rows = csv.DictReader(source)
+                    if rows.fieldnames != fields:
+                        raise ValueError(f"Unexpected metric table header in {path}")
+                    if offset:
+                        source.seek(offset)
                     writer.writerows(row for row in rows if row["run_id"] != run_id)
 
 
@@ -334,7 +338,10 @@ class StructuredMetricWriters:
 
     def restore_positions(self, run_id, positions):
         """Remove this run's uncommitted suffix, preserving other runs' rows."""
-        restore_metric_positions(self._tables(), run_id, positions)
+        tables = self._tables()
+        if positions.keys() != {path.name for path, _ in tables}:
+            raise ValueError("Checkpoint metric positions differ from the run's tables")
+        restore_metric_positions(tables, run_id, positions)
 
     @beartype
     def _common(

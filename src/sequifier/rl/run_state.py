@@ -206,8 +206,8 @@ class PhaseSession:
             self._restore_optimizers(saved, field)
         self.sampler = torch.Generator().manual_seed(context.identity.sampling_seed)
         self.state = context.resume_state or {}
-        streams = self.state["rank_states"] if self.state else None
-        if streams is not None:
+        if self.state:
+            streams = self.state["rank_states"]
             if len(streams) != self.strategy.world_size:
                 raise ValueError("Policy checkpoint requires its original world size")
             self.state = {**self.state, **streams[self.strategy.rank]}
@@ -561,17 +561,13 @@ class PhaseSession:
             return
         started = time.monotonic()
         extra = payload() if payload is not None else {}
-        random = capture_rng_state(self.context.actor.device)
         local = {
-            key: extra[key]
+            key: extra.pop(key)
             for key in ("collector", "environment_state")
             if key in extra
         }
-        rank_states = (
-            self.strategy.gather_for_writer({**local, "random": random})
-            if self.strategy.world_size > 1
-            else None
-        )
+        local["random"] = capture_rng_state(self.context.actor.device)
+        rank_states = self.strategy.gather_for_writer(local)
         self.context.commit(
             {
                 **extra,
@@ -599,7 +595,6 @@ class PhaseSession:
                 if self.context.reference is not None
                 and self.context.phase.reference_config.source == "artifact"
                 else None,
-                "random": random,
             }
         )
 

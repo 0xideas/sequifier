@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +107,7 @@ class RunCheckpoint:
     integration_state: IntegrationState
     training_config: Any
     dependencies: dict[str, dict]
-    input_selection: dict = field(default_factory=dict)
+    input_selection: dict
 
     def validate(self) -> None:
         self.model.validate()
@@ -163,6 +163,7 @@ class RunCheckpoint:
 
         model = ModelArtifact.from_state_dict(envelope["model"])
         training_config = read_training_plan(payload["training_config"])
+        training_config._command_identity = payload["command_identity"]
         loader_parts = payload["loader_state"]["parts"]
         checkpoint = cls(
             model=model,
@@ -185,44 +186,26 @@ class RunCheckpoint:
 
 
 class RunCheckpointStore:
-    """Own filesystem layout and atomic persistence of run checkpoints."""
+    """Resolve the rolling and per-phase checkpoint destinations."""
 
-    def __init__(
-        self, training_config: Any, model_name: str, *, checkpoint_model_name=None
-    ) -> None:
+    def __init__(self, training_config: Any, model_name: str) -> None:
         self.latest_path = checkpoint_path(training_config)
         self.model_name = model_name
         self.study_name = training_config.study_name
         self.project_root = training_config.project_root
-        self.checkpoint_model_name = checkpoint_model_name or model_name
         self.phases = training_config.training_plan
 
-    def path_for(
-        self, suffix: str | None, phase_index: int = 0, *, phase_offset: int = 0
-    ) -> Path:
+    def path_for(self, phase_index: int) -> Path:
         return phase_checkpoint_path(
             self.project_root,
-            self.checkpoint_model_name,
+            self.model_name,
             self.phases[phase_index].name,
             self.study_name,
         )
 
-    def save(self, checkpoint: RunCheckpoint, suffix: str | None) -> Path:
-        destination = self.path_for(suffix, checkpoint.run_state["phase_index"])
-        write_checkpoint_files(
-            checkpoint.state_dict(), destination, self.latest_path, self.project_root
-        )
-        return destination
-
-    def load(self, path: str | Path) -> RunCheckpoint:
-        return load_run_checkpoint(path, self.project_root)
-
 
 def load_run_checkpoint(path: str | Path, project_root) -> RunCheckpoint:
-    payload = load_checkpoint_for_plan(path, project_root)
-    if not isinstance(payload, Mapping):
-        raise ValueError("Run checkpoint payload must be a mapping.")
-    return RunCheckpoint.from_state_dict(payload)
+    return RunCheckpoint.from_state_dict(load_checkpoint_for_plan(path, project_root))
 
 
 def write_checkpoint_files(
@@ -282,21 +265,15 @@ def select_run_checkpoint(path: Path, resume) -> Path | None:
 
 
 def load_checkpoint_for_plan(path, project_root):
-    from zipfile import is_zipfile
-
     from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 
-    payload = torch.load(
-        path, map_location="cpu", weights_only=False, mmap=is_zipfile(path)
-    )
+    payload = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     validate_checkpoint_envelope(payload)
     return checkpoint_paths(payload, project_root, loading=True)
 
 
 def read_resume_seed(run) -> int | None:
     """Read the saved run seed before resolving seed-dependent inputs."""
-    from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
-
     resume = run.recovery.resume
     path = select_run_checkpoint(
         checkpoint_path(run, resume=resume, for_read=True), resume
@@ -316,7 +293,6 @@ def read_resume_seed(run) -> int | None:
         if resume.policy != "required":
             return None
     envelope = load_checkpoint_for_plan(path, run.project_root)
-    validate_checkpoint_envelope(envelope)
     recovery = envelope["recovery"]
     if envelope["recovery_type"] == "supervised":
         recovery = recovery["training_config"]["run"]["reproducibility"]

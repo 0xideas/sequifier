@@ -113,7 +113,6 @@ def run_report(
     completion_reason,
     source_provenance,
     additional_exports=(),
-    status="complete",
     **details,
 ):
     return {
@@ -123,7 +122,7 @@ def run_report(
         "phases": [commit.result for commit in commits],
         "run_id": identity.run_id,
         "session_id": identity.session_id,
-        "status": status,
+        "status": "complete",
         "completion_reason": completion_reason,
         "exports": [
             *(str(path) for path in additional_exports),

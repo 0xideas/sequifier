@@ -73,6 +73,7 @@ def validate_checkpoint_envelope(payload):
             "training_config",
         },
         "policy": {
+            "random_by_rank",
             "plan",
             "phase_state",
             "completed",
@@ -82,6 +83,7 @@ def validate_checkpoint_envelope(payload):
         },
         "learning": {
             "active",
+            "native_checkpoint",
             "completed",
             "dependencies",
             "deferred_dependencies",

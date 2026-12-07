@@ -157,9 +157,9 @@ def completed_request(run, identity, *, preview):
         if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
             raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
         report = load_report(run, checkpoint)
-        saved = report.get("computation", {})
-        if not saved:
+        if not report:
             return False
+        saved = report["computation"]
         project = ProjectFiles(run.project_root)
         change, warnings = compare_request(report["settings"], identity, project)
         if (
@@ -215,8 +215,7 @@ def embedded_references(config, committed):
 
 
 def checkpoint_matches(project, path, saved):
-    baseline = saved.get("checkpoint", {})
-    return not differences(baseline, project.inventory([path]))
+    return not differences(saved["checkpoint"], project.inventory([path]))
 
 
 def changed_dependencies(dependencies, saved, project):
@@ -272,7 +271,7 @@ def publication_observations(config, report, selection):
     project = ProjectFiles(config.project_root)
     previous = report.get("computation", {})
     repaired = set(report.pop("_repaired", ()))
-    old_graphs = previous.get("external_files", {})
+    old_graphs = previous["external_files"] if previous else {}
     external = {}
     for graph in report["exports"]:
         if graph.endswith(".onnx"):
@@ -329,8 +328,9 @@ def publication_observations(config, report, selection):
         },
         "selected_checkpoint": project.name(selected) if selected else None,
         "seed": config.seed,
-        "checkpoint": previous.get("checkpoint")
-        or project.inventory([report["checkpoint_path"]]),
+        "checkpoint": previous["checkpoint"]
+        if previous
+        else project.inventory([report["checkpoint_path"]]),
         "export": config.run.export.model_dump(mode="json"),
     }
 
@@ -364,18 +364,21 @@ def checkpoint_details(envelope):
         )
         return records, recovery["dependencies"], progress
     if kind == "policy":
-        state = recovery["phase_state"] or {}
-        return (
-            recovery["completed"],
-            recovery["data_identity"],
-            {
-                "iterations": state.get("transaction", 0),
-                "env_steps": state.get("env_steps", 0),
-                "max_env_steps": state.get("env_steps", 0),
-                "groups": state.get("groups", 0),
-                "epochs": state.get("batch_order", {}).get("epoch", 0),
-            },
-        )
+        records = recovery["completed"]
+        state = recovery["phase_state"]
+        progress = {}
+        if state is not None:
+            algorithm = recovery["plan"]["phases"][len(records)]["algorithm"]
+            progress["iterations"] = state["transaction"]
+            if algorithm in {"ppo", "grpo"}:
+                progress.update(
+                    env_steps=state["env_steps"], max_env_steps=state["env_steps"]
+                )
+                if algorithm == "grpo":
+                    progress["groups"] = state["groups"]
+            elif algorithm in {"policy_imitation", "dpo"}:
+                progress["epochs"] = state["batch_order"]["epoch"]
+        return records, recovery["data_identity"], progress
     dependencies = dict(recovery["dependencies"])
     for items in recovery["deferred_dependencies"].values():
         dependencies.update(items)
@@ -573,7 +576,7 @@ def training_plan(config):
         return fresh(f"no checkpoint at {checkpoint}")
 
     report = load_report(config, checkpoint)
-    saved = report.get("computation", {})
+    saved = report["computation"] if report else {}
     same_checkpoint = bool(report) and checkpoint_matches(
         project, report["checkpoint_path"], saved
     )
@@ -602,8 +605,11 @@ def training_plan(config):
     selection = envelope["recovery"]["input_selection"] if envelope else {}
     if envelope and not report:
         recovery = envelope["recovery"]
-        started = recovery.get("phase_state") is not None or bool(
-            (recovery.get("active") or {}).get("recovery")
+        started = (
+            envelope["recovery_type"] == "policy"
+            and recovery["phase_state"] is not None
+            or envelope["recovery_type"] == "learning"
+            and recovery["native_checkpoint"] is not None
         )
         selection = {
             **selection,
@@ -667,7 +673,7 @@ def training_plan(config):
             producing_settings=identity if warnings and not change else None,
         )
     saved_outputs = report["outputs"]
-    auxiliary = saved.get("auxiliary", {})
+    auxiliary = saved["auxiliary"]
     previous = {p: saved_outputs[p] for p in auxiliary}
     changed_auxiliary = differences(previous, project.inventory(auxiliary))
     lost_data = [p for p in changed_auxiliary if auxiliary[p].get("trajectory")]
@@ -700,7 +706,7 @@ def publication_plan(config, report, changed_auxiliary):
             saved_outputs.get(project.name(path)), current[project.name(path)]
         )
     ]
-    for graph, files in saved.get("external_files", {}).items():
+    for graph, files in saved["external_files"].items():
         path = project.path(graph)
         if path in expected and path not in missing:
             previous = {p: saved_outputs[p] for p in files}
@@ -773,7 +779,6 @@ def repair_publication(config, plan):
         read_execution_artifact,
         save_model_artifact,
     )
-    from sequifier.artifacts.state_dict import canonicalize_state_dict
     from sequifier.export.policy import export_policy_graphs
 
     project = ProjectFiles(config.project_root)
@@ -838,7 +843,7 @@ def repair_publication(config, plan):
                             or weights
                         )
                     ExportService(config, 0).export(
-                        None, canonicalize_state_dict(weights), options, only=requested
+                        None, weights, options, only=requested
                     )
         else:
             graphs = {

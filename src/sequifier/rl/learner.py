@@ -354,7 +354,7 @@ def execute_policy(
                 "backbone_parent_revision_id": parent_revision_id,
             },
             incoming_actor,
-            capture_rng_state(strategy.device),
+            random_by_rank=[],
             completed=CommittedPhases(config.phases, config.phase_offset),
             run_id=identity.run_id,
             command_identity=config.parent._command_identity,
@@ -366,15 +366,13 @@ def execute_policy(
     if resuming and metrics is not None:
         metrics.writer.restore_positions(identity.run_id, recovery.metric_positions)
     references = PolicyReferences(config, recovery, resuming=resuming)
-    saved_random = capture_rng_state(strategy.device)
-    optimizations = preflight_optimization(config, actor, data)
-    random = recovery.random if resuming else saved_random
-    if "ranks" in random:
-        if len(random["ranks"]) != strategy.world_size:
+    if resuming:
+        if len(recovery.random_by_rank) != strategy.world_size:
             raise ValueError("Policy recovery requires its original world size")
-        random = random["ranks"][strategy.rank]
-    elif resuming and strategy.world_size != 1:
-        raise ValueError("Single-process policy recovery requires world size one")
+        random = recovery.random_by_rank[strategy.rank]
+    else:
+        random = capture_rng_state(strategy.device)
+    optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
     from sequifier.io.output_paths import phase_checkpoint_path
@@ -389,14 +387,12 @@ def execute_policy(
             recovery.phase_index if commit is None else recovery.phase_index - 1
         ]
         destination = phase_path(phase)
-        random = capture_rng_state(strategy.device)
-        if strategy.world_size > 1:
-            random = {"ranks": strategy.gather_for_writer(random)}
+        random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
         def publish():
             assert metrics is not None
             recovery.metric_positions = metrics.writer.checkpoint_positions()
-            payload = recovery.payload(strategy.device, state, random=random)
+            payload = recovery.payload(state, random)
             publication.checkpoint(
                 payload, destination, checkpoint, commit, config.project_root
             )

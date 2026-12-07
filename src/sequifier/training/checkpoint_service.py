@@ -32,12 +32,6 @@ from sequifier.training.loader_state import LoaderStateService
 
 
 @dataclass(frozen=True)
-class CheckpointRequest:
-    suffix: str | None = "latest"
-    identity: Any | None = None
-
-
-@dataclass(frozen=True)
 class LoadedRunCheckpoint:
     checkpoint: RunCheckpoint
     path: Path
@@ -187,14 +181,12 @@ class CheckpointService:
         self.compatibility = compatibility or CheckpointCompatibility()
 
     def save(
-        self, request: CheckpointRequest, run: Any, *, commit: PhaseCommit | None = None
+        self, run: Any, identity=None, *, commit: PhaseCommit | None = None
     ) -> Path | None:
-        path = self.store.path_for(
-            request.suffix, run.state.phase_index, phase_offset=run.state.phase_offset
-        )
+        path = self.store.path_for(run.state.phase_index)
         access = run.optimization.access(run.network)
         run.integrations.emit(
-            CheckpointSaving(access=access, identity=request.identity, path=path)
+            CheckpointSaving(access=access, identity=identity, path=path)
         )
         model_state = self.distributed.capture_model_state(run.network)
         optimizer_state = self.distributed.capture_optimizer_state(
@@ -240,7 +232,7 @@ class CheckpointService:
                 self.store.project_root,
             )
             run.integrations.emit(
-                CheckpointSaved(access=access, identity=request.identity, path=path)
+                CheckpointSaved(access=access, identity=identity, path=path)
             )
             return path
 

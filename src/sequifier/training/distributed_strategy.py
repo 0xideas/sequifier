@@ -120,7 +120,7 @@ class LocalStrategy:
         return optimizer.state_dict()
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        network.load_state_dict(canonicalize_state_dict(state))
+        network.load_state_dict(state)
 
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
@@ -292,11 +292,11 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
         return get_optimizer_state_dict(network, optimizer, options=options)
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        state = canonicalize_state_dict(state)
         if self.cpu_offload:
             from torch.distributed.tensor import DTensor, distribute_tensor
 
             local = network.state_dict()
+            state = dict(state)
             for key, tensor in state.items():
                 target = local.get(key)
                 if isinstance(target, DTensor):

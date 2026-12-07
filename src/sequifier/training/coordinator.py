@@ -139,7 +139,7 @@ def _prepare_plan(config, groups, revision, state, completed):
         recovering = (
             active is not None
             and active["index"] == group.index
-            and active["recovery"] is not None
+            and state["native_checkpoint"] is not None
         )
         dependencies, last = group.preflight(
             state["dependencies"],
@@ -219,6 +219,7 @@ def _run_learning_plan(config, prepared, environment):
         "input_selection": {},
         "completed": [],
         "active": None,
+        "native_checkpoint": None,
         "run_id": new_run_id(),
     }
     envelope = None
@@ -269,6 +270,8 @@ def _run_learning_plan(config, prepared, environment):
     state["backbone_revision"] = revision["revision_id"] if revision else None
     identity = strategy.broadcast(RunIdentity.start(state["run_id"]))
     completed = CommittedPhases.load(phases, state.pop("completed"))
+    if active is None and state["native_checkpoint"] is not None:
+        raise ValueError("Embedded native checkpoint requires an active phase group")
     if active is not None:
         ends = {group.index: group.index + len(group.phases) for group in groups}
         start = active["index"]
@@ -277,7 +280,7 @@ def _run_learning_plan(config, prepared, environment):
             or start not in ends
             or not start <= len(completed) < ends[start]
             or active["phase_index"] != len(completed)
-            or (active["recovery"] is None and start != len(completed))
+            or (state["native_checkpoint"] is None and start != len(completed))
         ):
             raise ValueError(
                 "learning run checkpoint has an invalid active phase group"
@@ -297,7 +300,7 @@ def _run_learning_plan(config, prepared, environment):
 
     project = ProjectFiles(config.project_root)
     for group_index, recorded in state["deferred_dependencies"].items():
-        ignored = set(state["deferred_validation_only"].get(group_index, ()))
+        ignored = set(state["deferred_validation_only"][group_index])
         expected = {
             project.name(path): stamp
             for path, stamp in recorded.items()
@@ -318,15 +321,21 @@ def _run_learning_plan(config, prepared, environment):
     initial = config.initialize_from
     initial_identity = {"path": initial} if initial else None
 
-    def boundary():
+    def boundary(native):
+        active = state["active"]
         return phase_boundary(
             identity.run_id,
             selected=completed.selected_model or initial_identity,
-            active=state["active"],
+            active={
+                **active,
+                "native": native["phase_boundary"] if native is not None else None,
+            }
+            if active is not None
+            else None,
         )
 
     if envelope is not None:
-        require_phase_boundary(envelope, boundary())
+        require_phase_boundary(envelope, boundary(state["native_checkpoint"]))
         if writer:
             restore_metric_positions(
                 model_metric_tables(
@@ -334,7 +343,6 @@ def _run_learning_plan(config, prepared, environment):
                 ),
                 identity.run_id,
                 state["metric_positions"],
-                missing_offset=0,
             )
 
     selected_path, selected_model = None, None
@@ -354,7 +362,7 @@ def _run_learning_plan(config, prepared, environment):
                 "learning",
                 {
                     **state,
-                    **({"native_checkpoint": native} if native is not None else {}),
+                    "native_checkpoint": native,
                     "completed": completed.records(),
                     "metric_positions": {
                         path.name: path.stat().st_size
@@ -364,7 +372,7 @@ def _run_learning_plan(config, prepared, environment):
                     },
                 },
                 selected_model,
-                boundary=boundary(),
+                boundary=boundary(native),
             ),
             phase_path or checkpoint,
             checkpoint,
@@ -377,9 +385,7 @@ def _run_learning_plan(config, prepared, environment):
             group, inputs = group.compile(
                 config, completed, artifact_before(group.index), prepared, strategy
             )
-            recovering = (
-                state["active"] is not None and state["active"]["recovery"] is not None
-            )
+            recovering = state["native_checkpoint"] is not None
             deps, _ = group.preflight(
                 state["deferred_dependencies"].get(str(group.index)),
                 len(completed) - group.index + int(recovering),
@@ -411,14 +417,11 @@ def _run_learning_plan(config, prepared, environment):
                 "index": index,
                 "phase_index": index,
                 "run_id": identity.run_id,
-                "recovery": None,
             }
             state["active"] = active
             save_boundary()
-        prior = active["recovery"]
-        native = state.pop("native_checkpoint", None)
-        if prior is not None and native is None:
-            raise ValueError("Missing embedded active native checkpoint")
+        native = state["native_checkpoint"]
+        state["native_checkpoint"] = None
 
         def save_progress(path, commit: PhaseCommit | None, payload):
             if commit is not None:
@@ -429,7 +432,6 @@ def _run_learning_plan(config, prepared, environment):
                 state["active"] = None
             else:
                 active["phase_index"] = len(completed)
-                active["recovery"] = {"path": str(path)}
             save_boundary(path, payload if state["active"] is not None else None)
 
         group_offset = progress_after(
@@ -438,7 +440,6 @@ def _run_learning_plan(config, prepared, environment):
         )
         group.run(
             artifact_before(index),
-            prior is not None,
             identity,
             PhasePublication(
                 save_progress, global_step_offset=group_offset, native_resume=native

@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from sequifier.artifacts.reports import PhaseResult
@@ -58,28 +58,19 @@ class PhaseCommit:
         sidecars = {} if sidecars is None else sidecars
         return cls(report, sidecars)
 
-    def with_result(self, result):
-        return replace(self, result=result)
-
     def as_dict(self):
         return asdict(self)
 
     @classmethod
-    def load(cls, values, *, checkpoint_path=None):
+    def load(cls, values):
         commit = cls(**values)
         PhaseResult.model_validate(commit.result)
-        provenance = commit.result.get("provenance", {})
+        provenance = commit.result["provenance"]
         if snapshot := provenance.get("committed_sequence_manifest"):
             from sequifier.config.policy_train_config import SequenceSourceConfig
             from sequifier.trajectory.sources import resolve_source
 
             resolve_source(SequenceSourceConfig(manifest_path=snapshot))
-        if checkpoint_path is not None and commit.result["checkpoint_path"] != str(
-            checkpoint_path
-        ):
-            return commit.with_result(
-                {**commit.result, "checkpoint_path": str(checkpoint_path)}
-            )
         return commit
 
     @property
@@ -145,10 +136,10 @@ class CommittedPhases(Sequence[PhaseCommit]):
         self._commits.append(commit)
 
     @classmethod
-    def load(cls, phases, records, *, offset=0, checkpoint_path=None):
+    def load(cls, phases, records, *, offset=0):
         completed = cls(phases, offset)
         for record in records:
-            completed.append(PhaseCommit.load(record, checkpoint_path=checkpoint_path))
+            completed.append(PhaseCommit.load(record))
         return completed
 
     def records(self):

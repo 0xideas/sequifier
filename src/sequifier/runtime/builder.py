@@ -36,11 +36,7 @@ from sequifier.runtime.context import ExecutionEnvironment, RunContext
 from sequifier.runtime.plan import RunIdentity
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.random_state import RandomStateManager
-from sequifier.training.checkpoint_service import (
-    CheckpointRequest,
-    CheckpointRestorer,
-    CheckpointService,
-)
+from sequifier.training.checkpoint_service import CheckpointRestorer, CheckpointService
 from sequifier.training.distributed_strategy import DistributedStrategy, strategy_for
 from sequifier.training.loader_state import LoaderStateService
 from sequifier.training.loss import LossService
@@ -473,11 +469,7 @@ class RunBuilder:
             evaluation=EvaluationService(loss_service, precision=precision),
             exporting=ExportService(config, execution.rank),
             checkpoints=CheckpointService(
-                RunCheckpointStore(
-                    config,
-                    config.model_name,
-                    checkpoint_model_name=checkpoint_model_name,
-                ),
+                RunCheckpointStore(config, checkpoint_model_name),
                 strategy,
                 random_manager,
                 loader_state,
@@ -494,12 +486,10 @@ class RunBuilder:
         if loaded is not None:
             restorer.restore_runtime(loaded, run)
             for name, writer in run.metrics.writers.items():
-                writer.restore_positions(
-                    state.run_id, state.metric_positions.get(name, {})
-                )
+                writer.restore_positions(state.run_id, state.metric_positions[name])
         self._warm_up(run)
         if loaded is not None:
             restorer.restore_randomness(loaded, run)
         elif skip_completed:
-            run.checkpoints.save(CheckpointRequest("latest", None), run)
+            run.checkpoints.save(run)
         return run

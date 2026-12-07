@@ -29,7 +29,7 @@ def auxiliary_outputs(report):
 
 
 def repair_auxiliary(report, paths, checkpoint, project):
-    from sequifier.artifacts.state_dict import canonicalize_state_dict
+    from sequifier.artifacts.model_artifact import ModelArtifact
 
     saved = report["computation"]["auxiliary"]
     for path in paths:
@@ -37,7 +37,9 @@ def repair_auxiliary(report, paths, checkpoint, project):
         if "json" in entry:
             write_json_atomic(path, entry["json"])
         elif entry.get("backbone"):
-            weights = canonicalize_state_dict(checkpoint["model"]["model_state_dict"])
+            weights = ModelArtifact.from_state_dict(
+                checkpoint["model"]
+            ).model_state_dict
             atomic_save(
                 path,
                 {

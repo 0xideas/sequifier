@@ -28,7 +28,6 @@ from sequifier.rl.run_state import (
 )
 from sequifier.rl.selection import save_candidate
 from sequifier.runtime.plan import new_run_id
-from sequifier.runtime.random_state import capture_rng_state
 
 
 def validate_policy_resume(config, current, saved, payload):
@@ -87,7 +86,7 @@ class RunCheckpoint:
     adapter_contract: dict
     initialization: dict
     incoming_actor: dict
-    random: dict
+    random_by_rank: list[dict]
     completed: CommittedPhases
     metric_positions: dict = field(default_factory=dict)
     reference_contract: dict = field(default_factory=dict)
@@ -137,7 +136,7 @@ class RunCheckpoint:
 
             envelope = load_checkpoint_for_plan(path, config.project_root)
         payload = recovery_payload(envelope, "policy")
-        if run_id is not None and payload.get("run_id") != run_id:
+        if run_id is not None and payload["run_id"] != run_id:
             if config.resume.policy == "required":
                 raise ValueError("Policy recovery belongs to another run")
             return None
@@ -282,9 +281,9 @@ class RunCheckpoint:
             active=active,
         )
 
-    def payload(self, device, state=None, *, random=None):
+    def payload(self, state, random_by_rank):
         """Capture the run and its algorithm-owned recovery state."""
-        self.random = random if random is not None else capture_rng_state(device)
+        self.random_by_rank = random_by_rank
         self.phase_state = state
         model = ModelArtifact(
             ContractVersions.MODEL_ARTIFACT,

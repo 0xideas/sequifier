@@ -44,7 +44,8 @@ def validate_model_state_contract(state_dict: Mapping[str, Tensor]) -> None:
     invalid = [
         name
         for name in state_dict
-        if not (name.startswith("backbone.") or name.startswith("interfaces."))
+        if not name.startswith(("backbone.", "interfaces."))
+        or name != canonical_parameter_name(name)
     ]
     if invalid:
         raise ValueError(

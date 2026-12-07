@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
-RECEIPT_FORMAT = "sequifier.stage-receipt/v2"
+RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ def read_receipt(path, stage):
         raise ValueError(f"Expected project-relative input paths in {path}")
     if stage == "train" and (
         record.get("artifact_type") != "sequifier_run_manifest"
+        or record.get("status") not in {"complete", "superseded"}
         or not isinstance(record.get("computation"), dict)
     ):
         raise ValueError(f"Invalid training computation record at {path}")
@@ -63,7 +64,7 @@ def read_receipt(path, stage):
         "complete",
     }:
         raise ValueError(f"Invalid inference journal state in {path}")
-    if (stage == "train" and record.get("status") == "complete") or (
+    if stage == "train" or (
         stage == "infer" and record["state"] in {"ready", "complete"}
     ):
         if not isinstance(record.get("outputs"), dict):

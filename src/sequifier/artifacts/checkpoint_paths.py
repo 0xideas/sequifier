@@ -16,6 +16,7 @@ _OPAQUE = OPAQUE_FIELDS | {
     "optimizer",
     "optimization",
     "random",
+    "random_by_rank",
     "random_state",
     "integration_state",
     "networks",
