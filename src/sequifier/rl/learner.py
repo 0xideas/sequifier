@@ -417,7 +417,7 @@ def execute_policy(
             step_offset = current_state["global_step_offset"]
 
         dependencies.revalidate()
-        incoming_binding = recovery.incoming_binding
+        incoming_binding = recovery.incoming_binding(previous_commit)
         initialization = {}
         if phase.uses_actor_history:
             from sequifier.model.history_transfer import history_components
@@ -433,7 +433,9 @@ def execute_policy(
         if phase_index == 0 and config.actor_initialization == "history_only":
             initialization["actor_initialization"] = recovery.initialization
         actor.eval()
-        reference, reference_identity = references.resolve(actor, phase_index)
+        reference, reference_identity = references.resolve(
+            actor, phase_index, incoming_binding
+        )
         evaluation = policy_evaluation_identity(
             phase,
             {

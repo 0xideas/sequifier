@@ -68,13 +68,13 @@ class PolicyReferences:
             )
         return self.artifacts[path]
 
-    def resolve(self, actor, index):
+    def resolve(self, actor, index, incoming_binding):
         recovery = self.recovery
         declaration = self.config.phases[recovery.phase_index].reference_config
         if declaration is None:
             return None, None
         if declaration.source == "phase_start":
-            weights, identity = recovery.incoming_actor, recovery.incoming_binding
+            weights, identity = recovery.incoming_actor, incoming_binding
         elif recovery.phase_state is not None:
             weights = recovery.phase_state["reference"]
             identity = recovery.reference_contract[str(index)]

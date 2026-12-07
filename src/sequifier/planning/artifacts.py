@@ -6,6 +6,7 @@ import stat
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import cached_property
 from importlib.metadata import version
 from pathlib import Path
 
@@ -75,9 +76,12 @@ def read_receipt(path, stage):
 class ProjectFiles:
     def __init__(self, root):
         self.root = Path(root).absolute()
-        info = self.root.stat()
-        self.workspace = [info.st_dev, info.st_ino]
         self.precision = {}
+
+    @cached_property
+    def workspace(self):
+        info = self.root.stat()
+        return [info.st_dev, info.st_ino]
 
     def name(self, path):
         """Keep the declared entry, including the final component of a symlink."""
@@ -103,8 +107,9 @@ class ProjectFiles:
                 entries[name] = {"kind": "directory"}
             elif stat.S_ISREG(info.st_mode):
                 path = self.path(name)
-                marker = self.workspace
-                if not path.is_relative_to(self.root):
+                if path.is_relative_to(self.root):
+                    marker = self.workspace
+                else:
                     parent = path.parent.stat()
                     marker = [parent.st_dev, parent.st_ino]
                 if info.st_dev not in self.precision:

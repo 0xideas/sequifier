@@ -1151,9 +1151,20 @@ def preprocess_depth(owner, selected_columns):
             if not path.is_file():
                 path = folder / filename
             if path.is_file():
-                load_pt_payload(
-                    path, layouts=encoder.layouts, n_classes=encoder.features.n_classes
-                )
+                try:
+                    load_pt_payload(
+                        path,
+                        layouts=encoder.layouts,
+                        n_classes=encoder.features.n_classes,
+                    )
+                except (
+                    pickle.UnpicklingError,
+                    EOFError,
+                    RuntimeError,
+                    ValueError,
+                    KeyError,
+                ):
+                    continue
                 completed.add(filename)
 
     committed = completed.copy()

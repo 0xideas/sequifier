@@ -101,9 +101,9 @@ class RunCheckpoint:
     def phase_index(self):
         return len(self.completed)
 
-    @property
-    def incoming_binding(self):
-        result = self.completed[-1].result if self.completed else None
+    def incoming_binding(self, previous_commit):
+        previous = self.completed[-1] if self.completed else previous_commit
+        result = previous.result if previous is not None else None
         return {
             "run": self.run_id,
             "phase": result["index"] if result else None,
@@ -186,6 +186,7 @@ class RunCheckpoint:
             require_equal(
                 str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
+            record.verify_model()
             validate_finite_state(record.result, "completed_phase")
         state = self.phase_state
         if state is None:

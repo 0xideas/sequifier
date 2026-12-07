@@ -387,7 +387,8 @@ def supervised_manifest_input(
     with TemporaryDirectory() as work:
         table = Path(work) / (window_data_name(path) + ".parquet")
         resolved = resolve_source(
-            SequenceSourceConfig(manifest_path=str(path)), path.parent
+            SequenceSourceConfig(manifest_path=str(path)),
+            dependencies.project.root if dependencies is not None else path.parent,
         )
         manifest = resolved.manifest
         assert manifest is not None and resolved.static_path is not None

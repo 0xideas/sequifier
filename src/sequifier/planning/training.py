@@ -265,6 +265,7 @@ def phase_outputs(report):
 
 
 def publication_observations(config, report, selection):
+    from sequifier.artifacts.run_checkpoint import select_run_checkpoint
     from sequifier.export.onnx import external_tensor_files
     from sequifier.planning.training_outputs import auxiliary_outputs
 
@@ -301,11 +302,17 @@ def publication_observations(config, report, selection):
         report["inputs"] = project.inventory(
             p for p in report["inputs"] if p not in checked
         )
-    selected = config.run.recovery.resume.checkpoint_path
-    if selected and not previous:
-        selected = project.name(selected)
-        if selected != project.name(report["checkpoint_path"]):
-            report["inputs"].update(project.require([selected]))
+    if previous:
+        selected = previous["selected_checkpoint"]
+    else:
+        resume = config.run.recovery.resume
+        selected = None
+        if resume.checkpoint_path:
+            path = select_run_checkpoint(project.path(resume.checkpoint_path), resume)
+            if path is not None:
+                selected = project.name(path)
+                if selected != project.name(report["checkpoint_path"]):
+                    report["inputs"].update(project.require([selected]))
     observations = project.inventory(outputs)
     if previous:
         # Keep production evidence for outputs a partial repair did not rewrite.
@@ -326,7 +333,7 @@ def publication_observations(config, report, selection):
             project.name(p): [project.name(f) for f in files]
             for p, files in external.items()
         },
-        "selected_checkpoint": project.name(selected) if selected else None,
+        "selected_checkpoint": selected,
         "seed": config.seed,
         "checkpoint": previous["checkpoint"]
         if previous
@@ -635,10 +642,7 @@ def training_plan(config):
     from sequifier.planning.artifacts import comparison
 
     if change and (
-        report
-        or resume.policy != "required"
-        or warnings
-        and comparison.get().apply_new_defaults
+        resume.policy != "required" or warnings and comparison.get().apply_new_defaults
     ):
         return fresh(change)
     changed = changed_dependencies(dependencies, {**selection, **saved}, project)
