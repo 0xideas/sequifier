@@ -208,30 +208,25 @@ def load_pt_dataset(
     data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
 ) -> Iterator[Any]:
     """Yield a percentage slice of sorted top-level PT files."""
+    from sequifier.config.depth_layout import DepthLayoutRegistryModel
+    from sequifier.config.metadata import validate_persisted_metadata_versions
+    from sequifier.io.pt_payload import load_pt_payload
+
     pt_files = table_members(data_path, "pt")
 
     total = len(pt_files)
     start_idx = int(total * start_pct / 100)
     end_idx = int(total * end_pct / 100)
 
+    metadata_path = Path(data_path) / "metadata.json"
+    layouts, classes = None, None
+    if metadata_path.exists():
+        metadata = json.loads(metadata_path.read_text())
+        validate_persisted_metadata_versions(metadata)
+        layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
+        classes = metadata["n_classes"]
     for pt_file in pt_files[start_idx + partition[0] : end_idx : partition[1]]:
-        from sequifier.config.depth_layout import DepthLayoutRegistryModel
-        from sequifier.config.metadata import validate_persisted_metadata_versions
-        from sequifier.io.pt_payload import load_pt_payload
-
-        metadata_path = Path(data_path) / "metadata.json"
-        folder_metadata = (
-            json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
-        )
-        if metadata_path.exists():
-            validate_persisted_metadata_versions(folder_metadata)
-        yield load_pt_payload(
-            pt_file,
-            layouts=DepthLayoutRegistryModel.model_validate(
-                folder_metadata.get("depth_layouts", {})
-            ),
-            n_classes=folder_metadata.get("n_classes"),
-        )
+        yield load_pt_payload(pt_file, layouts=layouts, n_classes=classes)
 
 
 @beartype

@@ -56,9 +56,7 @@ def import_sequences(config) -> Path:
 def build_import(config):
     """Commit canonical columnar episodes as raw Parquet shards."""
     destination = (Path(config.project_root) / config.output_path).absolute()
-    with preprocessing_workspace(
-        destination, indexed=False, resume=not config.reprocess
-    ) as work:
+    with preprocessing_workspace(destination) as work:
         _write_import(config, destination, work)
     return destination / "manifest.json"
 

@@ -313,7 +313,7 @@ class FittedColumns:
     col_types: dict[str, str]
 
     @classmethod
-    def resolve(cls, columns, maps, stats, schema, *, types=None, classes=None):
+    def resolve(cls, columns, maps, stats, schema, *, types=None):
         if types is None:
             types = {
                 name: FittedFeatureTransform.inferred_dtype(
@@ -321,37 +321,28 @@ class FittedColumns:
                 )
                 for name in columns
             }
-        if classes is None:
-            classes = vocabulary_sizes(maps)
-        return cls(columns, maps, stats, classes, types)
+        return cls(columns, maps, stats, vocabulary_sizes(maps), types)
 
     @classmethod
-    def from_metadata(
-        cls, columns, metadata, *, types=None, schema=None, categorical=None, real=None
-    ):
+    def from_metadata(cls, columns, metadata, *, categorical=None, real=None):
         def selected(values):
             return {name: values[name] for name in columns if name in values}
 
-        types = types or metadata.get("column_data_types")
-        if types or schema is None:
-            types = selected(types or {})
-            if missing := set(columns) - types.keys():
-                raise ValueError(
-                    f"Frozen metadata lacks column dtypes: {sorted(missing)}"
-                )
+        types = selected(metadata["column_data_types"])
+        if missing := set(columns) - types.keys():
+            raise ValueError(f"Frozen metadata lacks column dtypes: {sorted(missing)}")
         maps = selected(metadata["id_maps"])
         classes = selected(metadata["n_classes"])
         if missing := maps.keys() - classes.keys():
             raise ValueError(
                 f"Frozen metadata lacks vocabulary sizes: {sorted(missing)}"
             )
-        fitted = cls.resolve(
+        fitted = cls(
             columns,
             maps,
             selected(metadata["selected_columns_statistics"]),
-            schema,
-            types=types or None,
-            classes=classes,
+            classes,
+            types,
         )
 
         for name in categorical or ():

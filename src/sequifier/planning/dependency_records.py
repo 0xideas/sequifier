@@ -55,7 +55,7 @@ def _computation(kind, path, record, project):
         if "outputs" not in record:
             return None
         dest = path.parent.parent / path.name.removesuffix(".run.json")
-        inputs = record["inputs"].keys() - set(record.get("validation_only", ()))
+        inputs = record["inputs"]
         outputs = record["outputs"]
         output_roles = dict.fromkeys(record.get("splits", ()), "prepared split")
     else:

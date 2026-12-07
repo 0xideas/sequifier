@@ -14,9 +14,9 @@ class PtShardReader:
     def __init__(self, config, metadata, sampling_plan):
         self.config = config
         self.sampling_plan = sampling_plan
-        self.payload_n_classes = metadata.get("n_classes") or config.n_classes
+        self.payload_n_classes = metadata["n_classes"]
         self.depth_layouts = DepthLayoutRegistryModel.model_validate(
-            metadata.get("depth_layouts", {})
+            metadata["depth_layouts"]
         )
         self.selected_layouts = config.depth_layouts or DepthLayoutRegistryModel()
         if self.depth_layouts.compatibility_signature(

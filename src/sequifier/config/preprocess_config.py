@@ -127,6 +127,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     _published_directory: Path | None = PrivateAttr(default=None)
+    _owned_window_outputs: set[Path] = PrivateAttr(default_factory=set)
 
     depth_layouts: DepthLayoutRegistryModel = Field(
         default_factory=DepthLayoutRegistryModel

@@ -232,8 +232,11 @@ class WindowOutput:
                                 self.cleanup_checkpoint.parent / part.name
                             ).is_file()
                         ):
+                            if part.absolute() not in run.config._owned_window_outputs:
+                                raise FileExistsError(
+                                    f"Unowned preprocessing output: {part}"
+                                )
                             part.unlink()
-                            Path(f"{part}.metadata.json").unlink(missing_ok=True)
             write_json_atomic(
                 self.cleanup_checkpoint,
                 {

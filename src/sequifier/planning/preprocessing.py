@@ -16,7 +16,11 @@ from sequifier.config.sequence_import_config import (
 )
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import file_lock, write_json_atomic
-from sequifier.io.preprocessing_workspace import WORKSPACE_DIR
+from sequifier.io.preprocessing_workspace import (
+    WORKSPACE_DIR,
+    partial_directory,
+    window_data_name,
+)
 from sequifier.planning.artifacts import (
     RECEIPT_FORMAT,
     Decision,
@@ -32,12 +36,11 @@ from sequifier.planning.settings import declaration_order, portable_settings
 
 
 def window_name(config):
-    source = Path(config.preprocessing_data_path)
-    return source.parent.name if source.name == "manifest.json" else source.stem
+    return window_data_name(config.preprocessing_data_path)
 
 
 def window_destinations(config):
-    data = Path(config.project_root) / "data"
+    data = Path(config.project_root).absolute() / "data"
     name = window_name(config)
     yield data / f"{name}-temp"
     for suffix in (
@@ -161,11 +164,7 @@ def window_outputs(config, metadata):
             manifest = split / "metadata.json"
             yield manifest
             for shard in json.loads(manifest.read_bytes())["batch_files"]:
-                file = split / shard["path"]
-                yield file
-                sidecar = Path(f"{file}.metadata.json")
-                if sidecar.exists():
-                    yield sidecar
+                yield split / shard["path"]
     for key in ("source_observations_path", "static_features_path"):
         if path := values.get(key):
             yield root / path
@@ -338,10 +337,9 @@ def verify_inputs(config, inputs):
         raise ValueError("Preprocessing inputs changed during execution")
 
 
-def replace_publication(config, execute, dest, control, record_path, pending):
+def replace_publication(config, execute, dest, stage, record_path, pending):
     """Build alongside an existing dataset and retain it if its replacement fails."""
-    stage = control / f"{dest.name}.replacement"
-    backup = control / f"{dest.name}.previous"
+    backup = stage.parent / f"{dest.name}.previous"
     if stage.is_dir():
         shutil.rmtree(stage)
     elif stage.exists():
@@ -396,12 +394,19 @@ def reconcile(config, execute, *, preview, authored=None):
             backup.rename(dest)
         settings = settings_for(config, project, authored)
         reproducibility = getattr(config.run, "reproducibility", None)
-        binding = dict(saved.get("selection", {}))
+        binding = dict(saved["selection"]) if saved else {}
         inputs = source_inventory(config, binding)
         decision = preprocessing_decision(
             config, dest, saved, settings, inputs, windows, project
         )
-        if decision.action == "skip" and binding != saved["selection"]:
+        if (
+            saved
+            and binding != saved["selection"]
+            and (
+                decision.action == "skip"
+                or decision.reason == "interrupted preprocessing"
+            )
+        ):
             decision = Decision(
                 "prepare",
                 "source membership or shard order changed",
@@ -460,6 +465,7 @@ def reconcile(config, execute, *, preview, authored=None):
             record["seed"] = reproducibility.seed = (
                 resolve_run_seed("random") if reset else saved["seed"]
             )
+        discard_partial = reset or getattr(config, "reprocess", False)
         if not reset and decision.warnings:
             values = saved["settings"]["resolved"]
             config = type(config).model_validate(
@@ -472,12 +478,31 @@ def reconcile(config, execute, *, preview, authored=None):
             record["settings"]["resolved"] = portable_settings(
                 config.model_dump(mode="json"), project
             )
-        if hasattr(config, "reprocess") and reset:
-            config = config.model_copy(update={"reprocess": True})
+        if isinstance(config, PreprocessorModel) and windows:
+            config = config.model_copy()
+            config._owned_window_outputs = {Path(path) for path in owned}
+        stage = control / f"{dest.name}.replacement"
+        if windows or directory:
+            scratch = (
+                project.root / "data" / f"{window_name(config)}-temp"
+                if windows
+                else partial_directory(stage)
+            )
+            # Clear superseded work before a retry can see the new request's receipt.
+            if discard_partial and scratch.exists():
+                location = scratch.resolve()
+                if any(
+                    project.path(name).resolve().is_relative_to(location)
+                    for name in inputs
+                ):
+                    raise ValueError(
+                        f"Preprocessing workspace overlaps an input: {scratch}"
+                    )
+                shutil.rmtree(scratch)
         pending = {**record, "owned": sorted(project.name(p) for p in owned)}
         write_json_atomic(record_path, pending)
         if directory or (not windows and dest.exists()):
-            replace_publication(config, execute, dest, control, record_path, pending)
+            replace_publication(config, execute, dest, stage, record_path, pending)
         else:
             execute(config)
             verify_inputs(config, inputs)

@@ -99,9 +99,7 @@ def prepare_policy(config):
 
 def build_policy_dataset(config):
     destination = Path(config.project_root) / config.indexed_output_path
-    with preprocessing_workspace(
-        destination, indexed=True, resume=not config.reprocess
-    ) as work:
+    with preprocessing_workspace(destination) as work:
         resolved, original = _preparation_inputs(config)
         with IndexedSequenceWriter(destination, workspace=work) as writer:
             _prepare_policy(config, writer, resolved, original)

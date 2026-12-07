@@ -340,14 +340,6 @@ def _normalize_column_types(
 
 
 @beartype
-def _column_types_from_metadata(
-    metadata: dict[str, Any],
-) -> Optional[dict[str, str]]:
-    """Read the canonical storage dtype mapping."""
-    return _normalize_column_types(metadata.get("column_data_types"))
-
-
-@beartype
 def _validate_declared_column_roles(
     data_columns: list[str],
     categorical_columns: Optional[list[str]],
@@ -938,7 +930,7 @@ class Preprocessor:
                     run.sequence_dependencies.add(run.external_static_source)
                 run.sequence_manifest_path = Path(
                     self.config.preprocessing_data_path
-                ).resolve()
+                ).absolute()
                 run._run_table(self.config, indexed_writer, indexed_prediction)
             return
         self._run_table(self.config, indexed_writer, indexed_prediction)
@@ -975,9 +967,7 @@ class Preprocessor:
             return
         root = Path(authored.project_root).resolve()
         destination = root / authored.indexed_output_path
-        with preprocessing_workspace(
-            destination, indexed=True, resume=not authored.reprocess
-        ) as work:
+        with preprocessing_workspace(destination) as work:
             dependencies = DependencyManifest(root)
             if self.sequence_manifest_path:
                 dependencies.merge(self.sequence_dependencies)
@@ -1125,7 +1115,7 @@ class Preprocessor:
         frozen_metadata = self._frozen_metadata if self.output.indexed else None
         self.normalize_real_columns = config.normalize_real_columns
         if frozen_metadata is not None:
-            frozen_types = _column_types_from_metadata(frozen_metadata) or {}
+            frozen_types = frozen_metadata["column_data_types"]
             if any(
                 frozen_types.get(column) != dtype
                 for column, dtype in (self.column_data_types or {}).items()
@@ -1133,9 +1123,7 @@ class Preprocessor:
                 raise ValueError(
                     "Indexed output types must match the original metadata"
                 )
-            self.normalize_real_columns = frozen_metadata.get(
-                "normalize_real_columns", True
-            )
+            self.normalize_real_columns = frozen_metadata["normalize_real_columns"]
         self.metadata_fitted_on_all_data = config.normalize_on_all_data
         np.random.seed(config.seed)
         self.num_workers = config.num_workers or multiprocessing.cpu_count()
@@ -1283,9 +1271,7 @@ class Preprocessor:
                 _cutoff_row_counts(data.get_column(SPLIT_VALUE_COLUMN), cutoffs)
             )
         if self._frozen_metadata is not None:
-            fitted = self._frozen_temporal_features(
-                data_columns=data_columns, schema=data.schema
-            )
+            fitted = self._frozen_temporal_features(data_columns=data_columns)
         else:
             precomputed_id_maps = load_precomputed_id_maps(
                 config.project_root, data_columns, config.use_precomputed_maps
@@ -1716,22 +1702,15 @@ class Preprocessor:
         )
         self.output.write_static(static, fitted.metadata())
 
-    def _frozen_temporal_features(
-        self, *, data_columns=None, selected_columns=None, schema=None
-    ):
+    def _frozen_temporal_features(self, *, data_columns=None, selected_columns=None):
         metadata = self._frozen_metadata
         assert metadata is not None
-        types = _column_types_from_metadata(metadata)
         static = set(metadata.get("static_columns", ()))
         if data_columns is None:
-            if types is None:
-                raise ValueError(
-                    "Folder preprocessing requires frozen column_data_types"
-                )
             excluded = static.union(_reserved_input_columns(self.config.mask_column))
             data_columns = [
                 column
-                for column in types
+                for column in metadata["column_data_types"]
                 if column not in excluded
                 and (not self.indexed_prediction or column in (selected_columns or ()))
             ]
@@ -1742,12 +1721,10 @@ class Preprocessor:
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,
-            types=types,
-            schema=schema,
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
         )
-        self.metadata_fitted_on_all_data = metadata.get("normalize_on_all_data", True)
+        self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         if self.indexed_prediction:
             self.cardinality_config = {
                 name: rule
@@ -1932,7 +1909,7 @@ class Preprocessor:
 
         temp_path = os.path.join(self.config.project_root, "data", self.target_dir)
 
-        if (self.config.reprocess or self.output.indexed) and os.path.exists(temp_path):
+        if self.output.indexed and os.path.exists(temp_path):
             shutil.rmtree(temp_path)
         os.makedirs(temp_path, exist_ok=True)
 
@@ -2138,12 +2115,6 @@ class Preprocessor:
                         destination = Path(folder_path) / file_path.name
                         logger.info(f"Moving '{file_path}' to '{destination}'")
                         shutil.move(str(file_path), str(destination))
-                        summary_path = Path(f"{file_path}.metadata.json")
-                        if summary_path.exists():
-                            shutil.move(
-                                str(summary_path),
-                                str(Path(f"{destination}.metadata.json")),
-                            )
 
                 self._create_metadata_for_folder(folder_path, write_format, i)
 
@@ -2198,6 +2169,9 @@ class Preprocessor:
         self, folder_path: str, write_format: str, split_index: int
     ) -> None:
         """Write metadata.json for an unmerged split folder."""
+        from sequifier.io.preprocessing_output import WindowOutput
+
+        assert isinstance(self.output, WindowOutput)
         logger.info(f"Creating metadata for folder '{folder_path}'")
         batch_files_metadata = []
         total_samples = 0
@@ -2214,7 +2188,10 @@ class Preprocessor:
 
         for file_path in files:
             try:
-                summary_path = Path(f"{file_path}.metadata.json")
+                summary_path = (
+                    self.output.cleanup_checkpoint.parent
+                    / f"{file_path.name}.metadata.json"
+                )
                 if summary_path.exists():
                     with open(summary_path, "r") as summary_file:
                         summary = json.load(summary_file)
@@ -2222,16 +2199,12 @@ class Preprocessor:
                         {
                             "path": file_path.name,
                             "samples": int(summary["samples"]),
-                            "left_pad_length_histogram": summary[
-                                "left_pad_length_histogram"
-                            ],
                             "target_valid_from_histogram": summary[
                                 "target_valid_from_histogram"
                             ],
                         }
                     )
                     total_samples += int(summary["samples"])
-                    os.remove(summary_path)
                     continue
                 if write_format == "pt":
                     payload = load_pt_payload(
@@ -2254,12 +2227,6 @@ class Preprocessor:
                             {
                                 "path": file_path.name,
                                 "samples": n_samples,
-                                "left_pad_length_histogram": {
-                                    str(value): count
-                                    for value, count in Counter(
-                                        left_pad_lengths.tolist()
-                                    ).items()
-                                },
                                 "target_valid_from_histogram": {
                                     str(value): count
                                     for value, count in Counter(
@@ -2288,9 +2255,6 @@ class Preprocessor:
                             )
                             .collect()
                         )
-                        left_pad_lengths = position_rows.get_column(
-                            "leftPadLength"
-                        ).to_list()
                         target_valid_from = (
                             position_rows.select(
                                 pl.max_horizontal(
@@ -2306,12 +2270,6 @@ class Preprocessor:
                             {
                                 "path": file_path.name,
                                 "samples": n_samples,
-                                "left_pad_length_histogram": {
-                                    str(value): count
-                                    for value, count in Counter(
-                                        left_pad_lengths
-                                    ).items()
-                                },
                                 "target_valid_from_histogram": {
                                     str(value): count
                                     for value, count in Counter(
@@ -2326,14 +2284,12 @@ class Preprocessor:
                     f"Could not validate {file_path} for metadata: {e}"
                 ) from e
 
-        from sequifier.io.preprocessing_output import WindowOutput
-
-        assert isinstance(self.output, WindowOutput)
         metadata = {
             "split_index": split_index,
             "source_observations_path": str(self.output.source_path),
             **self.output_features.metadata(),
             "normalize_real_columns": self.normalize_real_columns,
+            "normalize_on_all_data": self.metadata_fitted_on_all_data,
             **self.image_manifest,
             "total_samples": total_samples,
             "batch_files": batch_files_metadata,
@@ -2713,7 +2669,7 @@ def _process_batches_multiple_files_inner(
             name = f"{plan.name}-{process_id}-{file_index}"
             file_plan = plan.named(name)
             checkpoint = scratch / f"{name}.complete.json"
-            if not config.reprocess and checkpoint.is_file():
+            if checkpoint.is_file():
                 saved = json.loads(checkpoint.read_text())
                 if all((scratch / part).is_file() for part in saved["parts"]):
                     rows_read += saved["rows"]
@@ -3081,12 +3037,10 @@ def _write_accumulated_windows_pt(
 
 def _window_shard_summary(windows: list[SequenceWindows]) -> dict[str, Any]:
     """Return metadata that can be recorded without rereading a shard."""
-    histogram: Counter[int] = Counter()
     target_valid_from_histogram: Counter[int] = Counter()
     sample_count = 0
     for sequence in windows:
         sample_count += sequence.n_samples
-        histogram.update(int(value) for value in sequence.left_pad_lengths)
         target_valid_from_histogram.update(
             max(int(left_pad), int(split_start - start))
             for left_pad, start, split_start in zip(
@@ -3097,9 +3051,6 @@ def _window_shard_summary(windows: list[SequenceWindows]) -> dict[str, Any]:
         )
     return {
         "samples": sample_count,
-        "left_pad_length_histogram": {
-            str(value): count for value, count in histogram.items()
-        },
         "target_valid_from_histogram": {
             str(value): count for value, count in target_valid_from_histogram.items()
         },
@@ -3254,7 +3205,7 @@ def preprocess_batch(
     config = plan.config
     scratch = Path(config.project_root) / "data" / plan.target_dir
     checkpoint = scratch / f"{plan.name}-batch-{process_id}.complete.json"
-    if not config.reprocess and checkpoint.is_file():
+    if checkpoint.is_file():
         parts = [str(scratch / part) for part in json.loads(checkpoint.read_text())]
         if all(Path(part).is_file() for part in parts):
             return parts

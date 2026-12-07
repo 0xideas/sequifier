@@ -377,15 +377,15 @@ def supervised_manifest_input(
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
+    from sequifier.io.preprocessing_workspace import window_data_name
     from sequifier.trajectory.sources import resolve_source
     from sequifier.trajectory.tables import observation_mask, scan_tables
 
-    path = Path(path).resolve()
+    path = Path(path).absolute()
     if dependencies is not None:
         dependencies.add(path)
     with TemporaryDirectory() as work:
-        name = path.parent.name if path.stem == "manifest" else path.stem
-        table = Path(work) / (name + ".parquet")
+        table = Path(work) / (window_data_name(path) + ".parquet")
         resolved = resolve_source(
             SequenceSourceConfig(manifest_path=str(path)), path.parent
         )

@@ -540,8 +540,8 @@ values are stored under `metadata.sample_positions`; their source names are
 stored under `metadata.curriculum_columns`, and multiple preserved columns use
 shape `[N,C]`. Generated metadata records whether the dataset is tabular
 or includes depth. A model interface retains the dataset kind even when it selects
-only shallow columns from a depth dataset. Depth preprocessing resume ledgers
-record whether preprocessing ran in serial or parallel.
+only shallow columns from a depth dataset. The depth preprocessing checkpoint records the serial or parallel rendering mode
+and the names of committed shards.
 Categorical padding is the existing unknown-token ID (zero); real padding is
 finite zero after normalization. Temporal padding has false depth masks.
 
@@ -697,7 +697,7 @@ placement. Both indexed routes rebuild their split indexes before publication.
 Both indexed preprocessors record the inputs, settings, and resolved seed used for
 each new store. A repeated invocation checks them before reusing completed or
 partial work. With `seed: random`, retries reuse the recorded draw.
-A change to the selected files or numerical settings schedules a rebuild under the publication lock. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
+When the selected inputs or numerical settings change, preprocessing clears superseded partial work under the publication lock before recording the new request. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
 
 Checkpoints live under `.sequifier-preprocessing` beside the destination
 until publication succeeds.
