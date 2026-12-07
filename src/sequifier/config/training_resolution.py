@@ -47,6 +47,8 @@ from sequifier.helpers import (
 from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
 from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.objectives import target_offset_for_objective
+from sequifier.planning.artifacts import ProjectFiles
+from sequifier.planning.settings import portable_settings
 
 
 def _normalization(config, name):
@@ -129,7 +131,7 @@ def _active_datasets(config, phases, root, prepared_inputs):
                 source = dataset.sources[key]
                 if not isinstance(source, PreferencePartSpecModel):
                     raise ValueError(f"{ref.source}: DPO requires a preferences source")
-                path = str((root / source.manifest_path).resolve())
+                path = str((root / source.manifest_path).absolute())
                 for pair in prepared_inputs.preference_pairs(path):
                     for span in (pair.chosen, pair.rejected):
                         name, _, part = span.source.partition(".")
@@ -179,8 +181,8 @@ class TrainingSources:
                     path = indexed.metadata_path
                     if (
                         spec.metadata_config_path
-                        and (root / spec.metadata_config_path).resolve()
-                        != path.resolve()
+                        and (root / spec.metadata_config_path).absolute()
+                        != path.absolute()
                     ):
                         raise ValueError(
                             "Indexed sources resolve metadata from the view"
@@ -282,7 +284,7 @@ class TrainingSources:
         return self._views[path]
 
     def read_metadata(self, path):
-        path = (self.root / path).resolve()
+        path = (self.root / path).absolute()
         if path not in self._metadata:
             self._metadata[path] = load_dataset_metadata(str(path))
         return self._metadata[path]
@@ -377,7 +379,7 @@ class TrainingSources:
             part = records[ref].spec
             if not isinstance(part, PreferencePartSpecModel):
                 raise ValueError(f"{ref}: DPO requires a preferences source")
-            path = str((self.root / part.manifest_path).resolve())
+            path = str((self.root / part.manifest_path).absolute())
             preferences[ref] = path
             for pair in prepared_inputs.preference_pairs(path):
                 for span in (pair.chosen, pair.rejected):
@@ -663,7 +665,7 @@ def resolve_execution_settings(
     source = None
     history_only = config.actor_initialization == "history_only"
     if config.initialize_from:
-        path = (Path(config.run.project_root) / config.initialize_from).resolve()
+        path = (Path(config.run.project_root) / config.initialize_from).absolute()
         source, _ = model_execution_from_model_config(load_model_config(path))
         if model is not None and not history_only:
             from sequifier.artifacts.model_config import extend_prediction_distributions
@@ -767,7 +769,7 @@ def resolve_training_run(
             resolved._random_seed_inputs = (authored, metadata_by_part)
         return resolved
 
-    prepared_inputs = PreparedTrainingInputs()
+    prepared_inputs = PreparedTrainingInputs(authored.run.project_root)
     config = authored.model_copy(deep=True)
     config.run.recovery.resume.policy = config.run.effective_resume_policy()
     phases = config.ordered_phases
@@ -801,12 +803,12 @@ def resolve_training_run(
         and config.run.execution.supervised_settings.distribution.strategy == "fsdp"
     ):
         raise ValueError("Multi-dataset training does not support FSDP")
-    root = Path(config.run.project_root).resolve()
+    root = Path(config.run.project_root).absolute()
     config.datasets = _active_datasets(config, phases, root, prepared_inputs)
     if needs_policy_contracts:
         config.run.project_root = str(root)
     if config.initialize_from:
-        config.initialize_from = str((root / config.initialize_from).resolve())
+        config.initialize_from = str((root / config.initialize_from).absolute())
     config.model, training, source = resolve_execution_settings(config)
     history_only = config.actor_initialization == "history_only"
     for dataset_name, dataset in config.datasets.items():
@@ -865,7 +867,6 @@ def resolve_training_run(
 
     rollout_root = rollout_directory(config.run)
     policy_data = PolicyDataSettings(
-        cache_root=str(rollout_root / "cache"),
         project_root=str(root),
         sources=sequences,
         preferences=preferences,
@@ -890,7 +891,7 @@ def resolve_training_run(
                     settings.environment = config.environments[name]
         reference = phase.reference_config
         if reference and reference.path:
-            reference.path = str((root / reference.path).resolve())
+            reference.path = str((root / reference.path).absolute())
 
     from sequifier.runtime.plan import validate_continuation
 
@@ -919,6 +920,7 @@ def resolve_training_run(
         metadata_from_file=metadata_by_part is None,
     )
 
+    project = ProjectFiles(root)
     interfaces = {}
     storage = {}
     first_phase = phases[0]
@@ -1002,7 +1004,34 @@ def resolve_training_run(
             features = _part_features(dataset_metadata, spec)
             _assert_compatible(interface.signature(), features.signature(), name)
         if selected_storage is not None:
-            storage[name] = selected_storage
+            storage[name] = selected_storage.model_copy(
+                update=portable_settings(
+                    selected_storage.model_dump(
+                        include={"split_paths", "static_features_path"}
+                    ),
+                    project,
+                )
+            )
+        if interface.image_sources:
+            interface = interface.model_copy(
+                update={
+                    "image_sources": {
+                        view: source.model_copy(
+                            update=portable_settings(
+                                source.model_dump(
+                                    include={
+                                        "path",
+                                        "time_index_path",
+                                        "video_index_paths",
+                                    }
+                                ),
+                                project,
+                            )
+                        )
+                        for view, source in interface.image_sources.items()
+                    }
+                }
+            )
         interfaces[name] = interface
 
     for name, binding in config.policy_bindings.items():
@@ -1070,7 +1099,10 @@ def prepare_locked_run(config, seed=None):
     authored = authored.model_copy(deep=True)
     authored.run.reproducibility.seed = seed
     authored.run.retrain = config.run.retrain
-    return resolve_training_run(authored, metadata_by_part=metadata)
+    resolved = resolve_training_run(authored, metadata_by_part=metadata)
+    resolved._random_seed_inputs = config._random_seed_inputs
+    resolved._command_identity = config._command_identity
+    return resolved
 
 
 def policy_run_config(

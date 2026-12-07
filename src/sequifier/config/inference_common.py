@@ -167,7 +167,7 @@ class InferenceExecutionConfig(ConfigModel):
                 from sequifier.trajectory.sources import resolve_source
 
                 source = resolve_source(
-                    SequenceSourceConfig(manifest_path=str(data_path.resolve())),
+                    SequenceSourceConfig(manifest_path=str(data_path.absolute())),
                     data_path.parent,
                 )
                 dependencies = tuple(source.dependencies.identity)

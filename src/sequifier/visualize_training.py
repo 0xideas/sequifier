@@ -15,11 +15,7 @@ from plotly.subplots import make_subplots
 
 from sequifier.helpers import configure_logger
 from sequifier.logging_paths import model_log_directory
-from sequifier.training.metrics import (
-    TOTAL_TARGET,
-    validate_metrics_csv_header,
-    validate_metrics_csv_row,
-)
+from sequifier.training.metrics import TOTAL_TARGET, validate_metrics_csv_header
 from sequifier.typechecking import beartype
 
 
@@ -197,8 +193,6 @@ class StructuredMetricsParser:
             reader = csv.DictReader(file)
             validate_metrics_csv_header(reader.fieldnames, path)
             rows = list(reader)
-            for row in rows:
-                validate_metrics_csv_row(row, path)
             return rows
 
     @staticmethod

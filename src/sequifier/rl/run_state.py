@@ -4,7 +4,6 @@ import math
 import time
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
 
 import torch
@@ -13,8 +12,7 @@ from torch.distributed.tensor import DTensor
 from sequifier.artifacts.model_artifact import ModelExecutionConfig
 from sequifier.artifacts.reports import HandoffCandidate, PhaseResult
 from sequifier.config.policy_plan import PhaseConfig
-from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import fingerprint, setting_difference
+from sequifier.planning.artifacts import setting_difference
 from sequifier.rl.compilation import compile_critics
 from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
@@ -62,10 +60,6 @@ class ActorRepresentation:
             ModelExecutionConfig.from_training_config(actor.execution_config),
             actor.interface_name,
         )
-
-    @cached_property
-    def identity(self):
-        return fingerprint((self.interface, self.execution.contract()))
 
     def validate_actor(self, actor, field="actor"):
         actual = type(self).from_actor(actor)
@@ -136,7 +130,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     actor: Policy
     data: DataType
     reference: Policy | None
-    reference_identity: str | None
+    reference_identity: dict | None
     resume_state: dict | None
     commit: Callable[[dict], None]
     optimization: PhaseOptimization
@@ -579,7 +573,6 @@ class PhaseSession:
             {
                 **extra,
                 **({"rank_states": rank_states} if rank_states is not None else {}),
-                "version": ContractVersions.POLICY_PHASE_STATE,
                 "networks": {
                     name: self.strategy.capture_model_state(module)
                     for name, module in self.networks.items()

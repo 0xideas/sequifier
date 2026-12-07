@@ -174,5 +174,5 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
         )
     return session.finish(
         {"optimizer_steps": session.steps["actor"]},
-        {"data": data.contract, "reference_weight_hash": context.reference_identity},
+        {"data": data.contract, "reference_binding": context.reference_identity},
     )

@@ -35,7 +35,7 @@ class OfflineData:
             }
             for part in (self.training, self.validation)
         ]
-        contract[1]["selection"] = self.validation.cache_key
+        contract[1]["selection"] = self.validation.selection
         if self.windows is not None:
             contract[0]["training_view"] = self.windows.contract
         elif self.decision_reason is not None:

@@ -265,10 +265,15 @@ class IndexedOutput:
 
     def bind_media(self, manifest):
         run = self.run
+        import os
+
+        destination = run.config._published_directory or self.writer.destination
+
+        def media_path(path):
+            return os.path.relpath(Path(run.config.project_root) / path, destination)
+
         for name, source in manifest["image_sources"].items():
-            source["path"] = str(
-                Path(run.config.project_root) / run.config.image_sources[name].path
-            )
+            source["path"] = media_path(run.config.image_sources[name].path)
             paths = source.get("video_index_paths", {})
             for sequence, path in paths.items():
                 index_path = Path(path)
@@ -277,7 +282,7 @@ class IndexedOutput:
         if prefix := manifest.get("preconditioning_image"):
             assert run.config.preconditioning_image is not None
             prefix["paths"] = {
-                name: str(Path(run.config.project_root) / path)
+                name: media_path(path)
                 for name, path in run.config.preconditioning_image.paths.items()
             }
 

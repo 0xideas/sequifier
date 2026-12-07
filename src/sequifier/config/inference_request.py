@@ -135,8 +135,19 @@ class InferenceRequest(ConfigModel):
     artifact: ArtifactSelection
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
 
+    def effective_request(self):
+        values = self.model_dump(mode="json", exclude_none=True)
+        if "rollout" not in values and "output" not in values:
+            output_type = {
+                "forecast": ForecastOutput,
+                "policy": PolicyOutput,
+                "embedding": TableOutput,
+            }[values["task"]]
+            values["output"] = output_type().model_dump(exclude_none=True)
+        return values
+
     def resolver_values(self):
-        values = self.model_dump(exclude_unset=True, exclude_none=True)
+        values = self.effective_request()
         artifact = values.pop("artifact")
         values["model_paths"] = artifact["paths"]
         if "interface" in artifact:

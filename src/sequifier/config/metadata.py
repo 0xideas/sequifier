@@ -67,11 +67,6 @@ def validate_persisted_metadata_versions(values: dict) -> None:
         values.get("tensor_payload_version"),
         values.get("depth_layouts"),
     )
-    require_contract_version(
-        "stored-window layout",
-        values.get("stored_window_layout_version"),
-        ContractVersions.STORED_WINDOW_LAYOUT,
-    )
 
 
 class FeatureTransforms(ConfigModel):
@@ -267,11 +262,6 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     window_length: int = Field(gt=0)
     window_lengths: list[int] | None = None
     max_target_offset: int = Field(default=1, ge=0)
-    stored_window_layout_version: int = Field(
-        default=ContractVersions.STORED_WINDOW_LAYOUT,
-        strict=True,
-        json_schema_extra={"const": ContractVersions.STORED_WINDOW_LAYOUT},
-    )
 
     def named_split_index(self, name):
         names = self.split_names
@@ -292,11 +282,6 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
             self.tensor_payload_version,
             self.depth_layouts,
             projected=(info.context or {}).get("projected_depth_layouts", False),
-        )
-        require_contract_version(
-            "stored-window layout",
-            self.stored_window_layout_version,
-            ContractVersions.STORED_WINDOW_LAYOUT,
         )
         if self.window_lengths is not None and (
             (self.split_paths and len(self.window_lengths) != len(self.split_paths))
@@ -401,7 +386,6 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
         return StoredWindowLayout(
             self.width_for_split(index),
             self.max_target_offset,
-            self.stored_window_layout_version,
         )
 
     @field_validator("special_token_ids")
@@ -416,7 +400,6 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
         return StoredWindowLayout(
             window_length=self.window_length,
             max_target_offset=self.max_target_offset,
-            version=self.stored_window_layout_version,
         )
 
 

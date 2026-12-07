@@ -35,10 +35,7 @@ from sequifier.io.policy_preprocessing import (
     _action_features,
     episode_results,
 )
-from sequifier.io.preprocessing_workspace import (
-    indexed_preparation,
-    preprocessing_workspace,
-)
+from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
 from sequifier.io.sequence import (
     DOMAIN_OBSERVATIONS,
@@ -95,27 +92,22 @@ def _preparation_inputs(config):
 
 
 def prepare_policy(config):
+    from sequifier.planning.preprocessing import reconcile
+
+    reconcile(config, build_policy_dataset, preview=False)
+
+
+def build_policy_dataset(config):
     destination = Path(config.project_root) / config.indexed_output_path
     with preprocessing_workspace(
         destination, indexed=True, resume=not config.reprocess
     ) as work:
         resolved, original = _preparation_inputs(config)
-        config, identity = indexed_preparation(
-            config,
-            destination,
-            work,
-            resolved.dependencies.identity,
-            exclude_settings=config.execution_exclusion(),
-            action_order=list(config.policy_binding.actions),
-            feedback_order=list(config.policy_binding.feedback),
-        )
-        if work is None:
-            return
         with IndexedSequenceWriter(destination, workspace=work) as writer:
-            _prepare_policy(config, writer, resolved, original, identity)
+            _prepare_policy(config, writer, resolved, original)
 
 
-def _prepare_policy(config, writer, resolved, original, identity):
+def _prepare_policy(config, writer, resolved, original):
     from sequifier.preprocess import (
         _normalize_cardinality_config,
         _validate_cardinality_columns,
@@ -489,7 +481,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
                 update={
                     "view_names": sorted(prefix.views),
                     "paths": None,
-                    "signature": None,
                 }
             )
             if prefix
@@ -521,7 +512,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
         ),
         provenance={
             **resolved.provenance(),
-            "preparation": identity,
             "policy_binding": policy.task_binding.model_dump(mode="json"),
             "action_columns": action_columns,
         },
@@ -583,12 +573,14 @@ def index_policy_split(path, *, policy: ResolvedPolicyBinding, workers):
             )
             for encoding in ("raw", "model")
         }
-        records = {key: [] for key in keys.values()}
+        records = {
+            encoding: {"projection": key, "rows": []} for encoding, key in keys.items()
+        }
         jobs = [(i, None) for i in range(len(readers))]
         for episode in episode_results(_index_encodings, readers, jobs, workers):
             for encoding, record in episode.items():
-                records[keys[encoding]].append(record)
-    view.view["policy_episodes"] = records
+                records[encoding]["rows"].append(record)
+    view.view["policy_episodes"] = list(records.values())
     write_json(path, view.view)
     return True
 
@@ -706,11 +698,7 @@ def _prepare_media(resolved, images, prefix, time_column, workspace):
             )
             for name, values in manifest["image_sources"].items()
         },
-        prefix.model_copy(
-            update={"signature": manifest["preconditioning_image"]["signature"]}
-        )
-        if prefix
-        else None,
+        prefix,
         str(resolved.project_root),
     )
 

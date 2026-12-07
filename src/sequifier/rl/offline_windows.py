@@ -6,11 +6,9 @@ from itertools import accumulate
 
 import torch
 
-from sequifier.contract_versions import ContractVersions
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.io.actions import action_batch
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_cache import read_cache, write_cache
 from sequifier.io.policy_dataset import EpisodeWindowSampler
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
@@ -43,28 +41,7 @@ class ImitationWindows:
     def __init__(self, decisions, policy, support):
         self.decisions = decisions
         self.view = PolicyWindowView(policy)
-        path = decisions.derived_path(
-            "imitation-windows", [ContractVersions.IMITATION_TRAINING_VIEW, support]
-        )
-        saved = read_cache(path)
-        if saved is not None:
-            self.windows = [DecisionWindow(*row) for row in saved["windows"]]
-            self.lengths = saved["lengths"]
-            self.contract = saved["contract"]
-        else:
-            self._build(decisions, policy, support)
-            if path is not None:
-                write_cache(
-                    path,
-                    {
-                        "windows": [
-                            (w.episode, w.history_start, w.end, w.first_decision)
-                            for w in self.windows
-                        ],
-                        "lengths": self.lengths,
-                        "contract": self.contract,
-                    },
-                )
+        self._build(decisions, policy, support)
         self.cumulative_lengths = list(accumulate(self.lengths))
 
     def _build(self, decisions, policy, support):
@@ -105,9 +82,7 @@ class ImitationWindows:
                 if width < context + offset:
                     continue
                 if (width, offset) not in offsets:
-                    storage = StoredWindowLayout(
-                        width, offset, ContractVersions.STORED_WINDOW_LAYOUT
-                    )
+                    storage = StoredWindowLayout(width, offset)
                     offsets[width, offset] = resolve_window_view(
                         storage, model_view
                     ).input_slice.start
@@ -135,7 +110,6 @@ class ImitationWindows:
             self.windows.extend(windows)
             self.lengths.append(len(windows))
         self.contract = {
-            "version": ContractVersions.IMITATION_TRAINING_VIEW,
             "mode": "causal_windows",
             "windows": len(self.windows),
             "unique_decisions": len(decisions),

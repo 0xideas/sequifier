@@ -9,7 +9,6 @@ from sequifier.contract_versions import ContractVersions, require_contract_versi
 def phase_boundary(run_id, *, selected=None, active=None):
     """References made authoritative by the same write as the runner state."""
     return {
-        "format_version": ContractVersions.PHASE_BOUNDARY,
         "run_id": run_id,
         "selected": selected,
         "active": active,
@@ -20,7 +19,12 @@ def selected_model_identity(completed):
     if not completed:
         return None
     latest = completed[-1]
-    return {"path": latest["result"]["model_path"], "sha256": latest["model_sha256"]}
+    result = latest["result"]
+    return {
+        "path": result["model_path"],
+        "phase": result["index"],
+        "transaction": result["selected_transaction"],
+    }
 
 
 def checkpoint_envelope(recovery_type, recovery, model, *, boundary):
@@ -49,16 +53,41 @@ def validate_checkpoint_envelope(payload):
             f"Unsupported checkpoint recovery kind {payload.get('recovery_type')!r}"
         )
     boundary = payload.get("phase_boundary")
-    if boundary is not None:
-        if not isinstance(boundary, dict):
-            raise ValueError("Run checkpoint requires a phase boundary mapping")
-        require_contract_version(
-            "phase boundary",
-            boundary.get("format_version"),
-            ContractVersions.PHASE_BOUNDARY,
-        )
-    if not isinstance(payload.get("recovery"), dict):
-        raise ValueError("Run checkpoint requires a recovery mapping")
+    if (
+        not isinstance(boundary, dict)
+        or not {"run_id", "selected", "active"} <= boundary.keys()
+    ):
+        raise ValueError("Run checkpoint requires an active/completed phase boundary")
+    recovery = payload.get("recovery")
+    required = {
+        "supervised": {
+            "optimization",
+            "run_state",
+            "loader_state",
+            "random_state",
+            "integration_state",
+            "dependencies",
+            "training_config",
+        },
+        "policy": {
+            "plan",
+            "phase_state",
+            "completed",
+            "data_identity",
+            "run_id",
+            "metric_positions",
+        },
+        "learning": {
+            "active",
+            "completed",
+            "dependencies",
+            "resume_settings",
+            "phase_budgets",
+            "run_id",
+        },
+    }[payload["recovery_type"]]
+    if not isinstance(recovery, dict) or not required.issubset(recovery):
+        raise ValueError(f"Incomplete {payload['recovery_type']} recovery state")
 
 
 def recovery_payload(payload, recovery_type):

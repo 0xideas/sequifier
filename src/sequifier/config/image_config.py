@@ -53,19 +53,15 @@ class ImageSourceConfig(ConfigModel):
     max_frames_per_item: int | None = Field(default=None, gt=0)
     resize_size: int = Field(default=256, gt=0)
     crop_size: int = Field(default=224, gt=0)
-    signature: str | None = None
     timing_mode: Literal["relative", "absolute"] | None = None
     time_index_path: str | None = None
-    time_index_signature: str | None = None
     video_index_paths: dict[int, str] = Field(default_factory=dict)
 
     def compatibility_signature(self) -> dict:
         return self.model_dump(
             exclude={
                 "path",
-                "signature",
                 "time_index_path",
-                "time_index_signature",
                 "video_index_paths",
             }
         )
@@ -93,7 +89,6 @@ class PreconditioningImageConfig(ConfigModel):
     view_names: list[str] = Field(default_factory=list)
     resize_size: int = Field(default=256, gt=0)
     crop_size: int = Field(default=224, gt=0)
-    signature: str | None = None
 
     @model_validator(mode="after")
     def validate_size(self):
@@ -120,7 +115,7 @@ class PreconditioningImageConfig(ConfigModel):
 
     def compatibility_signature(self) -> dict:
         return {
-            **self.model_dump(exclude={"paths", "signature", "view_names"}),
+            **self.model_dump(exclude={"paths", "view_names"}),
             "views": sorted(self.views),
         }
 

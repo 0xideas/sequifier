@@ -12,8 +12,10 @@ from sequifier.io.inference_workspace import (
     _active,
     inference_output,
     note_output_part,
+    table_members,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
+from sequifier.planning.artifacts import ProjectFiles
 
 
 def assignments(models, devices, sharded):
@@ -39,7 +41,9 @@ def _run_slot(slot, *, config, limits, directory, repair, pending):
     config.run.execution.device = device
     original_seed = config.seed
     result = []
-    work = InferenceWorkspace(Path(directory), {"id": uuid4().hex})
+    work = InferenceWorkspace(
+        Path(directory), {"id": uuid4().hex}, ProjectFiles(config.project_root)
+    )
     work.work.mkdir()
     work.pending_parts = pending
     token = _active.set(work)
@@ -79,7 +83,7 @@ def run_parallel_inference(config, limits):
             config,
             Path(models[0]).stem,
             config.target_column_types,
-            len(list(Path(config.data_path).glob(f"*.{config.read_format}"))),
+            len(table_members(config.data_path, config.read_format)),
         )
     sharded = config._indexed_view is not None or Path(config.data_path).is_dir()
     slots = list(assignments(models, devices, sharded))

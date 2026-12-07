@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 
 import torch
 
-from sequifier.contract_versions import ContractVersions
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import action_record, decode_action
 from sequifier.rl.distributions import action_generator
@@ -16,9 +15,11 @@ from sequifier.rl.window_storage import tensor_storage_bytes
 from sequifier.runtime.resource_accounting import allocation
 from sequifier.trajectory.returns import remaining_return
 
+COLLECTION_SEED_NAMESPACE = 100
+
 
 def stream_seed(seed, stream, reset_count):
-    value = f"sequifier-policy-v{ContractVersions.POLICY_COLLECTION_SEED}:{seed}:{stream}:{reset_count}".encode()
+    value = f"sequifier-policy-v{COLLECTION_SEED_NAMESPACE}:{seed}:{stream}:{reset_count}".encode()
     return int.from_bytes(hashlib.blake2b(value, digest_size=8).digest(), "big") % (
         2**63
     )

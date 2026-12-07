@@ -14,11 +14,10 @@ from sequifier.artifacts.checkpoint_envelope import (
 )
 from sequifier.artifacts.model_artifact import ModelArtifact, ModelArtifactMetadata
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhaseCommit
-from sequifier.artifacts.reports import PhaseResult
+from sequifier.artifacts.reports import PhaseResult, report_paths
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
-from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import setting_difference
+from sequifier.contract_versions import ContractVersions
+from sequifier.planning.artifacts import ProjectFiles
 from sequifier.rl.checkpoint import policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
@@ -56,8 +55,13 @@ def validate_policy_resume(config, current, saved, payload):
         active,
         progress,
     )
-    same_command = payload.get("command_identity") and not setting_difference(
-        payload["command_identity"], config.parent._command_identity, ordered=True
+    same_command = (
+        payload.get("command_identity")
+        and config.parent._command_identity
+        and (
+            payload.get("command_identity")["effective"]
+            == config.parent._command_identity["effective"]
+        )
     )
     if not same_command:
         require_equal(
@@ -99,12 +103,13 @@ class RunCheckpoint:
         return len(self.completed)
 
     @property
-    def incoming_weight_hash(self):
-        return (
-            self.completed[-1].result["selected_weight_hash"]
-            if self.completed
-            else self.initialization["weight_hash"]
-        )
+    def incoming_binding(self):
+        result = self.completed[-1].result if self.completed else None
+        return {
+            "run": self.run_id,
+            "phase": result["index"] if result else None,
+            "transaction": result["selected_transaction"] if result else None,
+        }
 
     @property
     def next_phase_index(self):
@@ -128,13 +133,10 @@ class RunCheckpoint:
             )
             if path is None:
                 return None
-            envelope = torch.load(path, map_location="cpu", weights_only=False)
+            from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+
+            envelope = load_checkpoint_for_plan(path, config.project_root)
         payload = recovery_payload(envelope, "policy")
-        require_contract_version(
-            "policy recovery",
-            payload.get("format_version"),
-            ContractVersions.POLICY_RECOVERY,
-        )
         if payload.get("artifact_type") != "sequifier_policy_run":
             raise ValueError("Expected a policy checkpoint recovery payload")
         if run_id is not None and payload.get("run_id") != run_id:
@@ -182,7 +184,10 @@ class RunCheckpoint:
             raise ValueError(f"malformed policy run checkpoint: {exc}") from exc
 
     def validate_dependencies(self, data_identity):
-        require_equal(data_identity, self.data_identity, "resume.data")
+        from sequifier.planning.artifacts import differences
+
+        if changed := differences(self.data_identity, data_identity):
+            raise ValueError(f"Training inputs changed: {changed}")
 
     def validate(self, config, *, previous_commit=None):
         validate_finite_state(self.incoming_actor, "incoming_actor")
@@ -195,22 +200,11 @@ class RunCheckpoint:
                 str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
             validate_finite_state(record.result, "completed_phase")
-        incoming_identity = weight_fingerprint(self.incoming_actor)
-        require_equal(
-            self.incoming_weight_hash,
-            incoming_identity,
-            "resume.incoming_actor",
-        )
         state = self.phase_state
         if state is None:
             return
         if self.phase_index == len(config.phases):
             raise ValueError("completed run cannot have a live phase state")
-        require_contract_version(
-            "policy phase state",
-            state.get("version"),
-            ContractVersions.POLICY_PHASE_STATE,
-        )
         for key in ("metrics", "evaluations", "continuations"):
             rows = state["history"][key]
             if not isinstance(rows, list) or not all(
@@ -322,7 +316,6 @@ class RunCheckpoint:
             "policy",
             {
                 "artifact_type": "sequifier_policy_run",
-                "format_version": ContractVersions.POLICY_RECOVERY,
                 **{
                     f.name: vars(self)[f.name]
                     for f in fields(self)
@@ -350,7 +343,6 @@ class RunCheckpoint:
             execution.best,
             evaluation,
             execution.weights,
-            result.selected_weight_hash,
         )
         if candidate is not None:
             sidecars["policy_selection"] = candidate
@@ -367,7 +359,10 @@ class RunCheckpoint:
             checkpoint_path=checkpoint,
             model=policy_model_artifact(
                 actor,
-                metadata=result.model_dump(mode="json"),
+                metadata=report_paths(
+                    result.model_dump(mode="json"),
+                    ProjectFiles(artifacts.project_root).name,
+                ),
                 weights=execution.weights,
             ),
             sidecars=sidecars,

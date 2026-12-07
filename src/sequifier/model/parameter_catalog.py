@@ -10,7 +10,6 @@ import torch
 from torch import nn
 
 from sequifier.artifacts.state_dict import canonical_parameter_name
-from sequifier.fingerprints import fingerprint
 from sequifier.model.parameter_groups import semantic_batches
 from sequifier.typechecking import beartype
 
@@ -288,8 +287,8 @@ class ParameterCatalog:
         return selected
 
     @beartype
-    def fingerprint(self) -> str:
-        payload = [
+    def parameter_descriptors(self) -> list[dict]:
+        return [
             {
                 "id": descriptor.parameter_id,
                 "aliases": descriptor.aliases,
@@ -299,7 +298,6 @@ class ParameterCatalog:
             }
             for descriptor in self._descriptors
         ]
-        return fingerprint(payload)
 
 
 @beartype

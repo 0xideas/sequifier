@@ -97,23 +97,7 @@ def phase_checkpoint_path(project_root, model_name, phase_name, study_name=None)
 
 def run_manifest_path(config):
     root = artifact_directory(config.project_root, "checkpoints", config.study_name)
-    return (root / f"{config.model_name}.json").resolve()
-
-
-def report_locator(config):
-    destination = Path(config.outputs.report_path).resolve()
-    if destination != run_manifest_path(config) and destination.is_relative_to(
-        Path(config.project_root).resolve()
-    ):
-        return (
-            checkpoint_run_directory(
-                config.project_root,
-                config.model_name,
-                config.study_name,
-            )
-            / "report.path"
-        )
-    return None
+    return (root / f"{config.model_name}.json").absolute()
 
 
 def policy_graph_paths(config):
@@ -151,8 +135,8 @@ def validate_training_destinations(
     files = [checkpoint]
     if not group:
         files.extend([config.outputs.model_path, config.outputs.report_path])
-        if locator := report_locator(config):
-            files.append(locator)
+        if Path(config.outputs.report_path) != run_manifest_path(config):
+            files.append(run_manifest_path(config))
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
@@ -242,16 +226,15 @@ def validate_training_destinations(
 
 
 def resolve_training_output_paths(run):
-    root = Path(run.project_root)
+    from sequifier.planning.artifacts import ProjectFiles
+
+    project = ProjectFiles(run.project_root)
+    root = project.root
     models = artifact_directory(root, "models", run.study_name)
-    model = (
-        root / run.outputs.model_path
-        if run.outputs.model_path
-        else models / f"{run.model_name}.pt"
-    ).resolve()
+    model = project.path(run.outputs.model_path or models / f"{run.model_name}.pt")
     if model.suffix.lower() != ".pt":
         raise ValueError("run.outputs.model_path must name a .pt portable model")
     run.outputs.model_path = str(model)
     run.outputs.report_path = str(
-        (root / (run.outputs.report_path or run_manifest_path(run))).resolve()
+        project.path(run.outputs.report_path or run_manifest_path(run))
     )

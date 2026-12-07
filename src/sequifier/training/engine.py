@@ -783,7 +783,9 @@ class TrainingEngine:
 
         def replay():
             if run.distributed.rank == 0:
-                run.checkpoints.publication.replay_native(state.phase_commits)
+                run.checkpoints.publication.replay_native(
+                    state.phase_commits, run.config.project_root
+                )
 
         def commit_phase(transition, outcome):
             nonlocal committing, boundary

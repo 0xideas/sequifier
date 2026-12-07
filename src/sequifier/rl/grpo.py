@@ -236,7 +236,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
         },
         {
             **sequences.publish(),
-            "reference_weight_hash": context.reference_identity,
+            "reference_binding": context.reference_identity,
             "adapter": identity,
         },
     )

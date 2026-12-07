@@ -9,6 +9,7 @@ override tree and validates every materialized trial with ``SequifierConfig``.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -34,7 +35,7 @@ from sequifier.config.training_resolution import (
     initialization_model_config,
     resolve_execution_settings,
 )
-from sequifier.fingerprints import file_checksum
+from sequifier.planning.artifacts import ProjectFiles
 from sequifier.typechecking import beartype
 
 
@@ -639,8 +640,8 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             root = Path(self.run.project_root)
             script = (root / self.evaluation_script_path).resolve()
             identity = {
-                "script": str(script),
-                "script_sha256": file_checksum(script),
+                "script": ProjectFiles(root).name(self.evaluation_script_path),
+                "script_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
                 "metrics": self.evaluation_metrics,
             }
             if self.evaluation_inference_config_path:

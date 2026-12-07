@@ -7,7 +7,6 @@ import torch
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
-from sequifier.contract_versions import ContractVersions
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.io.batch import ModelEncodedPolicyInputs, SequifierInputs
 from sequifier.io.policy_materialization import (
@@ -87,7 +86,6 @@ class PolicyWindowView:
             StoredWindowLayout(
                 config.context_length + NEXT_ACTION_OFFSET,
                 NEXT_ACTION_OFFSET,
-                ContractVersions.STORED_WINDOW_LAYOUT,
             ),
             self.view,
         )

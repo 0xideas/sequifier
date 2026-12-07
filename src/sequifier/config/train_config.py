@@ -1272,14 +1272,14 @@ def load_training_request(
                 "skip_metadata with multiple parts requires metadata_by_part"
             )
 
-    return authored, metadata_by_part
+    return authored, metadata_by_part, raw
 
 
 @beartype
 def load_train_config_with_source(
     config_path: str, args_config: dict[str, Any], skip_metadata: bool
 ) -> LoadedTrainConfig:
-    authored, metadata_by_part = load_training_request(
+    authored, metadata_by_part, _ = load_training_request(
         config_path, args_config, skip_metadata
     )
     return resolve_training_request(authored, metadata_by_part, skip_metadata)

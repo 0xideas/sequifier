@@ -1,5 +1,7 @@
 """Publish domain-valued rollout decisions for sequence preprocessing."""
 
+import hashlib
+import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from itertools import islice
@@ -12,7 +14,6 @@ import pyarrow.parquet as pq
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import decode_action
 from sequifier.io.atomic import atomic_copy, write_json_atomic
@@ -24,7 +25,8 @@ DestinationScope = Callable[[Path], AbstractContextManager[str | Path]]
 
 def sequence_coordinate(identity):
     # Signed int64 is the coordinate type used by both dataset loaders.
-    return int(fingerprint(identity)[:15], 16)
+    encoded = json.dumps(identity, sort_keys=True, allow_nan=False).encode()
+    return int(hashlib.sha256(encoded).hexdigest()[:15], 16)
 
 
 def action_record(encoded, policy):
@@ -106,18 +108,10 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
 def _store_parquet(
     source, manifest, destination, destination_scope: DestinationScope = nullcontext
 ):
-    # Inference repair addresses a previously published output by its stable name.
-    checksum = file_checksum(source)
-    if destination is None:
-        destination = manifest.with_name(manifest.name + ".parts") / (
-            checksum + ".parquet"
-        )
     with destination_scope(destination) as staged:
         atomic_copy(source, staged)
     return {
-        "path": str(destination.relative_to(manifest.parent)),
-        "size_bytes": source.stat().st_size,
-        "sha256": checksum,
+        "path": destination.relative_to(manifest.parent).as_posix(),
     }
 
 
@@ -202,6 +196,13 @@ def validate_arrivals(scan, actions, observations=()):
     return bounds
 
 
+def publication_id():
+    from sequifier.io.inference_workspace import rollout_journal
+
+    journal = rollout_journal()
+    return journal.episode_id if journal is not None else uuid4().hex
+
+
 def publish_sequences(
     manifest,
     parts,
@@ -245,11 +246,15 @@ def publish_sequences(
                 "Sequence identity, group and static inputs must be constant"
             )
         metadata.sort("sequenceId").sink_parquet(metadata_path)
-        commit = manifest.parent / "commits" / uuid4().hex if pin else None
+        commit = (
+            manifest.parent / "commits" / uuid4().hex
+            if pin
+            else manifest.with_name(manifest.name + ".parts") / publication_id()
+        )
         sequence_metadata = _store_parquet(
             metadata_path,
             manifest,
-            commit / "sequence-metadata.parquet" if commit else None,
+            commit / "sequence-metadata.parquet",
             destination_scope,
         )
         scan.drop(fields).sort(["sequenceId", "itemPosition"]).sink_parquet(
@@ -259,7 +264,7 @@ def publish_sequences(
             **_store_parquet(
                 compact,
                 manifest,
-                commit / "decisions.parquet" if commit else None,
+                commit / "decisions.parquet",
                 destination_scope,
             ),
             "decisions": int(bounds["rows"].sum() - len(bounds)),
@@ -289,14 +294,12 @@ def publish_sequences(
         write_json_atomic(snapshot, pinned)
         reports = {
             "committed_sequence_manifest": str(snapshot),
-            "committed_sequence_manifest_sha256": file_checksum(snapshot),
         }
     with destination_scope(manifest) as staged:
         write_json_atomic(staged, values)
         return {
             **reports,
             "sequence_manifest": str(manifest),
-            "sequence_manifest_sha256": file_checksum(staged),
         }
 
 

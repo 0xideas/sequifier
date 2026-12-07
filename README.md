@@ -225,6 +225,18 @@ sequifier plan infer --config-path configs/infer.yaml
 
 A plan reads the current inputs and publications. It names the work and its reason, or prints `no work` when the request is already satisfied. Running the top-level command checks again before executing.
 
+By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. Replacing a model, dataset or prediction at the same path preserves its identity. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively, prepared inference folders use the selected top-level format, and training follows the selected split manifest.
+
+Use `--strict` to compare file size, modification time and, in the same workspace and filesystem, device, inode and change time. An ordinary skip preserves the producing observations. A copied project can reuse its results in strict mode when file sizes and modification times are preserved. Keep external files reachable by their recorded relative routes.
+
+After an upgrade, a changed numerical default produces a warning with the old and new values. Use `--apply-new-defaults` to run with the new values. Both flags work on execution commands and on either side of the stage name in a plan.
+
+```console
+sequifier plan --strict infer
+sequifier plan train --apply-new-defaults
+sequifier preprocess --strict
+```
+
 Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference can finish an interrupted publication from staged files.
 
 A random seed is retained across retries of the same computation. To request another replicate, pass a different integer with `--seed`, or use `run.retrain: true` for a fresh training run. Give a replicate its own model name or output destination to keep both results.
@@ -238,9 +250,7 @@ sequifier plan --affected-by data/events.csv
 sequifier plan --affected-by models/forecast.pt --project-root ./experiment
 ```
 
-The query rebuilds an in-memory index from preprocessing receipts, indexed dataset manifests, training discovery reports and their standard fallback copies, and inference journals under the project root. It groups files by run and follows the recorded file path and fingerprint through to downstream consumers. Querying a prediction file also shows the model generation used to produce it. A changed or missing input is flagged beside its direct consumer. Use the corresponding command-specific plan to determine whether that consumer needs to run.
-
-A replacement preview names the destination and offers an impact query when it finds consumers. Older indexed runs that lack split-selection information are marked as uncertain on split queries. Results cover the records available in the project, including their references to external inputs.
+The query follows recorded input and output paths through preprocessing receipts, training reports and inference journals. It lists direct and transitive consumers, including the model path recorded for an inference part. Missing paths are identified in the output. Use a command-specific plan to see whether a consumer will run.
 
 ## Key Features
 

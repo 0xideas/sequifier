@@ -19,7 +19,7 @@
   report a discontinuity. Failed/partial groups are never reused.
 - One atomic policy recovery checkpoint owns phase progress,
   role-keyed optimizer/network state, references, source identities and RNG.
-  Phase actors are durable exports referenced by checksum; reports are derived
+  Phase actors are durable exports bound to the selected phase and transaction; reports are derived
   and regenerated on resume. No phase manifests are needed.
 - Shared phase sessions handle selection, checkpoints and optimization. Each
   phase configures optimizer roles under `optimization`; gradient validation

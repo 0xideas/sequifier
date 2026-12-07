@@ -25,8 +25,6 @@ from sequifier.config.depth_layout import (
     DepthLayoutRegistryModel,
     depth_mask_metadata_key,
 )
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
@@ -42,6 +40,7 @@ from sequifier.io.pt_payload import (
 )
 from sequifier.io.sample_order import curriculum_columns
 from sequifier.io.window_placement import split_intervals
+from sequifier.planning.artifacts import ProjectFiles, differences
 
 
 @dataclass
@@ -650,7 +649,7 @@ def _render_depth_windows(
         os.replace(temporary, destination)
         record(
             filename,
-            {"size": destination.stat().st_size, "sha256": file_checksum(destination)},
+            {"complete": True},
         )
         output[split].clear()
 
@@ -796,7 +795,6 @@ def _render_depth_sequence(job):
 def preprocess_depth(owner, selected_columns):
     from sequifier.preprocess import (
         _between_sequence_assignments,
-        _folder_input_files,
         _validate_cardinality_columns,
         _validate_declared_column_roles,
         assign_sequence_to_split,
@@ -808,15 +806,7 @@ def preprocess_depth(owner, selected_columns):
         raise ValueError("Depth max_rows must be a positive logical item count")
     layouts = config.depth_layouts
     name, layout = next(iter(layouts.items()))
-    files = (
-        _folder_input_files(
-            config.preprocessing_data_path,
-            config.read_format,
-            config.static_data_path,
-        )
-        if Path(config.preprocessing_data_path).is_dir()
-        else [config.preprocessing_data_path]
-    )
+    files = owner.raw_table_files()
     configured_curriculum_columns = curriculum_columns(config.curriculum_column)
     reserved_columns = {
         "sequenceId",
@@ -901,28 +891,14 @@ def preprocess_depth(owner, selected_columns):
 
     # The first pass audits every source item, including the part after max_rows.
     # Distinct keys in each file must increase; the merge rejects cross-file duplicates.
-    source_snapshot = tuple(
-        (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-        for path in files
-    )
+    project = ProjectFiles(config.project_root)
+    source_snapshot = project.require(Path(path).absolute() for path in files)
 
     def check_sources():
-        current_files = (
-            _folder_input_files(
-                config.preprocessing_data_path,
-                config.read_format,
-                config.static_data_path,
-            )
-            if Path(config.preprocessing_data_path).is_dir()
-            else [config.preprocessing_data_path]
+        current = project.inventory(
+            Path(path).absolute() for path in owner.raw_table_files()
         )
-        if current_files != files:
-            raise ValueError("Depth source file set changed during preprocessing")
-        current = tuple(
-            (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-            for path in files
-        )
-        if current != source_snapshot:
+        if differences(source_snapshot, current, strict=True):
             raise ValueError("Depth source files changed during preprocessing")
 
     sequence_counts = Counter()
@@ -1153,24 +1129,12 @@ def preprocess_depth(owner, selected_columns):
     # A shard is reusable only after both its payload and its ledger entry have
     # been committed. The ledger also ties completed shards to this source set.
     ledger_path = scratch_root / "depth-shards.json"
-    source_identity = [list(entry) for entry in source_snapshot]
     parallel_render = multi_file or parallel_groups is not None
-    ledger_versions = {
-        "serial": ContractVersions.SERIAL_DEPTH_LEDGER,
-        "parallel": ContractVersions.PARALLEL_DEPTH_LEDGER,
-    }
     if not config.reprocess and ledger_path.exists():
         ledger = json.loads(ledger_path.read_text())
         mode = ledger.get("mode") if isinstance(ledger, dict) else None
-        if not isinstance(mode, str) or mode not in ledger_versions:
+        if not isinstance(mode, str) or mode not in {"serial", "parallel"}:
             raise ValueError("Depth resume ledger requires serial or parallel mode")
-        require_contract_version(
-            "depth ledger", ledger.get("version"), ledger_versions[mode]
-        )
-        if ledger.get("sources") != source_identity:
-            raise ValueError(
-                "Depth resume source files differ from the completed shards"
-            )
         if mode == "parallel" and not parallel_render:
             raise ValueError(
                 "Depth parallel resume requires the original input partitions and num_workers > 1"
@@ -1180,8 +1144,6 @@ def preprocess_depth(owner, selected_columns):
         mode = "parallel" if parallel_render else "serial"
         ledger = {
             "mode": mode,
-            "version": ledger_versions[mode],
-            "sources": source_identity,
             "shards": {},
         }
 
@@ -1219,16 +1181,19 @@ def preprocess_depth(owner, selected_columns):
                 continue
             scratch = scratch_root / filename
             final = shard_location(split, filename)
-            valid_scratch = (
-                scratch.is_file()
-                and scratch.stat().st_size == record["size"]
-                and file_checksum(scratch) == record["sha256"]
-            )
-            valid_final = (
-                final.is_file()
-                and final.stat().st_size == record["size"]
-                and file_checksum(final) == record["sha256"]
-            )
+
+            def valid(path):
+                if not path.is_file():
+                    return False
+                from sequifier.io.pt_payload import load_pt_payload
+
+                load_pt_payload(
+                    path, layouts=encoder.layouts, n_classes=encoder.features.n_classes
+                )
+                return True
+
+            valid_scratch = valid(scratch)
+            valid_final = valid(final)
             if valid_scratch or valid_final:
                 completed.add(filename)
             if valid_final and scratch.is_file() and not valid_scratch:

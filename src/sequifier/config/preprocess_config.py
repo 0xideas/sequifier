@@ -37,11 +37,7 @@ from sequifier.helpers import (
 from sequifier.typechecking import beartype
 
 
-@beartype
-def load_preprocessor_config(
-    config_path: str, args_config: dict
-) -> "PreprocessorModel | SequenceImportConfig | PreparePolicyConfig | PrepareInferenceConfig | ExportMetadataConfig":
-    """Load preprocessing YAML plus CLI overrides."""
+def preprocessing_request(config_path, args_config):
     config_values = load_composed_yaml_config(config_path)
 
     from sequifier.config.command_ownership import apply_run_overrides
@@ -49,11 +45,34 @@ def load_preprocessor_config(
     config_values, args_config = apply_run_overrides(config_values, args_config)
     config_values = merge_config_fragments((config_values, args_config))
 
+    if (
+        config_values.get("operation") in ("import_sequences", "prepare_policy")
+        and "preprocessing_data_path" in args_config
+    ):
+        # Keep the authored folder itself. The resolver discovers its current members.
+        source = config_values.setdefault("source", {})
+        for key in ("paths", "split", "manifest_path"):
+            source.pop(key, None)
+    return config_values
+
+
+def load_preprocessor_config(config_path, args_config):
+    return resolve_preprocessing_request(
+        preprocessing_request(config_path, args_config), config_path
+    )
+
+
+def resolve_preprocessing_request(config_values, config_path):
     operation = config_values.get("operation")
     if operation in ("import_sequences", "prepare_policy"):
-        if "preprocessing_data_path" in args_config:
-            select_policy_input(config_values, config_values["preprocessing_data_path"])
         if operation == "import_sequences":
+            if "preprocessing_data_path" in config_values:
+                from copy import deepcopy
+
+                config_values = deepcopy(config_values)
+                select_policy_input(
+                    config_values, config_values["preprocessing_data_path"]
+                )
             return SequenceImportConfig.model_validate(config_values)
         return try_catch_excess_keys(config_path, PreparePolicyConfig, config_values)
     if config_values.get("operation") == "export_metadata":
@@ -271,16 +290,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
         if value is not None and run is not None and run.project_root != ".":
             from sequifier.helpers import normalize_path
 
-            return normalize_path(str(value), run.project_root)
+            return os.path.abspath(normalize_path(str(value), run.project_root))
         return value
-
-    @field_validator("preprocessing_data_path")
-    @classmethod
-    @beartype
-    def validate_preprocessing_data_path(cls, v: str) -> str:
-        if not os.path.exists(v):
-            raise ValueError(f"{v} does not exist")
-        return v
 
     @field_validator("read_format")
     @classmethod

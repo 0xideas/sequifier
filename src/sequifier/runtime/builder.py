@@ -211,12 +211,18 @@ class RunBuilder:
         destination = checkpoint_path(config)
         checkpoint_model_name = log_model_name or config.model_name
         if publication.native_resume is not None:
-            loaded = restorer.load(destination, envelope=publication.native_resume)
+            loaded = restorer.load(
+                destination, config.project_root, envelope=publication.native_resume
+            )
         else:
             selected = select_run_checkpoint(
                 checkpoint_path(config, for_read=True), config.run.recovery.resume
             )
-            loaded = restorer.load(selected) if selected is not None else None
+            loaded = (
+                restorer.load(selected, config.project_root)
+                if selected is not None
+                else None
+            )
         if (
             loaded is not None
             and identity is not None
@@ -449,13 +455,6 @@ class RunBuilder:
             world_size=execution.world_size,
             logger=logger,
         )
-        # Older mixed-run checkpoints address the native group's metric filenames.
-        if log_model_name and any(
-            filename.startswith(config.model_name + "-")
-            for positions in state.metric_positions.values()
-            for filename in positions
-        ):
-            log_model_name = config.model_name
         loss_service = LossService()
         run = TrainingRun(
             config=config,

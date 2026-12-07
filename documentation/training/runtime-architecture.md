@@ -48,7 +48,7 @@ settings. `TransformerEncoderStack` owns the shared layer loop, sharing, final
 normalization, and optional captures. `TransformerBackbone` defers layer
 construction until after its temporal position modules, preserving the flat
 registration and constructor order. Its existing state keys and sorted
-architecture fingerprint fields remain intact. Depth encoders are owned by
+ordered architecture descriptors are available for inspection. Depth encoders are owned by
 interfaces and never enter the backbone repository.
 
 `ExecutionSchema` defines ordered feature/mask descriptors and sequence-major

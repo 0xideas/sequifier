@@ -7,7 +7,7 @@
   validated compatible native continuation. Reject mixed-plan continuation and
   policy OneCycle continuation. Preserve supervised epoch, update and metric
   scheduling; resolve epoch OneCycle chain budgets and validate batch budgets, including interleaving and dataset-boundary flushes.
-- Store resolved phase settings in checkpoint/config fingerprints and native
+- Store resolved phase settings in checkpoint settings and native
   artifacts needed for recovery.
 - Validate policy inference directly against its own schema and reject fields
   belonging to another route. CLI overrides use the same validation.

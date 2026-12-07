@@ -26,9 +26,8 @@ from sequifier.artifacts.run_checkpoint import (
     load_run_checkpoint,
     phase_contract,
 )
-from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import setting_difference
 from sequifier.integration.contexts import CheckpointSaved, CheckpointSaving
+from sequifier.planning.artifacts import setting_difference
 from sequifier.training.loader_state import LoaderStateService
 
 
@@ -212,7 +211,6 @@ class CheckpointService:
                 for name, writer in run.metrics.writers.items()
             }
             checkpoint = RunCheckpoint(
-                format_version=ContractVersions.SUPERVISED_RECOVERY,
                 model=build_model_artifact(
                     run.network,
                     run.config,
@@ -235,7 +233,11 @@ class CheckpointService:
             )
             self.compatibility.validate(checkpoint)
             self.publication.checkpoint(
-                checkpoint.state_dict(), path, self.store.latest_path, commit
+                checkpoint.state_dict(),
+                path,
+                self.store.latest_path,
+                commit,
+                self.store.project_root,
             )
             run.integrations.emit(
                 CheckpointSaved(access=access, identity=request.identity, path=path)
@@ -250,9 +252,9 @@ class CheckpointRestorer:
     def __init__(self, compatibility: CheckpointCompatibility | None = None) -> None:
         self.compatibility = compatibility or CheckpointCompatibility()
 
-    def load(self, path: Path, *, envelope=None) -> LoadedRunCheckpoint:
+    def load(self, path: Path, project_root, *, envelope=None) -> LoadedRunCheckpoint:
         checkpoint = (
-            load_run_checkpoint(path)
+            load_run_checkpoint(path, project_root)
             if envelope is None
             else RunCheckpoint.from_state_dict(envelope)
         )

@@ -417,7 +417,6 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
                 if storage.window_lengths
                 else layout.window_length,
                 "max_target_offset": layout.max_target_offset,
-                "stored_window_layout_version": layout.version,
             },
             context={"projected_depth_layouts": True},
         )

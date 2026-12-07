@@ -93,7 +93,6 @@ class PartitionView(PolicyConfigBase):
 
 
 class PolicyDataSettings(PolicyConfigBase):
-    cache_root: str
     project_root: str
     sources: dict[str, SequenceSourceConfig]
     preferences: dict[str, str]

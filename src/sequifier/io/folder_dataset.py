@@ -4,6 +4,7 @@ import json
 import math
 import os
 from collections.abc import Iterator
+from pathlib import Path
 
 import torch
 from loguru import logger
@@ -30,6 +31,24 @@ from sequifier.io.window_dataset import (
 from sequifier.io.window_sampling import index_from_coordinates, temporal_columns
 
 
+def folder_shards(directory, metadata):
+    """The selected files in the manifest's declared order."""
+    entries = metadata["batch_files"]
+    seen = set()
+    for entry in entries:
+        name = entry["path"]
+        member = Path(name)
+        if (
+            member.is_absolute()
+            or ".." in member.parts
+            or member.suffix not in {".pt", ".parquet"}
+            or name in seen
+        ):
+            raise ValueError(f"{directory}: invalid prepared shard {name!r}")
+        seen.add(name)
+    return entries
+
+
 class FolderShards:
     """Read the layout and shard order from a prepared folder manifest."""
 
@@ -41,7 +60,7 @@ class FolderShards:
         validate_curriculum_columns(
             config, metadata.get("curriculum_column"), self.data_dir
         )
-        self.entries = metadata["batch_files"]
+        self.entries = folder_shards(self.data_dir, metadata)
         self.sampling_plan = resolve_window_sampling_plan(
             stored_window_layout_from_metadata(metadata),
             config.window_view,

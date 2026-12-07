@@ -19,7 +19,6 @@ from sequifier.artifacts.state_dict import (
     validate_model_state_contract,
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import fingerprint
 from sequifier.io.atomic import atomic_save
 from sequifier.model.execution import ModelExecution
 from sequifier.model.factory import build_transformer_network
@@ -33,11 +32,13 @@ class ModelExecutionConfig:
 
     @classmethod
     def from_training_config(cls, config: Any) -> "ModelExecutionConfig":
-        return cls(values=model_execution_config(config))
+        from sequifier.planning.artifacts import ProjectFiles
+        from sequifier.planning.settings import portable_settings
 
-    @property
-    def identity(self) -> str:
-        return fingerprint(self.contract())
+        values = model_execution_config(config)
+        if not isinstance(config, ModelExecution):
+            values = portable_settings(values, ProjectFiles(config.project_root))
+        return cls(values)
 
     def contract(self):
         """Preserve execution order and typed labels in structural comparisons."""
@@ -103,7 +104,10 @@ class ModelArtifact:
             self.format_version,
             ContractVersions.MODEL_ARTIFACT,
         )
-        for interface in self.model_config.values.get("interfaces", {}).values():
+        interfaces = self.model_config.values.get("interfaces")
+        if not isinstance(interfaces, dict) or not interfaces:
+            raise ValueError("Portable model requires at least one interface")
+        for interface in interfaces.values():
             validate_interface_versions(interface)
         validate_model_state_contract(self.model_state_dict)
 
@@ -159,6 +163,13 @@ def build_model_artifact(
         resolved_provenance["training_plan"] = [
             phase.model_dump(mode="json") for phase in config.training_plan
         ]
+    from sequifier.planning.artifacts import ProjectFiles
+    from sequifier.planning.settings import portable_settings
+
+    if not isinstance(config, ModelExecution):
+        resolved_provenance = portable_settings(
+            resolved_provenance, ProjectFiles(config.project_root)
+        )
     artifact = ModelArtifact(
         format_version=ContractVersions.MODEL_ARTIFACT,
         model_config=ModelExecutionConfig.from_training_config(config),
@@ -172,7 +183,7 @@ def build_model_artifact(
 
 
 def save_model_artifact(artifact: ModelArtifact, path: str | Path) -> Path:
-    destination = Path(path).expanduser().resolve()
+    destination = Path(path).expanduser().absolute()
     atomic_save(destination, artifact.state_dict())
     return destination
 
@@ -226,11 +237,7 @@ def read_artifact(
         Path(path).expanduser().resolve(), map_location="cpu", weights_only=False
     )
     artifact_type = payload.get("artifact_type") if isinstance(payload, dict) else None
-    if artifact_type in {
-        "sequifier_run_checkpoint",
-        "sequifier_policy_run",
-        "sequifier_learning_run",
-    }:
+    if artifact_type == "sequifier_run_checkpoint":
         from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 
         validate_checkpoint_envelope(payload)

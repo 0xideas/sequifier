@@ -54,14 +54,16 @@ def select_policy_input(values, path, *, source_format=None):
         paths = _folder_input_files(
             str(location),
             read_format,
-            str(Path(root) / static) if static else None,
-            exclude_directory=(Path(root) / output).resolve() if output else None,
+            (
+                Path(root) / static if static else None,
+                Path(root) / output if output else None,
+            ),
         )
         if not paths:
             raise ValueError(f"No {read_format} inputs found in {location}")
         for key in ("split", "manifest_path"):
             source.pop(key, None)
-        source["paths"] = [str(Path(file).resolve()) for file in paths]
+        source["paths"] = [str(Path(file).absolute()) for file in paths]
         return
     if (
         source_format is None

@@ -11,8 +11,8 @@ from pydantic import BaseModel
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import fingerprint, setting_difference
 from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.planning.artifacts import setting_difference
 from sequifier.typechecking import beartype
 
 ARTIFACT_TYPE = "sequifier_backbone"
@@ -39,11 +39,6 @@ def canonical_architecture(architecture: Any) -> dict[str, Any]:
     if not isinstance(architecture, dict):
         raise TypeError("Backbone architecture must be a mapping or Pydantic model.")
     return architecture
-
-
-@beartype
-def architecture_fingerprint(architecture: Any) -> str:
-    return fingerprint(canonical_architecture(architecture))
 
 
 @beartype
@@ -271,7 +266,6 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
         {
             "source_phase_index": phase["index"],
             "selected_transaction": phase["selected_transaction"],
-            "selected_weight_hash": phase["selected_weight_hash"],
         },
     )
 

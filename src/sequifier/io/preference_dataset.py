@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from functools import cached_property
 
-from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_corpus import EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
@@ -23,10 +22,10 @@ class PreferenceData:
             {"pairs": len(self.training)},
             {
                 "pairs": len(validation),
-                "episodes": validation.fitting_dataset().cache_key,
-                "selection": fingerprint(
-                    [pair.model_dump(mode="json") for pair in validation.pairs]
-                ),
+                "episodes": validation.fitting_dataset().selection,
+                "selection": [
+                    pair.model_dump(mode="json") for pair in validation.pairs
+                ],
             },
         ]
 

@@ -1,11 +1,9 @@
 """Indexed episode storage and immutable metadata shared by learning views."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_cache import EpisodeCache
-from sequifier.io.policy_cache import cache_path, read_cache, write_cache
 from sequifier.io.policy_window import action_index
 from sequifier.io.sequence import SequenceEpisode
 from sequifier.trajectory.importers import source_episodes
@@ -84,40 +82,42 @@ def episode_projection(reader, policy):
             for seq, (low, _) in table.ranges.items()
         ):
             context = None
-    return fingerprint(
-        {
-            "observations": policy.observation_columns,
-            "static": policy.static_columns,
-            "actions": {
-                k: v.model_dump(mode="json") for k, v in policy.actions.items()
-            },
-            "action_order": policy.action_columns,
-            "return_conditioned": policy.return_conditioned,
-            "return_horizon": policy.returns.finite_horizon
-            if policy.return_conditioned
-            else None,
-            "encoding": policy.input_encoding,
-            "context": context,
-            "mask": reader.mask_column or policy.raw_mask_column,
-            "mapping": reader.action_mapping,
-            "namespace": source.episode_namespace,
-            "end": source.episode_end,
-            "source_encoding": None if reader.prepared else source.encoding,
-        }
-    )
+    return {
+        "observations": policy.observation_columns,
+        "static": policy.static_columns,
+        "actions": {k: v.model_dump(mode="json") for k, v in policy.actions.items()},
+        "action_order": policy.action_columns,
+        "return_conditioned": policy.return_conditioned,
+        "return_horizon": policy.returns.finite_horizon
+        if policy.return_conditioned
+        else None,
+        "encoding": policy.input_encoding,
+        "context": context,
+        "mask": reader.mask_column or policy.raw_mask_column,
+        "mapping": reader.action_mapping,
+        "namespace": source.episode_namespace,
+        "end": source.episode_end,
+        "source_encoding": None if reader.prepared else source.encoding,
+    }
 
 
-def source_metadata(source, readers, policy, cache_root):
+def source_metadata(source, readers, policy):
     if not isinstance(source, ResolvedSequenceSource) or not readers:
         return [episode_metadata(_load(reader), policy) for reader in readers]
     reader = readers[0]
     key = episode_projection(reader, policy)
-    path = cache_path(cache_root, "episodes", [source.cache_key, key])
     saved = None
-    if isinstance(reader.table, IndexedEpisodeTable):
-        saved = reader.table.view.view.get("policy_episodes", {}).get(key)
-    if saved is None:
-        saved = read_cache(path)
+    from sequifier.planning.artifacts import comparison
+
+    if isinstance(reader.table, IndexedEpisodeTable) and not comparison.get().strict:
+        saved = next(
+            (
+                entry["rows"]
+                for entry in reader.table.view.view.get("policy_episodes", ())
+                if entry["projection"] == key
+            ),
+            None,
+        )
     if saved is not None:
         rows = [EpisodeMetadata(**row) for row in saved]
         if [row.sequence_id for row in rows] != [
@@ -126,7 +126,6 @@ def source_metadata(source, readers, policy, cache_root):
             raise ValueError("Policy episode index differs from its source")
         return rows
     rows = [episode_metadata(_load(reader), policy) for reader in readers]
-    write_cache(path, [asdict(row) for row in rows])
     return rows
 
 
@@ -141,16 +140,8 @@ class EpisodeCorpus:
         *,
         cache_owner=None,
         records=None,
-        cache_root=None,
     ):
         sources = tuple(sources)
-        resolved = [s for s in sources if isinstance(s, ResolvedSequenceSource)]
-        self.cache_root = (
-            cache_root if resolved and len(resolved) == len(sources) else None
-        )
-        self.source_identity = (
-            fingerprint([s.cache_key for s in resolved]) if self.cache_root else None
-        )
         if cache_size < 1:
             raise ValueError("episode_cache_size must be positive")
         self.cache = (
@@ -167,7 +158,7 @@ class EpisodeCorpus:
                 selected = source_episodes(source, config)
             else:
                 selected = [source]
-            rows = source_metadata(source, selected, config, self.cache_root)
+            rows = source_metadata(source, selected, config)
             readers.extend(selected)
             records.extend(rows)
         return EpisodeRecords(tuple(readers), tuple(records))

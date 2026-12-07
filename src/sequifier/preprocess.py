@@ -34,9 +34,9 @@ from sequifier.config.metadata import (
 from sequifier.config.preprocess_config import (
     CardinalityLimitModel,
     PreprocessorModel,
-    load_preprocessor_config,
+    preprocessing_request,
+    resolve_preprocessing_request,
 )
-from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.helpers import (
     FLOAT_TYPE_ORDER,
     PANDAS_TO_TORCH_TYPES,
@@ -70,11 +70,7 @@ from sequifier.io.preprocess_pool import (
     create_preprocess_pool as _create_preprocess_pool,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
-from sequifier.io.preprocessing_workspace import (
-    WORKSPACE_DIR,
-    indexed_preparation,
-    preprocessing_workspace,
-)
+from sequifier.io.preprocessing_workspace import WORKSPACE_DIR, preprocessing_workspace
 from sequifier.io.pt_payload import StoredTensorBatch, load_pt_payload, save_pt_payload
 from sequifier.io.sample_order import (
     CURRICULUM_COLUMN_PREFIX,
@@ -328,22 +324,6 @@ def _sequence_windows_nbytes(windows: SequenceWindows) -> int:
 
 
 @beartype
-def _stable_json_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(key): _stable_json_value(val)
-            for key, val in sorted(value.items(), key=lambda item: str(item[0]))
-        }
-    if isinstance(value, (list, tuple)):
-        return [_stable_json_value(item) for item in value]
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, float) and math.isnan(value):
-        return "NaN"
-    return value
-
-
-@beartype
 def _normalize_column_types(
     column_data_types: Optional[dict[str, str]],
 ) -> Optional[dict[str, str]]:
@@ -448,8 +428,11 @@ def preprocess(
     from sequifier.planning.preprocessing import reconcile
 
     config_path = args.config_path or "configs/preprocess.yaml"
-    config = load_preprocessor_config(config_path, args_config)
-    reconcile(config, _execute_preprocessing, preview=preview)
+    from sequifier.config.command_ownership import bind_request_seed
+
+    request = preprocessing_request(config_path, args_config)
+    config = resolve_preprocessing_request(bind_request_seed(request, 0), config_path)
+    reconcile(config, _execute_preprocessing, preview=preview, authored=request)
 
 
 def _execute_preprocessing(config):
@@ -463,56 +446,48 @@ def _execute_preprocessing(config):
     )
 
     if isinstance(config, ExportMetadataConfig):
-        from sequifier.io.prepare_inference import export_policy_metadata
+        from sequifier.io.prepare_inference import write_policy_metadata
 
-        export_policy_metadata(config)
+        write_policy_metadata(config)
     elif isinstance(config, PrepareInferenceConfig):
-        from sequifier.io.prepare_inference import prepare_inference
+        from sequifier.io.prepare_inference import build_inference_dataset
 
-        prepare_inference(config)
+        build_inference_dataset(config)
     elif isinstance(config, PreparePolicyConfig):
-        from sequifier.io.prepare_policy import prepare_policy
+        from sequifier.io.prepare_policy import build_policy_dataset
 
-        prepare_policy(config)
+        build_policy_dataset(config)
     elif isinstance(config, SequenceImportConfig):
-        from sequifier.trajectory.export import import_sequences
+        from sequifier.trajectory.export import build_import
 
-        import_sequences(config)
+        build_import(config)
     else:
-        Preprocessor(config).run()
+        Preprocessor(config)._build()
     logger.info("--- Preprocessing Complete ---")
 
 
-@beartype
-def _folder_input_files(
-    data_path: str,
-    read_format: str,
-    exclude_path: str | None = None,
-    *,
-    exclude_directory: Path | None = None,
-) -> list[str]:
-    """Return folder input files in a stable traversal order."""
+def _folder_input_files(data_path, read_format, excluded=()):
+    """Select the reader's format recursively in deterministic traversal order."""
+    directory = Path(data_path)
+    if not directory.is_dir():
+        raise FileNotFoundError(f"Missing input directory: {directory}")
+    excluded = {Path(p).resolve() for p in excluded if p is not None}
     file_paths = []
-    for root, directories, files in os.walk(data_path):
+    for root, directories, files in os.walk(directory):
+        parent = Path(root)
         directories[:] = sorted(
             name
             for name in directories
-            if name != WORKSPACE_DIR
-            and (
-                exclude_directory is None
-                or (Path(root) / name).resolve() != exclude_directory
-            )
+            if name != WORKSPACE_DIR and (parent / name).resolve() not in excluded
         )
-        file_paths.extend(
-            os.path.join(root, file)
-            for file in sorted(files)
-            if file.endswith(read_format)
-            and (
-                exclude_path is None
-                or os.path.realpath(os.path.join(root, file))
-                != os.path.realpath(exclude_path)
-            )
-        )
+        for name in sorted(files):
+            path = parent / name
+            if (
+                name.endswith("." + read_format)
+                and path.is_file()
+                and path.resolve() not in excluded
+            ):
+                file_paths.append(str(path))
     if not file_paths:
         raise ValueError(f"No {read_format!r} files found under {data_path!r}.")
     return file_paths
@@ -863,14 +838,23 @@ class Preprocessor:
         self.config = config
         self.indexed_prediction = False
         self.sequence_identities = {}
-        self.sequence_dependencies = DependencyManifest()
+        self.sequence_dependencies = DependencyManifest(config.project_root)
         self.sequence_manifest_path = None
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
-        self.preparation = None
         self.static_cardinality = {}
 
     def run(self, *, indexed_writer=None, indexed_prediction=False) -> None:
+        if indexed_writer is not None:
+            self._build(
+                indexed_writer=indexed_writer, indexed_prediction=indexed_prediction
+            )
+            return
+        from sequifier.planning.preprocessing import reconcile
+
+        reconcile(self.config, _execute_preprocessing, preview=False)
+
+    def _build(self, *, indexed_writer=None, indexed_prediction=False) -> None:
         if (
             self.config.read_format == "sequence"
             or Path(self.config.preprocessing_data_path).suffix.lower() == ".json"
@@ -969,12 +953,12 @@ class Preprocessor:
             published = (
                 Path(config.project_root) / config.indexed_output_path
             ).resolve()
-        return _folder_input_files(
-            str(source),
-            config.read_format,
-            config.static_data_path,
-            exclude_directory=published,
-        )
+        excluded = [config.static_data_path, published]
+        if published is None:
+            from sequifier.planning.preprocessing import window_destinations
+
+            excluded.extend(window_destinations(config))
+        return _folder_input_files(source, config.read_format, excluded)
 
     def table_input_paths(self):
         config = self.config
@@ -994,7 +978,7 @@ class Preprocessor:
         with preprocessing_workspace(
             destination, indexed=True, resume=not authored.reprocess
         ) as work:
-            dependencies = DependencyManifest()
+            dependencies = DependencyManifest(root)
             if self.sequence_manifest_path:
                 dependencies.merge(self.sequence_dependencies)
             else:
@@ -1011,11 +995,7 @@ class Preprocessor:
                 dependencies.add_media_directory(
                     root / location, media_files(location, authored.project_root)
                 )
-            effective, self.preparation = indexed_preparation(
-                authored, destination, work, dependencies.identity
-            )
             if work is not None:
-                self.config = self.config.model_copy(update={"run": effective.run})
                 self.sequence_dependencies = dependencies
                 with IndexedSequenceWriter(destination, workspace=work) as writer:
                     self._process(writer, indexed_prediction)
@@ -1036,24 +1016,18 @@ class Preprocessor:
                 else None,
                 "indexed_passthrough": config.indexed_passthrough,
             }
-            if self.preparation is None:
-                # Fresh inference supplies its own writer and skips the restart workspace.
+            if not self.sequence_dependencies.identity:
                 for path in self.table_input_paths():
                     self.sequence_dependencies.add(path)
+        from sequifier.planning.settings import portable_settings
+
+        project = self.sequence_dependencies.project
         self.sequence_dependencies.revalidate()
         return {
-            "source": source,
             **getattr(self, "sequence_table_provenance", {}),
-            "files": [
-                {"path": location, **version}
-                for location, version in sorted(
-                    self.sequence_dependencies.identity.items()
-                )
-            ],
-            **(
-                {"preparation": self.preparation}
-                if self.preparation is not None
-                else {}
+            "source": portable_settings(source, project),
+            "files": sorted(
+                project.name(p) for p in self.sequence_dependencies.identity
             ),
         }
 
@@ -1137,7 +1111,6 @@ class Preprocessor:
         self.storage_layout = StoredWindowLayout(
             config.window_lengths[0],
             config.max_target_offset,
-            ContractVersions.STORED_WINDOW_LAYOUT,
         )
         self.window_plan = SplitWindowPlan.from_settings(
             config, arrivals=bool(self.sequence_table_provenance.get("action_columns"))
@@ -2188,7 +2161,6 @@ class Preprocessor:
             "tensor_payload_kind": tensor_kind,
             "tensor_payload_version": dataset_tensor_version(tensor_kind),
             **self.config.window_metadata(),
-            "stored_window_layout_version": self.storage_layout.version,
         }
 
     @beartype
@@ -2199,7 +2171,6 @@ class Preprocessor:
         fitted: FittedColumns,
     ) -> None:
         manifest = {
-            "manifest_version": ContractVersions.PREPROCESSING_MANIFEST,
             "preprocessing_config": {
                 **self._layout_metadata(),
                 "read_format": self.config.read_format,
@@ -2252,11 +2223,6 @@ class Preprocessor:
         if not self.config.reprocess and manifest_path.is_file():
             with open(manifest_path, "r") as f:
                 previous_manifest = json.load(f)
-            require_contract_version(
-                "preprocessing manifest",
-                previous_manifest.get("manifest_version"),
-                ContractVersions.PREPROCESSING_MANIFEST,
-            )
             validate_persisted_metadata_versions(
                 previous_manifest["preprocessing_config"]
             )
@@ -2264,14 +2230,6 @@ class Preprocessor:
             if previous_partitioning not in (None, partitioning):
                 raise ValueError(
                     "Cannot resume with different window partitioning settings"
-                )
-            if _stable_json_value(previous_manifest) != _stable_json_value(manifest):
-                raise ValueError(
-                    "Cannot continue preprocessing with a different preprocessing "
-                    "manifest. Check sequence layout, input path, selected/data "
-                    "columns, output format, mask/metadata settings, split/stride "
-                    "settings, max_rows, process_by_file, prediction alignment, "
-                    "or metadata/maps/statistics."
                 )
         elif not self.config.reprocess and (
             (scratch / "depth-shards.json").exists()
@@ -2304,11 +2262,6 @@ class Preprocessor:
             )
         with open(manifest_path, "r") as f:
             manifest = json.load(f)
-        require_contract_version(
-            "preprocessing manifest",
-            manifest.get("manifest_version"),
-            ContractVersions.PREPROCESSING_MANIFEST,
-        )
         previous = manifest["preprocessing_config"]
         validate_persisted_metadata_versions(previous)
         required = {
@@ -2351,9 +2304,12 @@ class Preprocessor:
             "special_token_ids": SPECIAL_TOKEN_IDS.ids_by_label,
             **self.config.split_metadata(),
             "split_paths": [
-                os.path.splitext(split_path)[0]
-                if not self.config.merge_output
-                else split_path
+                os.path.relpath(
+                    split_path
+                    if self.config.merge_output
+                    else os.path.splitext(split_path)[0],
+                    self.config.project_root,
+                )
                 for split_path in self.split_paths
             ],
             "normalize_real_columns": self.normalize_real_columns,

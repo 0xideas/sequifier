@@ -37,6 +37,7 @@ from sequifier.io.inference_workspace import (
     note_output_part,
     probability_table,
     rollout_journal,
+    table_members,
 )
 from sequifier.io.inference_workspace import write_inference_data as write_data
 from sequifier.io.output_paths import (
@@ -207,7 +208,7 @@ def load_pt_dataset(
     data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
 ) -> Iterator[Any]:
     """Yield a percentage slice of sorted top-level PT files."""
-    pt_files = sorted(Path(data_path).glob("*.pt"))
+    pt_files = table_members(data_path, "pt")
 
     total = len(pt_files)
     start_idx = int(total * start_pct / 100)
@@ -238,7 +239,7 @@ def load_parquet_folder_dataset(
     data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
 ) -> Iterator[Any]:
     """Yield a percentage slice of sorted top-level Parquet files."""
-    parquet_files = sorted(Path(data_path).glob("*.parquet"))
+    parquet_files = table_members(data_path, "parquet")
 
     total = len(parquet_files)
     start_idx = int(total * start_pct / 100)
@@ -685,9 +686,7 @@ def infer_worker(
             if config.output_path is not None and config.output_probabilities:
                 part_count = 1
                 if is_folder_input:
-                    total = len(
-                        list(Path(config.data_path).glob(f"*.{config.read_format}"))
-                    )
+                    total = len(table_members(config.data_path, config.read_format))
                     part_count = len(
                         range(total)[
                             int(total * start_pct / 100) : int(total * end_pct / 100)

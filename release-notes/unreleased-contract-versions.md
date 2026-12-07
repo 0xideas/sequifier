@@ -1,20 +1,7 @@
-# Consolidated Sequifier contract versions
+# Project-relative stage receipts
 
-Sequifier manages compatibility for generated artifacts, metadata, and adapter
-protocols internally. Rollout configs select the adapter by factory.
+Preprocessing, training and inference establish reuse baselines with the `sequifier.stage-receipt/v1` format. A receipt records the authored request, effective settings, producer version and filesystem observations. Its relative paths resolve against the active project root. Earlier receipts do not establish ownership or exact recovery for this release.
 
-- Re-run preprocessing from raw data to rebuild dataset metadata, PT batches,
-  stored-window metadata, preprocessing manifests, depth ledgers, and video
-  frame indexes.
-- Start a fresh training run. Pre-cutover checkpoints cannot be resumed. Use the
-  previous Sequifier release for any run or portable model you still need to
-  load from that release. Produce fresh portable models, backbone repository
-  revisions, reports, metrics, and ONNX exports for the current release.
-- Re-export sequence data. Set `collection.output: {}` for PPO and GRPO to publish decision rows and collection diagnostics in one Parquet file.
-  Authored preference-pair and trajectory-source manifests use a format tag.
-- Custom adapters can inherit protocol metadata from
-  `ForecastRolloutAdapterBase` or `OnlineEnvironmentAdapterBase`.
-- Initialization and policy collection use new seed namespaces. The same inputs
-  are deterministic within the new version and can produce different seeds from
-  earlier releases. Versioned identities change fingerprints and export
-  preflight cache keys.
+Use `--strict` to detect metadata changes at stable paths. Preserve file modification times for strict reuse across a copy. Use `--apply-new-defaults` to adopt numerical defaults that changed after publication.
+
+Independent model, checkpoint, dataset, index and adapter readers validate their own formats. The checkpoint envelope owns the phase boundary and native recovery state. Metric tables use fixed headers and retain run IDs and committed byte offsets. Sequence publications write their manifest after their named shards. Initialization seeds, collection seeds and token codes retain their numerical algorithms.

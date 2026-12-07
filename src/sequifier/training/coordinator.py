@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-import torch
 
 from sequifier.artifacts.backbone_repository import (
     publish_selected_backbone,
@@ -19,6 +16,7 @@ from sequifier.artifacts.checkpoint_envelope import (
     require_phase_boundary,
 )
 from sequifier.artifacts.dependencies import (
+    GROUPS,
     DependencyManifest,
     add_backbone_revision,
     add_initialization,
@@ -29,7 +27,6 @@ from sequifier.artifacts.phase import (
     PhaseCommit,
     PhasePublication,
     publish_phase_reports,
-    verify_artifact,
 )
 from sequifier.artifacts.reports import (
     completed_run_report,
@@ -44,9 +41,8 @@ from sequifier.artifacts.run_checkpoint import (
     write_checkpoint_files,
 )
 from sequifier.config.components import ResumeConfig
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum, setting_difference
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
+from sequifier.planning.artifacts import setting_difference
 from sequifier.runtime.plan import (
     PhaseOutcome,
     RunIdentity,
@@ -127,7 +123,7 @@ def execute_policy_plan(config, environment):
 
 
 def _prepare_plan(config, groups, revision, state, completed):
-    manifest = DependencyManifest()
+    manifest = DependencyManifest(config.project_root)
     add_initialization(manifest, config)
     add_backbone_revision(
         manifest, config, revision["revision_id"] if revision else None
@@ -186,8 +182,13 @@ def learning_resume_settings(config):
 def validate_learning_resume(config, state, settings, budgets):
     from sequifier.artifacts.resume import validate_budget_changes
 
-    same_command = state.get("command_identity") and not setting_difference(
-        state["command_identity"], config._command_identity, ordered=True
+    same_command = (
+        state.get("command_identity")
+        and config._command_identity
+        and (
+            state.get("command_identity")["effective"]
+            == config._command_identity["effective"]
+        )
     )
     if not same_command and (
         diff := setting_difference(state.get("resume_settings"), settings, ordered=True)
@@ -213,7 +214,6 @@ def _run_learning_plan(config, prepared, environment):
     checkpoint = checkpoint_path(config)
     state = {
         "artifact_type": "sequifier_learning_run",
-        "format_version": ContractVersions.LEARNING_RUN_STATE,
         "completed": [],
         "active": None,
         "run_id": new_run_id(),
@@ -224,21 +224,10 @@ def _run_learning_plan(config, prepared, environment):
     )
     resuming = selected_checkpoint is not None
     if selected_checkpoint is not None:
-        envelope = torch.load(
-            selected_checkpoint, map_location="cpu", weights_only=False
-        )
+        from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+
+        envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         state = recovery_payload(envelope, "learning")
-        if (
-            state.get("format_version")
-            == ContractVersions.LEARNING_RUN_STATE_EXTERNAL_NATIVE
-        ):
-            # A legacy active group is loaded from its checksummed native file below.
-            state["format_version"] = ContractVersions.LEARNING_RUN_STATE
-        require_contract_version(
-            "learning run coordinator state",
-            state.get("format_version"),
-            ContractVersions.LEARNING_RUN_STATE,
-        )
         if state.get("artifact_type") != "sequifier_learning_run":
             raise ValueError("learning run checkpoint differs from the requested plan")
     state["run_id"] = strategy.broadcast(state["run_id"])
@@ -298,11 +287,23 @@ def _run_learning_plan(config, prepared, environment):
     if resuming:
         manifest.validate(state["dependencies"])
     state["dependencies"] = manifest.identity
-    state["input_selection"] = manifest.selection()
-    for recorded in state.get("deferred_dependencies", {}).values():
-        saved_inputs = DependencyManifest()
-        saved_inputs.include(recorded)
-        saved_inputs.revalidate()
+    selection = state.setdefault("input_selection", {})
+    current_selection = manifest.selection()
+    for kind in GROUPS:
+        selection.setdefault(kind, {}).update(current_selection.get(kind, {}))
+    selection["validation_only"] = sorted(manifest.validation_only)
+    from sequifier.planning.artifacts import ProjectFiles, differences
+
+    project = ProjectFiles(config.project_root)
+    for group_index, recorded in state.get("deferred_dependencies", {}).items():
+        ignored = set(state.get("deferred_validation_only", {}).get(group_index, ()))
+        expected = {
+            project.name(path): stamp
+            for path, stamp in recorded.items()
+            if path not in ignored
+        }
+        if changed := differences(expected, project.inventory(expected)):
+            raise ValueError(f"Deferred training inputs changed: {changed}")
     validate_training_destinations(config, checkpoint, manifest.protected_paths)
 
     if last_data_phase < len(completed):
@@ -314,9 +315,7 @@ def _run_learning_plan(config, prepared, environment):
         )
 
     initial = config.initialize_from
-    initial_identity = (
-        {"path": initial, "sha256": file_checksum(initial)} if initial else None
-    )
+    initial_identity = {"path": initial} if initial else None
 
     def boundary():
         return phase_boundary(
@@ -368,6 +367,7 @@ def _run_learning_plan(config, prepared, environment):
             ),
             phase_path or checkpoint,
             checkpoint,
+            config.project_root,
         )
 
     def run_group(transition):
@@ -390,6 +390,9 @@ def _run_learning_plan(config, prepared, environment):
             state.setdefault("deferred_validation_only", {})[str(group.index)] = sorted(
                 inputs.validation_only
             )
+            group_selection = inputs.selection()
+            for kind in GROUPS:
+                selection[kind].update(group_selection.get(kind, {}))
             inputs.validate(expected)
             inputs.revalidate()
             validate_training_destinations(
@@ -401,13 +404,6 @@ def _run_learning_plan(config, prepared, environment):
             )
         index = group.index
         manifest.revalidate()
-        if index:
-            incoming = completed[index - 1]
-            verify_artifact(
-                incoming.model_path,
-                incoming.model_sha256,
-                "Selected phase model changed",
-            )
         active = state["active"]
         if active is None:
             active = {
@@ -421,11 +417,7 @@ def _run_learning_plan(config, prepared, environment):
         prior = active["recovery"]
         native = state.pop("native_checkpoint", None)
         if prior is not None and native is None:
-            # Previously the parent pinned a separate native checkpoint by checksum.
-            verify_artifact(
-                prior["path"], prior["sha256"], "Active phase recovery changed"
-            )
-            native = torch.load(prior["path"], map_location="cpu", weights_only=False)
+            raise ValueError("Missing embedded active native checkpoint")
 
         def save_progress(path, commit: PhaseCommit | None, payload):
             if commit is not None:
@@ -442,10 +434,6 @@ def _run_learning_plan(config, prepared, environment):
         group_offset = progress_after(
             completed[:index],
             0,
-            config.project_root,
-            config.model_name,
-            identity.run_id,
-            config.study_name,
         )
         group.run(
             artifact_before(index),
@@ -497,7 +485,9 @@ def _run_learning_plan(config, prepared, environment):
         finish_group,
         start=start,
         stopped=stopped and state["active"] is None,
-        replay=lambda: publish_phase_reports(completed) if writer else None,
+        replay=lambda: publish_phase_reports(completed, config.project_root)
+        if writer
+        else None,
     )
 
     def publish_final():
@@ -512,14 +502,14 @@ def _run_learning_plan(config, prepared, environment):
             .get("actor_initialization", {"path": config.initialize_from})
         )
         prepared.close()
-        selection = manifest.selection()
+        published_selection = dict(selection)
         validation_only = set(manifest.validation_only)
         consumed = manifest.identity.keys() - validation_only
         for key, files in state.get("deferred_dependencies", {}).items():
             checked = set(state.get("deferred_validation_only", {}).get(key, ()))
             validation_only.update(checked)
             consumed.update(files.keys() - checked)
-        selection["validation_only"] = sorted(validation_only - consumed)
+        published_selection["validation_only"] = sorted(validation_only - consumed)
         manifest_report = run_report(
             config.outputs,
             checkpoint,
@@ -528,13 +518,13 @@ def _run_learning_plan(config, prepared, environment):
             resume=resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            input_selection=selection,
+            input_selection=published_selection,
             source_provenance={
                 **manifest.identity,
                 **{
-                    path: checksum
+                    path: stamp
                     for inputs in state.get("deferred_dependencies", {}).values()
-                    for path, checksum in inputs.items()
+                    for path, stamp in inputs.items()
                 },
             },
             initialization=initialization,
@@ -557,14 +547,14 @@ def _run_learning_plan(config, prepared, environment):
 
 def published_training_result(config):
     """Return a local view of the result written by a spawned worker group."""
-    import json
 
     from sequifier.artifacts.reports import PhaseResult
+    from sequifier.planning.training import load_report
     from sequifier.rl.checkpoint import load_policy
     from sequifier.rl.learner import restore_policy_versions
     from sequifier.rl.run_state import ActorRepresentation, PolicyRunResult
 
-    report = json.loads(Path(config.outputs.report_path).read_text())
+    report = load_report(config, checkpoint_path(config))
     checkpoint = report["checkpoint_path"]
     if config.run_mode == "coordinated":
         return _learning_result(config, checkpoint, report)

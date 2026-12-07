@@ -697,13 +697,9 @@ placement. Both indexed routes rebuild their split indexes before publication.
 Both indexed preprocessors record the inputs, settings, and resolved seed used for
 each new store. A repeated invocation checks them before reusing completed or
 partial work. With `seed: random`, retries reuse the recorded draw.
-For a changed or older partial preparation, `reprocess: true` starts a fresh
-build. Older published policy stores have no input fingerprint and can only be
-checked against their recorded metadata.
+A change to the selected files or numerical settings schedules a rebuild under the publication lock. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
 
-Keep inputs and settings consistent when resuming. The output path identifies
-the run. To build a different dataset after publication, choose a new output
-path. Checkpoints live under `.sequifier-preprocessing` beside the destination
+Checkpoints live under `.sequifier-preprocessing` beside the destination
 until publication succeeds.
 
 To prepare fresh model inputs explicitly, reuse the JSON that was generated for

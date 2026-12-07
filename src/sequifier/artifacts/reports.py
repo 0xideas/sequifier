@@ -1,6 +1,5 @@
 """Common, versioned discovery records for every training runner."""
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,11 +7,9 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 from torch import Tensor
 
-from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.contract_versions import ContractVersions
 from sequifier.io.atomic import write_json_atomic
-from sequifier.io.output_paths import report_locator, run_manifest_path
-from sequifier.planning.artifacts import observe, verified_file
+from sequifier.io.output_paths import run_manifest_path
+from sequifier.planning.artifacts import RECEIPT_FORMAT, ProjectFiles
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -62,7 +59,6 @@ class PhaseResult(BaseModel):
     direction: str | None
     selected_metric: float | None
     selected_transaction: int | None
-    selected_weight_hash: str
     clocks: dict
     provenance: dict
     metrics: tuple[dict, ...] = ()
@@ -94,7 +90,6 @@ class PhaseResult(BaseModel):
             or ("early_stopping" if stop_scope else NORMAL_COMPLETION),
             selected_metric=selection.metric,
             selected_transaction=selection.transaction,
-            selected_weight_hash=weight_fingerprint(selection.require_weights()),
             clocks=clocks,
             provenance=provenance,
         )
@@ -105,7 +100,6 @@ class PhaseResult(BaseModel):
             "artifact_type": "sequifier_phase_report",
             "model_path": str(model_path),
             "checkpoint_path": str(checkpoint_path),
-            "format_version": ContractVersions.PHASE_REPORT,
         }
 
 
@@ -135,54 +129,28 @@ def run_report(
             *(str(path) for path in additional_exports),
             str(outputs.model_path),
         ],
-        "source_provenance": source_provenance,
+        "inputs": source_provenance,
         "initialization": {},
         "resume": resume.model_dump(mode="json") if resume is not None else {},
         **details,
-        "format_version": ContractVersions.RUN_MANIFEST,
+        "format": RECEIPT_FORMAT,
+        "stage": "train",
     }
 
 
 def completed_run_report(config, checkpoint, run_id, commits):
     """Reuse a completed publication only for its validated recovery boundary."""
-    outputs = config.outputs
-    path = Path(outputs.report_path)
-    manifest = run_manifest_path(config)
-    try:
-        source = path if path.is_file() else manifest
-        if not source.is_file():
-            source = Path(checkpoint).resolve().parent / "manifest.json"
-        content = source.read_bytes()
-        report = json.loads(content)
-    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(report, dict) or (
-        report.get("artifact_type") != "sequifier_run_manifest"
-        or report.get("format_version") != ContractVersions.RUN_MANIFEST
-        or report.get("status") != "complete"
-        or report.get("run_id") != run_id
-        or report.get("model_path") != str(outputs.model_path)
-        or report.get("checkpoint_path") != str(checkpoint)
-        or report.get("phases") != [commit.result for commit in commits]
-    ):
-        return None
-    exports = report.get("exports")
+    from sequifier.planning.training import load_report
+
+    report = load_report(config, checkpoint)
     if (
-        not isinstance(exports, list)
-        or not all(isinstance(p, str) for p in exports)
-        or str(outputs.model_path) not in exports
+        not report
+        or report["run_id"] != run_id
+        or report["phases"] != [c.result for c in commits]
     ):
         return None
-    saved = report.get("computation", {}).get("outputs", {})
-    current = observe(exports, saved)
-    if any(
-        not verified_file(saved.get(path), value) for path, value in current.items()
-    ):
-        return None
-    if source != path:
-        write_run_report(config, report)
     for commit in commits:
-        commit.publish_report()
+        commit.publish_report(config.project_root)
     return report
 
 
@@ -194,21 +162,84 @@ def publish_run_report(report, config):
     if report.get("artifact_type") == "sequifier_run_manifest":
         from sequifier.planning.training import publication_observations
 
+        if not report.get("settings"):
+            identity = parent._command_identity
+            if identity is None:
+                from sequifier.planning.artifacts import settings_snapshot
+                from sequifier.planning.settings import portable_settings
+
+                supplied = portable_settings(
+                    parent.model_dump(
+                        mode="json",
+                        exclude={
+                            "run": {
+                                "logging",
+                                "outputs",
+                                "export",
+                                "recovery",
+                                "retrain",
+                            }
+                        },
+                    ),
+                    ProjectFiles(parent.project_root),
+                )
+                identity = settings_snapshot({}, supplied)
+            report["settings"] = identity
         report["computation"] = publication_observations(parent, report, selection)
-    else:
-        report["computation"] = {"outputs": observe(report["exports"])}
     write_run_report(config, report)
 
 
-def report_files(config, report):
-    destination = Path(config.outputs.report_path).resolve()
-    if report.get("artifact_type") == "sequifier_run_manifest" and (
-        locator := report_locator(config)
-    ):
-        yield locator, str(destination.relative_to(Path(config.project_root).resolve()))
-    yield destination, report
+def report_paths(report, convert):
+    """Translate the public report's file bindings at its serialization boundary."""
+    fields = {
+        "model_path",
+        "checkpoint_path",
+        "actor_path",
+        "report_path",
+        "manifest_path",
+        "weights_path",
+        "sequence_manifest",
+        "committed_sequence_manifest",
+        "initialize_from",
+        "source_path",
+        "path",
+    }
+
+    def paths(values: dict) -> dict:
+        result = dict(values)
+        for key, value in values.items():
+            if key in fields and isinstance(value, str) and value:
+                result[key] = convert(value)
+            elif key in {
+                "provenance",
+                "initialization",
+                "actor_initialization",
+                "transfer",
+                "backbone_publication",
+                "resume",
+            } and isinstance(value, dict):
+                result[key] = paths(value)
+            elif key == "phases" and isinstance(value, list):
+                result[key] = [paths(phase) for phase in value]
+        return result
+
+    result = paths(report)
+    if "exports" in report:
+        result["exports"] = [convert(path) for path in report["exports"]]
+    return result
 
 
 def write_run_report(config, report):
-    for path, content in report_files(config, report):
-        write_json_atomic(path, content)
+    project = ProjectFiles(config.project_root)
+    record = report_paths(report, project.name)
+    destination = Path(config.outputs.report_path)
+    receipt = run_manifest_path(config)
+    if destination != receipt:
+        write_json_atomic(
+            destination, {k: v for k, v in record.items() if k != "computation"}
+        )
+        if "computation" in record:
+            record["computation"]["report"] = project.inventory([destination])
+    elif "computation" in record:
+        record["computation"].pop("report", None)
+    write_json_atomic(receipt, record)

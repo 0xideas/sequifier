@@ -14,7 +14,6 @@ from loguru import logger
 from pydantic import ValidationError
 from torch import Tensor
 
-from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.tensors import gather_tensor
 from sequifier.logging_paths import model_artifact_path, model_log_directory
 from sequifier.objectives import (
@@ -229,13 +228,9 @@ def resolve_unified_polars_numeric_dtype(column_data_types: dict[str, str]) -> A
 class StoredWindowLayout:
     window_length: int
     max_target_offset: int
-    version: int
 
     @beartype
     def __post_init__(self) -> None:
-        require_contract_version(
-            "stored-window layout", self.version, ContractVersions.STORED_WINDOW_LAYOUT
-        )
         if self.window_length < 1:
             raise ValueError("window_length must be a positive integer")
         if self.max_target_offset < 0:
@@ -598,15 +593,9 @@ def validate_stored_window_width(tensor: Tensor, window_length: int) -> None:
 
 @beartype
 def stored_window_layout_from_metadata(metadata: dict) -> StoredWindowLayout:
-    require_contract_version(
-        "stored-window layout",
-        metadata.get("stored_window_layout_version"),
-        ContractVersions.STORED_WINDOW_LAYOUT,
-    )
     return StoredWindowLayout(
         window_length=int(metadata["window_length"]),
         max_target_offset=int(metadata["max_target_offset"]),
-        version=metadata["stored_window_layout_version"],
     )
 
 

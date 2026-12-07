@@ -6,13 +6,12 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sequifier.artifacts.reports import PhaseResult
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.io.atomic import write_json_atomic
 
 
 @dataclass(frozen=True)
 class PhaseArtifacts:
+    project_root: Path
     model: Path
     report: Path
     best_weights: Path
@@ -31,6 +30,7 @@ class PhaseArtifacts:
         checkpoints = directory("checkpoints")
         prefix = f"{owner}-{name}"
         return cls(
+            Path(config.project_root),
             checkpoints / f"{prefix}-final.pt",
             directory("logs") / f"{name}-report.json",
             checkpoints / f"{name}-commits" / f"{prefix}-final-best.pt",
@@ -42,13 +42,10 @@ class PhaseArtifacts:
 
 @dataclass(frozen=True)
 class PhaseCommit:
-    """Selected model checksum and report data for a completed phase."""
+    """Selected model path and report data for a completed phase."""
 
-    model_sha256: str
     result: dict
-    result_fingerprint: str
     sidecars: dict
-    format_version: int = ContractVersions.PHASE_COMMIT
 
     @classmethod
     def save_model(
@@ -56,49 +53,26 @@ class PhaseCommit:
     ):
         from sequifier.artifacts.model_artifact import save_model_artifact
 
-        path = save_model_artifact(model, artifacts.model)
+        save_model_artifact(model, artifacts.model)
         report = result.report(artifacts.model, checkpoint_path)
         sidecars = {} if sidecars is None else sidecars
-        return cls(
-            file_checksum(path),
-            report,
-            fingerprint({"result": report, "sidecars": sidecars}),
-            sidecars,
-        )
+        return cls(report, sidecars)
 
     def with_result(self, result):
-        return replace(
-            self,
-            result=result,
-            result_fingerprint=fingerprint(
-                {"result": result, "sidecars": self.sidecars}
-            ),
-        )
+        return replace(self, result=result)
 
     def as_dict(self):
         return asdict(self)
 
     @classmethod
     def load(cls, values, *, checkpoint_path=None):
-        require_contract_version(
-            "phase commit", values.get("format_version"), ContractVersions.PHASE_COMMIT
-        )
         commit = cls(**values)
-        if fingerprint({"result": commit.result, "sidecars": commit.sidecars}) != (
-            commit.result_fingerprint
-        ):
-            raise ValueError("Committed phase result changed")
-        commit.verify_model()
+        PhaseResult.model_validate(commit.result)
         provenance = commit.result.get("provenance", {})
         if snapshot := provenance.get("committed_sequence_manifest"):
             from sequifier.config.policy_train_config import SequenceSourceConfig
             from sequifier.trajectory.sources import resolve_source
 
-            verify_artifact(
-                snapshot,
-                provenance["committed_sequence_manifest_sha256"],
-                "Committed rollout manifest changed",
-            )
             resolve_source(SequenceSourceConfig(manifest_path=snapshot))
         if checkpoint_path is not None and commit.result["checkpoint_path"] != str(
             checkpoint_path
@@ -113,19 +87,28 @@ class PhaseCommit:
         return self.result["model_path"]
 
     def verify_model(self):
-        verify_artifact(
-            self.model_path, self.model_sha256, "Committed phase model changed"
-        )
+        if not Path(self.model_path).is_file():
+            raise FileNotFoundError(f"Missing selected phase model: {self.model_path}")
 
     @property
     def model_identity(self):
-        return {"path": self.model_path, "sha256": self.model_sha256}
+        return {
+            "path": self.model_path,
+            "phase": self.result["index"],
+            "transaction": self.result["selected_transaction"],
+        }
 
-    def publish_report(self):
-        report = self.result
-        report_path = Path(report["provenance"]["report_path"])
+    def publish_report(self, project_root, *, force=False):
+        from sequifier.artifacts.reports import report_paths
+        from sequifier.planning.artifacts import ProjectFiles
+
+        report = report_paths(self.result, ProjectFiles(project_root).name)
+        report_path = Path(self.result["provenance"]["report_path"])
         try:
-            if json.loads(report_path.read_text(encoding="utf-8")) == report:
+            if (
+                not force
+                and json.loads(report_path.read_text(encoding="utf-8")) == report
+            ):
                 return
         except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
             pass
@@ -176,9 +159,9 @@ class CommittedPhases(Sequence[PhaseCommit]):
         return self[-1].model_identity if self else None
 
 
-def publish_phase_reports(commits: Iterable[PhaseCommit]) -> None:
+def publish_phase_reports(commits: Iterable[PhaseCommit], project_root) -> None:
     for commit in commits:
-        commit.publish_report()
+        commit.publish_report(project_root)
 
 
 @dataclass(frozen=True)
@@ -193,24 +176,24 @@ class PhasePublication:
     def standalone(self) -> bool:
         return self.save_parent is None
 
-    def checkpoint(self, payload, path: Path, latest: Path, commit: PhaseCommit | None):
+    def checkpoint(
+        self,
+        payload,
+        path: Path,
+        latest: Path,
+        commit: PhaseCommit | None,
+        project_root,
+    ):
         from sequifier.artifacts.run_checkpoint import write_checkpoint_files
 
         if self.save_parent is None:
-            write_checkpoint_files(payload, path, latest)
+            write_checkpoint_files(payload, path, latest, project_root)
         else:
             self.save_parent(path, commit, payload)
-        self.after_checkpoint(path, commit)
 
-    def after_checkpoint(self, path: Path, commit: PhaseCommit | None):
         if commit is not None:
-            commit.publish_report()
+            commit.publish_report(project_root)
 
-    def replay_native(self, commits: Iterable[PhaseCommit]):
+    def replay_native(self, commits: Iterable[PhaseCommit], project_root):
         if self.standalone:
-            publish_phase_reports(commits)
-
-
-def verify_artifact(path, checksum, message):
-    if path and file_checksum(path) != checksum:
-        raise ValueError(message)
+            publish_phase_reports(commits, project_root)

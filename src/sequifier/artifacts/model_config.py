@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 
-from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.components import BackboneComponentConfig
 from sequifier.config.metadata import validate_tensor_payload_contract
 from sequifier.config.model_interface import (
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
 )
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.helpers import ModelWindowView
+from sequifier.helpers import ModelWindowView, StoredWindowLayout
 from sequifier.model.execution import ModelExecution
 from sequifier.model.execution_options import (
     DEFAULT_MAX_CONCAT_TENSORS,
@@ -87,12 +85,7 @@ def validate_execution_attachment(
 
 
 def validate_interface_storage_versions(values: dict, depth_layouts=None) -> None:
-    storage = values.get("storage_layout")
-    require_contract_version(
-        "stored-window layout",
-        storage.get("version") if isinstance(storage, dict) else None,
-        ContractVersions.STORED_WINDOW_LAYOUT,
-    )
+    StoredWindowLayout(**values["storage_layout"])
     validate_tensor_payload_contract(
         values.get("tensor_payload_kind"),
         values.get("tensor_payload_version"),
@@ -120,12 +113,9 @@ def split_interface_storage(
 def validate_interface_versions(interface: dict) -> None:
     if ResolvedInterfaceStorage.model_fields.keys() & interface.keys():
         validate_interface_storage_versions(interface)
-    schema = interface.get("execution_schema")
-    require_contract_version(
-        "model execution schema",
-        schema.get("version") if isinstance(schema, dict) else None,
-        ContractVersions.MODEL_EXECUTION_SCHEMA,
-    )
+    from sequifier.model.execution_schema import ExecutionSchema
+
+    ExecutionSchema.from_dict(interface["execution_schema"])
 
 
 @beartype
@@ -149,10 +139,6 @@ def model_execution_from_model_config(
     context_length = int(values["context_length"])
     target_offset = int(values.get("target_offset", 1))
     objective = str(values["training_objective"])
-    # Older policy artifacts described the decoder label slot rather than the
-    # physical arrival row. Their weights and decision histories are compatible.
-    if objective == "policy" and target_offset == 0:
-        target_offset = NEXT_ACTION_OFFSET
     options = ModelExecutionOptions(
         training_objective=objective,
         forward_attention=values.get("forward_attention"),

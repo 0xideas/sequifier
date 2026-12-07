@@ -53,20 +53,43 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
         training_plan,
     )
 
-    authored, metadata = load_training_request(
+    authored, metadata, request = load_training_request(
         config_path, args_config, args.skip_metadata
     )
-    identity = command_identity(authored, metadata)
-    if (
-        preview or not authored.run.execution.distribution_settings.distributed
-    ) and completed_request(authored.run, identity, preview=preview):
-        return
-    config = resolve_training_request(authored, metadata, args.skip_metadata).resolved
-    config._command_identity = identity
-    if preview:
-        training_plan(config).show_preview(config)
-    else:
-        run_training(config)
+    identity = command_identity(authored, metadata, request)
+    from sequifier.training.distributed_strategy import on_writer
+    from sequifier.training.launch import command_writer
+
+    with command_writer(authored.run, preview=preview) as writer:
+        if on_writer(
+            writer, lambda: completed_request(authored.run, identity, preview=preview)
+        ):
+            return
+        random_request = (
+            authored if authored.run.reproducibility.seed == "random" else None
+        )
+        if random_request is not None:
+            from sequifier.artifacts.run_checkpoint import read_resume_seed
+            from sequifier.config.command_ownership import bind_request_seed
+            from sequifier.config.train_config import SequifierConfig
+
+            seed = read_resume_seed(authored.run)
+            authored = SequifierConfig.model_validate(
+                bind_request_seed(request, 0 if seed is None else seed)
+            )
+        config = resolve_training_request(
+            authored, metadata, args.skip_metadata
+        ).resolved
+        if random_request is not None:
+            config._random_seed_inputs = (
+                random_request,
+                metadata if args.skip_metadata else None,
+            )
+        config._command_identity = identity
+        if preview:
+            training_plan(config).show_preview(config)
+        else:
+            run_training(config)
 
 
 @beartype

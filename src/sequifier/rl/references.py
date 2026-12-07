@@ -3,8 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.fingerprints import file_checksum
+from sequifier.planning.artifacts import ProjectFiles
 from sequifier.rl.checkpoint import load_policy
 from sequifier.rl.run_state import require_equal
 
@@ -12,25 +11,14 @@ from sequifier.rl.run_state import require_equal
 class PolicyReferences:
     def __init__(self, config, recovery, *, resuming):
         self.config, self.recovery = config, recovery
-        self.artifacts, self.checksums = {}, {}
-        if (
-            resuming
-            and config.initialize_from
-            and Path(config.initialize_from).is_file()
-        ):
-            if config.actor_initialization == "history_only":
-                require_equal(
-                    recovery.initialization["transfer"]["source_sha256"],
-                    file_checksum(config.initialize_from),
-                    "resume.initialize_from.sha256",
-                )
-            else:
-                _, identity = self._artifact(config.initialize_from)
-                require_equal(
-                    recovery.initialization["weight_hash"],
-                    identity,
-                    "resume.initialize_from.weights",
-                )
+        self.artifacts = {}
+        self.project = ProjectFiles(config.project_root)
+        if resuming and config.initialize_from:
+            require_equal(
+                recovery.initialization["path"],
+                config.initialize_from,
+                "resume.initialize_from",
+            )
         for index, phase in enumerate(config.phases):
             reference = phase.reference_config
             if reference is None or reference.source != "artifact":
@@ -61,8 +49,7 @@ class PolicyReferences:
         }
 
     def _artifact(self, path):
-        checksum = file_checksum(path)
-        if path not in self.artifacts or self.checksums[path] != checksum:
+        if path not in self.artifacts:
             source = load_policy(
                 path,
                 device="cpu",
@@ -72,8 +59,13 @@ class PolicyReferences:
             )
             self.recovery.representation.validate_actor(source, f"reference.{path}")
             weights = source.network.state_dict()
-            self.artifacts[path] = weights, weight_fingerprint(weights)
-            self.checksums[path] = checksum
+            self.artifacts[path] = (
+                weights,
+                {
+                    "artifact": self.project.name(path),
+                    "interface": self.config.policy.interface_name,
+                },
+            )
         return self.artifacts[path]
 
     def resolve(self, actor, index):
@@ -82,7 +74,7 @@ class PolicyReferences:
         if declaration is None:
             return None, None
         if declaration.source == "phase_start":
-            weights, identity = recovery.incoming_actor, recovery.incoming_weight_hash
+            weights, identity = recovery.incoming_actor, recovery.incoming_binding
         elif recovery.phase_state is not None:
             weights = recovery.phase_state["reference"]
             identity = recovery.reference_contract[str(index)]
@@ -105,8 +97,8 @@ def validate_reference_state(phase, recovery, index):
     if embedded != (weights is not None):
         raise ValueError("checkpoint reference disagrees with the phase")
     if embedded:
-        require_equal(
-            recovery.reference_contract[str(index)],
-            weight_fingerprint(weights),
-            "resume.reference.weights",
-        )
+        from sequifier.rl.run_checkpoint import validate_finite_state
+
+        validate_finite_state(weights, "reference")
+        if str(index) not in recovery.reference_contract:
+            raise ValueError("Missing reference binding")

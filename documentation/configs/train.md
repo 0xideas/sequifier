@@ -852,7 +852,7 @@ PPO defaults to `batch_size: 64`; other batched algorithms default to 32.
 Early stopping, skipped updates or KL limits can consume less than the maximum.
 
 The authored schema is separate from resolved training phases. Checkpoints and
-plan fingerprints contain resolved roles, batching and scheduler budgets;
+checkpoint settings contain resolved roles, batching and scheduler budgets;
 reproduction does not depend on global optimizer values. Run execution policy and
 durable model execution facts have separate owners; see [ownership](ownership.md).
 

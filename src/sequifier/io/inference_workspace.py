@@ -9,8 +9,6 @@ from uuid import UUID, uuid4
 
 from loguru import logger
 
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import setting_difference
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import atomic_path, file_lock, write_json_atomic
 from sequifier.io.output_paths import (
@@ -18,13 +16,17 @@ from sequifier.io.output_paths import (
     validate_inference_destination,
 )
 from sequifier.planning.artifacts import (
+    RECEIPT_FORMAT,
     Decision,
+    ProjectFiles,
     brief,
+    compare_settings,
     differences,
-    files_under,
-    observe,
-    verified_file,
+    matches,
+    read_receipt,
+    settings_snapshot,
 )
+from sequifier.planning.settings import portable_settings
 
 _DIRECTORY = ".sequifier-inference"
 
@@ -66,33 +68,57 @@ def _primary(request):
     return destination
 
 
-def observed_inputs(record):
-    patterns = record.get("input_globs", {})
+def table_members(directory, extension):
+    return sorted(p for p in Path(directory).glob(f"*.{extension}") if p.is_file())
 
-    def files():
-        for name in record["inputs"]:
-            if name in patterns:
-                directory = Path(name)
-                for pattern in patterns[name]:
-                    yield from sorted(p for p in directory.glob(pattern) if p.is_file())
-            else:
-                yield from files_under([name])
 
-    return observe(files(), record.get("input_files"))
+def observed_inputs(project, record):
+    paths = list(record["bindings"])
+    if view := record.get("view"):
+        from sequifier.io.indexed_sequences import IndexedView
+
+        selected = IndexedView.load(project.path(view))
+        paths.extend(selected.root / name for name in selected.selected_members())
+    for directory, selection in record.get("folders", {}).items():
+        path = project.path(directory)
+        if not path.is_dir():
+            raise FileNotFoundError(f"Missing input directory: {path}")
+        if selection["reader"] == "raw":
+            from sequifier.preprocess import _folder_input_files
+
+            static = selection.get("static")
+            paths.extend(
+                _folder_input_files(
+                    str(path),
+                    selection["format"],
+                    (project.path(static) if static else None,),
+                )
+            )
+        elif selection["reader"] == "media":
+            from sequifier.io.images import media_files
+
+            paths.extend(media_files(str(path), str(project.root)))
+        else:
+            paths.extend(table_members(path, selection["format"]))
+            if selection["format"] == "pt" and (path / "metadata.json").is_file():
+                paths.append(path / "metadata.json")
+    return project.require(paths)
 
 
 class InferenceWorkspace:
-    def __init__(self, directory, record, previous=None):
+    def __init__(self, directory, record, project, previous=None):
         self.directory = directory
+        self.project = project
         self.record = record
         self.outputs = {}
+        self.fresh = False
         self.previous = previous
         self.repair = set()
         self.decision: Decision | None = None
-        self.previous_outputs = ()
+        self.previous_outputs: list[Path] = []
+        self.starting_inputs = {}
         self.pending_parts: set[tuple[str, int]] | None = None
         self.parts = {}
-        self.observations_changed = False
 
     @property
     def work(self):
@@ -103,74 +129,76 @@ class InferenceWorkspace:
 
     def begin(self, inputs):
         self.work.mkdir(exist_ok=True)
-        self.record.update(
-            state="running", inputs=[str(Path(path).absolute()) for path in inputs]
+        if not self.repair:
+            self.record["state"] = "running"
+            self.record["bindings"] = sorted(
+                {self.project.name(Path(p).absolute()) for p in inputs}
+            )
+            self.record["inputs"] = observed_inputs(self.project, self.record)
+            self.save()
+        self.starting_inputs = (
+            observed_inputs(self.project, self.record)
+            if self.repair
+            else self.record["inputs"]
         )
-        self.record["input_files"] = observed_inputs(self.record)
-        self.save()
         if self.previous is not None and self.previous.is_dir():
             shutil.rmtree(self.previous)
 
     def missing_outputs(self):
-        saved = self.record.get("output_files", {})
-        if self.record["state"] == "ready":
-            staged = self.record.get("staged_files", {})
-            saved = {
-                name: staged.get(str(self.work / f"output-{i}")) or saved.get(name)
-                for i, name in enumerate(self.record["outputs"])
-            }
-        current = observe(self.record["outputs"], saved)
-        missing = [
-            Path(name)
-            for name, value in current.items()
-            if not verified_file(saved.get(name), value)
-            or _read(_control(Path(name)) / "owner.json") != self.record["id"]
+        outputs = self.record["outputs"]
+        current = self.project.inventory(outputs)
+        return [
+            self.project.path(name)
+            for name, entry in outputs.items()
+            if not matches(entry.get("published"), current[name])
         ]
 
-        if not missing and self.record["state"] == "complete" and current != saved:
-            self.record["output_files"] = current
-            self.observations_changed = True
-        return missing
-
-    def staged(self, index):
-        path = self.work / f"output-{index}"
-        expected = self.record.get("staged_files", {}).get(str(path))
-        current = observe([path], self.record.get("staged_files"))[str(path)]
-        return verified_file(expected, current)
+    def staged(self, entry):
+        path = self.work / f"output-{entry['slot']}"
+        stamp = self.project.inventory([path])[self.project.name(path)]
+        return matches(entry.get("staged"), stamp, strict=True)
 
     def clean_staging(self):
-        if "rollout" not in self.record["request"] and self.work.exists():
+        if "rollout" not in self.record["settings"]["effective"] and self.work.exists():
             shutil.rmtree(self.work)
 
     def publish(self):
         """Serialize overlapping output sets, including another run's sidecars."""
         outputs = self.record["outputs"]
-        paths = [Path(name) for name in outputs]
+        paths = [self.project.path(name) for name in outputs]
         with ExitStack() as locks:
             for parent in sorted({path.parent for path in paths}):
                 locks.enter_context(file_lock(parent / _DIRECTORY / "publish.lock"))
-            missing = set(self.missing_outputs())
-            for index, path in enumerate(paths):
-                owner_path = _control(path) / "owner.json"
-                if path not in missing:
+            for name, entry in outputs.items():
+                if not entry.get("pending"):
                     continue
-                staged = self.work / f"output-{index}"
-                if not self.staged(index):
+                path = self.project.path(name)
+                if (
+                    path.exists()
+                    and not entry.get("owned")
+                    and "published" not in entry
+                ):
+                    raise FileExistsError(
+                        f"Inference publication would overwrite another output: {path}"
+                    )
+                if not self.staged(entry):
                     return False
                 validate_inference_destination(
-                    path, self.record["inputs"], label="output"
+                    path,
+                    [self.project.path(p) for p in self.record["bindings"]],
+                    label="output",
                 )
+                if not entry.get("owned"):
+                    entry["owned"] = True
+                    self.save()
                 with atomic_path(path, durable=True) as temporary:
-                    shutil.copyfile(staged, temporary)
-                    # Invalidate the previous publication before replacing the file.
-                    write_json_atomic(owner_path, None)
-                write_json_atomic(owner_path, self.record["id"])
-            self.record["output_files"] = observe(
-                paths, self.record.get("output_files")
-            )
+                    shutil.copyfile(self.work / f"output-{entry['slot']}", temporary)
+                entry["published"] = self.project.inventory([path])[name]
+                del entry["pending"]
+                if "rollout" not in self.record["settings"]["effective"]:
+                    del entry["staged"]
             self.record["state"] = "complete"
-            if "rollout" not in self.record["request"]:
-                self.record.pop("staged_files", None)
+            self.record.pop("owned", None)
             self.save()
             self.clean_staging()
         return True
@@ -181,114 +209,128 @@ _active: ContextVar[InferenceWorkspace | None] = ContextVar(
 )
 
 
-def _request_identity(request, random_seed, skip_metadata):
-    identity = request.model_dump(mode="json", exclude_none=True)
-    identity["run"]["project_root"] = str(Path(request.run.project_root).resolve())
-    if not getattr(request, "rollout", None) and request.output is None:
-        from sequifier.config.inference_request import (
-            ForecastOutput,
-            PolicyOutput,
-            TableOutput,
-        )
-
-        default = {
-            "forecast": ForecastOutput,
-            "policy": PolicyOutput,
-            "embedding": TableOutput,
-        }
-        identity["output"] = default[request.task]().model_dump(exclude_none=True)
-    if rollout := getattr(request, "rollout", None):
-        if rollout.seed is not None:
-            identity["seed_layout_version"] = ContractVersions.ROLLOUT_SEED_LAYOUT
-        identity["sequence_data_version"] = ContractVersions.SEQUENCE_DATA_MANIFEST
-    if random_seed:
-        identity["run"]["reproducibility"]["seed"] = "random"
-    if request.task == "policy":
-        identity["policy_input_layout_version"] = ContractVersions.POLICY_INPUT_LAYOUT
-    if request.task in {"policy", "forecast"} and not request.rollout:
-        identity["prediction_table_version"] = ContractVersions.PREDICTION_TABLE
-    if getattr(request.output, "output_probabilities", False):
-        identity["probability_table_version"] = ContractVersions.PROBABILITY_TABLE
-    identity["skip_metadata"] = skip_metadata
-    return identity
+def _settings(request, authored, project, skip_metadata):
+    effective = request.effective_request()
+    if authored.get("run", {}).get("reproducibility", {}).get("seed") == "random":
+        effective["run"]["reproducibility"]["seed"] = "random"
+    inputs = effective["input"]
+    inline = inputs.get("inline_metadata") is not None
+    if inline and not skip_metadata:
+        raise ValueError("input.inline_metadata requires --skip-metadata")
+    if skip_metadata and (
+        request.task == "policy" or inputs.get("layout") in {"raw", "indexed"}
+    ):
+        raise ValueError("This inference route requires its metadata")
+    if inline:
+        effective["metadata_source"] = "inline"
+    elif inputs.get("metadata_config_path") or inputs.get("training_route"):
+        effective["metadata_source"] = "embedded" if skip_metadata else "configured"
+    else:
+        effective["metadata_source"] = "inferred"
+    return settings_snapshot(
+        portable_settings(authored, project), portable_settings(effective, project)
+    )
 
 
-def _plan_inference(request, primary, directory, identity):
-    record = _read(directory / "run.json")
-    if record is not None:
-        require_contract_version(
-            "inference workspace",
-            record.get("version"),
-            ContractVersions.INFERENCE_WORKSPACE,
-        )
+def _plan_inference(request, primary, directory, settings, project):
+    record = read_receipt(directory / "run.json", "infer")
     previous = None
-    previous_outputs = ()
+    previous_outputs = []
     reason = "no previous execution"
-    refreshed = False
-    if record is not None:
-        if diff := setting_difference(record["request"], identity, ordered=True):
-            reason = f"inference settings changed: {diff}"
-        elif "input_files" not in record:
-            reason = (
-                "previous inputs were not fingerprinted"
-                if record["state"] != "running"
-                else ""
-            )
-        else:
-            saved = record["input_files"]
-            current = observed_inputs(record)
-            changes = differences(saved, current)
-            reason = f"input changed: {brief(changes)}" if changes else ""
-            if not changes and current != saved:
-                record["input_files"] = current
-                refreshed = True
+    warnings = ()
+    if not record and primary.exists():
+        raise FileExistsError(f"Inference output has no owning receipt: {primary}")
+    if record:
+        previous_outputs = [project.path(p) for p in record.get("owned", ())]
+        baseline = record
+
+        def replay(authored):
+            from sequifier.config.inference_request import REQUESTS
+
+            values = {
+                **authored,
+                "run": {**authored.get("run", {}), "project_root": str(project.root)},
+            }
+            if values["run"].get("reproducibility", {}).get("seed") == "random":
+                values["run"]["reproducibility"] = {
+                    **values["run"]["reproducibility"],
+                    "seed": baseline["seed"],
+                }
+            return _settings(
+                REQUESTS.validate_python(values),
+                authored,
+                project,
+                baseline["settings"]["effective"]["metadata_source"]
+                in {"inline", "embedded"},
+            )["effective"]
+
+        reason, warnings = compare_settings(record["settings"], settings, replay)
+        if not reason:
+            current = observed_inputs(project, record)
+            if changes := differences(record["inputs"], current):
+                reason = f"input changed: {brief(changes)}"
         if reason:
-            previous = InferenceWorkspace(directory, record).work
-            previous_request = record["request"]
-            if "rollout" not in identity and all(
-                previous_request.get(k) == identity.get(k)
-                for k in ("task", "artifact", "output")
-            ):
-                previous_outputs = record.get("outputs", ())
+            previous = directory / UUID(record["id"]).hex
+            previous_outputs.extend(project.path(p) for p in record.get("outputs", {}))
             if record["state"] != "complete" and (previous / "reset.json").exists():
                 raise RuntimeError(
                     f"Finish the interrupted rollout at {primary} before replacing it"
                 )
             record = None
+    fresh = record is None
     if record is None:
         record = {
-            "version": ContractVersions.INFERENCE_WORKSPACE,
+            "format": RECEIPT_FORMAT,
+            "stage": "infer",
             "id": uuid4().hex,
             "state": "running",
-            "request": identity,
+            "settings": settings,
             "seed": request.run.reproducibility.seed,
         }
-    work = InferenceWorkspace(directory, record, previous)
-    work.observations_changed = refreshed
+    work = InferenceWorkspace(directory, record, project, previous)
+    work.fresh = fresh
     work.previous_outputs = previous_outputs
-    decision = Decision("run " + request.task, reason or "interrupted execution")
+    if previous_outputs:
+        record["owned"] = sorted({project.name(path) for path in previous_outputs})
+    decision = Decision(
+        "run " + request.task, reason or "interrupted execution", warnings=warnings
+    )
     if record["state"] in {"complete", "ready"}:
         missing = work.missing_outputs()
-        if not missing and record["state"] == "complete":
-            decision = Decision("skip")
-        elif all(
-            work.staged(i)
-            for i, name in enumerate(record["outputs"])
-            if Path(name) in missing
-        ):
+        outputs = record["outputs"]
+        if record["state"] == "ready":
+            missing = list(
+                dict.fromkeys(
+                    [
+                        *missing,
+                        *(
+                            project.path(n)
+                            for n, e in outputs.items()
+                            if e.get("pending")
+                        ),
+                    ]
+                )
+            )
+        if not missing:
+            decision = Decision("skip", warnings=warnings)
+        elif all(work.staged(outputs[project.name(path)]) for path in missing):
+            for path in missing:
+                outputs[project.name(path)]["pending"] = True
             decision = Decision(
-                "publish", "restore staged outputs", (brief(missing) or str(primary),)
+                "publish", "restore staged outputs", (brief(missing),), warnings
             )
         else:
             decision = Decision(
-                "run " + request.task, f"output missing or changed: {brief(missing)}"
+                "run " + request.task,
+                f"output missing or changed: {brief(missing)}",
+                warnings=warnings,
             )
-            if "rollout" not in identity:
+            if "rollout" not in settings["effective"]:
                 work.repair = set(map(str, missing))
-                parts = record.get("parts", {})
-                if work.repair <= parts.keys():
+                parts = [outputs[project.name(path)].get("part") for path in missing]
+                if all(parts):
                     work.pending_parts = {
-                        (parts[name][0], parts[name][1]) for name in work.repair
+                        (Path(model).stem, part) for model, part in parts
                     }
     reset = _read(work.work / "reset.json")
     if (
@@ -303,7 +345,7 @@ def _plan_inference(request, primary, directory, identity):
 
 
 @contextmanager
-def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
+def inference_workspace(request, *, authored, skip_metadata, preview=False):
     primary = _entry(_primary(request))
     # Check declared sources before creating the destination's lock directory.
     declared = [
@@ -318,9 +360,10 @@ def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
         label="inference output",
     )
     directory = _control(primary)
-    identity = _request_identity(request, random_seed, skip_metadata)
+    project = ProjectFiles(request.run.project_root)
+    settings = _settings(request, authored, project, skip_metadata)
     with nullcontext() if preview else file_lock(directory / "run.lock"):
-        work, decision = _plan_inference(request, primary, directory, identity)
+        work, decision = _plan_inference(request, primary, directory, settings, project)
         record = work.record
         if preview:
             from sequifier.planning.dependencies import publication_notice
@@ -337,16 +380,22 @@ def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
                 work.decision = decision
                 yield work
             return
+        decision.show("infer")
         if decision.action in {"skip", "publish"}:
             if decision.action == "publish" and not work.publish():
                 raise RuntimeError("Missing staged inference output")
             if decision.action == "skip":
-                if work.observations_changed:
-                    work.save()
                 work.clean_staging()
             logger.info(f"Reusing inference at '{primary}'")
             yield None
             return
+        if (
+            work.fresh
+            and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
+        ):
+            from sequifier.config.naming import resolve_run_seed
+
+            record["seed"] = resolve_run_seed("random")
         token = _active.set(work)
         try:
             yield work
@@ -355,21 +404,26 @@ def inference_workspace(request, *, random_seed, skip_metadata, preview=False):
                     raise RuntimeError(
                         "Inference did not restore the requested outputs"
                     )
-            else:
-                record["outputs"] = list(work.outputs)
-                record.pop("output_files", None)
-            record.update(
-                state="ready",
-                parts={
-                    **(record.get("parts", {}) if work.repair else {}),
-                    **work.parts,
-                },
-            )
-            if differences(record["input_files"], observed_inputs(record)):
+            outputs = record.setdefault("outputs", {})
+            models = {
+                Path(p).stem: p for p in settings["effective"]["artifact"]["paths"]
+            }
+            for path, slot in work.outputs.items():
+                staged = work.work / f"output-{slot}"
+                part = work.parts.get(path)
+                outputs[project.name(path)] = {
+                    "slot": slot,
+                    "owned": project.name(path) in outputs
+                    or Path(path) in work.previous_outputs,
+                    "pending": True,
+                    "part": [models[part[0]], part[1]] if part else None,
+                    "staged": project.inventory([staged])[project.name(staged)],
+                }
+            record["state"] = "ready"
+            if differences(
+                work.starting_inputs, observed_inputs(project, record), strict=True
+            ):
                 raise ValueError("Inference inputs changed during execution")
-            record["staged_files"] = observe(
-                work.work / f"output-{i}" for i in work.outputs.values()
-            )
             work.save()
             if not work.publish():
                 raise RuntimeError("Missing staged inference output")
@@ -384,7 +438,19 @@ def inference_output(path):
         yield path
         return
     path = str(_entry(path))
-    index = work.record["outputs"].index(path) if work.repair else len(work.outputs)
+    if work.repair and path not in work.repair:
+        # Sampling may need earlier batches to advance its RNG, but only missing
+        # publications receive new observations.
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory(dir=work.work) as scratch:
+            yield str(Path(scratch) / Path(path).name)
+        return
+    index = (
+        work.record["outputs"][work.project.name(path)]["slot"]
+        if work.repair
+        else len(work.outputs)
+    )
     name = f"output-{index}"
     if path in work.outputs:
         raise ValueError(f"Multiple inference outputs target {path}")
@@ -426,6 +492,10 @@ def rollout_journal():
 def bind_inference_inputs(config):
     work = _active.get()
     if work is not None:
+        if not work.repair:
+            work.record["resolved"] = portable_settings(
+                config.model_dump(mode="json"), work.project
+            )
         inputs = config.input_paths()
         for paths in (config.image_paths, config.preconditioning_image_paths):
             inputs.extend(
@@ -440,38 +510,67 @@ def bind_inference_inputs(config):
         metadata = getattr(config, "dataset_metadata", None)
         if indexed := getattr(config, "_indexed_view", None):
             metadata = indexed.metadata()
-            checked.update(str(p) for p in indexed.validation_only_files())
-        work.record["validation_only"] = sorted(checked)
+            if not work.repair:
+                work.record["view"] = work.project.name(indexed.path)
+            checked.update(str(p) for p in indexed.dependencies() if p != indexed.path)
+        inputs = [p for p in inputs if str(p) not in checked]
         if metadata:
-            for source in metadata.image_sources.values():
-                paths = (
-                    source.path,
-                    source.time_index_path,
-                    *source.video_index_paths.values(),
-                )
+            media_root = (
+                str(indexed.root)
+                if indexed and not config.image_paths
+                else config.project_root
+            )
+            index_root = str(indexed.root) if indexed else config.project_root
+            for name, source in metadata.image_sources.items():
+                if path := (config.image_paths or {}).get(name, source.path):
+                    inputs.append(normalize_path(path, media_root))
                 inputs.extend(
-                    normalize_path(p, config.project_root) for p in paths if p
+                    normalize_path(p, index_root)
+                    for p in (
+                        source.time_index_path,
+                        *source.video_index_paths.values(),
+                    )
+                    if p
                 )
             if prefix := metadata.preconditioning_image:
+                prefix_root = (
+                    str(indexed.root)
+                    if indexed and not config.preconditioning_image_paths
+                    else config.project_root
+                )
                 inputs.extend(
-                    normalize_path(p, config.project_root)
-                    for p in (prefix.paths or {}).values()
+                    normalize_path(p, prefix_root)
+                    for p in (
+                        config.preconditioning_image_paths or prefix.paths or {}
+                    ).values()
                 )
         if config.training_config_path:
             from sequifier.config.composition import load_composed_yaml_config
 
             load_composed_yaml_config(config.training_config_path, input_paths=inputs)
-        if config.data_path:
-            source = Path(
-                normalize_path(config.data_path, config.project_root)
-            ).absolute()
-            if source.is_dir() and config.read_format in {"parquet", "csv", "pt"}:
-                patterns = (
-                    [f"**/*.{config.read_format}"]
-                    if config.input_layout == "raw"
-                    else [f"*.{config.read_format}", "metadata.json"]
-                )
-                work.record["input_globs"] = {str(source): patterns}
+        source = (
+            Path(normalize_path(config.data_path, config.project_root)).absolute()
+            if config.data_path
+            else None
+        )
+        folders = {}
+        for path in map(Path, inputs):
+            if not path.is_dir():
+                continue
+            if path.absolute() == source:
+                if indexed:
+                    continue
+                selection = {
+                    "reader": "raw" if config.input_layout == "raw" else "prepared",
+                    "format": config.read_format,
+                }
+                if config.static_data_path:
+                    selection["static"] = work.project.name(config.static_data_path)
+            else:
+                selection = {"reader": "media"}
+            folders[work.project.name(path.absolute())] = selection
+        if not work.repair:
+            work.record["folders"] = folders
         work.begin(inputs)
 
 
