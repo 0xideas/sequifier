@@ -10,7 +10,7 @@ from typing import Literal
 import polars as pl
 
 from sequifier.config.column_names import ARRIVAL_AUXILIARY_COLUMNS
-from sequifier.io.atomic import atomic_path
+from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.pt_payload import load_pt_payload
 from sequifier.io.sequence import DOMAIN_OBSERVATIONS
 from sequifier.preprocess import (
@@ -63,7 +63,7 @@ class WindowOutput:
     @property
     def cleanup_checkpoint(self):
         scratch = Path(self.run.config.project_root) / "data" / self.run.target_dir
-        return scratch / "windows-complete"
+        return scratch / "windows-complete.json"
 
     def capture_source(self, data, captured, part):
         auxiliary = []
@@ -234,7 +234,15 @@ class WindowOutput:
                         ):
                             part.unlink()
                             Path(f"{part}.metadata.json").unlink(missing_ok=True)
-            self.cleanup_checkpoint.touch()
+            write_json_atomic(
+                self.cleanup_checkpoint,
+                {
+                    "data_columns": run.output_features.data_columns,
+                    "has_sample_positions": run.has_sample_positions,
+                    **run.output_features.metadata(),
+                },
+                allow_nan=True,
+            )
         run._cleanup(run.config.write_format)
         if run._static_source is not None:
             run._finalize_static_source()

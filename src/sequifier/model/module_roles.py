@@ -25,9 +25,14 @@ _INGESTION_PROJECTION_MODULES = {
 
 
 def decoder_modules(model: nn.Module):
-    for name, module in model.named_modules():
-        if name.rsplit(".", 1)[-1] == "decoder" or isinstance(
-            module, (TargetDecoding, TargetDecoderBranch)
+    for module in model.modules():
+        if isinstance(
+            module,
+            (
+                TargetDecoding,
+                TargetDecoderBranch,
+                AutoregressiveTransformerDecoderBranch,
+            ),
         ):
             yield module
 
@@ -71,21 +76,4 @@ def decoder_output_ids(decoder: nn.Module | None) -> set[int]:
         if isinstance(head, HashTargetHead)
         for layer in head.layers
     )
-    # Legacy decoders were per-target ModuleDicts.
-    return ids or {
-        id(module) for module in decoder.modules() if isinstance(module, nn.Linear)
-    }
-
-
-def range_position_projection(model: nn.Module) -> object:
-    # Accept both historical names for standalone backbones.
-    try:
-        projection = model.range_position_projection
-    except AttributeError:
-        projection = None
-    if projection is not None:
-        return projection
-    try:
-        return model.range_projection
-    except AttributeError:
-        return None
+    return ids

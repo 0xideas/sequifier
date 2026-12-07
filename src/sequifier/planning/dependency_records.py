@@ -132,11 +132,7 @@ def recorded_computations(root, errors):
             if path.is_symlink() and not path.resolve().is_relative_to(root):
                 raise ValueError("Receipt outside project")
             record = read_receipt(path, kind)
-            if record and (
-                kind != "train"
-                or record.get("artifact_type") == "sequifier_run_manifest"
-                and "computation" in record
-            ):
+            if record:
                 run = _computation(kind, path, record, project)
                 if run:
                     yield run

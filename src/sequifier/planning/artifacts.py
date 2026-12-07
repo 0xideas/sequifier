@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
-RECEIPT_FORMAT = "sequifier.stage-receipt/v1"
+RECEIPT_FORMAT = "sequifier.stage-receipt/v2"
 
 
 @dataclass(frozen=True)
@@ -30,44 +30,45 @@ def comparing(options):
         comparison.reset(token)
 
 
-def read_record(path):
+def read_receipt(path, stage):
     try:
-        return json.loads(Path(path).read_text())
+        record = json.loads(Path(path).read_text())
     except FileNotFoundError:
         return None
-
-
-def read_receipt(path, stage):
-    record = read_record(path)
     if (
-        isinstance(record, dict)
-        and record.get("format") == RECEIPT_FORMAT
-        and record.get("stage") == stage
+        not isinstance(record, dict)
+        or record.get("format") != RECEIPT_FORMAT
+        or record.get("stage") != stage
     ):
-        settings = record.get("settings")
-        if (
-            not isinstance(settings, dict)
-            or not {"producer", "effective", "authored", "origins", "runtime"}
-            <= settings.keys()
-        ):
-            raise ValueError(f"Invalid {stage} settings in {path}")
-        if not isinstance(record.get("inputs"), dict):
-            raise ValueError(f"Invalid {stage} input inventory in {path}")
-        if any(Path(name).is_absolute() for name in record["inputs"]):
-            raise ValueError(f"Expected project-relative input paths in {path}")
-        if stage == "infer" and record.get("state") not in {
-            "running",
-            "ready",
-            "complete",
-        }:
-            raise ValueError(f"Invalid inference journal state in {path}")
-        if (stage == "train" and record.get("status") == "complete") or (
-            stage == "infer" and record["state"] in {"ready", "complete"}
-        ):
-            if not isinstance(record.get("outputs"), dict):
-                raise ValueError(f"Missing {stage} output inventory in {path}")
-        return record
-    return None
+        raise ValueError(f"Unsupported {stage} receipt at {path}")
+    settings = record.get("settings")
+    if (
+        not isinstance(settings, dict)
+        or not {"producer", "effective", "authored", "origins", "runtime"}
+        <= settings.keys()
+    ):
+        raise ValueError(f"Invalid {stage} settings in {path}")
+    if not isinstance(record.get("inputs"), dict):
+        raise ValueError(f"Invalid {stage} input inventory in {path}")
+    if any(Path(name).is_absolute() for name in record["inputs"]):
+        raise ValueError(f"Expected project-relative input paths in {path}")
+    if stage == "train" and (
+        record.get("artifact_type") != "sequifier_run_manifest"
+        or not isinstance(record.get("computation"), dict)
+    ):
+        raise ValueError(f"Invalid training computation record at {path}")
+    if stage == "infer" and record.get("state") not in {
+        "running",
+        "ready",
+        "complete",
+    }:
+        raise ValueError(f"Invalid inference journal state in {path}")
+    if (stage == "train" and record.get("status") == "complete") or (
+        stage == "infer" and record["state"] in {"ready", "complete"}
+    ):
+        if not isinstance(record.get("outputs"), dict):
+            raise ValueError(f"Missing {stage} output inventory in {path}")
+    return record
 
 
 class ProjectFiles:

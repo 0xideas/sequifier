@@ -3,11 +3,11 @@
 
 class ContractVersions:
     # Checkpoint envelope and runner-owned payloads.
-    RUN_CHECKPOINT = 101
+    RUN_CHECKPOINT = 102
 
     # Portable artifacts and training telemetry.
-    MODEL_ARTIFACT = 101
-    BACKBONE_MANIFEST = 100
+    MODEL_ARTIFACT = 102
+    BACKBONE_MANIFEST = 101
 
     # Dataset storage and preprocessing resume records.
     PT_TENSOR_BATCH = 100

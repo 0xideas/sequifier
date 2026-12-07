@@ -11,7 +11,7 @@ WORKSPACE_DIR = ".sequifier-preprocessing"
 
 @contextmanager
 def preprocessing_workspace(destination, *, indexed, resume):
-    """Yield a checkpoint directory, or None when publication already completed."""
+    """Lock the destination and yield the directory for in-progress work."""
     import fcntl
 
     destination = Path(destination).absolute()

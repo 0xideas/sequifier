@@ -37,18 +37,18 @@ def validate_policy_resume(config, current, saved, payload):
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
 
     active = len(payload["completed"])
-    state = payload["phase_state"] or {}
-    if payload["stopped"] or state.get("stopping", {}).get("triggered"):
+    state = payload["phase_state"]
+    if payload["stopped"] or (state is not None and state["stopping"]["triggered"]):
         active = None
     progress = 0
-    if active is not None and active < len(config.phases):
+    if state is not None and active is not None and active < len(config.phases):
         algorithm = config.phases[active].algorithm
         if algorithm == "policy_imitation":
-            progress = state.get("batch_order", {}).get("epoch", 0)
+            progress = state["batch_order"]["epoch"]
         elif algorithm in {"ppo", "grpo"}:
-            progress = state.get("env_steps" if algorithm == "ppo" else "groups", 0)
+            progress = state["env_steps" if algorithm == "ppo" else "groups"]
         else:
-            progress = state.get("transaction", 0)
+            progress = state["transaction"]
     validate_budget_changes(
         [p["budget"] for p in saved["phases"]],
         [p["budget"] for p in current["phases"]],
@@ -56,16 +56,16 @@ def validate_policy_resume(config, current, saved, payload):
         progress,
     )
     same_command = (
-        payload.get("command_identity")
+        payload["command_identity"]
         and config.parent._command_identity
         and (
-            payload.get("command_identity")["effective"]
+            payload["command_identity"]["effective"]
             == config.parent._command_identity["effective"]
         )
     )
     if not same_command:
         require_equal(
-            saved.get("resume_settings"),
+            saved["resume_settings"],
             current["resume_settings"],
             "resume.plan",
             ordered=True,
@@ -113,7 +113,7 @@ class RunCheckpoint:
 
     @property
     def next_phase_index(self):
-        return self.plan.get("phase_offset", 0) + self.phase_index
+        return self.plan["phase_offset"] + self.phase_index
 
     @classmethod
     def load(
@@ -137,8 +137,6 @@ class RunCheckpoint:
 
             envelope = load_checkpoint_for_plan(path, config.project_root)
         payload = recovery_payload(envelope, "policy")
-        if payload.get("artifact_type") != "sequifier_policy_run":
-            raise ValueError("Expected a policy checkpoint recovery payload")
         if run_id is not None and payload.get("run_id") != run_id:
             if config.resume.policy == "required":
                 raise ValueError("Policy recovery belongs to another run")
@@ -155,18 +153,8 @@ class RunCheckpoint:
                 **{
                     f.name: payload[f.name]
                     for f in fields(cls)
-                    if f.name
-                    not in {
-                        "representation",
-                        "completed",
-                        "metric_positions",
-                        "command_identity",
-                        "input_selection",
-                    }
+                    if f.name not in {"representation", "completed"}
                 },
-                command_identity=payload.get("command_identity"),
-                input_selection=payload.get("input_selection", {}),
-                metric_positions=payload.get("metric_positions", {}),
                 representation=ActorRepresentation(
                     ModelArtifact.from_state_dict(envelope["model"]).model_config,
                     payload["interface"],
@@ -272,15 +260,7 @@ class RunCheckpoint:
             if snapshot is None:
                 continue
             if snapshot.keys() != expected.keys() or any(
-                (
-                    snapshot[k].shape != v.shape
-                    and not (
-                        ".prediction_scales.log_scales." in k
-                        and snapshot[k].ndim == 0
-                        and v.shape == (1,)
-                    )
-                )
-                or snapshot[k].dtype != v.dtype
+                snapshot[k].shape != v.shape or snapshot[k].dtype != v.dtype
                 for k, v in expected.items()
             ):
                 raise ValueError(
@@ -315,7 +295,6 @@ class RunCheckpoint:
         return checkpoint_envelope(
             "policy",
             {
-                "artifact_type": "sequifier_policy_run",
                 **{
                     f.name: vars(self)[f.name]
                     for f in fields(self)

@@ -2,11 +2,11 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import cast
 
 from torch import Tensor, nn
 
 from sequifier.config.initialization_config import LayerGroup, ParameterKind
+from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.ingestions import (
     RealFeatureProjection,
     TemporalConvFeatureIngestion,
@@ -17,7 +17,6 @@ from sequifier.model.module_roles import (
     decoder_output_ids,
     ingestion_projection_ids,
     position_embedding_ids,
-    range_position_projection,
 )
 
 CONVOLUTIONS = (nn.Conv1d, nn.Conv2d, nn.Conv3d)
@@ -81,18 +80,18 @@ def _module_batches(model: nn.Module) -> Iterator[ParameterBatch]:
                 )
 
     for module in modules:
-        projection = range_position_projection(module)
-        if projection is None:
+        if (
+            not isinstance(module, TransformerBackbone)
+            or module.range_projection is None
+        ):
             continue
-        if not isinstance(projection, nn.Linear):
-            raise TypeError("range_position_projection must be an nn.Linear")
-        linear = cast(nn.Linear, projection)
+        linear = module.range_projection
+        if not isinstance(linear, nn.Linear):
+            raise TypeError("range_projection must be an nn.Linear")
         if linear in classified:
             continue
         if linear.out_features + 1 != linear.in_features:
-            raise ValueError(
-                "range_position_projection must map model_dim + 1 to model_dim"
-            )
+            raise ValueError("range_projection must map model_dim + 1 to model_dim")
         yield from affine(
             "position.range_projection", linear, default="identity_plus_normal"
         )

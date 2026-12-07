@@ -252,9 +252,8 @@ def load_report(config, checkpoint):
     if (
         record
         and record["status"] == "complete"
-        and "computation" in record
         and project.name(checkpoint)
-        in {record["checkpoint_path"], record["computation"].get("selected_checkpoint")}
+        in {record["checkpoint_path"], record["computation"]["selected_checkpoint"]}
     ):
         return report_paths(record, lambda name: str(project.path(name)))
     return {}
@@ -365,7 +364,7 @@ def checkpoint_details(envelope):
         )
         return records, recovery["dependencies"], progress
     if kind == "policy":
-        state = recovery.get("phase_state") or {}
+        state = recovery["phase_state"] or {}
         return (
             recovery["completed"],
             recovery["data_identity"],
@@ -378,7 +377,7 @@ def checkpoint_details(envelope):
             },
         )
     dependencies = dict(recovery["dependencies"])
-    for items in recovery.get("deferred_dependencies", {}).values():
+    for items in recovery["deferred_dependencies"].values():
         dependencies.update(items)
     return recovery["completed"], dependencies, {}
 
@@ -523,13 +522,13 @@ def training_plan(config):
     warnings = ()
     receipt = run_manifest_path(config)
     previous = read_receipt(receipt, "train")
-    if receipt.is_symlink() or (receipt.exists() and not previous):
+    if receipt.is_symlink():
         raise FileExistsError(f"Training receipt destination is occupied: {receipt}")
     if previous:
         owned = {
             previous["model_path"],
-            *previous.get("outputs", {}),
-            *previous.get("computation", {}).get("report", {}),
+            *previous["outputs"],
+            *previous["computation"].get("report", {}),
         }
     else:
         owned = set()
@@ -599,17 +598,8 @@ def training_plan(config):
         ):
             return fresh("previous run was superseded before the first new checkpoint")
         records, dependencies, progress = checkpoint_details(envelope)
-        identity = envelope["recovery"].get("command_identity")
-        if report.get("run_id") != envelope["recovery"].get(
-            "run_id", envelope["recovery"].get("run_state", {}).get("run_id")
-        ) or [
-            (p["name"], p["selected_transaction"]) for p in report.get("phases", [])
-        ] != [
-            (r["result"]["name"], r["result"]["selected_transaction"]) for r in records
-        ]:
-            report = {}
-            saved = {}
-    selection = envelope["recovery"].get("input_selection", {}) if envelope else {}
+        identity = envelope["recovery"]["command_identity"]
+    selection = envelope["recovery"]["input_selection"] if envelope else {}
     if envelope and not report:
         recovery = envelope["recovery"]
         started = recovery.get("phase_state") is not None or bool(
@@ -698,7 +688,7 @@ def training_plan(config):
 
 
 def publication_plan(config, report, changed_auxiliary):
-    saved = report.get("computation", {})
+    saved = report["computation"]
     expected = requested_exports(config, report)
     saved_outputs = report["outputs"]
     project = ProjectFiles(config.project_root)
@@ -716,9 +706,7 @@ def publication_plan(config, report, changed_auxiliary):
             previous = {p: saved_outputs[p] for p in files}
             if differences(previous, project.inventory(files)):
                 missing.append(path)
-    export_changed = "export" in saved and saved.get(
-        "export"
-    ) != config.run.export.model_dump(mode="json")
+    export_changed = saved["export"] != config.run.export.model_dump(mode="json")
     if export_changed:
         # A layer selection or ONNX option can change bytes at the same path.
         old = saved["export"]
@@ -799,8 +787,7 @@ def repair_publication(config, plan):
         not requested
         and not plan.phases
         and not plan.auxiliary
-        and report.get("computation", {}).get("export")
-        == config.run.export.model_dump(mode="json")
+        and report["computation"]["export"] == config.run.export.model_dump(mode="json")
         and set(report["exports"]) == set(map(str, requested_exports(config, report)))
     ):
         write_run_report(config, report)

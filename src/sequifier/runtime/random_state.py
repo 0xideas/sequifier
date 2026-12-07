@@ -19,8 +19,8 @@ class RandomState:
     numpy: Any
     torch_cpu: torch.Tensor
     cuda: tuple[torch.Tensor, ...] | None
-    mps: torch.Tensor | None = None
-    all_devices: bool = False
+    mps: torch.Tensor | None
+    all_devices: bool
 
     def state_dict(self) -> dict[str, Any]:
         return {
@@ -94,13 +94,8 @@ class RandomStateManager:
             and self.device.type == "cuda"
             and torch.cuda.is_available()
         ):
-            device_index = self.device.index
-            if device_index is None:
-                device_index = torch.cuda.current_device()
-            cuda_state = (
-                state.cuda[0] if len(state.cuda) == 1 else state.cuda[device_index]
-            )
-            torch.cuda.set_rng_state(cuda_state, self.device)
+            (local_state,) = state.cuda
+            torch.cuda.set_rng_state(local_state, self.device)
         if (
             state.mps is not None
             and (state.all_devices or self.device.type == "mps")

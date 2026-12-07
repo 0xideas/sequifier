@@ -411,7 +411,9 @@ class IntegrationManager:
             state_dict = item.state_dict
             result[integration_id] = {
                 "factory": item.factory,
-                "state": state_dict() if callable(state_dict) else {},
+                "state_by_rank": {
+                    str(self.rank): state_dict() if callable(state_dict) else {}
+                },
             }
         return result
 
@@ -431,55 +433,33 @@ class IntegrationManager:
         if states is None:
             raise RuntimeError("Rank-zero integration state gather failed.")
 
-        integration_ids = {
-            integration_id
-            for state in states
-            if state is not None
-            for integration_id in state
-        }
         collected: dict[str, dict[str, Any]] = {}
-        for integration_id in integration_ids:
-            rank_entries = {
-                str(rank): state[integration_id]
-                for rank, state in enumerate(states)
-                if state is not None and integration_id in state
-            }
-            first = next(iter(rank_entries.values()))
-            collected[integration_id] = {
-                "factory": first.get("factory"),
-                "state_by_rank": {
-                    rank: entry.get("state", {}) for rank, entry in rank_entries.items()
-                },
-            }
+        for rank_state in states:
+            assert rank_state is not None
+            for name, entry in rank_state.items():
+                target = collected.setdefault(
+                    name, {"factory": entry["factory"], "state_by_rank": {}}
+                )
+                target["state_by_rank"].update(entry["state_by_rank"])
         return collected
 
     @beartype
-    def load_state_dict(self, saved: dict[str, Any] | None) -> None:
-        saved = saved or {}
+    def load_state_dict(self, saved: dict[str, Any]) -> None:
         items = [*self._observers]
         if self._controller is not None and self._controller not in items:
             items.append(self._controller)
-        configured_ids = {item.instance.integration_id for item in items}
         for item in items:
             integration_id = item.instance.integration_id
-            entry = saved.get(integration_id)
-            if entry is None:
-                if item.state_policy == "required":
-                    raise ValueError(
-                        f"Checkpoint has no required state for {integration_id!r}."
-                    )
-                continue
             if item.state_policy == "fresh":
                 continue
-            if isinstance(entry, dict) and "state_by_rank" in entry:
-                state_by_rank = entry["state_by_rank"]
-                if not isinstance(state_by_rank, dict):
+            entry = saved.get(integration_id)
+            if entry is None or str(self.rank) not in entry["state_by_rank"]:
+                if item.state_policy == "required":
                     raise ValueError(
-                        f"Checkpoint per-rank state for {integration_id!r} is invalid."
+                        f"Checkpoint has no state for {integration_id!r} on rank {self.rank}"
                     )
-                state = state_by_rank.get(str(self.rank), state_by_rank.get("0"))
-            else:
-                state = entry.get("state") if isinstance(entry, dict) else None
+                continue
+            state = entry["state_by_rank"][str(self.rank)]
             if not isinstance(state, dict):
                 raise ValueError(
                     f"Checkpoint integration state for {integration_id!r} is invalid."
@@ -487,5 +467,3 @@ class IntegrationManager:
             load_state_dict = item.load_state_dict
             if callable(load_state_dict):
                 load_state_dict(state)
-        unknown = set(saved).difference(configured_ids)
-        _ = unknown

@@ -1,7 +1,6 @@
 from typing import Any
 
 from sequifier.model.execution import ModelExecution
-from sequifier.model.execution_options import DEFAULT_MAX_CONCAT_TENSORS
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.typechecking import beartype
 
@@ -36,11 +35,7 @@ def model_execution_config(config: Any) -> dict[str, Any]:
     return {
         "training_objective": spec.training_objective,
         "forward_attention": spec.attention,
-        **(
-            {"max_concat_tensors": spec.max_concat_tensors}
-            if spec.max_concat_tensors != DEFAULT_MAX_CONCAT_TENSORS
-            else {}
-        ),
+        "max_concat_tensors": spec.max_concat_tensors,
         "context_length": spec.context_length,
         "target_offset": spec.target_offset,
         "backbone": execution.backbone.model_dump(

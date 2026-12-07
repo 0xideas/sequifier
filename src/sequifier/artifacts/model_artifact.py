@@ -133,8 +133,11 @@ class ModelArtifact:
         artifact = cls(
             format_version=payload["format_version"],
             model_config=ModelExecutionConfig(dict(payload["model_config"])),
-            model_state_dict=canonicalize_state_dict(payload["model_state_dict"]),
-            metadata=ModelArtifactMetadata(**dict(payload.get("metadata", {}))),
+            model_state_dict=dict(payload["model_state_dict"]),
+            metadata=ModelArtifactMetadata(
+                trace_sites=tuple(payload["metadata"]["trace_sites"]),
+                provenance=payload["metadata"]["provenance"],
+            ),
         )
         artifact.validate()
         return artifact
@@ -241,7 +244,7 @@ def read_artifact(
         from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 
         validate_checkpoint_envelope(payload)
-        payload = payload.get("model")
+        payload = payload["model"]
         if payload is None:
             raise ValueError("Checkpoint precedes the first executable model")
     if expected_type is not None and artifact_type != expected_type:

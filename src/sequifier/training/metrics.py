@@ -159,7 +159,15 @@ def _log_training_progress(
 
 
 def validate_metrics_csv_header(fields, path):
-    if fields not in METRIC_SCHEMAS.values():
+    expected = next(
+        (
+            columns
+            for suffix, columns in METRIC_SCHEMAS.items()
+            if str(path).endswith(suffix)
+        ),
+        None,
+    )
+    if expected is None or fields != expected:
         raise ValueError(f"Unrecognized metric columns in {path}")
 
 
@@ -253,16 +261,7 @@ class _CsvAppender:
             return
         with self.path.open("a", encoding="utf-8", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=self.fields, extrasaction="raise")
-            for row in row_group:
-                if "metric" in self.fields:
-                    row.setdefault("metric", "loss")
-                if "is_primary" in self.fields:
-                    row.setdefault(
-                        "is_primary",
-                        row.get("metric") == "loss"
-                        and row.get("target") == TOTAL_TARGET,
-                    )
-                writer.writerow(row)
+            writer.writerows(row_group)
             file.flush()
             if durable:
                 os.fsync(file.fileno())

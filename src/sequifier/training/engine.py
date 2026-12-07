@@ -90,7 +90,7 @@ def capture_runtime_boundary(run: Any) -> RuntimeBoundary:
         run_state=run.state.snapshot(),
         random_state=deepcopy(run.random.capture_local()),
         loader_state=deepcopy(run.loader_state.state_dict(run.datasets)),
-        integration_state=deepcopy(run.integrations.checkpoint_state_dict()),
+        integration_state=deepcopy(run.integrations.state_dict()),
         optimization_state=run.optimization.capture_boundary_state(),
     )
 

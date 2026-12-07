@@ -65,13 +65,10 @@ class ActorRepresentation:
         actual = type(self).from_actor(actor)
         # Embedding export sites do not participate in policy training. Compare
         # against the saved sites while preserving the original sidecar identity.
-        values = {**actual.execution.values}
-        if "embedding_layer_names" in self.execution.values:
-            values["embedding_layer_names"] = self.execution.values[
-                "embedding_layer_names"
-            ]
-        else:
-            values.pop("embedding_layer_names", None)
+        values = {
+            **actual.execution.values,
+            "embedding_layer_names": self.execution.values["embedding_layer_names"],
+        }
         require_equal(self.interface, actual.interface, field)
         require_equal(
             self.execution.contract(), ModelExecutionConfig(values).contract(), field
@@ -209,21 +206,27 @@ class PhaseSession:
             self._restore_optimizers(saved, field)
         self.sampler = torch.Generator().manual_seed(context.identity.sampling_seed)
         self.state = context.resume_state or {}
-        streams = self.state.get("rank_states")
+        streams = self.state["rank_states"] if self.state else None
         if streams is not None:
             if len(streams) != self.strategy.world_size:
                 raise ValueError("Policy checkpoint requires its original world size")
             self.state = {**self.state, **streams[self.strategy.rank]}
         self.used_learning_rates = {}
         if context.metrics is not None:
-            context.metrics.window = self.state.get("metric_window") or {}
+            context.metrics.window = (
+                (self.state["metric_window"] or {}) if self.state else {}
+            )
         self.epoch: int | None = None
-        self.transaction = self.state.get("transaction", 0)
+        self.transaction = self.state["transaction"] if self.state else 0
         self.iteration_budget = context.phase.iteration_budget(
             context.optimization.step_budget
         )
-        self.stopping = StoppingState(**self.state.get("stopping", {}))
-        self.initial_evaluated = self.state.get("initial_evaluated", False)
+        self.stopping = (
+            StoppingState(**self.state["stopping"]) if self.state else StoppingState()
+        )
+        self.initial_evaluated = (
+            self.state["initial_evaluated"] if self.state else False
+        )
         self._count_stopping = True
         self.last_checkpoint_time = time.monotonic()
         self.last_snapshot_time = self.last_checkpoint_time
@@ -234,7 +237,7 @@ class PhaseSession:
             if self.state
             else context.incoming_best
         )
-        self.last_metric = selection.get("last_metric")
+        self.last_metric = selection["last_metric"] if self.state else None
         if self.state:
             for role, saved in self.state["optimization"].items():
                 steps = saved["steps"]
@@ -572,7 +575,7 @@ class PhaseSession:
         self.context.commit(
             {
                 **extra,
-                **({"rank_states": rank_states} if rank_states is not None else {}),
+                "rank_states": rank_states,
                 "networks": {
                     name: self.strategy.capture_model_state(module)
                     for name, module in self.networks.items()

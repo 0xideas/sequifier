@@ -995,10 +995,9 @@ class Preprocessor:
                 dependencies.add_media_directory(
                     root / location, media_files(location, authored.project_root)
                 )
-            if work is not None:
-                self.sequence_dependencies = dependencies
-                with IndexedSequenceWriter(destination, workspace=work) as writer:
-                    self._process(writer, indexed_prediction)
+            self.sequence_dependencies = dependencies
+            with IndexedSequenceWriter(destination, workspace=work) as writer:
+                self._process(writer, indexed_prediction)
 
     def source_provenance(self):
         if self.sequence_manifest_path:
@@ -1226,7 +1225,11 @@ class Preprocessor:
             isinstance(self.output, WindowOutput)
             and self.output.cleanup_checkpoint.is_file()
         ):
-            self._restore_resume_manifest_state(selected_columns, config.write_format)
+            completed = json.loads(self.output.cleanup_checkpoint.read_bytes())
+            self.output_features = FittedColumns.from_metadata(
+                completed["data_columns"], completed
+            )
+            self.has_sample_positions = completed["has_sample_positions"]
             self.output.finish()
             return
 
@@ -1235,12 +1238,6 @@ class Preprocessor:
         else:
             self._process_folder(selected_columns)
         self.output.finish()
-
-    def _write_feature_metadata(self, selected_columns, fitted):
-        self._write_or_validate_resume_manifest(
-            selected_columns, self.config.write_format, fitted
-        )
-        self._export_metadata(fitted)
 
     def _capture_source(self, data, columns, part):
         captured = with_domain_record(
@@ -1343,7 +1340,7 @@ class Preprocessor:
                 data.schema,
                 types=configured_col_types,
             )
-        self._write_feature_metadata(selected_columns, fitted)
+        self._export_metadata(fitted)
         data = fitted.transform(
             self._capture_source(source_rows, data_columns, "items"),
             self.normalize_real_columns,
@@ -1433,7 +1430,7 @@ class Preprocessor:
             assert fit.cutoff_counts is not None
             self.window_plan.validate_training_share(fit.cutoff_counts)
 
-        self._write_feature_metadata(selected_columns, fit.features)
+        self._export_metadata(fit.features)
         if self.output.indexed is True or fit.spans_files:
             if fit.spans_files:
                 logger.warning(
@@ -2164,131 +2161,6 @@ class Preprocessor:
         }
 
     @beartype
-    def _write_or_validate_resume_manifest(
-        self,
-        selected_columns: Optional[list[str]],
-        write_format: str,
-        fitted: FittedColumns,
-    ) -> None:
-        manifest = {
-            "preprocessing_config": {
-                **self._layout_metadata(),
-                "read_format": self.config.read_format,
-                "static_data_path": self.external_static_source
-                if self.sequence_manifest_path
-                else self.config.static_data_path,
-                **(
-                    {
-                        "sequence_manifest": self.source_provenance(),
-                    }
-                    if self.sequence_manifest_path
-                    else {}
-                ),
-                "static_categorical_columns": self.config.static_categorical_columns,
-                "static_real_columns": self.config.static_real_columns,
-                **self.image_manifest,
-                "write_format": write_format,
-                "merge_output": self.config.merge_output,
-                "selected_columns": selected_columns,
-                "data_columns": fitted.data_columns,
-                "categorical_columns": self.config.categorical_columns,
-                "real_columns": self.config.real_columns,
-                **self.config.split_metadata(),
-                "seed": self.config.seed,
-                "max_rows": self.config.max_rows,
-                "process_by_file": self.config.process_by_file,
-                "mask_column": self.config.mask_column,
-                **(
-                    {"curriculum_column": self.config.curriculum_column}
-                    if self.config.curriculum_column is not None
-                    else {}
-                ),
-                "use_precomputed_maps": self.config.use_precomputed_maps,
-                "cardinality_config": self.cardinality_config | self.static_cardinality,
-                **fitted.metadata(for_resume=True),
-                "normalize_real_columns": self.normalize_real_columns,
-                "normalize_on_all_data": self.config.normalize_on_all_data,
-                "special_token_ids": SPECIAL_TOKEN_IDS.ids_by_label,
-            },
-        }
-        scratch = Path(self.config.project_root) / "data" / self.target_dir
-        manifest_path = scratch / "preprocess-manifest.json"
-        # A worker or batch number identifies the same windows only under the
-        # same partitioning settings.
-        partitioning = dict(
-            num_workers=self.config.num_workers or multiprocessing.cpu_count(),
-            allow_sequence_splitting=self.config.allow_sequence_splitting,
-            batches_per_file=self.config.batches_per_file,
-        )
-        if not self.config.reprocess and manifest_path.is_file():
-            with open(manifest_path, "r") as f:
-                previous_manifest = json.load(f)
-            validate_persisted_metadata_versions(
-                previous_manifest["preprocessing_config"]
-            )
-            previous_partitioning = previous_manifest.pop("window_partitioning", None)
-            if previous_partitioning not in (None, partitioning):
-                raise ValueError(
-                    "Cannot resume with different window partitioning settings"
-                )
-        elif not self.config.reprocess and (
-            (scratch / "depth-shards.json").exists()
-            or any(scratch.glob("*.complete.json"))
-        ):
-            raise ValueError(
-                "Cannot continue preprocessing because the temp manifest is missing."
-            )
-
-        if not self.config.depth_layouts:
-            manifest["window_partitioning"] = partitioning
-        write_json_atomic(manifest_path, manifest, indent=4, allow_nan=True)
-
-    @beartype
-    def _restore_resume_manifest_state(
-        self,
-        selected_columns: Optional[list[str]],
-        write_format: str,
-    ) -> None:
-        """Validate a completed resume and restore metadata-generation state."""
-        manifest_path = os.path.join(
-            self.config.project_root,
-            "data",
-            self.target_dir,
-            "preprocess-manifest.json",
-        )
-        if not os.path.exists(manifest_path):
-            raise ValueError(
-                "Cannot continue preprocessing because the temp manifest is missing."
-            )
-        with open(manifest_path, "r") as f:
-            manifest = json.load(f)
-        previous = manifest["preprocessing_config"]
-        validate_persisted_metadata_versions(previous)
-        required = {
-            "data_columns",
-            "id_maps",
-            "n_classes",
-            "column_data_types",
-            "selected_columns_statistics",
-        }
-        missing = required - set(previous)
-        if missing:
-            raise ValueError(
-                "Cannot continue preprocessing because the temp manifest is missing "
-                f"required state: {sorted(missing)}."
-            )
-
-        self.output_features = FittedColumns.from_metadata(
-            previous["data_columns"], previous
-        )
-        self._write_or_validate_resume_manifest(
-            selected_columns, write_format, self.output_features
-        )
-        self.has_sample_positions = bool(
-            curriculum_columns(previous.get("curriculum_column"))
-        )
-
-    @beartype
     def _export_metadata(self, fitted: FittedColumns) -> None:
         """Write metadata config JSON for training/inference."""
         if self.image_time_rows:
@@ -2579,10 +2451,6 @@ def load_precomputed_id_maps(
                         )
 
                     min_val = min(user_values)
-                    if min_val == 2:
-                        raise ValueError(
-                            f"Precomputed map {file} uses legacy user IDs starting at 2"
-                        )
                     if min_val != SPECIAL_TOKEN_IDS.user_start:
                         raise ValueError(
                             f"minimum non-reserved value in map {file} is {min_val}, must be {SPECIAL_TOKEN_IDS.user_start}."

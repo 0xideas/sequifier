@@ -1125,7 +1125,6 @@ def preprocess_depth(owner, selected_columns):
                 )
         return
 
-    owner._write_or_validate_resume_manifest(selected_columns, "pt", fitted)
     # A shard is reusable only after both its payload and its ledger entry have
     # been committed. The ledger also ties completed shards to this source set.
     ledger_path = scratch_root / "depth-shards.json"

@@ -46,6 +46,8 @@ checkpoint is recorded as a training input, including when it lives under
 
 The run checkpoint commits the selected phase model path and transaction after the model is published. Its recovery state includes optimizer, RNG, loader and metric positions. A completed training receipt records project-relative dependencies, the rolling checkpoint, exports and phase reports. Strict comparison checks their filesystem observations. Sequifier can regenerate a phase report from its recorded result or re-export a model from its saved weights.
 
+The canonical training receipt lives at `checkpoints/<model_name>.json` for a standalone run. Setting a different `run.outputs.report_path` also publishes a readable report at that path. The receipt records the report as an output.
+
 Logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
 and cannot overlap reserved namespaces or source data. Validation runs before
@@ -173,8 +175,7 @@ visible previous-action feedback in the configured loss coordinates.
 Policy rows use `iteration` and `iterations_total`
 for progress. Their batch fields are empty. Supervised training rows use
 `seconds_per_batch`, `batch`, `batches_total` and `window_batches`.
-Resuming an existing table with the previous header preserves its original columns
-and timing convention so checkpoint byte offsets remain valid. Validation `elapsed_seconds` measures the
+Resume requires the current header for each metric table and uses the committed byte offset. Validation `elapsed_seconds` measures the
 evaluation itself. Condensed policy tables contain the primary training metric or evaluation monitor and any total baseline loss. Full tables include secondary metrics, numeric
 status flags and non-actor optimizer learning rates. An unavailable evaluation
 monitor is identified in the operational log. Policy iteration clocks count committed updates, even when an iteration

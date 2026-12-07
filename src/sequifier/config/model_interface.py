@@ -301,7 +301,7 @@ class ResolvedInterfaceStorage(RawInputMetadata):
         layout = self.storage_layout
         if view.objective == "policy" and layout.max_target_offset == 0:
             # History-only storage supplies policy inputs. The episode supplies
-            # the arrival label separately, including for older policy artifacts.
+            # the arrival label separately.
             if view.context_length > layout.window_length:
                 raise ValueError("Policy history exceeds the stored window length")
         else:

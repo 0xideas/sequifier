@@ -365,8 +365,7 @@ def _build_composable_network(
     )
     if initialize:
         if len(config.interfaces) == 1:
-            # Preserve the legacy single-interface seeded initialization order.
-            # The order is observable because default initializers consume RNG.
+            # Single-interface initializers consume random draws in execution order.
             name = next(iter(routes))
             initialization_components = {
                 f"interfaces.{name}.ingestion": route_initialization_components[

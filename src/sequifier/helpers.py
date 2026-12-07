@@ -318,7 +318,7 @@ class ModelWindowSamplingPlan:
 
     @property
     @beartype
-    def legacy_single_window(self) -> bool:
+    def single_window(self) -> bool:
         return self.stride is None
 
     @property
@@ -338,7 +338,7 @@ class ModelWindowSamplingPlan:
     def candidate_input_starts(self) -> Tensor:
         """Return chronological starts, anchored to include the rightmost view."""
         max_start = self.max_input_start
-        if self.legacy_single_window and self.generation_steps is None:
+        if self.single_window and self.generation_steps is None:
             return torch.tensor([max_start], dtype=torch.int64)
 
         stride = self.stride or 1

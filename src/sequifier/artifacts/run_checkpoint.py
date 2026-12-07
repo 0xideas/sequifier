@@ -122,7 +122,7 @@ class RunCheckpoint:
         completed = state["phase_commits"]
         active = (
             {
-                "index": state.get("phase_offset", 0) + state["phase_index"],
+                "index": state["phase_offset"] + state["phase_index"],
                 "transaction": state["optimizer_step"],
             }
             if len(completed) <= state["phase_index"]
@@ -177,7 +177,7 @@ class RunCheckpoint:
             ),
             training_config=training_config,
             dependencies=dict(payload["dependencies"]),
-            input_selection=payload.get("input_selection", {}),
+            input_selection=payload["input_selection"],
         )
         checkpoint.validate()
         require_phase_boundary(envelope, checkpoint.phase_boundary())

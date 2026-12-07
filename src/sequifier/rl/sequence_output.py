@@ -58,12 +58,17 @@ class CollectedSequences:
         self.output = context.phase.collection.output
         self.phase = context.phase.name
         self.algorithm = context.phase.algorithm
-        self.parts = list(state.get("sequence_parts", ()))
-        self.committed = dict(state.get("sequence_positions", {}))
-        self.namespace = state.get("sequence_namespace") or (
-            f"{context.metrics.run_id}/{context.index}"
-            if context.metrics
-            else uuid4().hex
+        restoring = self.output is not None and bool(state)
+        self.parts = list(state["sequence_parts"]) if restoring else []
+        self.committed = dict(state["sequence_positions"]) if restoring else {}
+        self.namespace = (
+            state["sequence_namespace"]
+            if restoring
+            else (
+                f"{context.metrics.run_id}/{context.index}"
+                if context.metrics
+                else uuid4().hex
+            )
         )
         if self.output:
             self.manifest = (

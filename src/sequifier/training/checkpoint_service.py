@@ -64,9 +64,9 @@ class CheckpointCompatibility:
             progress = max(
                 0, state["phase_epoch"] - int(not state["phase_epoch_complete"])
             )
-            if state.get("stopping_state", {}).get("triggered"):
+            if state["stopping_state"].get("triggered"):
                 active = None
-        if state.get("plan_stopped"):
+        if state["plan_stopped"]:
             active = None
         validate_budget_changes(
             [p.budget.model_dump() for p in checkpoint.training_config.training_plan],

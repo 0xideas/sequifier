@@ -159,33 +159,32 @@ def publish_run_report(report, config):
     report = dict(report)
     parent = getattr(config, "parent", config)
     selection = report.pop("input_selection", None)
-    if report.get("artifact_type") == "sequifier_run_manifest":
-        from sequifier.planning.training import publication_observations
+    from sequifier.planning.training import publication_observations
 
-        if not report.get("settings"):
-            identity = parent._command_identity
-            if identity is None:
-                from sequifier.planning.artifacts import settings_snapshot
-                from sequifier.planning.settings import portable_settings
+    if not report.get("settings"):
+        identity = parent._command_identity
+        if identity is None:
+            from sequifier.planning.artifacts import settings_snapshot
+            from sequifier.planning.settings import portable_settings
 
-                supplied = portable_settings(
-                    parent.model_dump(
-                        mode="json",
-                        exclude={
-                            "run": {
-                                "logging",
-                                "outputs",
-                                "export",
-                                "recovery",
-                                "retrain",
-                            }
-                        },
-                    ),
-                    ProjectFiles(parent.project_root),
-                )
-                identity = settings_snapshot({}, supplied)
-            report["settings"] = identity
-        report["computation"] = publication_observations(parent, report, selection)
+            supplied = portable_settings(
+                parent.model_dump(
+                    mode="json",
+                    exclude={
+                        "run": {
+                            "logging",
+                            "outputs",
+                            "export",
+                            "recovery",
+                            "retrain",
+                        }
+                    },
+                ),
+                ProjectFiles(parent.project_root),
+            )
+            identity = settings_snapshot({}, supplied)
+        report["settings"] = identity
+    report["computation"] = publication_observations(parent, report, selection)
     write_run_report(config, report)
 
 
@@ -235,11 +234,14 @@ def write_run_report(config, report):
     destination = Path(config.outputs.report_path)
     receipt = run_manifest_path(config)
     if destination != receipt:
-        write_json_atomic(
-            destination, {k: v for k, v in record.items() if k != "computation"}
-        )
-        if "computation" in record:
-            record["computation"]["report"] = project.inventory([destination])
-    elif "computation" in record:
+        readable = {
+            k: v
+            for k, v in record.items()
+            if k not in {"format", "stage", "computation"}
+        }
+        readable["artifact_type"] = "sequifier_training_report"
+        write_json_atomic(destination, readable)
+        record["computation"]["report"] = project.inventory([destination])
+    else:
         record["computation"].pop("report", None)
     write_json_atomic(receipt, record)

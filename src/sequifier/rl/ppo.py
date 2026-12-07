@@ -45,7 +45,7 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
     distributed = strategy.world_size > 1
     state = session.state
     sequences = CollectedSequences(context, state)
-    env_steps = state.get("env_steps", 0)
+    env_steps = state["env_steps"] if state else 0
     if (
         env_steps
         != min(
@@ -125,7 +125,6 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                     )
             return {
                 "env_steps": env_steps,
-                "per_decision_entropy": state.get("per_decision_entropy", not state),
                 "collector": collector.state_dict() if collector.reset_count else None,
                 **sequences.checkpoint(),
                 "environment_state": environment_state,

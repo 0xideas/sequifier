@@ -46,7 +46,10 @@ def validate_checkpoint_envelope(payload):
         payload.get("format_version"),
         ContractVersions.RUN_CHECKPOINT,
     )
-    if payload.get("artifact_type") != "sequifier_run_checkpoint":
+    if (
+        payload.get("artifact_type") != "sequifier_run_checkpoint"
+        or "model" not in payload
+    ):
         raise ValueError("Expected a Sequifier run checkpoint envelope")
     if payload.get("recovery_type") not in ("supervised", "policy", "learning"):
         raise ValueError(
@@ -81,12 +84,17 @@ def validate_checkpoint_envelope(payload):
             "active",
             "completed",
             "dependencies",
+            "deferred_dependencies",
+            "deferred_validation_only",
+            "metric_positions",
             "resume_settings",
             "phase_budgets",
             "run_id",
         },
     }[payload["recovery_type"]]
-    if not isinstance(recovery, dict) or not required.issubset(recovery):
+    if not isinstance(recovery, dict) or not (
+        required | {"input_selection", "command_identity"}
+    ).issubset(recovery):
         raise ValueError(f"Incomplete {payload['recovery_type']} recovery state")
 
 

@@ -82,7 +82,7 @@ class FolderShards:
             count = int(entry["samples"])
             if self.sampling_plan.generation_steps is not None:
                 count = len(self.reader.read_index(path))
-            elif not self.sampling_plan.legacy_single_window:
+            elif not self.sampling_plan.single_window:
                 histogram = entry.get("target_valid_from_histogram")
                 count = (
                     self.sampling_plan.sample_count_from_target_valid_from_histogram(

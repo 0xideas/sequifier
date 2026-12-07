@@ -142,7 +142,7 @@ def _prepare_plan(config, groups, revision, state, completed):
             and active["recovery"] is not None
         )
         dependencies, last = group.preflight(
-            state.get("dependencies"),
+            state["dependencies"],
             max(0, committed - group.index + int(recovering)),
             finished=stopped or group.index + len(group.phases) <= committed,
         )
@@ -183,15 +183,15 @@ def validate_learning_resume(config, state, settings, budgets):
     from sequifier.artifacts.resume import validate_budget_changes
 
     same_command = (
-        state.get("command_identity")
+        state["command_identity"]
         and config._command_identity
         and (
-            state.get("command_identity")["effective"]
+            state["command_identity"]["effective"]
             == config._command_identity["effective"]
         )
     )
     if not same_command and (
-        diff := setting_difference(state.get("resume_settings"), settings, ordered=True)
+        diff := setting_difference(state["resume_settings"], settings, ordered=True)
     ):
         raise ValueError(
             f"learning run checkpoint differs from the requested plan: {diff}"
@@ -202,7 +202,7 @@ def validate_learning_resume(config, state, settings, budgets):
         if completed and completed[-1]["result"]["stop_scope"] == "end_plan"
         else len(completed)
     )
-    validate_budget_changes(state.get("phase_budgets", []), budgets, active)
+    validate_budget_changes(state["phase_budgets"], budgets, active)
 
 
 def _run_learning_plan(config, prepared, environment):
@@ -213,7 +213,10 @@ def _run_learning_plan(config, prepared, environment):
     resume = config.run.recovery.resume or ResumeConfig()
     checkpoint = checkpoint_path(config)
     state = {
-        "artifact_type": "sequifier_learning_run",
+        "dependencies": {},
+        "deferred_dependencies": {},
+        "deferred_validation_only": {},
+        "input_selection": {},
         "completed": [],
         "active": None,
         "run_id": new_run_id(),
@@ -228,8 +231,6 @@ def _run_learning_plan(config, prepared, environment):
 
         envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         state = recovery_payload(envelope, "learning")
-        if state.get("artifact_type") != "sequifier_learning_run":
-            raise ValueError("learning run checkpoint differs from the requested plan")
     state["run_id"] = strategy.broadcast(state["run_id"])
     active = state["active"]
     # Policy groups retain this parent, including resolved supervised scheduler budgets.
@@ -287,7 +288,7 @@ def _run_learning_plan(config, prepared, environment):
     if resuming:
         manifest.validate(state["dependencies"])
     state["dependencies"] = manifest.identity
-    selection = state.setdefault("input_selection", {})
+    selection = state["input_selection"]
     current_selection = manifest.selection()
     for kind in GROUPS:
         selection.setdefault(kind, {}).update(current_selection.get(kind, {}))
@@ -295,8 +296,8 @@ def _run_learning_plan(config, prepared, environment):
     from sequifier.planning.artifacts import ProjectFiles, differences
 
     project = ProjectFiles(config.project_root)
-    for group_index, recorded in state.get("deferred_dependencies", {}).items():
-        ignored = set(state.get("deferred_validation_only", {}).get(group_index, ()))
+    for group_index, recorded in state["deferred_dependencies"].items():
+        ignored = set(state["deferred_validation_only"].get(group_index, ()))
         expected = {
             project.name(path): stamp
             for path, stamp in recorded.items()
@@ -326,7 +327,7 @@ def _run_learning_plan(config, prepared, environment):
 
     if envelope is not None:
         require_phase_boundary(envelope, boundary())
-        if writer and "metric_positions" in state:
+        if writer:
             restore_metric_positions(
                 model_metric_tables(
                     config.project_root, config.model_name, config.study_name
@@ -380,14 +381,14 @@ def _run_learning_plan(config, prepared, environment):
                 state["active"] is not None and state["active"]["recovery"] is not None
             )
             deps, _ = group.preflight(
-                state.get("deferred_dependencies", {}).get(str(group.index)),
+                state["deferred_dependencies"].get(str(group.index)),
                 len(completed) - group.index + int(recovering),
             )
             inputs.merge(deps)
-            expected = state.setdefault("deferred_dependencies", {}).setdefault(
+            expected = state["deferred_dependencies"].setdefault(
                 str(group.index), inputs.identity
             )
-            state.setdefault("deferred_validation_only", {})[str(group.index)] = sorted(
+            state["deferred_validation_only"][str(group.index)] = sorted(
                 inputs.validation_only
             )
             group_selection = inputs.selection()
@@ -505,8 +506,8 @@ def _run_learning_plan(config, prepared, environment):
         published_selection = dict(selection)
         validation_only = set(manifest.validation_only)
         consumed = manifest.identity.keys() - validation_only
-        for key, files in state.get("deferred_dependencies", {}).items():
-            checked = set(state.get("deferred_validation_only", {}).get(key, ()))
+        for key, files in state["deferred_dependencies"].items():
+            checked = set(state["deferred_validation_only"].get(key, ()))
             validation_only.update(checked)
             consumed.update(files.keys() - checked)
         published_selection["validation_only"] = sorted(validation_only - consumed)
@@ -523,7 +524,7 @@ def _run_learning_plan(config, prepared, environment):
                 **manifest.identity,
                 **{
                     path: stamp
-                    for inputs in state.get("deferred_dependencies", {}).values()
+                    for inputs in state["deferred_dependencies"].values()
                     for path, stamp in inputs.items()
                 },
             },
