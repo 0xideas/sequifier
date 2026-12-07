@@ -26,16 +26,9 @@ from sequifier.artifacts.run_checkpoint import (
     load_run_checkpoint,
     phase_contract,
 )
-from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import setting_difference
 from sequifier.integration.contexts import CheckpointSaved, CheckpointSaving
+from sequifier.planning.artifacts import setting_difference
 from sequifier.training.loader_state import LoaderStateService
-
-
-@dataclass(frozen=True)
-class CheckpointRequest:
-    suffix: str | None = "latest"
-    identity: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -65,9 +58,9 @@ class CheckpointCompatibility:
             progress = max(
                 0, state["phase_epoch"] - int(not state["phase_epoch_complete"])
             )
-            if state.get("stopping_state", {}).get("triggered"):
+            if state["stopping_state"].get("triggered"):
                 active = None
-        if state.get("plan_stopped"):
+        if state["plan_stopped"]:
             active = None
         validate_budget_changes(
             [p.budget.model_dump() for p in checkpoint.training_config.training_plan],
@@ -188,14 +181,12 @@ class CheckpointService:
         self.compatibility = compatibility or CheckpointCompatibility()
 
     def save(
-        self, request: CheckpointRequest, run: Any, *, commit: PhaseCommit | None = None
+        self, run: Any, identity=None, *, commit: PhaseCommit | None = None
     ) -> Path | None:
-        path = self.store.path_for(
-            request.suffix, run.state.phase_index, phase_offset=run.state.phase_offset
-        )
+        path = self.store.path_for(run.state.phase_index)
         access = run.optimization.access(run.network)
         run.integrations.emit(
-            CheckpointSaving(access=access, identity=request.identity, path=path)
+            CheckpointSaving(access=access, identity=identity, path=path)
         )
         model_state = self.distributed.capture_model_state(run.network)
         optimizer_state = self.distributed.capture_optimizer_state(
@@ -212,7 +203,6 @@ class CheckpointService:
                 for name, writer in run.metrics.writers.items()
             }
             checkpoint = RunCheckpoint(
-                format_version=ContractVersions.SUPERVISED_RECOVERY,
                 model=build_model_artifact(
                     run.network,
                     run.config,
@@ -235,10 +225,14 @@ class CheckpointService:
             )
             self.compatibility.validate(checkpoint)
             self.publication.checkpoint(
-                checkpoint.state_dict(), path, self.store.latest_path, commit
+                checkpoint.state_dict(),
+                path,
+                self.store.latest_path,
+                commit,
+                self.store.project_root,
             )
             run.integrations.emit(
-                CheckpointSaved(access=access, identity=request.identity, path=path)
+                CheckpointSaved(access=access, identity=identity, path=path)
             )
             return path
 
@@ -250,9 +244,9 @@ class CheckpointRestorer:
     def __init__(self, compatibility: CheckpointCompatibility | None = None) -> None:
         self.compatibility = compatibility or CheckpointCompatibility()
 
-    def load(self, path: Path, *, envelope=None) -> LoadedRunCheckpoint:
+    def load(self, path: Path, project_root, *, envelope=None) -> LoadedRunCheckpoint:
         checkpoint = (
-            load_run_checkpoint(path)
+            load_run_checkpoint(path, project_root)
             if envelope is None
             else RunCheckpoint.from_state_dict(envelope)
         )

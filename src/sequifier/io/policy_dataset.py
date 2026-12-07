@@ -178,9 +178,7 @@ class PolicyDataCatalog:
         preference_manifests=None,
         episode_records=None,
         cache_owner=None,
-        cache_root=None,
     ):
-        self.cache_root = cache_root
         self.sources, self.config, self.cache_size = sources, config, cache_size
         self.cache_owner = cache_owner
         self.corpora = {}
@@ -208,7 +206,6 @@ class PolicyDataCatalog:
                         self.cache_size,
                         cache_owner=self.cache_owner,
                         records=self.episode_records.get(name),
-                        cache_root=self.cache_root,
                     )
                     self.corpora[name] = corpus
                     self.episode_records[name] = corpus.records

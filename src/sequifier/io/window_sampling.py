@@ -1,16 +1,14 @@
 from collections.abc import Sequence
-from typing import Optional
 
 import torch
 from torch import Tensor
 
 from sequifier.config.depth_layout import depth_mask_metadata_key
-from sequifier.helpers import WindowSampleIndex
+from sequifier.helpers import ModelWindowSamplingPlan
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.images import ImageStore
 from sequifier.io.indexed_sequences import IndexedImageStore
-from sequifier.io.static_features import StaticFeatureTable
-from sequifier.typechecking import beartype
+from sequifier.io.pt_payload import StoredTensorBatch
 
 
 def temporal_columns(config):
@@ -24,27 +22,6 @@ def temporal_columns(config):
             + [name for name in config.target_columns if name not in static]
         )
     )
-
-
-def validate_split_bounds_available(
-    start_item_positions: Optional[Tensor],
-    split_start_item_positions: Optional[Tensor],
-    split_end_item_positions: Optional[Tensor],
-    source: str,
-) -> None:
-    """Reject stored windows without enforceable target bounds."""
-    if any(
-        value is None
-        for value in (
-            start_item_positions,
-            split_start_item_positions,
-            split_end_item_positions,
-        )
-    ):
-        raise ValueError(
-            f"Stored windows in {source!r} require start positions and split target "
-            "bounds; re-run preprocessing with the current format."
-        )
 
 
 def target_valid_from_offsets(
@@ -66,116 +43,72 @@ def index_from_coordinates(plan, padding, starts, lows, highs):
     )
 
 
-@beartype
-def build_window_batch(
-    sequences: dict[str, Tensor],
-    input_columns: Sequence[str],
-    target_columns: Sequence[str],
-    sample_index: WindowSampleIndex,
-    logical_indices: Tensor | list[int],
-    sample_is_real: Optional[Sequence[bool] | Tensor] = None,
-    depth_valid_masks: Optional[dict[str, Tensor]] = None,
-    start_item_positions: Optional[Tensor] = None,
-    split_start_item_positions: Optional[Tensor] = None,
-    split_end_item_positions: Optional[Tensor] = None,
-    sequence_ids: Optional[Tensor] = None,
-    static_table: Optional[StaticFeatureTable] = None,
-    image_store: Optional[ImageStore | IndexedImageStore] = None,
-) -> SequifierBatch:
-    """Gather one batch of virtual model windows from stored tensors."""
-    stored_rows, input_starts = sample_index.resolve(logical_indices)
-    plan = sample_index.plan
-
+def gather_window_inputs(
+    batch: StoredTensorBatch,
+    columns: Sequence[str],
+    plan: ModelWindowSamplingPlan,
+    rows: Tensor,
+    offsets: Tensor,
+    image_store: ImageStore | IndexedImageStore | None,
+) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+    """Gather model inputs and masks for an already selected set of windows."""
     inputs = {
-        column: plan.gather(
-            sequences[column],
-            stored_rows,
-            input_starts,
-        )
-        for column in input_columns
+        name: plan.gather(batch.sequences[name], rows, offsets) for name in columns
     }
-    static_values = {}
-    if static_table is not None:
-        if sequence_ids is None:
-            raise ValueError("Static features require stored sequence IDs")
-        static_values = static_table.lookup(sequence_ids[stored_rows])
-        inputs.update(
-            {k: v for k, v in static_values.items() if k not in target_columns}
-        )
-    targets = {
-        column: plan.gather(
-            sequences[column],
-            stored_rows,
-            input_starts,
-            target=True,
-        )
-        for column in target_columns
-        if column not in static_values
-    }
-    metadata = plan.build_masks(
-        sample_index.left_pad_lengths[stored_rows],
-        input_starts,
-    )
-    for column in target_columns:
-        if column in static_values:
-            targets[column] = static_values[column][:, None].expand_as(
-                metadata["target_valid_mask"]
-            )
-    if any(
-        value is None
-        for value in (
-            start_item_positions,
-            split_start_item_positions,
-            split_end_item_positions,
-        )
-    ):
-        raise ValueError("Split-boundary masking requires all position tensors")
-    assert start_item_positions is not None
-    assert split_start_item_positions is not None
-    assert split_end_item_positions is not None
-    relative_positions = torch.arange(
-        plan.resolved_view.view.context_length, dtype=torch.int64
-    )
-    target_item_positions = (
-        start_item_positions[stored_rows, None]
-        + input_starts[:, None]
-        + plan.target_positions
-    )
-    inside_split = (
-        target_item_positions >= split_start_item_positions[stored_rows, None]
-    ) & (target_item_positions < split_end_item_positions[stored_rows, None])
-    metadata["target_valid_mask"] &= inside_split
+    metadata = plan.build_masks(batch.left_pad_lengths[rows], offsets)
+    starts = batch.start_item_positions[rows, None] + offsets[:, None]
+    targets = starts + plan.target_positions
+    metadata["target_valid_mask"] &= (
+        targets >= batch.split_start_item_positions[rows, None]
+    ) & (targets < batch.split_end_item_positions[rows, None])
     if image_store is not None:
-        if sequence_ids is None:
-            raise ValueError("Image sources require stored sequence IDs")
-        input_item_positions = (
-            start_item_positions[stored_rows, None]
-            + input_starts[:, None]
-            + relative_positions[None, :]
-        )
-        images, image_masks = image_store.gather(
-            sequence_ids[stored_rows],
-            input_item_positions,
-            metadata["attention_valid_mask"],
+        positions = starts + torch.arange(plan.resolved_view.view.context_length)
+        images, masks = image_store.gather(
+            batch.sequence_ids[rows], positions, metadata["attention_valid_mask"]
         )
         inputs.update(images)
-        metadata.update(image_masks)
-    for name, mask in (depth_valid_masks or {}).items():
-        if any(target.ndim == 3 for target in targets.values()):
+        metadata.update(masks)
+    for name, mask in batch.depth_valid_masks.items():
+        metadata[depth_mask_metadata_key(name)] = plan.gather(mask, rows, offsets)
+    return inputs, metadata
+
+
+def build_window_batch(
+    chunk,
+    input_columns,
+    target_columns,
+    indices,
+    sample_is_real,
+    static_table,
+    image_store,
+):
+    batch = chunk.payload
+    plan = chunk.sample_index.plan
+    rows, offsets = chunk.sample_index.resolve(indices)
+    inputs, metadata = gather_window_inputs(
+        batch, input_columns, plan, rows, offsets, image_store
+    )
+    static = (
+        static_table.lookup(batch.sequence_ids[rows])
+        if static_table is not None
+        else {}
+    )
+    inputs.update(
+        {name: value for name, value in static.items() if name not in target_columns}
+    )
+    targets = {
+        name: static[name][:, None].expand_as(metadata["target_valid_mask"])
+        if name in static
+        else plan.gather(batch.sequences[name], rows, offsets, target=True)
+        for name in target_columns
+    }
+    if any(value.ndim == 3 for value in targets.values()):
+        for name, mask in batch.depth_valid_masks.items():
             metadata[f"target_depth_valid_mask:{name}"] = plan.gather(
-                mask, stored_rows, input_starts, target=True
+                mask, rows, offsets, target=True
             )
-        metadata[depth_mask_metadata_key(name)] = plan.gather(
-            mask, stored_rows, input_starts
-        )
     if sample_is_real is not None:
         metadata["sample_valid_mask"] = torch.as_tensor(
-            sample_is_real,
-            dtype=torch.bool,
+            sample_is_real, dtype=torch.bool
         )
-
-    return SequifierBatch(
-        inputs=inputs,
-        targets=targets,
-        metadata=metadata,
-    )
+    return SequifierBatch(inputs=inputs, targets=targets, metadata=metadata)

@@ -75,9 +75,7 @@ class RolloutSelection(ConfigModel):
             self, "seed_window_index", getattr(self, "seed_row_index", None)
         )
         if (index is None) == (self.seed is None):
-            raise ValueError(
-                "Select exactly one rollout seed coordinate or legacy index"
-            )
+            raise ValueError("Select exactly one rollout seed coordinate or index")
         return self
 
 

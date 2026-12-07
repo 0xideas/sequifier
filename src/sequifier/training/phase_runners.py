@@ -46,7 +46,6 @@ class SupervisedPhaseGroup:
     def run(
         self,
         incoming,
-        resuming,
         identity,
         publication,
         revision,
@@ -57,7 +56,9 @@ class SupervisedPhaseGroup:
         from sequifier.training.supervised import execute_supervised
 
         config = self.config
-        config.run.recovery.resume.policy = "required" if resuming else "never"
+        config.run.recovery.resume.policy = (
+            "required" if publication.native_resume is not None else "never"
+        )
         add_initialization(self.dependencies, config, incoming)
         execute_supervised(
             self.compiled,
@@ -114,7 +115,6 @@ class PolicyPhaseGroup:
     def run(
         self,
         incoming,
-        resuming,
         identity,
         publication,
         revision,
@@ -129,7 +129,11 @@ class PolicyPhaseGroup:
             self.config,
             initialize_from=incoming,
             resume=self.config.resume.model_copy(
-                update={"policy": "required" if resuming else "never"}
+                update={
+                    "policy": "required"
+                    if publication.native_resume is not None
+                    else "never"
+                }
             ),
         )
         execute_policy(

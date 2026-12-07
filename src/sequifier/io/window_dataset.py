@@ -1,7 +1,7 @@
 """Stored windows and worker-aware batching shared by file and folder datasets."""
 
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any, Generic, Protocol, TypeVar
 
@@ -21,6 +21,7 @@ from sequifier.io.iteration_state import (
     skip_samples_for_batches,
     write_shared_int,
 )
+from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.io.sample_order import (
     SampleOrderPlan,
     configured_file_order,
@@ -33,7 +34,6 @@ from sequifier.io.window_sampling import (
     build_window_batch,
     index_from_coordinates,
     temporal_columns,
-    validate_split_bounds_available,
 )
 
 
@@ -41,23 +41,12 @@ from sequifier.io.window_sampling import (
 class WindowChunk:
     """Format-independent contents of one or more stored windows."""
 
-    sequences: dict[str, Tensor]
-    sequence_ids: Tensor
+    payload: StoredTensorBatch
     sample_index: WindowSampleIndex
     sample_positions: Tensor | None
-    start_item_positions: Tensor
-    split_start_item_positions: Tensor
-    split_end_item_positions: Tensor
-    depth_valid_masks: dict[str, Tensor]
 
     @classmethod
     def from_payload(cls, payload, config, sampling_plan, file_path):
-        validate_split_bounds_available(
-            payload.start_item_positions,
-            payload.split_start_item_positions,
-            payload.split_end_item_positions,
-            file_path,
-        )
         for tensor in payload.sequences.values():
             validate_stored_window_width(
                 tensor, sampling_plan.resolved_view.storage.window_length
@@ -70,10 +59,18 @@ class WindowChunk:
             payload.split_end_item_positions,
         )
         return cls(
-            sequences={
-                name: payload.sequences[name] for name in temporal_columns(config)
-            },
-            sequence_ids=payload.sequence_ids,
+            payload=replace(
+                payload,
+                sequences={
+                    name: payload.sequences[name] for name in temporal_columns(config)
+                },
+                depth_valid_masks={
+                    name: payload.depth_valid_masks[name]
+                    for name in config.depth_layouts.root
+                },
+                sample_positions=None,
+                curriculum_columns=(),
+            ),
             sample_index=sample_index,
             sample_positions=curriculum_sample_positions(
                 config,
@@ -81,13 +78,6 @@ class WindowChunk:
                 file_path,
                 payload.curriculum_columns,
             ),
-            depth_valid_masks={
-                name: payload.depth_valid_masks[name]
-                for name in config.depth_layouts.root
-            },
-            start_item_positions=payload.start_item_positions,
-            split_start_item_positions=payload.split_start_item_positions,
-            split_end_item_positions=payload.split_end_item_positions,
         )
 
     def sample_order(self):
@@ -159,17 +149,11 @@ class WindowDataset(IterableDataset):
 
     def _window_batch(self, chunk, indices, real=None):
         return build_window_batch(
-            chunk.sequences,
+            chunk,
             self.config.input_columns,
             self.config.target_columns,
-            chunk.sample_index,
             indices,
             real,
-            depth_valid_masks=chunk.depth_valid_masks,
-            start_item_positions=chunk.start_item_positions,
-            split_start_item_positions=chunk.split_start_item_positions,
-            split_end_item_positions=chunk.split_end_item_positions,
-            sequence_ids=chunk.sequence_ids,
             static_table=self.static_table,
             image_store=self.image_store,
         )

@@ -14,7 +14,6 @@ import numpy as np
 from loguru import logger
 from torch import Tensor
 
-from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_path
 from sequifier.logging_paths import dataset_artifact_prefix, model_log_directory
 from sequifier.typechecking import beartype
@@ -22,7 +21,6 @@ from sequifier.typechecking import beartype
 TOTAL_TARGET = "__total__"
 
 COMMON_FIELDS = [
-    "schema_version",
     "phase",
     "algorithm",
     "iteration",
@@ -66,7 +64,6 @@ CONDENSED_PROGRESS = [
 ]
 
 TRAINING_CONDENSED_FIELDS = [
-    "schema_version",
     *CONDENSED_PROGRESS,
     "iterations_total",
     "metric",
@@ -89,7 +86,6 @@ VALIDATION_FIELDS = FULL_COMMON_FIELDS + [
 ]
 
 VALIDATION_CONDENSED_FIELDS = [
-    "schema_version",
     *CONDENSED_PROGRESS,
     "iterations_total",
     "metric",
@@ -163,45 +159,20 @@ def _log_training_progress(
 
 
 def validate_metrics_csv_header(fields, path):
-    if fields is None or "schema_version" not in fields:
-        raise ValueError(
-            f"Unsupported metrics schema in {path}: missing schema_version"
-        )
+    expected = next(
+        (
+            columns
+            for suffix, columns in METRIC_SCHEMAS.items()
+            if str(path).endswith(suffix)
+        ),
+        None,
+    )
+    if expected is None or fields != expected:
+        raise ValueError(f"Unrecognized metric columns in {path}")
 
 
-def _metric_version(fields):
-    if "seconds_per_iteration" in fields or "iterations_total" in fields:
-        return ContractVersions.ITERATION_METRICS_SCHEMA
-    if list(fields) in (
-        _batch_schema(TRAINING_CONDENSED_FIELDS),
-        _batch_schema(VALIDATION_CONDENSED_FIELDS),
-    ):
-        return ContractVersions.CONDENSED_METRICS_SCHEMA
-    return ContractVersions.METRICS_SCHEMA
-
-
-def validate_metrics_csv_row(row, path):
-    value = row.get("schema_version")
-    if value != str(_metric_version(row)):
-        raise ValueError(f"Unsupported metrics schema in {path}")
-
-
-def progress_after(commits, offset, project_root, model_name, run_id, study_name=None):
-    """Continue the committed run timeline, including pre-global-clock checkpoints."""
-    if not commits:
-        return offset
-    clocks = commits[-1].result["clocks"]
-    if "global_step" in clocks:
-        return clocks["global_step"]
-
-    names = {commit.result["name"] for commit in commits}
-    directory = model_log_directory(project_root, model_name, study_name)
-    for path in directory.glob("*-full.csv"):
-        with path.open(encoding="utf-8", newline="") as stream:
-            for row in csv.DictReader(stream):
-                if row.get("run_id") == run_id and row.get("phase") in names:
-                    offset = max(offset, int(row["global_step"]))
-    return offset
+def progress_after(commits, offset):
+    return commits[-1].result["clocks"]["global_step"] if commits else offset
 
 
 METRIC_SCHEMAS = {
@@ -213,49 +184,16 @@ METRIC_SCHEMAS = {
 }
 
 
-def _batch_schema(fields):
-    return [f for f in fields if f not in {"seconds_per_iteration", "iterations_total"}]
-
-
-def _existing_fields(path, fields):
-    if path.is_file():
-        with path.open(encoding="utf-8", newline="") as stream:
-            existing = next(csv.reader(stream), [])
-        if existing == _batch_schema(fields):
-            return existing
-    return fields
-
-
-def _legacy_condensed_fields(path, fields):
-    if (
-        fields in (TRAINING_CONDENSED_FIELDS, VALIDATION_CONDENSED_FIELDS)
-        and path.is_file()
-    ):
-        legacy = [
-            f
-            for f in _batch_schema(fields)
-            if f not in {"phase", "algorithm", "iteration", "global_step"}
-        ]
-        with path.open(encoding="utf-8", newline="") as stream:
-            if next(csv.reader(stream), []) == legacy:
-                return legacy
-    return None
-
-
 def model_metric_tables(project_root, model_name, study_name=None):
     directory = model_log_directory(project_root, model_name, study_name)
     for path in directory.glob("*.csv"):
         for suffix, fields in METRIC_SCHEMAS.items():
             if path.name.endswith(suffix):
-                yield (
-                    path,
-                    _legacy_condensed_fields(path, fields)
-                    or _existing_fields(path, fields),
-                )
+                yield path, fields
                 break
 
 
-def restore_metric_positions(tables, run_id, positions, missing_offset=None):
+def restore_metric_positions(tables, run_id, positions):
     tables = list(tables)
     sizes = {path.name: path.stat().st_size for path, _ in tables if path.is_file()}
     for name, offset in positions.items():
@@ -264,8 +202,9 @@ def restore_metric_positions(tables, run_id, positions, missing_offset=None):
         if sizes.get(name, 0) < offset:
             raise ValueError(f"Metric table shorter than checkpoint position: {name}")
     for path, fields in tables:
-        offset = positions.get(path.name, missing_offset)
-        if offset is None or sizes.get(path.name, 0) == offset:
+        # A table first created after a mixed-run boundary has no committed rows.
+        offset = positions.get(path.name, 0)
+        if sizes.get(path.name, 0) == offset:
             continue
         with atomic_path(path, durable=True) as temporary:
             with path.open("rb") as source, temporary.open("wb") as target:
@@ -284,8 +223,11 @@ def restore_metric_positions(tables, run_id, positions, missing_offset=None):
                 if offset == 0:
                     writer.writeheader()
                 with path.open(encoding="utf-8", newline="") as source:
-                    source.seek(offset)
-                    rows = csv.DictReader(source, fieldnames=fields if offset else None)
+                    rows = csv.DictReader(source)
+                    if rows.fieldnames != fields:
+                        raise ValueError(f"Unexpected metric table header in {path}")
+                    if offset:
+                        source.seek(offset)
                     writer.writerows(row for row in rows if row["run_id"] != run_id)
 
 
@@ -295,7 +237,7 @@ class _CsvAppender:
     @beartype
     def __init__(self, path: Path, fields: list[str]) -> None:
         self.path = path
-        self.fields = _existing_fields(path, fields)
+        self.fields = fields
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._ensure_header()
 
@@ -305,10 +247,6 @@ class _CsvAppender:
             with self.path.open("r", encoding="utf-8", newline="") as file:
                 reader = csv.DictReader(file)
                 existing = reader.fieldnames
-                if "schema_version" in self.fields:
-                    validate_metrics_csv_header(existing, self.path)
-                    for row in reader:
-                        validate_metrics_csv_row(row, self.path)
             if existing != self.fields:
                 raise ValueError(
                     f"Structured metric schema mismatch in {self.path}: "
@@ -323,40 +261,11 @@ class _CsvAppender:
     @beartype
     def append(self, rows: Iterable[Mapping[str, Any]], *, durable: bool) -> None:
         row_group = [dict(row) for row in rows]
-        if "schema_version" in self.fields:
-            expected = _metric_version(self.fields)
-            for row in row_group:
-                version = row.setdefault("schema_version", expected)
-                require_contract_version("metrics schema", version, expected)
         if not row_group:
             return
         with self.path.open("a", encoding="utf-8", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=self.fields, extrasaction="raise")
-            for row in row_group:
-                if "metric" in self.fields:
-                    row.setdefault("metric", "loss")
-                if "is_primary" in self.fields:
-                    row.setdefault(
-                        "is_primary",
-                        row.get("metric") == "loss"
-                        and row.get("target") == TOTAL_TARGET,
-                    )
-                # Existing tables retain their physical schema and checkpoint byte offsets.
-                if "iterations_total" not in self.fields and "iterations_total" in row:
-                    total = row.pop("iterations_total")
-                    if "batches_total" in self.fields:
-                        row["batches_total"] = total
-                    row["batch"] = row["iteration"]
-                if (
-                    "seconds_per_iteration" not in self.fields
-                    and "seconds_per_iteration" in row
-                ):
-                    elapsed = row.pop("seconds_per_iteration")
-                    if elapsed is not None:
-                        row["seconds_per_batch"] = elapsed
-                        if "window_batches" in self.fields:
-                            row["window_batches"] = 1
-                writer.writerow(row)
+            writer.writerows(row_group)
             file.flush()
             if durable:
                 os.fsync(file.fileno())
@@ -397,18 +306,6 @@ class StructuredMetricWriters:
         self.validation_path = Path(f"{prefix}-validation.csv")
         self.validation_full_path = Path(f"{prefix}-validation-full.csv")
         self.class_share_path = Path(f"{prefix}-validation-class-shares.csv")
-        # Recovery offsets refer to bytes. Leave legacy files in place and start
-        # a companion table for observations that use the expanded header.
-        self._legacy_tables = []
-        for attr, fields in (
-            ("training_path", TRAINING_CONDENSED_FIELDS),
-            ("validation_path", VALIDATION_CONDENSED_FIELDS),
-        ):
-            path = getattr(self, attr)
-            if legacy := _legacy_condensed_fields(path, fields):
-                self._legacy_tables.append((path, legacy))
-                suffix = path.name.removeprefix(prefix.name)
-                setattr(self, attr, prefix.with_name(f"{prefix.name}.phases{suffix}"))
         self._training = _CsvAppender(self.training_path, TRAINING_CONDENSED_FIELDS)
         self._training_full = _CsvAppender(self.training_full_path, TRAINING_FIELDS)
         self._validation: _CsvAppender | None = (
@@ -426,7 +323,6 @@ class StructuredMetricWriters:
 
     def _tables(self):
         return (
-            *self._legacy_tables,
             (self.training_path, TRAINING_CONDENSED_FIELDS),
             (self.training_full_path, TRAINING_FIELDS),
             (self.validation_path, VALIDATION_CONDENSED_FIELDS),
@@ -442,15 +338,9 @@ class StructuredMetricWriters:
 
     def restore_positions(self, run_id, positions):
         """Remove this run's uncommitted suffix, preserving other runs' rows."""
-        if self._legacy_tables and positions:
-            positions = {
-                self.training_path.name: 0,
-                self.validation_path.name: 0,
-                **positions,
-            }
-        tables = [
-            (path, _existing_fields(path, fields)) for path, fields in self._tables()
-        ]
+        tables = self._tables()
+        if positions.keys() != {path.name for path, _ in tables}:
+            raise ValueError("Checkpoint metric positions differ from the run's tables")
         restore_metric_positions(tables, run_id, positions)
 
     @beartype

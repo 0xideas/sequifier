@@ -3,11 +3,56 @@
 import json
 from pathlib import Path
 
-from sequifier.fingerprints import file_stamp
+from sequifier.planning.artifacts import ProjectFiles, differences
+
+GROUPS = ("folders", "views", "media", "sequences")
+
+
+def portable_groups(selection, project):
+    return {
+        kind: {
+            project.name(path): members
+            for path, members in selection.get(kind, {}).items()
+        }
+        for kind in GROUPS
+        if selection.get(kind)
+    }
+
+
+def changed_groups(groups, project):
+    """Read only the directory entries or small manifest that selects each group."""
+    from sequifier.io.folder_dataset import folder_shards
+    from sequifier.io.images import media_files
+    from sequifier.io.indexed_sequences import IndexedView
+
+    for kind in GROUPS:
+        for name, previous in groups.get(kind, {}).items():
+            path = project.path(name)
+            if kind == "views":
+                current = IndexedView.load(path).selected_members()
+            elif kind == "folders":
+                manifest = json.loads((path / "metadata.json").read_bytes())
+                current = [entry["path"] for entry in folder_shards(path, manifest)]
+            elif kind == "media":
+                current = [
+                    member.name for member in media_files(str(path), str(project.root))
+                ]
+            else:
+                manifest = json.loads(path.read_bytes())
+                current = [
+                    entry["path"]
+                    for entry in [manifest["sequence_metadata"], *manifest["shards"]]
+                ]
+            if current != previous:
+                yield name
 
 
 class DependencyManifest:
-    def __init__(self):
+    def __init__(self, root: str | Path = "."):
+        self.project = ProjectFiles(root)
+        self.folders = {}
+        self.views = {}
+        self.sequences = {}
         self.identity: dict[str, dict] = {}
         self.roots: set[Path] = set()
         self._media: dict[Path, tuple[str, ...]] = {}
@@ -22,32 +67,30 @@ class DependencyManifest:
     def selection(self):
         return {
             "validation_only": sorted(self.validation_only),
-            "links": {
-                str(path): str(target)
-                for path, target in self._paths.items()
-                if path != target
-            },
+            "folders": self.folders,
+            "views": self.views,
+            "sequences": self.sequences,
             "media": {
-                str(path.resolve()): list(names) for path, names in self._media.items()
+                str(path.absolute()): list(names) for path, names in self._media.items()
             },
         }
 
     def _record(self, path, resolved, version, *, validation_only=False):
-        name = str(resolved)
+        name = str(path)
         if validation_only and name not in self.identity:
             self.validation_only.add(name)
         elif not validation_only:
             self.validation_only.discard(name)
         if self._paths.setdefault(path, resolved) != resolved:
             raise ValueError(f"Training dependency moved: {path}")
-        if self.identity.setdefault(str(resolved), version) != version:
+        if self.identity.setdefault(name, version) != version:
             raise ValueError(f"Training dependency changed during preparation: {path}")
 
     def add(self, path, version=None, *, validation_only=False):
         path = Path(path).absolute()
         resolved = path.resolve()
         if version is None:
-            version = {"stat": file_stamp(resolved)}
+            version = self.project.require([path])[self.project.name(path)]
         self._record(path, resolved, version, validation_only=validation_only)
         return version
 
@@ -66,12 +109,12 @@ class DependencyManifest:
             self._record(
                 path,
                 resolved,
-                other.identity[str(resolved)],
-                validation_only=str(resolved) in other.validation_only,
+                other.identity[str(path)],
+                validation_only=str(path) in other.validation_only,
             )
 
     def add_reference(self, path, checkpoint_version):
-        resolved = str(path.resolve())
+        resolved = str(path.absolute())
         if checkpoint_version is None and resolved in self._embedded_references:
             # A later phase can still need this same file to create its reference.
             self.add(path)
@@ -97,9 +140,14 @@ class DependencyManifest:
             self.roots.add(path.resolve())
             metadata = self.read_json(path / "metadata.json")
             validate_persisted_metadata_versions(metadata)
-            files = tuple(path / shard["path"] for shard in metadata["batch_files"])
+            from sequifier.io.folder_dataset import folder_shards
+
+            members = [shard["path"] for shard in folder_shards(path, metadata)]
+            self.folders[str(path.absolute())] = members
+            files = tuple(path / member for member in members)
         elif form == "indexed":
             view = IndexedView.load(path)
+            self.views[str(path.absolute())] = view.selected_members()
             files = view.input_files(include_media=include_media)
             checked = view.validation_only_files()
             for file in files:
@@ -121,15 +169,17 @@ class DependencyManifest:
         self.include_files(other, other._paths)
         self.roots.update(other.roots)
         self._media.update(other._media)
+        self.folders.update(other.folders)
+        self.views.update(other.views)
+        self.sequences.update(other.sequences)
         self._embedded_references.update(other._embedded_references)
 
     def validate(self, expected):
-        if self.identity != expected:
-            changed = sorted(
-                path
-                for path in self.identity.keys() | expected.keys()
-                if self.identity.get(path) != expected.get(path)
-            )
+        if changed := [
+            p
+            for p in differences(expected, self.identity)
+            if p not in self.validation_only
+        ]:
             raise ValueError(
                 f"Training dependencies differ from checkpoint: {changed[:10]}"
             )
@@ -145,12 +195,9 @@ class DependencyManifest:
             if path.resolve() != resolved:
                 raise ValueError(f"Training dependency moved: {path}")
         for path, version in self.identity.items():
-            try:
-                current = {"stat": file_stamp(path)}
-            except FileNotFoundError:
-                if path in self._embedded_references:
-                    continue
-                raise
+            current = self.project.inventory([path])[self.project.name(path)]
+            if current is None and path in self._embedded_references:
+                continue
             if current != version:
                 raise ValueError(f"Training dependency changed: {path}")
 
@@ -183,7 +230,7 @@ def _add_loader_media(manifest, view):
 def supervised_dependencies(config, incoming=None):
     from sequifier.config.train_config import dataset_part_view
 
-    manifest = DependencyManifest()
+    manifest = DependencyManifest(config.project_root)
     root = Path(config.project_root)
     add_initialization(manifest, config, incoming)
     for path in config.model_metadata_paths.values():
@@ -206,7 +253,7 @@ def supervised_dependencies(config, incoming=None):
 def policy_dependencies(
     config, prepared, inputs, *, saved=None, committed_reference_count=0
 ):
-    manifest = DependencyManifest()
+    manifest = DependencyManifest(config.project_root)
     add_initialization(manifest, config)
     if path := config.parent.model_metadata_paths.get(config.policy.interface_name):
         manifest.add(path)
@@ -219,7 +266,7 @@ def policy_dependencies(
         if reference and reference.path:
             path = Path(config.project_root) / reference.path
             version = (
-                saved.get(str(path.resolve()))
+                saved.get(str(path.absolute()))
                 if saved is not None and index < committed_reference_count
                 else None
             )

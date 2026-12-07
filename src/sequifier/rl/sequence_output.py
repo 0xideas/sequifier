@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from sequifier.io.output_paths import collection_directory
 from sequifier.training.distributed_strategy import on_writer
@@ -58,12 +59,17 @@ class CollectedSequences:
         self.output = context.phase.collection.output
         self.phase = context.phase.name
         self.algorithm = context.phase.algorithm
-        self.parts = list(state.get("sequence_parts", ()))
-        self.committed = dict(state.get("sequence_positions", {}))
-        self.namespace = state.get("sequence_namespace") or (
-            f"{context.metrics.run_id}/{context.index}"
-            if context.metrics
-            else uuid4().hex
+        restoring = self.output is not None and bool(state)
+        self.parts = list(state["sequence_parts"]) if restoring else []
+        self.committed = dict(state["sequence_positions"]) if restoring else {}
+        self.namespace = (
+            state["sequence_namespace"]
+            if restoring
+            else (
+                f"{context.metrics.run_id}/{context.index}"
+                if context.metrics
+                else uuid4().hex
+            )
         )
         if self.output:
             self.manifest = (
@@ -88,7 +94,11 @@ class CollectedSequences:
     def _require_parts(self):
         directory = self.manifest.parent
         for part in self.parts:
-            committed_parquet_path(directory, part)
+            path = committed_parquet_path(directory, part)
+            try:
+                pq.read_metadata(path)
+            except pa.ArrowInvalid as error:
+                raise ValueError(f"Invalid committed Parquet file: {path}") from error
 
     def checkpoint(self):
         return (
@@ -239,7 +249,11 @@ class CollectedSequences:
                     )
                     row["__collection"] = {
                         "policy_version": trajectory.generation,
-                        "reference_identity": buffer.reference_identity,
+                        "reference_identity": (
+                            json.dumps(buffer.reference_identity, sort_keys=True)
+                            if buffer.reference_identity is not None
+                            else None
+                        ),
                         "group_index": trajectory.group_index,
                         "sample_index": trajectory.sample_index,
                         "start_token_json": json.dumps(

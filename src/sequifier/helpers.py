@@ -14,7 +14,6 @@ from loguru import logger
 from pydantic import ValidationError
 from torch import Tensor
 
-from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.tensors import gather_tensor
 from sequifier.logging_paths import model_artifact_path, model_log_directory
 from sequifier.objectives import (
@@ -229,13 +228,9 @@ def resolve_unified_polars_numeric_dtype(column_data_types: dict[str, str]) -> A
 class StoredWindowLayout:
     window_length: int
     max_target_offset: int
-    version: int
 
     @beartype
     def __post_init__(self) -> None:
-        require_contract_version(
-            "stored-window layout", self.version, ContractVersions.STORED_WINDOW_LAYOUT
-        )
         if self.window_length < 1:
             raise ValueError("window_length must be a positive integer")
         if self.max_target_offset < 0:
@@ -323,7 +318,7 @@ class ModelWindowSamplingPlan:
 
     @property
     @beartype
-    def legacy_single_window(self) -> bool:
+    def single_window(self) -> bool:
         return self.stride is None
 
     @property
@@ -343,7 +338,7 @@ class ModelWindowSamplingPlan:
     def candidate_input_starts(self) -> Tensor:
         """Return chronological starts, anchored to include the rightmost view."""
         max_start = self.max_input_start
-        if self.legacy_single_window and self.generation_steps is None:
+        if self.single_window and self.generation_steps is None:
             return torch.tensor([max_start], dtype=torch.int64)
 
         stride = self.stride or 1
@@ -598,15 +593,9 @@ def validate_stored_window_width(tensor: Tensor, window_length: int) -> None:
 
 @beartype
 def stored_window_layout_from_metadata(metadata: dict) -> StoredWindowLayout:
-    require_contract_version(
-        "stored-window layout",
-        metadata.get("stored_window_layout_version"),
-        ContractVersions.STORED_WINDOW_LAYOUT,
-    )
     return StoredWindowLayout(
         window_length=int(metadata["window_length"]),
         max_target_offset=int(metadata["max_target_offset"]),
-        version=metadata["stored_window_layout_version"],
     )
 
 
@@ -694,54 +683,7 @@ def subset_to_input_columns(
     data: Union[pl.DataFrame, pl.LazyFrame], input_columns: list[str]
 ) -> Union[pl.DataFrame, pl.LazyFrame]:
     """Keep long-format rows whose inputCol is selected."""
-    if isinstance(data, (pl.DataFrame, pl.LazyFrame)):
-        return data.filter(pl.col("inputCol").is_in(input_columns))
-
-    column_filters = [
-        (data["inputCol"].values == input_col) for input_col in input_columns
-    ]
-    filter_ = np.logical_or.reduce(column_filters)
-    return data.loc[filter_, :]
-
-
-@beartype
-def numpy_to_pytorch(
-    data: pl.DataFrame,
-    column_data_types: dict[str, torch.dtype],
-    all_columns: list[str],
-    resolved_view: ResolvedWindowView,
-) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
-    """Convert long-format Polars windows to tensors plus masks."""
-    input_seq_cols = columns_from_slice(
-        resolved_view.input_slice, resolved_view.storage.window_length
-    )
-    target_seq_cols = columns_from_slice(
-        resolved_view.target_slice, resolved_view.storage.window_length
-    )
-
-    unified_tensors = {}
-
-    for col_name in all_columns:
-        input_tensor = torch.tensor(
-            data.filter(pl.col("inputCol") == col_name)
-            .select(input_seq_cols)
-            .to_numpy(),
-            dtype=column_data_types[col_name],
-        )
-        unified_tensors[col_name] = input_tensor
-
-        target_tensor = torch.tensor(
-            data.filter(pl.col("inputCol") == col_name)
-            .select(target_seq_cols)
-            .to_numpy(),
-            dtype=column_data_types[col_name],
-        )
-        unified_tensors[f"{col_name}_target"] = target_tensor
-
-    left_pad_lengths = get_left_pad_lengths_from_preprocessed_data(data)
-    metadata = resolved_view.build_masks(left_pad_lengths)
-
-    return unified_tensors, metadata
+    return data.filter(pl.col("inputCol").is_in(input_columns))
 
 
 @beartype
@@ -767,32 +709,6 @@ def columns_from_slice(view_slice: slice, window_length: int) -> list[str]:
     return [
         str(window_length - 1 - i) for i in range(view_slice.start, view_slice.stop)
     ]
-
-
-@beartype
-def get_left_pad_lengths_from_preprocessed_data(data: pl.DataFrame) -> Tensor:
-    """One leftPadLength per long-format subsequence."""
-    for column in ("sequenceId", "itemPosition"):
-        if column in data.schema:
-            assert data.schema[column].is_integer(), (
-                f"{column} must have an integer dtype in preprocessed data; "
-                f"found {data.schema[column]}."
-            )
-    if "leftPadLength" not in data.columns:
-        raise ValueError(
-            "Dataset layout v1 does not contain explicit padding metadata. "
-            "Please re-run preprocessing."
-        )
-    assert {"sequenceId", "subsequenceId"}.issubset(data.columns)
-
-    lengths = (
-        data.group_by(["sequenceId", "subsequenceId"], maintain_order=True)
-        .agg(pl.col("leftPadLength").first().alias("leftPadLength"))
-        .sort(["sequenceId", "subsequenceId"])
-        .get_column("leftPadLength")
-    )
-
-    return torch.tensor(lengths.to_numpy(), dtype=torch.int64)
 
 
 @beartype

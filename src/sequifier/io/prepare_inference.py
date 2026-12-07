@@ -25,7 +25,16 @@ def is_sequence_input(path, read_format):
     )
 
 
-def prepare_inference(config, *, required_columns=(), optional_passthrough=()):
+def prepare_inference(config):
+    from sequifier.planning.preprocessing import reconcile
+
+    reconcile(config, build_inference_dataset, preview=False)
+    return IndexedView.load(
+        Path(config.run.project_root) / config.output_path / "predict.split.json"
+    )
+
+
+def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
     return _prepare_inference(
         config,
@@ -34,9 +43,9 @@ def prepare_inference(config, *, required_columns=(), optional_passthrough=()):
         destination=root / config.output_path,
         read_format=config.read_format,
         num_workers=config.run.execution.data_loading.num_workers,
-        required_columns=required_columns,
+        required_columns=(),
         passthrough_columns=config.passthrough_columns,
-        optional_passthrough=optional_passthrough,
+        optional_passthrough=(),
     )
 
 
@@ -102,9 +111,7 @@ def _prepare_inference(
         else _folder_input_files(
             str(raw_path),
             read_format,
-            static_path,
-            exclude_directory=getattr(config, "_published_directory", None)
-            or destination.resolve(),
+            (static_path, getattr(config, "_published_directory", None) or destination),
         )
     )
     if not files:
@@ -247,9 +254,7 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        run = Preprocessor(options)
-        run.sequence_table_provenance = sequence_provenance
-        run.run(indexed_writer=writer, indexed_prediction=True)
+        Preprocessor(options).prepare_prediction(writer, sequence_provenance)
     return IndexedView.load(destination / "predict.split.json")
 
 
@@ -440,7 +445,6 @@ def _prepare_structured_rollout(
                     update={
                         "paths": None,
                         "view_names": sorted(prefix.views),
-                        "signature": None,
                     }
                 )
                 if prefix
@@ -505,6 +509,13 @@ def fresh_view_from_raw(
 
 
 def export_policy_metadata(config):
+    from sequifier.planning.preprocessing import reconcile
+
+    reconcile(config, write_policy_metadata, preview=False)
+    return Path(config.run.project_root) / config.output_path
+
+
+def write_policy_metadata(config):
     """Export the frozen contract of a policy trained before explicit preparation."""
     from sequifier.config.inference_common import ResolvedInferenceModel
 

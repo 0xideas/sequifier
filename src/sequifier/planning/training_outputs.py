@@ -16,25 +16,30 @@ def auxiliary_outputs(report):
         outputs[backbone["weights_path"]] = {"backbone": True}
     for phase in report["phases"]:
         provenance = phase["provenance"]
-        if path := provenance.get("sequence_manifest"):
-            manifest = json.loads(Path(path).read_bytes())
-            outputs[path] = {"json": manifest}
-            entries = [manifest["sequence_metadata"], *manifest["shards"]]
-            for entry in entries:
-                outputs[str(Path(path).parent / entry["path"])] = {"trajectory": True}
+        for field in ("sequence_manifest", "committed_sequence_manifest"):
+            path = provenance.get(field)
+            if path:
+                manifest = json.loads(Path(path).read_bytes())
+                outputs[path] = {"json": manifest}
+                for entry in [manifest["sequence_metadata"], *manifest["shards"]]:
+                    outputs[str(Path(path).parent / entry["path"])] = {
+                        "trajectory": True
+                    }
     return outputs
 
 
-def repair_auxiliary(report, paths, checkpoint):
-    from sequifier.artifacts.state_dict import canonicalize_state_dict
+def repair_auxiliary(report, paths, checkpoint, project):
+    from sequifier.artifacts.model_artifact import ModelArtifact
 
     saved = report["computation"]["auxiliary"]
     for path in paths:
-        entry = saved[str(path)]
+        entry = saved[project.name(path)]
         if "json" in entry:
             write_json_atomic(path, entry["json"])
         elif entry.get("backbone"):
-            weights = canonicalize_state_dict(checkpoint["model"]["model_state_dict"])
+            weights = ModelArtifact.from_state_dict(
+                checkpoint["model"]
+            ).model_state_dict
             atomic_save(
                 path,
                 {

@@ -25,9 +25,8 @@ from sequifier.config.depth_layout import (
     DepthLayoutRegistryModel,
     depth_mask_metadata_key,
 )
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
+from sequifier.io.atomic import write_json_atomic
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -38,10 +37,11 @@ from sequifier.io.feature_fitting import (
 from sequifier.io.pt_payload import (
     StoredTensorBatch,
     concatenate_pt_batches,
+    load_pt_payload,
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
-from sequifier.io.window_placement import split_intervals
+from sequifier.planning.artifacts import ProjectFiles, differences
 
 
 @dataclass
@@ -629,7 +629,7 @@ def _render_depth_windows(
     scratch_root,
     completed,
     shard_path,
-    record,
+    on_commit=None,
 ):
     """Stream ordered items once, retaining at most one window and one shard per split."""
     output = [[] for _ in plan.widths]
@@ -648,10 +648,8 @@ def _render_depth_windows(
             n_classes=encoder.features.n_classes,
         )
         os.replace(temporary, destination)
-        record(
-            filename,
-            {"size": destination.stat().st_size, "sha256": file_checksum(destination)},
-        )
+        if on_commit is not None:
+            on_commit(filename)
         output[split].clear()
 
     with closing(items):
@@ -778,8 +776,7 @@ def _render_depth_sequence(job):
             + f"-0-{job['sequence_index']:012d}{index:012d}.pt"
         )
 
-    records = {}
-    expected = _render_depth_windows(
+    return _render_depth_windows(
         items,
         [sequence],
         job["plan"],
@@ -788,18 +785,13 @@ def _render_depth_sequence(job):
         job["scratch_root"],
         job["completed"],
         shard_path,
-        records.__setitem__,
     )
-    return expected, records
 
 
 def preprocess_depth(owner, selected_columns):
     from sequifier.preprocess import (
-        _between_sequence_assignments,
-        _folder_input_files,
         _validate_cardinality_columns,
         _validate_declared_column_roles,
-        assign_sequence_to_split,
         load_precomputed_id_maps,
     )
 
@@ -808,15 +800,7 @@ def preprocess_depth(owner, selected_columns):
         raise ValueError("Depth max_rows must be a positive logical item count")
     layouts = config.depth_layouts
     name, layout = next(iter(layouts.items()))
-    files = (
-        _folder_input_files(
-            config.preprocessing_data_path,
-            config.read_format,
-            config.static_data_path,
-        )
-        if Path(config.preprocessing_data_path).is_dir()
-        else [config.preprocessing_data_path]
-    )
+    files = owner.raw_table_files()
     configured_curriculum_columns = curriculum_columns(config.curriculum_column)
     reserved_columns = {
         "sequenceId",
@@ -831,7 +815,6 @@ def preprocess_depth(owner, selected_columns):
     )
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
     schema_types = None
-    sample_position_presence = None
     required: list[str] = []
     for filename in files:
         scan = (
@@ -847,19 +830,9 @@ def preprocess_depth(owner, selected_columns):
             )
         if not columns:
             columns = [c for c in schema if c not in reserved_columns]
-        current_has_positions = bool(configured_curriculum_columns) and all(
-            column in schema for column in configured_curriculum_columns
-        )
-        if configured_curriculum_columns and not current_has_positions:
-            missing = set(configured_curriculum_columns) - set(schema)
+        if missing := set(configured_curriculum_columns) - set(schema):
             raise ValueError(
                 f"{filename} is missing curriculum columns {sorted(missing)}"
-            )
-        if sample_position_presence is None:
-            sample_position_presence = current_has_positions
-        elif sample_position_presence != current_has_positions:
-            raise ValueError(
-                "The curriculum column must be present in every input file"
             )
         for curriculum_column in configured_curriculum_columns:
             if not schema[curriculum_column].is_integer():
@@ -895,34 +868,20 @@ def preprocess_depth(owner, selected_columns):
                 "Depth source files must use consistent selected feature dtypes"
             )
         schema_types = types
-    owner.has_sample_positions = bool(sample_position_presence)
+    owner.has_sample_positions = bool(configured_curriculum_columns)
     if not schema_types:
         raise ValueError("Depth preprocessing source is empty")
 
     # The first pass audits every source item, including the part after max_rows.
     # Distinct keys in each file must increase; the merge rejects cross-file duplicates.
-    source_snapshot = tuple(
-        (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-        for path in files
-    )
+    project = ProjectFiles(config.project_root)
+    source_snapshot = project.require(Path(path).absolute() for path in files)
 
     def check_sources():
-        current_files = (
-            _folder_input_files(
-                config.preprocessing_data_path,
-                config.read_format,
-                config.static_data_path,
-            )
-            if Path(config.preprocessing_data_path).is_dir()
-            else [config.preprocessing_data_path]
+        current = project.inventory(
+            Path(path).absolute() for path in owner.raw_table_files()
         )
-        if current_files != files:
-            raise ValueError("Depth source file set changed during preprocessing")
-        current = tuple(
-            (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-            for path in files
-        )
-        if current != source_snapshot:
+        if differences(source_snapshot, current, strict=True):
             raise ValueError("Depth source files changed during preprocessing")
 
     sequence_counts = Counter()
@@ -992,29 +951,22 @@ def preprocess_depth(owner, selected_columns):
     )
     sequence_counts = dict(sequence_counts)
     assignments = (
-        _between_sequence_assignments(
-            sequence_counts,
-            owner.window_plan,
-            config.seed,
-            owner._sequence_assignments(sequence_counts),
-        )
+        owner._sequence_assignments(sequence_counts)
         if config.split_method == "between_sequence"
-        else {}
+        else None
     )
     first_positions = dict(first_positions)
     existing = owner._frozen_metadata
     fitted = None
     if existing is not None:
         frozen_layouts = DepthLayoutRegistryModel.model_validate(
-            existing.get("depth_layouts", {})
+            existing["depth_layouts"]
         )
-        if owner.indexed_prediction:
-            frozen_layouts = frozen_layouts.relevant_layouts(columns)
         if frozen_layouts != layouts:
             raise ValueError(
                 "metadata_config_path requires identical complete depth layouts"
             )
-        if existing.get("normalize_real_columns", True) != owner.normalize_real_columns:
+        if existing["normalize_real_columns"] != owner.normalize_real_columns:
             raise ValueError(
                 "Metadata normalization policy does not match preprocessing"
             )
@@ -1030,15 +982,11 @@ def preprocess_depth(owner, selected_columns):
     if existing is None:
         for sid, count in sequence_counts.items():
             if not config.normalize_on_all_data:
-                if config.split_method == "between_sequence":
-                    split = assignments.get(
-                        sid,
-                        assign_sequence_to_split(sid, config.split_ratios, config.seed),
-                    )
-                    if split != 0:
-                        continue
-                else:
-                    _, count = split_intervals(count, config.split_ratios)[0]
+                count = owner.window_plan.training_length(
+                    count, assignments[sid] if assignments is not None else None
+                )
+                if not count:
+                    continue
             fit_end[sid] = first_positions[sid] + count
     fit_plan = DepthFitPlan(
         layout,
@@ -1149,28 +1097,15 @@ def preprocess_depth(owner, selected_columns):
                 )
         return
 
-    owner._write_or_validate_resume_manifest(selected_columns, "pt", fitted)
-    # A shard is reusable only after both its payload and its ledger entry have
-    # been committed. The ledger also ties completed shards to this source set.
+    # A committed shard can be in scratch or already moved into its split folder.
     ledger_path = scratch_root / "depth-shards.json"
-    source_identity = [list(entry) for entry in source_snapshot]
     parallel_render = multi_file or parallel_groups is not None
-    ledger_versions = {
-        "serial": ContractVersions.SERIAL_DEPTH_LEDGER,
-        "parallel": ContractVersions.PARALLEL_DEPTH_LEDGER,
-    }
-    if not config.reprocess and ledger_path.exists():
+    if ledger_path.exists():
         ledger = json.loads(ledger_path.read_text())
-        mode = ledger.get("mode") if isinstance(ledger, dict) else None
-        if not isinstance(mode, str) or mode not in ledger_versions:
+        recorded = ledger["completed_shards"]
+        mode = ledger["mode"]
+        if not isinstance(mode, str) or mode not in {"serial", "parallel"}:
             raise ValueError("Depth resume ledger requires serial or parallel mode")
-        require_contract_version(
-            "depth ledger", ledger.get("version"), ledger_versions[mode]
-        )
-        if ledger.get("sources") != source_identity:
-            raise ValueError(
-                "Depth resume source files differ from the completed shards"
-            )
         if mode == "parallel" and not parallel_render:
             raise ValueError(
                 "Depth parallel resume requires the original input partitions and num_workers > 1"
@@ -1178,12 +1113,7 @@ def preprocess_depth(owner, selected_columns):
         parallel_render = mode == "parallel"
     else:
         mode = "parallel" if parallel_render else "serial"
-        ledger = {
-            "mode": mode,
-            "version": ledger_versions[mode],
-            "sources": source_identity,
-            "shards": {},
-        }
+        recorded = []
 
     from itertools import islice
 
@@ -1209,49 +1139,51 @@ def preprocess_depth(owner, selected_columns):
     def shard_path(split, index):
         return Path(owner.split_paths[split]).stem + f"-0-{index:08d}.pt"
 
-    def shard_location(split, filename):
-        return Path(owner.split_paths[split]).with_suffix("") / filename
-
     completed = set()
-    for split in range(len(owner.split_paths)):
-        for filename, record in ledger["shards"].items():
-            if not filename.startswith(Path(owner.split_paths[split]).stem + "-0-"):
+    for split_path in owner.split_paths:
+        folder = Path(split_path).with_suffix("")
+        for filename in recorded:
+            if Path(filename).name != filename or not filename.startswith(
+                f"{folder.name}-0-"
+            ):
                 continue
-            scratch = scratch_root / filename
-            final = shard_location(split, filename)
-            valid_scratch = (
-                scratch.is_file()
-                and scratch.stat().st_size == record["size"]
-                and file_checksum(scratch) == record["sha256"]
-            )
-            valid_final = (
-                final.is_file()
-                and final.stat().st_size == record["size"]
-                and file_checksum(final) == record["sha256"]
-            )
-            if valid_scratch or valid_final:
+            path = scratch_root / filename
+            if not path.is_file():
+                path = folder / filename
+            if path.is_file():
+                try:
+                    load_pt_payload(
+                        path,
+                        layouts=encoder.layouts,
+                        n_classes=encoder.features.n_classes,
+                    )
+                except (
+                    pickle.UnpicklingError,
+                    EOFError,
+                    RuntimeError,
+                    ValueError,
+                    KeyError,
+                ):
+                    continue
                 completed.add(filename)
-            if valid_final and scratch.is_file() and not valid_scratch:
-                scratch.unlink()
 
-    def commit_ledger():
-        temporary = ledger_path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(ledger, sort_keys=True))
-        os.replace(temporary, ledger_path)
+    committed = completed.copy()
+
+    def commit_ledger(names):
+        committed.update(names)
+        write_json_atomic(
+            ledger_path, {"mode": mode, "completed_shards": sorted(committed)}
+        )
 
     if not ledger_path.exists():
-        commit_ledger()
+        commit_ledger(())
 
     sequences = (
         (
             sid,
             first_positions[sid],
             count,
-            assignments.get(
-                sid, assign_sequence_to_split(sid, config.split_ratios, config.seed)
-            )
-            if config.split_method == "between_sequence"
-            else None,
+            assignments[sid] if assignments is not None else None,
         )
         for sid, count in sequence_counts.items()
     )
@@ -1312,19 +1244,11 @@ def preprocess_depth(owner, selected_columns):
                 min(owner.num_workers, max(len(sequence_counts), len(files)))
             ) as pool:
                 sequence_runs = index_sources(pool, directory) if multi_file else {}
-                for names, records in pool.imap_unordered(
-                    _render_depth_sequence, render_jobs()
-                ):
+                for names in pool.imap_unordered(_render_depth_sequence, render_jobs()):
                     expected_shards.update(names)
-                    ledger["shards"].update(records)
-                    commit_ledger()
+                    commit_ledger(names)
             check_sources()
     else:
-
-        def record_shard(filename, record):
-            ledger["shards"][filename] = record
-            commit_ledger()
-
         expected_shards = _render_depth_windows(
             selected_items(),
             sequences,
@@ -1334,7 +1258,7 @@ def preprocess_depth(owner, selected_columns):
             scratch_root,
             completed,
             shard_path,
-            record_shard,
+            on_commit=lambda filename: commit_ledger((filename,)),
         )
     for stale in scratch_root.glob("*.pt"):
         if stale.name not in expected_shards:
@@ -1342,15 +1266,13 @@ def preprocess_depth(owner, selected_columns):
                 f"Depth temp folder contains stale output {stale}; "
                 "use a fresh output location"
             )
-    for split, split_path in enumerate(owner.split_paths):
+    for split_path in owner.split_paths:
         folder = Path(split_path).with_suffix("")
         if folder.exists():
             for stale in folder.glob("*.pt"):
                 if stale.name not in expected_shards:
-                    suffix = stale.stem.removeprefix(f"{folder.name}-0-")
-                    if config.reprocess and suffix != stale.stem and suffix.isdigit():
+                    if stale.absolute() in config._owned_window_outputs:
                         stale.unlink()
-                        Path(f"{stale}.metadata.json").unlink(missing_ok=True)
                         continue
                     raise ValueError(
                         f"Existing split folder contains stale output {stale}; "

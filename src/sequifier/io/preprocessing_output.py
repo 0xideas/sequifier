@@ -10,7 +10,7 @@ from typing import Literal
 import polars as pl
 
 from sequifier.config.column_names import ARRIVAL_AUXILIARY_COLUMNS
-from sequifier.io.atomic import atomic_path
+from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.pt_payload import load_pt_payload
 from sequifier.io.sequence import DOMAIN_OBSERVATIONS
 from sequifier.preprocess import (
@@ -63,7 +63,7 @@ class WindowOutput:
     @property
     def cleanup_checkpoint(self):
         scratch = Path(self.run.config.project_root) / "data" / self.run.target_dir
-        return scratch / "windows-complete"
+        return scratch / "windows-complete.json"
 
     def capture_source(self, data, captured, part):
         auxiliary = []
@@ -232,9 +232,20 @@ class WindowOutput:
                                 self.cleanup_checkpoint.parent / part.name
                             ).is_file()
                         ):
+                            if part.absolute() not in run.config._owned_window_outputs:
+                                raise FileExistsError(
+                                    f"Unowned preprocessing output: {part}"
+                                )
                             part.unlink()
-                            Path(f"{part}.metadata.json").unlink(missing_ok=True)
-            self.cleanup_checkpoint.touch()
+            write_json_atomic(
+                self.cleanup_checkpoint,
+                {
+                    "data_columns": run.output_features.data_columns,
+                    "has_sample_positions": run.has_sample_positions,
+                    **run.output_features.metadata(),
+                },
+                allow_nan=True,
+            )
         run._cleanup(run.config.write_format)
         if run._static_source is not None:
             run._finalize_static_source()
@@ -248,7 +259,8 @@ class IndexedOutput:
     def capture_source(self, data, captured, part):
         return captured
 
-    def __init__(self, run, writer):
+    def __init__(self, run, writer, *, prediction=False):
+        self.prediction = prediction
         self.run = run
         self.writer = writer
         self.metadata = {}
@@ -265,10 +277,15 @@ class IndexedOutput:
 
     def bind_media(self, manifest):
         run = self.run
+        import os
+
+        destination = run.config._published_directory or self.writer.destination
+
+        def media_path(path):
+            return os.path.relpath(Path(run.config.project_root) / path, destination)
+
         for name, source in manifest["image_sources"].items():
-            source["path"] = str(
-                Path(run.config.project_root) / run.config.image_sources[name].path
-            )
+            source["path"] = media_path(run.config.image_sources[name].path)
             paths = source.get("video_index_paths", {})
             for sequence, path in paths.items():
                 index_path = Path(path)
@@ -277,7 +294,7 @@ class IndexedOutput:
         if prefix := manifest.get("preconditioning_image"):
             assert run.config.preconditioning_image is not None
             prefix["paths"] = {
-                name: str(Path(run.config.project_root) / path)
+                name: media_path(path)
                 for name, path in run.config.preconditioning_image.paths.items()
             }
 
@@ -291,15 +308,13 @@ class IndexedOutput:
         self.feature_columns = columns
         names = (
             ["predict"]
-            if run.indexed_prediction
+            if self.prediction
             else [str(index) for index in range(run.n_splits)]
         )
         metadata.update(
             split_paths=[f"{name}.split.json" for name in names],
             indexed_views=names,
-            split_names=["predict"]
-            if run.indexed_prediction
-            else list(run.config.splits),
+            split_names=["predict"] if self.prediction else list(run.config.splits),
             indexed_passthrough=run.config.indexed_passthrough,
             fit_split_indices=(
                 []
@@ -320,12 +335,11 @@ class IndexedOutput:
         for start, stop in zip(arrays.run_starts.tolist(), arrays.run_stops.tolist()):
             views = (
                 {}
-                if run.indexed_prediction
+                if self.prediction
                 else _place_sequence_windows_for_splits(
                     arrays,
                     start,
                     stop,
-                    run.config,
                     run.window_plan,
                     assignments,
                 )

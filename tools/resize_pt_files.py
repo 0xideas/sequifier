@@ -41,9 +41,6 @@ def process_split(input_dir, output_dir, dataset_name, target_size_mb, split_suf
             {
                 "path": filename,
                 "samples": len(batch.sequence_ids),
-                "left_pad_length_histogram": dict(
-                    Counter(batch.left_pad_lengths.tolist())
-                ),
                 "target_valid_from_histogram": dict(Counter(first_target.tolist())),
             }
         )

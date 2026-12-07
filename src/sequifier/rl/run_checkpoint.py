@@ -14,11 +14,10 @@ from sequifier.artifacts.checkpoint_envelope import (
 )
 from sequifier.artifacts.model_artifact import ModelArtifact, ModelArtifactMetadata
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhaseCommit
-from sequifier.artifacts.reports import PhaseResult
+from sequifier.artifacts.reports import PhaseResult, report_paths
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
-from sequifier.artifacts.state_dict import weight_fingerprint
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import setting_difference
+from sequifier.contract_versions import ContractVersions
+from sequifier.planning.artifacts import ProjectFiles
 from sequifier.rl.checkpoint import policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
@@ -29,7 +28,6 @@ from sequifier.rl.run_state import (
 )
 from sequifier.rl.selection import save_candidate
 from sequifier.runtime.plan import new_run_id
-from sequifier.runtime.random_state import capture_rng_state
 
 
 def validate_policy_resume(config, current, saved, payload):
@@ -38,30 +36,35 @@ def validate_policy_resume(config, current, saved, payload):
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
 
     active = len(payload["completed"])
-    state = payload["phase_state"] or {}
-    if payload["stopped"] or state.get("stopping", {}).get("triggered"):
+    state = payload["phase_state"]
+    if payload["stopped"] or (state is not None and state["stopping"]["triggered"]):
         active = None
     progress = 0
-    if active is not None and active < len(config.phases):
+    if state is not None and active is not None and active < len(config.phases):
         algorithm = config.phases[active].algorithm
         if algorithm == "policy_imitation":
-            progress = state.get("batch_order", {}).get("epoch", 0)
+            progress = state["batch_order"]["epoch"]
         elif algorithm in {"ppo", "grpo"}:
-            progress = state.get("env_steps" if algorithm == "ppo" else "groups", 0)
+            progress = state["env_steps" if algorithm == "ppo" else "groups"]
         else:
-            progress = state.get("transaction", 0)
+            progress = state["transaction"]
     validate_budget_changes(
         [p["budget"] for p in saved["phases"]],
         [p["budget"] for p in current["phases"]],
         active,
         progress,
     )
-    same_command = payload.get("command_identity") and not setting_difference(
-        payload["command_identity"], config.parent._command_identity, ordered=True
+    same_command = (
+        payload["command_identity"]
+        and config.parent._command_identity
+        and (
+            payload["command_identity"]["effective"]
+            == config.parent._command_identity["effective"]
+        )
     )
     if not same_command:
         require_equal(
-            saved.get("resume_settings"),
+            saved["resume_settings"],
             current["resume_settings"],
             "resume.plan",
             ordered=True,
@@ -83,7 +86,7 @@ class RunCheckpoint:
     adapter_contract: dict
     initialization: dict
     incoming_actor: dict
-    random: dict
+    random_by_rank: list[dict]
     completed: CommittedPhases
     metric_positions: dict = field(default_factory=dict)
     reference_contract: dict = field(default_factory=dict)
@@ -98,17 +101,18 @@ class RunCheckpoint:
     def phase_index(self):
         return len(self.completed)
 
-    @property
-    def incoming_weight_hash(self):
-        return (
-            self.completed[-1].result["selected_weight_hash"]
-            if self.completed
-            else self.initialization["weight_hash"]
-        )
+    def incoming_binding(self, previous_commit):
+        previous = self.completed[-1] if self.completed else previous_commit
+        result = previous.result if previous is not None else None
+        return {
+            "run": self.run_id,
+            "phase": result["index"] if result else None,
+            "transaction": result["selected_transaction"] if result else None,
+        }
 
     @property
     def next_phase_index(self):
-        return self.plan.get("phase_offset", 0) + self.phase_index
+        return self.plan["phase_offset"] + self.phase_index
 
     @classmethod
     def load(
@@ -128,16 +132,11 @@ class RunCheckpoint:
             )
             if path is None:
                 return None
-            envelope = torch.load(path, map_location="cpu", weights_only=False)
+            from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+
+            envelope = load_checkpoint_for_plan(path, config.project_root)
         payload = recovery_payload(envelope, "policy")
-        require_contract_version(
-            "policy recovery",
-            payload.get("format_version"),
-            ContractVersions.POLICY_RECOVERY,
-        )
-        if payload.get("artifact_type") != "sequifier_policy_run":
-            raise ValueError("Expected a policy checkpoint recovery payload")
-        if run_id is not None and payload.get("run_id") != run_id:
+        if run_id is not None and payload["run_id"] != run_id:
             if config.resume.policy == "required":
                 raise ValueError("Policy recovery belongs to another run")
             return None
@@ -153,18 +152,8 @@ class RunCheckpoint:
                 **{
                     f.name: payload[f.name]
                     for f in fields(cls)
-                    if f.name
-                    not in {
-                        "representation",
-                        "completed",
-                        "metric_positions",
-                        "command_identity",
-                        "input_selection",
-                    }
+                    if f.name not in {"representation", "completed"}
                 },
-                command_identity=payload.get("command_identity"),
-                input_selection=payload.get("input_selection", {}),
-                metric_positions=payload.get("metric_positions", {}),
                 representation=ActorRepresentation(
                     ModelArtifact.from_state_dict(envelope["model"]).model_config,
                     payload["interface"],
@@ -182,7 +171,10 @@ class RunCheckpoint:
             raise ValueError(f"malformed policy run checkpoint: {exc}") from exc
 
     def validate_dependencies(self, data_identity):
-        require_equal(data_identity, self.data_identity, "resume.data")
+        from sequifier.planning.artifacts import differences
+
+        if changed := differences(self.data_identity, data_identity):
+            raise ValueError(f"Training inputs changed: {changed}")
 
     def validate(self, config, *, previous_commit=None):
         validate_finite_state(self.incoming_actor, "incoming_actor")
@@ -194,23 +186,13 @@ class RunCheckpoint:
             require_equal(
                 str(artifacts.model), record.result["model_path"], "resume.model_path"
             )
+            record.verify_model()
             validate_finite_state(record.result, "completed_phase")
-        incoming_identity = weight_fingerprint(self.incoming_actor)
-        require_equal(
-            self.incoming_weight_hash,
-            incoming_identity,
-            "resume.incoming_actor",
-        )
         state = self.phase_state
         if state is None:
             return
         if self.phase_index == len(config.phases):
             raise ValueError("completed run cannot have a live phase state")
-        require_contract_version(
-            "policy phase state",
-            state.get("version"),
-            ContractVersions.POLICY_PHASE_STATE,
-        )
         for key in ("metrics", "evaluations", "continuations"):
             rows = state["history"][key]
             if not isinstance(rows, list) or not all(
@@ -278,15 +260,7 @@ class RunCheckpoint:
             if snapshot is None:
                 continue
             if snapshot.keys() != expected.keys() or any(
-                (
-                    snapshot[k].shape != v.shape
-                    and not (
-                        ".prediction_scales.log_scales." in k
-                        and snapshot[k].ndim == 0
-                        and v.shape == (1,)
-                    )
-                )
-                or snapshot[k].dtype != v.dtype
+                snapshot[k].shape != v.shape or snapshot[k].dtype != v.dtype
                 for k, v in expected.items()
             ):
                 raise ValueError(
@@ -308,9 +282,9 @@ class RunCheckpoint:
             active=active,
         )
 
-    def payload(self, device, state=None, *, random=None):
+    def payload(self, state, random_by_rank):
         """Capture the run and its algorithm-owned recovery state."""
-        self.random = random if random is not None else capture_rng_state(device)
+        self.random_by_rank = random_by_rank
         self.phase_state = state
         model = ModelArtifact(
             ContractVersions.MODEL_ARTIFACT,
@@ -321,8 +295,6 @@ class RunCheckpoint:
         return checkpoint_envelope(
             "policy",
             {
-                "artifact_type": "sequifier_policy_run",
-                "format_version": ContractVersions.POLICY_RECOVERY,
                 **{
                     f.name: vars(self)[f.name]
                     for f in fields(self)
@@ -350,7 +322,6 @@ class RunCheckpoint:
             execution.best,
             evaluation,
             execution.weights,
-            result.selected_weight_hash,
         )
         if candidate is not None:
             sidecars["policy_selection"] = candidate
@@ -367,7 +338,10 @@ class RunCheckpoint:
             checkpoint_path=checkpoint,
             model=policy_model_artifact(
                 actor,
-                metadata=result.model_dump(mode="json"),
+                metadata=report_paths(
+                    result.model_dump(mode="json"),
+                    ProjectFiles(artifacts.project_root).name,
+                ),
                 weights=execution.weights,
             ),
             sidecars=sidecars,

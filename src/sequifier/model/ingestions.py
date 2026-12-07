@@ -798,7 +798,60 @@ def _rotate_half_last_dim(x: Tensor) -> Tensor:
     return torch.cat((-x2, x1), dim=-1)
 
 
-class _AxisProjectionBlock(nn.Module):
+def _axis_slice(axes, fixed):
+    # Batch and time precede the cartesian axes. Channels follow them.
+    return (slice(None), slice(None), *(fixed.get(axis, slice(None)) for axis in axes))
+
+
+class _AxisBlock(nn.Module):
+    """Apply one shared layer or dispatch each unshared slice to its own layer."""
+
+    layers: ModuleDict
+
+    def __init__(
+        self, axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+    ):
+        super().__init__()
+        self.axes = axes
+        self.unshared_axes = unshared_axes
+        self.active_axes = active_axes
+        self.output_axes = active_axes
+        self.axis_sizes = axis_sizes
+        self.input_dim = input_dim
+        self.output_dim = output_dim
+        self.unshared_indices = list(
+            product(*(range(axis_sizes[axis]) for axis in unshared_axes))
+        )
+
+    def _apply_shared(
+        self, x: Tensor, active_axes: list[str], layer: nn.Module
+    ) -> Tensor:
+        raise NotImplementedError
+
+    @conditional_beartype
+    def forward(self, x: Tensor) -> Tensor:
+        if not self.unshared_axes:
+            return self._apply_shared(x, self.active_axes, self.layers["shared"])
+
+        shape = (
+            *x.shape[:2],
+            *(self.axis_sizes[a] for a in self.output_axes),
+            self.output_dim,
+        )
+        first = next(iter(self.layers.values()))
+        output = x.new_zeros(shape, dtype=module_param_dtype(first) or x.dtype)
+        remaining = [a for a in self.active_axes if a not in self.unshared_axes]
+        for indices in self.unshared_indices:
+            fixed = dict(zip(self.unshared_axes, indices))
+            source = _axis_slice(self.active_axes, fixed)
+            destination = _axis_slice(self.output_axes, fixed)
+            output[destination] = self._apply_shared(
+                x[source], remaining, self.layers[_module_key(indices)]
+            )
+        return output
+
+
+class _AxisProjectionBlock(_AxisBlock):
     """Project one or more cartesian axes into the channel dimension."""
 
     @beartype
@@ -812,21 +865,12 @@ class _AxisProjectionBlock(nn.Module):
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
-        self.active_axes = active_axes
-        self.output_axes = [axis for axis in active_axes if axis not in axes]
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        input_features = (
-            _product([axis_sizes[axis] for axis in self.axes]) * self.input_dim
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
         )
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
+        self.output_axes = [axis for axis in active_axes if axis not in axes]
+
+        input_features = _product([axis_sizes[axis] for axis in axes]) * input_dim
         self.layers = ModuleDict(
             {
                 _module_key(indices): nn.Linear(input_features, self.output_dim)
@@ -839,8 +883,9 @@ class _AxisProjectionBlock(nn.Module):
         self,
         x: Tensor,
         active_axes: list[str],
-        layer: nn.Linear,
+        layer: nn.Module,
     ) -> Tensor:
+        layer = cast(nn.Linear, layer)
         keep_axes = [axis for axis in active_axes if axis not in self.axes]
         permute_dims = (
             [0, 1]
@@ -855,54 +900,8 @@ class _AxisProjectionBlock(nn.Module):
         x = layer(x)
         return x.reshape(*leading_shape, self.output_dim)
 
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                cast(nn.Linear, self.layers["shared"]),
-            )
 
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(nn.Linear, next(iter(self.layers.values())))
-        output = x.new_zeros(output_shape, dtype=first_layer.weight.dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                cast(nn.Linear, self.layers[_module_key(indices)]),
-            )
-
-        return output
-
-
-class _AxisConvBlock(nn.Module):
+class _AxisConvBlock(_AxisBlock):
     """Apply a native convolution over one to three cartesian axes."""
 
     CONV_CLASSES = {
@@ -923,20 +922,11 @@ class _AxisConvBlock(nn.Module):
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+        )
         self.kernel_size = kernel_size
-        self.active_axes = active_axes
-        self.output_axes = list(active_axes)
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        conv_class = self.CONV_CLASSES[len(self.axes)]
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
+        conv_class = self.CONV_CLASSES[len(axes)]
         self.layers = ModuleDict(
             {
                 _module_key(indices): conv_class(
@@ -982,54 +972,6 @@ class _AxisConvBlock(nn.Module):
         )
         return x.permute(*permute_back)
 
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                self.layers["shared"],
-            )
-
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(
-            nn.Conv1d | nn.Conv2d | nn.Conv3d, next(iter(self.layers.values()))
-        )
-        output = x.new_zeros(output_shape, dtype=first_layer.weight.dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                self.layers[_module_key(indices)],
-            )
-
-        return output
-
 
 class _AxisAttentionLayer(nn.Module):
     @beartype
@@ -1063,7 +1005,7 @@ class _AxisAttentionLayer(nn.Module):
         return output
 
 
-class _AxisAttentionBlock(nn.Module):
+class _AxisAttentionBlock(_AxisBlock):
     """Apply self-attention over one or more cartesian axes."""
 
     @beartype
@@ -1079,19 +1021,10 @@ class _AxisAttentionBlock(nn.Module):
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+        )
         self.num_heads = num_heads
-        self.active_axes = active_axes
-        self.output_axes = list(active_axes)
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
         self.layers = ModuleDict(
             {
                 _module_key(indices): _AxisAttentionLayer(
@@ -1134,53 +1067,6 @@ class _AxisAttentionBlock(nn.Module):
             [0, 1] + [axis_to_dim[axis] for axis in active_axes] + [channel_dim]
         )
         return x.permute(*permute_back)
-
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                self.layers["shared"],
-            )
-
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(_AxisAttentionLayer, next(iter(self.layers.values())))
-        output_dtype = module_param_dtype(first_layer) or x.dtype
-        output = x.new_zeros(output_shape, dtype=output_dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                self.layers[_module_key(indices)],
-            )
-
-        return output
 
 
 class _AxisPoolBlock(nn.Module):

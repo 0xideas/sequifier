@@ -4,6 +4,8 @@ import csv
 import sys
 from pathlib import Path
 
+from sequifier.training.metrics import VALIDATION_FIELDS
+
 
 def process_metrics(file_path: str) -> Path:
     source = Path(file_path)
@@ -12,19 +14,15 @@ def process_metrics(file_path: str) -> Path:
     primary_fields = ["primary_metric", "primary_target", "primary_value"]
     with source.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
-        fields = reader.fieldnames or []
-        required = {"evaluation_id", "metric", "target", "value"}
-        if missing := required.difference(fields):
-            raise ValueError(
-                f"Expected a full validation CSV. Missing {sorted(missing)}"
-            )
+        if reader.fieldnames != VALIDATION_FIELDS:
+            raise ValueError(f"Expected the full validation metric header in {source}")
         context = [
             key
-            for key in fields
+            for key in VALIDATION_FIELDS
             if key not in {"metric", "target", "value", "is_primary"}
         ]
         for row in reader:
-            identity = (row.get("run_id"), row["evaluation_id"])
+            identity = (row["run_id"], row["evaluation_id"])
             record = evaluations.setdefault(
                 identity, {key: row[key] for key in context}
             )
@@ -40,13 +38,7 @@ def process_metrics(file_path: str) -> Path:
                 )
             record[column] = row["value"]
             measurements[column] = None
-            primary = row.get("is_primary")
-            is_primary = (
-                (metric, target) == ("loss", "__total__")
-                if primary is None
-                else primary.lower() == "true"
-            )
-            if is_primary:
+            if row["is_primary"].lower() == "true":
                 record.update(
                     primary_metric=metric,
                     primary_target=target,

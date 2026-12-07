@@ -387,8 +387,30 @@ class IndexedView:
     def load(cls, path):
         path = Path(path).absolute()
         view = read_contract(path, VIEW_FORMAT)
+        if view["dataset"] != "dataset.json":
+            raise ValueError(f"{path}: invalid indexed dataset reference")
         manifest = path.parent / view["dataset"]
-        return cls(path, manifest, view, read_contract(manifest, DATASET_FORMAT))
+        dataset = read_contract(manifest, DATASET_FORMAT)
+        members = dataset["members"]
+        if not isinstance(members, list) or not all(
+            isinstance(p, str)
+            and p
+            and not Path(p).is_absolute()
+            and ".." not in Path(p).parts
+            for p in members
+        ):
+            raise ValueError(f"{manifest}: invalid indexed member list")
+        declared = {
+            path.name,
+            dataset["metadata"],
+            dataset["original_metadata"],
+            *(row["path"] for row in dataset["sequences"].values()),
+        }
+        if view["windows"]:
+            declared.add(view["windows"])
+        if not declared.issubset(members):
+            raise ValueError(f"{manifest}: incomplete indexed member list")
+        return cls(path, manifest, view, dataset)
 
     @property
     def root(self):
@@ -408,6 +430,16 @@ class IndexedView:
             self.manifest_path,
             *(self.root / name for name in self.dataset["members"]),
         ]
+
+    def selected_members(self):
+        omitted = self.validation_only_files()
+        return sorted(
+            {
+                p.relative_to(self.root).as_posix()
+                for p in self.dependencies()
+                if p not in omitted
+            }
+        )
 
     def validation_only_files(self):
         """Parts covered by whole-store integrity checks but outside the selected view."""
@@ -642,7 +674,7 @@ class IndexedView:
         alignment = PredictionAlignment.for_split(metadata, index)
         if alignment:
             width = alignment.required_width(window_view.context_length, offset)
-        return StoredWindowLayout(max(width, base.window_length), offset, base.version)
+        return StoredWindowLayout(max(width, base.window_length), offset)
 
     def prediction_entries(self, context, offset, stride, right_edge, forecast):
         """Build prediction coordinates for a dataset without training splits."""

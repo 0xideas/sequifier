@@ -12,10 +12,9 @@ from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
-from sequifier.artifacts.manifests import write_manifest
 from sequifier.artifacts.model_export import model_execution_config
 from sequifier.contract_versions import ContractVersions
-from sequifier.fingerprints import fingerprint
+from sequifier.io.atomic import write_json_atomic
 from sequifier.model.execution import ModelExecution
 
 PREFLIGHT_SEED = 20260910
@@ -61,7 +60,6 @@ def preflight_description(config, execution):
         if artifact and artifact.onnx
     }
     return {
-        "protocol_version": ContractVersions.EXPORT_PREFLIGHT,
         "representative_batch_policy": "publication_clamped_2_to_4_preflight_2",
         "execution": graph_only(execution),
         "graphs": graphs,
@@ -72,7 +70,7 @@ def preflight_description(config, execution):
             "dtype": "float32",
             "external_data": "unique_external_files_graph_committed_last",
             "optimize": False,
-            "attention_lowering": f"explicit_matmul_softmax_dropout_v{ContractVersions.EXPORT_ATTENTION_LOWERING}",
+            "attention_lowering": "explicit_matmul_softmax_dropout",
             "dynamic_shapes": "shared_batch_fixed_capacities",
         },
         "versions": versions,
@@ -133,24 +131,13 @@ def ensure_export_preflight(config, distributed):
             description = preflight_description(config, contract)
             cache = Path(config.project_root) / ".sequifier" / "export-preflight"
             cache.mkdir(parents=True, exist_ok=True)
-            record_path = cache / f"{fingerprint(description, ordered=True)}.json"
+            record_path = cache / "capability.json"
             if record_path.exists():
                 record = json.loads(record_path.read_text())
-                cached_description = record.get("description")
-                cached_protocol = (
-                    cached_description.get("protocol_version")
-                    if isinstance(cached_description, dict)
-                    else None
-                )
-                if (
+                return_record = (
                     record.get("success") is True
-                    and isinstance(cached_protocol, int)
-                    and not isinstance(cached_protocol, bool)
-                    and cached_description == description
-                ):
-                    return_record = True
-                else:
-                    return_record = False
+                    and record.get("description") == description
+                )
             else:
                 return_record = False
             if not return_record:
@@ -191,7 +178,9 @@ def ensure_export_preflight(config, distributed):
                         "description": description,
                         "diagnostics": result.stdout[-16000:],
                     }
-                    write_manifest(record_path, record)
+                    write_json_atomic(
+                        record_path, record, sort_keys=True, default=str, allow_nan=True
+                    )
         except Exception as error:
             failure = f"Media ONNX capability preflight failed: {error}"
     failures = distributed.gather_objects(failure)

@@ -4,14 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sequifier.artifacts.dependencies import DependencyManifest
-from sequifier.artifacts.phase import verify_artifact
 from sequifier.config.composition import load_composed_yaml_config
 from sequifier.config.train_config import (
     DatasetPartSpecModel,
     RolloutPhaseSource,
     SequencePartSpecModel,
 )
-from sequifier.fingerprints import fingerprint
 from sequifier.io.output_paths import collection_directory
 from sequifier.runtime.plan import continuation_groups
 from sequifier.training.distributed_strategy import on_writer
@@ -29,7 +27,7 @@ def first_consumer(config):
     from sequifier.rl.prepared_inputs import PreparedTrainingInputs
 
     positions = {name: index for index, name in enumerate(config.plan)}
-    inputs = PreparedTrainingInputs()
+    inputs = PreparedTrainingInputs(config.run.project_root)
     root = Path(config.run.project_root).resolve()
     first = None
     for index, phases in continuation_groups(
@@ -83,9 +81,9 @@ class PendingGroup:
         authored = parent._rollout_plan.model_copy(deep=True)
         root = Path(parent.project_root)
         authored.datasets = _active_datasets(authored, self.phases, root, prepared)
-        dependencies = DependencyManifest()
-        for dataset in authored.datasets.values():
-            for part, source in dataset.sources.items():
+        dependencies = DependencyManifest(root)
+        for dataset_index, dataset in enumerate(authored.datasets.values()):
+            for part_index, (part, source) in enumerate(dataset.sources.items()):
                 if not isinstance(source, RolloutPhaseSource):
                     continue
                 try:
@@ -96,11 +94,6 @@ class PendingGroup:
                     ) from None
                 provenance = commit.result["provenance"]
                 path = Path(provenance["committed_sequence_manifest"])
-                verify_artifact(
-                    path,
-                    provenance["committed_sequence_manifest_sha256"],
-                    "Committed rollout manifest changed",
-                )
                 from sequifier.config.policy_train_config import SequenceSourceConfig
                 from sequifier.trajectory.sources import resolve_source
 
@@ -117,7 +110,10 @@ class PendingGroup:
                         root,
                         parent.seed,
                         source_dependencies,
-                        collection_directory(parent, source.phase),
+                        collection_directory(parent, source.phase)
+                        / "prepared"
+                        / path.parent.name
+                        / f"group-{self.index}-dataset-{dataset_index}-part-{part_index}",
                     )
                     spec = DatasetPartSpecModel(
                         type="prepared", metadata_config_path=str(metadata)
@@ -147,12 +143,12 @@ class PendingGroup:
 
 
 def _prepare_on_writer(
-    strategy, manifest, config_path, root, seed, dependencies, collection
+    strategy, manifest, config_path, root, seed, dependencies, output
 ):
     def prepare():
         dependencies.add(config_path)
         metadata = prepare_source(
-            manifest, config_path, root, seed, dependencies, collection
+            manifest, config_path, root, seed, dependencies, output
         )
         return metadata, dependencies.identity
 
@@ -161,8 +157,7 @@ def _prepare_on_writer(
     return metadata
 
 
-def prepare_source(manifest, config_path, root, seed, dependencies, collection):
-    from sequifier.config.command_ownership import PreprocessingSeed
+def prepare_source(manifest, config_path, root, seed, dependencies, output):
     from sequifier.config.preprocess_config import PreprocessorModel
     from sequifier.config.sequence_import_config import (
         PreparePolicyConfig,
@@ -180,7 +175,6 @@ def prepare_source(manifest, config_path, root, seed, dependencies, collection):
     reproducibility = run.setdefault("reproducibility", {})
     if reproducibility.get("seed") == "random":
         reproducibility["seed"] = seed
-    preprocessing_seed = PreprocessingSeed.model_validate(reproducibility).seed
     for name in ("metadata_config_path", "initialize_from", "static_data_path"):
         if values.get(name):
             dependencies.add(root / values[name])
@@ -188,14 +182,7 @@ def prepare_source(manifest, config_path, root, seed, dependencies, collection):
         for field in ("metadata_config_path", "static_data_path"):
             if values["source"].get(field):
                 dependencies.add(root / values["source"][field])
-    key = fingerprint(
-        {
-            "inputs": dependencies.identity,
-            "seed": preprocessing_seed,
-            "project_root": str(root),
-        }
-    )
-    output = collection / "prepared" / key
+    # Each consumer/configuration owns a prepared view under the pinned publication.
     values["indexed_output_path"] = str(output)
     if values.get("operation") == "prepare_policy":
         select_policy_input(values, manifest, source_format="sequifier.sequence-data")

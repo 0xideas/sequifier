@@ -26,7 +26,6 @@ from sequifier.io.indexed_sequences import (
     EncodedItems,
     IndexedSequenceWriter,
 )
-from sequifier.io.policy_dataset import assign_policy_splits
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
@@ -35,10 +34,7 @@ from sequifier.io.policy_preprocessing import (
     _action_features,
     episode_results,
 )
-from sequifier.io.preprocessing_workspace import (
-    indexed_preparation,
-    preprocessing_workspace,
-)
+from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
 from sequifier.io.sequence import (
     DOMAIN_OBSERVATIONS,
@@ -95,27 +91,20 @@ def _preparation_inputs(config):
 
 
 def prepare_policy(config):
+    from sequifier.planning.preprocessing import reconcile
+
+    reconcile(config, build_policy_dataset, preview=False)
+
+
+def build_policy_dataset(config):
     destination = Path(config.project_root) / config.indexed_output_path
-    with preprocessing_workspace(
-        destination, indexed=True, resume=not config.reprocess
-    ) as work:
+    with preprocessing_workspace(destination) as work:
         resolved, original = _preparation_inputs(config)
-        config, identity = indexed_preparation(
-            config,
-            destination,
-            work,
-            resolved.dependencies.identity,
-            exclude_settings=config.execution_exclusion(),
-            action_order=list(config.policy_binding.actions),
-            feedback_order=list(config.policy_binding.feedback),
-        )
-        if work is None:
-            return
         with IndexedSequenceWriter(destination, workspace=work) as writer:
-            _prepare_policy(config, writer, resolved, original, identity)
+            _prepare_policy(config, writer, resolved, original)
 
 
-def _prepare_policy(config, writer, resolved, original, identity):
+def _prepare_policy(config, writer, resolved, original):
     from sequifier.preprocess import (
         _normalize_cardinality_config,
         _validate_cardinality_columns,
@@ -489,7 +478,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
                 update={
                     "view_names": sorted(prefix.views),
                     "paths": None,
-                    "signature": None,
                 }
             )
             if prefix
@@ -521,7 +509,6 @@ def _prepare_policy(config, writer, resolved, original, identity):
         ),
         provenance={
             **resolved.provenance(),
-            "preparation": identity,
             "policy_binding": policy.task_binding.model_dump(mode="json"),
             "action_columns": action_columns,
         },
@@ -583,12 +570,14 @@ def index_policy_split(path, *, policy: ResolvedPolicyBinding, workers):
             )
             for encoding in ("raw", "model")
         }
-        records = {key: [] for key in keys.values()}
+        records = {
+            encoding: {"projection": key, "rows": []} for encoding, key in keys.items()
+        }
         jobs = [(i, None) for i in range(len(readers))]
         for episode in episode_results(_index_encodings, readers, jobs, workers):
             for encoding, record in episode.items():
-                records[keys[encoding]].append(record)
-    view.view["policy_episodes"] = records
+                records[encoding]["rows"].append(record)
+    view.view["policy_episodes"] = list(records.values())
     write_json(path, view.view)
     return True
 
@@ -706,11 +695,7 @@ def _prepare_media(resolved, images, prefix, time_column, workspace):
             )
             for name, values in manifest["image_sources"].items()
         },
-        prefix.model_copy(
-            update={"signature": manifest["preconditioning_image"]["signature"]}
-        )
-        if prefix
-        else None,
+        prefix,
         str(resolved.project_root),
     )
 
@@ -740,22 +725,19 @@ def _assign_splits(config, fit, audits):
     if config.split_method == "within_sequence":
         plan.validate_training_share(plan.ratios)
         return
-    counts = [0] * len(config.splits)
     if config.split_method == "between_sequence":
-        sequences = [audit.record.sequence_id for audit in audits]
-        assignments = assign_policy_splits(
-            sequences,
-            [audit.record.group_id for audit in audits],
-            list(plan.ratios),
-            config.run.reproducibility.seed,
+        lengths = {audit.record.sequence_id: audit.record.length for audit in audits}
+        groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
+        assignments = plan.assign_sequences(
+            lengths, groups, config.run.reproducibility.seed
         )
-        for audit, split in zip(audits, assignments, strict=True):
-            audit.assigned = split
-            counts[split] += audit.record.length
-    else:
         for audit in audits:
-            for split, (low, high) in enumerate(audit.bounds):
-                counts[split] += high - low
+            audit.assigned = assignments[audit.record.sequence_id]
+        return
+    counts = [0] * len(plan.widths)
+    for audit in audits:
+        for split, (low, high) in enumerate(audit.bounds):
+            counts[split] += high - low
     plan.validate_training_share(counts)
 
 
@@ -833,7 +815,7 @@ def _audit_episodes(config, sources, fit, workers, combined):
     audits, names = [], {}
     jobs = [(index, index) for index in range(len(sources))]
     for audit, current, summary in episode_results(
-        AuditEpisode(fit, config, combined), sources, jobs, workers
+        AuditEpisode(fit, combined), sources, jobs, workers
     ):
         record = audit.record
         register_sequence_name(names, record.sequence_id, record.episode_id)

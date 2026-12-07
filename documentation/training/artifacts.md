@@ -40,12 +40,13 @@ checkpoint. A phase named `latest` uses `<model_name>-latest-checkpoint.pt` for
 its phase recovery file. The phase file retains the latest recovery point for that phase, including its
 completed handoff. To resume from a phase file, set
 `run.recovery.resume.checkpoint_path` to that file. Subsequent phases write their
-own files and update the default rolling checkpoint. Other custom checkpoint
-paths under `checkpoints/` serve as rolling destinations.
+own files and update the default rolling checkpoint. A separately selected
+checkpoint is recorded as a training input, including when it lives under
+`checkpoints/`.
 
-The selected phase model is atomically replaced before the run checkpoint records its SHA-256 checksum.
-Resume verifies the canonical file for each completed phase. If one is missing or has changed,
-resume from that checkpoint fails. Phase reports can be regenerated from the recorded results.
+The run checkpoint commits the selected phase model path and transaction after the model is published. Its recovery state includes optimizer, RNG, loader and metric positions. A completed training receipt records project-relative dependencies, the rolling checkpoint, exports and phase reports. Strict comparison checks their filesystem observations. Sequifier can regenerate a phase report from its recorded result or re-export a model from its saved weights.
+
+The canonical training receipt lives at `checkpoints/<model_name>.json` for a standalone run. Setting a different `run.outputs.report_path` also publishes a readable report at that path. The receipt records the report as an output.
 
 Logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct
@@ -70,7 +71,7 @@ recovery: <runner-owned recovery state>
 
 The recovery payload retains optimizer, scheduler, sampler, RNG, selection and
 algorithm-specific state. Exact recovery validates the runner type as well as
-its own state version and contracts. A checkpoint cannot resume another runner.
+the required fields and update settings of the selected runner. A checkpoint cannot resume another runner.
 Inference, initialization and analysis use the common embedded `model`, without
 having to parse recovery state or supply training YAML. Loading a checkpoint
 that precedes the first executable model raises an explicit error. A mixed-plan
@@ -89,10 +90,7 @@ and data-loader progress. The following edits are supported on an active run.
 | Active phase budget | May extend an unfinished phase or shorten it to a boundary still ahead of saved progress. The applicable clock is epochs, iterations, environment steps, or groups. A OneCycleLR phase retains its budget. Completed and future phases retain theirs. |
 | Loader and cache settings | The RAM limit and offline episode cache size may change. The prepared loader treats zero and one worker as one sample partition. Other worker-count changes alter partitioning. Folder datasets retain their eager or streaming mode. Single-file and indexed datasets use the same loader when the RAM-loading flag changes. |
 
-The full supervised training config in older checkpoints supports these comparisons.
-Older policy and mixed-plan checkpoints can contain only a digest of some settings.
-If Sequifier cannot verify an edit from that digest, resume once with the original
-config and save a new checkpoint before applying the edit.
+The checkpoint records the settings and state needed to validate a requested continuation.
 
 To change the optimizer, learning rate, batch size, loss, or data intentionally,
 start a separate run with a new model name and set `initialize_from` to a
@@ -110,7 +108,7 @@ Additional fields contain runner-specific provenance.
 
 Each phase report includes phase index, name, algorithm,
 model and checkpoint paths, monitor/direction, handoff, selected metric and
-transaction, selected weight hash, clocks, metrics, provenance and stop scope.
+transaction, clocks, metrics, provenance and stop scope.
 Unavailable measurements are null. Algorithm-specific metrics keep their names
 and units; a reward monitor is not represented as a loss.
 
@@ -124,10 +122,7 @@ name and algorithm when they start.
 Structured scalar observations use the supervised writer's `*-training.csv`,
 `*-training-full.csv`, `*-validation.csv` and `*-validation-full.csv` tables.
 Condensed and full tables identify the phase, algorithm, iteration and run-wide
-`global_step`. Full tables also include session IDs and UTC timestamps. When
-continuing a log with the older condensed header, new condensed rows go to
-`<prefix>.phases-training.csv` and `<prefix>.phases-validation.csv`. The original
-files retain the byte positions referenced by older recovery checkpoints. Named scalar
+`global_step`. Full tables also include session IDs and UTC timestamps. Recovery truncates uncommitted rows using the saved run ID and byte offsets. Named scalar
 observations use `metric`, `target`, `value` and `is_primary`; aggregate observations use `target: __total__` and action-field observations name their target. Policy rows name the dataset and view in `dataset` and
 `part` when the observation can be attributed to each. Online observations leave
 both empty. Multi-source offline evaluations write each source to the full table and the pooled monitor to both tables. Per-source rows have an evaluation kind prefixed with `source_`. The phase report records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
@@ -180,8 +175,7 @@ visible previous-action feedback in the configured loss coordinates.
 Policy rows use `iteration` and `iterations_total`
 for progress. Their batch fields are empty. Supervised training rows use
 `seconds_per_batch`, `batch`, `batches_total` and `window_batches`.
-Resuming an existing table with the previous header preserves its original columns
-and timing convention so checkpoint byte offsets remain valid. Validation `elapsed_seconds` measures the
+Resume requires the current header for each metric table and uses the committed byte offset. Validation `elapsed_seconds` measures the
 evaluation itself. Condensed policy tables contain the primary training metric or evaluation monitor and any total baseline loss. Full tables include secondary metrics, numeric
 status flags and non-actor optimizer learning rates. An unavailable evaluation
 monitor is identified in the operational log. Policy iteration clocks count committed updates, even when an iteration

@@ -11,8 +11,8 @@ from pydantic import BaseModel
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import fingerprint, setting_difference
 from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.planning.artifacts import setting_difference
 from sequifier.typechecking import beartype
 
 ARTIFACT_TYPE = "sequifier_backbone"
@@ -39,11 +39,6 @@ def canonical_architecture(architecture: Any) -> dict[str, Any]:
     if not isinstance(architecture, dict):
         raise TypeError("Backbone architecture must be a mapping or Pydantic model.")
     return architecture
-
-
-@beartype
-def architecture_fingerprint(architecture: Any) -> str:
-    return fingerprint(canonical_architecture(architecture))
 
 
 @beartype
@@ -78,12 +73,22 @@ def latest_pointer(repository_path: Path) -> dict[str, Any] | None:
     revision_id = pointer["revision_id"]
     if not _valid_revision_id(revision_id):
         raise ValueError(f"Backbone latest pointer {path} has an unsafe revision_id.")
-    parent = pointer.get("parent_revision_id")
+    parent = pointer["parent_revision_id"]
     if parent is not None and not isinstance(parent, str):
         raise ValueError(
             f"Backbone latest pointer {path} has an invalid parent_revision_id."
         )
     return pointer
+
+
+def _read_manifest(path):
+    manifest = _read_json(path)
+    require_contract_version(
+        "backbone repository manifest",
+        manifest.get("format_version"),
+        ContractVersions.BACKBONE_MANIFEST,
+    )
+    return manifest
 
 
 @beartype
@@ -116,12 +121,7 @@ def select_revision(
         raise ValueError(
             f"Backbone revision {revision_id!r} is incomplete in {revision_path}."
         )
-    manifest = _read_json(manifest_path)
-    require_contract_version(
-        "backbone repository manifest",
-        manifest.get("format_version"),
-        ContractVersions.BACKBONE_MANIFEST,
-    )
+    manifest = _read_manifest(manifest_path)
     checks = {
         "artifact_type": (manifest.get("artifact_type"), ARTIFACT_TYPE),
         "backbone_id": (manifest.get("backbone_id"), repository.backbone_id),
@@ -133,8 +133,8 @@ def select_revision(
     }
     if pointer is not None:
         checks["parent_revision_id"] = (
-            manifest.get("parent_revision_id"),
-            pointer.get("parent_revision_id"),
+            manifest["parent_revision_id"],
+            pointer["parent_revision_id"],
         )
     mismatches = [
         diff
@@ -148,7 +148,7 @@ def select_revision(
     return {
         "repository_path": str(repository_path),
         "revision_id": revision_id,
-        "parent_revision_id": manifest.get("parent_revision_id"),
+        "parent_revision_id": manifest["parent_revision_id"],
         "manifest": manifest,
         "weights_path": str(weights_path),
     }
@@ -271,7 +271,6 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
         {
             "source_phase_index": phase["index"],
             "selected_transaction": phase["selected_transaction"],
-            "selected_weight_hash": phase["selected_weight_hash"],
         },
     )
 
@@ -284,7 +283,7 @@ def _committed_ancestors(revisions_path, revision_id, stop):
             raise ValueError("Invalid backbone repository revision ancestry")
         visited.add(revision_id)
         directory = revisions_path / revision_id
-        manifest = _read_json(directory / "manifest.json")
+        manifest = _read_manifest(directory / "manifest.json")
         yield directory, manifest
         revision_id = manifest["parent_revision_id"]
 
@@ -312,10 +311,11 @@ def _publish_state(
             ):
                 if (
                     previous["parent_revision_id"] == parent_revision_id
-                    and previous.get("source_run_id") == source_run_id
-                    and previous.get("backbone_id") == repository.backbone_id
+                    and previous["source_run_id"] == source_run_id
+                    and previous["backbone_id"] == repository.backbone_id
                     and all(
-                        previous.get(key) == value for key, value in selection.items()
+                        key in previous and previous[key] == value
+                        for key, value in selection.items()
                     )
                 ):
                     return _publication_result(directory, parent_revision_id)

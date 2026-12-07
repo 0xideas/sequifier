@@ -1,6 +1,5 @@
 """Validate original image media and read aligned frames without rewriting it."""
 
-import hashlib
 import json
 import os
 import re
@@ -17,9 +16,9 @@ import torch
 
 from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum, fingerprint
 from sequifier.helpers import normalize_path
 from sequifier.io.sequence import validate_sequence_ids
+from sequifier.planning.artifacts import ProjectFiles, comparison
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
@@ -107,33 +106,10 @@ def media_files(path: str, project_root: str) -> list[Path]:
     return sorted(
         file
         for file in directory.iterdir()
-        if file.is_file() and not file.name.startswith(".")
+        if file.is_file()
+        and not file.name.startswith(".")
+        and file.suffix.lower() in IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
     )
-
-
-def _signature(path: str, project_root: str) -> str:
-    digest = hashlib.sha256()
-    for file in media_files(path, project_root):
-        digest.update(f"{file.name}\0{file_checksum(file)}\n".encode())
-    return digest.hexdigest()
-
-
-def _preconditioning_signature(
-    source: PreconditioningImageConfig, project_root: str
-) -> str:
-    return fingerprint(
-        {name: _signature(path, project_root) for name, path in source.views.items()}
-    )
-
-
-def _item_times_signature(item_times: dict[int, list[int]]) -> str:
-    digest = hashlib.sha256()
-    for sequence_id, times in sorted(item_times.items()):
-        digest.update(f"{sequence_id}:".encode())
-        for stamp in times:
-            digest.update(f"{stamp},".encode())
-        digest.update(b"\n")
-    return digest.hexdigest()
 
 
 def _index(
@@ -253,7 +229,7 @@ def _scan_video(path: Path) -> dict[str, Any]:
                 )
             return {
                 "version": ContractVersions.VIDEO_FRAME_INDEX,
-                "media": file_checksum(path),
+                "media": path.name,
                 "time_base": [base.numerator, base.denominator] if base else None,
                 "frame_count": len(stamps),
                 "pts": stamps,
@@ -417,14 +393,9 @@ def validate_sources(
                 video_index_paths.setdefault(name, {})[sequence_id] = relative
         manifest["image_sources"][name] = {
             **source.model_dump(mode="json", exclude={"path"}),
-            "signature": _signature(source.path, project_root),
+            "path": ProjectFiles(project_root).name(source.path),
             "timing_mode": representation,
             "time_index_path": time_index_path if timed else None,
-            "time_index_signature": (
-                _item_times_signature(item_times)
-                if timed and item_times is not None
-                else None
-            ),
             "video_index_paths": video_index_paths.get(name, {}),
         }
     if preconditioning is not None:
@@ -449,7 +420,10 @@ def validate_sources(
         manifest["preconditioning_image"] = {
             **preconditioning.model_dump(mode="json", exclude={"paths"}),
             "view_names": sorted(preconditioning.views),
-            "signature": _preconditioning_signature(preconditioning, project_root),
+            "paths": {
+                name: ProjectFiles(project_root).name(path)
+                for name, path in preconditioning.views.items()
+            },
         }
     return manifest
 
@@ -464,24 +438,9 @@ class ImageStore:
         project_root: str,
     ) -> None:
         self.sources = sources
+        if preconditioning and preconditioning.paths is None:
+            raise ValueError("Preconditioning images need bound view paths")
         self.preconditioning = preconditioning
-        for name, source in sources.items():
-            if source.path is None:
-                raise ValueError(f"Image view {name!r} needs image_paths")
-            if (
-                source.signature is not None
-                and _signature(source.path, project_root) != source.signature
-            ):
-                raise ValueError(f"Image view {name!r} changed after preprocessing")
-        if preconditioning is not None and preconditioning.paths is None:
-            raise ValueError("Preconditioning images need preconditioning_image_paths")
-        if (
-            preconditioning is not None
-            and preconditioning.signature is not None
-            and _preconditioning_signature(preconditioning, project_root)
-            != preconditioning.signature
-        ):
-            raise ValueError("Preconditioning images changed after preprocessing")
         self.indices = {}
         self.frame_times: dict[str, dict[int, list[int]]] = {}
         self.video_index_paths: dict[Path, Path] = {}
@@ -552,12 +511,6 @@ class ImageStore:
                                 f"Invalid item-time index for sequence {key}"
                             )
                         self.item_times[int(key)] = ordered["timeMs"].to_list()
-                if (
-                    source.time_index_signature is not None
-                    and _item_times_signature(self.item_times)
-                    != source.time_index_signature
-                ):
-                    raise ValueError("Item-time index changed after preprocessing")
         self.prefix_indices = (
             {
                 name: _index(path, project_root, kind="images", preconditioning=True)[0]
@@ -627,7 +580,7 @@ class ImageStore:
 
     def _video_record(self, path: Path) -> dict[str, Any]:
         if path not in self.video_records:
-            if path not in self.video_index_paths:
+            if path not in self.video_index_paths or comparison.get().strict:
                 self.video_records[path] = _scan_video(path)
             else:
                 index_path = self.video_index_paths[path]
@@ -646,7 +599,7 @@ class ImageStore:
                         time_base = [base.numerator, base.denominator] if base else None
                     if (
                         not isinstance(record, dict)
-                        or record.get("media") != file_checksum(path)
+                        or record.get("media") != path.name
                         or record.get("time_base") != time_base
                         or not isinstance(record.get("pts"), list)
                         or record.get("frame_count") != len(record["pts"])
@@ -690,7 +643,7 @@ class ImageStore:
                             )
                         )
                     ):
-                        raise ValueError("invalid signature or frame data")
+                        raise ValueError("invalid media binding or frame data")
                 except (OSError, ValueError, TypeError, KeyError) as error:
                     raise ValueError(
                         f"Video index for {path} is missing, stale, or invalid: {error}"

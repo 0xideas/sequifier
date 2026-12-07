@@ -1,15 +1,33 @@
 """Shared run settings and CLI overrides for command configurations."""
 
 from copy import deepcopy
+from pathlib import Path
 
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from sequifier.config.naming import RunSeed
 from sequifier.config.ownership import ReproducibilitySettings, Settings
 
 
 class CommandRunSettings(Settings):
-    project_root: str = "."
+    project_root: str = Field(default=".", validate_default=True)
+
+    @field_validator("project_root")
+    @classmethod
+    def absolute_root(cls, path):
+        return str(Path(path).absolute())
+
+
+def bind_request_seed(request, seed):
+    """Bind a symbolic seed for validation without modifying the authored request."""
+    run = request.get("run", {})
+    reproducibility = run.get("reproducibility", {})
+    if reproducibility.get("seed") != "random":
+        return request
+    return {
+        **request,
+        "run": {**run, "reproducibility": {**reproducibility, "seed": seed}},
+    }
 
 
 class InferenceParallelSettings(Settings):

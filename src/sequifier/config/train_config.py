@@ -7,7 +7,6 @@ Only the current ownership structure is accepted.
 from __future__ import annotations
 
 import copy
-import inspect
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -90,26 +89,6 @@ from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.objectives import BERTObjective, get_objective_class
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, resolve_categorical_decoder_ids
 from sequifier.typechecking import beartype
-
-
-@beartype
-def _validate_constructor_arguments(
-    component: str,
-    name: str,
-    constructor: Any,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> None:
-    """Validate configured arguments without constructing the component."""
-
-    try:
-        signature = inspect.signature(constructor)
-    except (TypeError, ValueError):
-        return
-    try:
-        signature.bind(*args, **kwargs)
-    except TypeError as error:
-        raise ValueError(f"Invalid {component} {name} arguments: {error}") from error
 
 
 class SourceMedia(ConfigModel):
@@ -1272,14 +1251,14 @@ def load_training_request(
                 "skip_metadata with multiple parts requires metadata_by_part"
             )
 
-    return authored, metadata_by_part
+    return authored, metadata_by_part, raw
 
 
 @beartype
 def load_train_config_with_source(
     config_path: str, args_config: dict[str, Any], skip_metadata: bool
 ) -> LoadedTrainConfig:
-    authored, metadata_by_part = load_training_request(
+    authored, metadata_by_part, _ = load_training_request(
         config_path, args_config, skip_metadata
     )
     return resolve_training_request(authored, metadata_by_part, skip_metadata)

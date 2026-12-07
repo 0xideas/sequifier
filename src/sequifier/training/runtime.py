@@ -237,19 +237,17 @@ class DatasetPartRuntime:
         *,
         resume_from_iterator_start: bool,
     ) -> None:
-        for split, generator_state in state.get("generators", {}).items():
+        for split, generator_state in state["generators"].items():
             generator = self.factory.generators.get(split)
             if generator is None:
                 generator = torch.Generator()
                 self.factory.generators[split] = generator
             generator.set_state(generator_state)
         self.iterator_positions = {
-            str(key): int(value)
-            for key, value in state.get("iterator_positions", {}).items()
+            str(key): int(value) for key, value in state["iterator_positions"].items()
         }
         self.iterator_start_states = {
-            str(key): value
-            for key, value in state.get("iterator_start_states", {}).items()
+            str(key): value for key, value in state["iterator_start_states"].items()
         }
         # Mid-epoch recovery replays training batches. Validation runs to completion
         # before a checkpoint and starts its next iterator from the saved generator.
@@ -591,17 +589,15 @@ class SourceScheduler:
     def load_state_dict(self, state: dict[str, Any]) -> None:
         self.rng.setstate(state["rng_state"])
         self.round_robin_cursor = int(state["round_robin_cursor"])
-        self.epoch = int(state.get("epoch", 0))
-        self.consumed_by_source = [
-            int(value) for value in state.get("consumed_by_source", [])
-        ] or [0 for _ in self.sources]
-        self.exhausted_sources = {
-            int(value) for value in state.get("exhausted_sources", [])
-        }
-        pending = state.get("pending_source")
+        self.epoch = int(state["epoch"])
+        self.consumed_by_source = [int(value) for value in state["consumed_by_source"]]
+        if len(self.consumed_by_source) != len(self.sources):
+            raise ValueError("Checkpoint source counts disagree with the phase")
+        self.exhausted_sources = {int(value) for value in state["exhausted_sources"]}
+        pending = state["pending_source"]
         self.pending_source = None if pending is None else int(pending)
-        self.pending_batches = int(state.get("pending_batches", 0))
-        self.sequential_source = int(state.get("sequential_source", 0))
+        self.pending_batches = int(state["pending_batches"])
+        self.sequential_source = int(state["sequential_source"])
 
     @beartype
     def _choose(self, active: list[int]) -> int:

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 
+from sequifier.artifacts.checkpoint_paths import checkpoint_paths
 from sequifier.artifacts.model_artifact import ModelArtifact
 from sequifier.artifacts.resume import has_folder_inputs, normalize_run
-from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_copy, atomic_path, atomic_save
 from sequifier.io.output_paths import checkpoint_run_directory, phase_checkpoint_path
 
@@ -50,8 +50,7 @@ def phase_contract(phase):
 
 
 def training_resume_settings(config):
-    """Compare update settings while keeping fitted model and dataset metadata compact."""
-    from sequifier.fingerprints import compact_settings
+    """Collect the settings needed to reproduce the next optimizer update."""
 
     values = config.model_dump(
         mode="json",
@@ -71,8 +70,6 @@ def training_resume_settings(config):
     ):
         execution.pop("distribution", None)
     normalize_run(values, folder_inputs=has_folder_inputs(config))
-    for key in ("execution", "dataset_training", "normalization_by_interface"):
-        values[key] = compact_settings(values[key])
     return values
 
 
@@ -102,7 +99,6 @@ class IntegrationState:
 
 @dataclass(frozen=True)
 class RunCheckpoint:
-    format_version: int
     model: ModelArtifact
     optimization: OptimizationState
     run_state: dict[str, Any]
@@ -111,14 +107,9 @@ class RunCheckpoint:
     integration_state: IntegrationState
     training_config: Any
     dependencies: dict[str, dict]
-    input_selection: dict = field(default_factory=dict)
+    input_selection: dict
 
     def validate(self) -> None:
-        require_contract_version(
-            "supervised recovery",
-            self.format_version,
-            ContractVersions.SUPERVISED_RECOVERY,
-        )
         self.model.validate()
 
     def phase_boundary(self):
@@ -131,7 +122,7 @@ class RunCheckpoint:
         completed = state["phase_commits"]
         active = (
             {
-                "index": state.get("phase_offset", 0) + state["phase_index"],
+                "index": state["phase_offset"] + state["phase_index"],
                 "transaction": state["optimizer_step"],
             }
             if len(completed) <= state["phase_index"]
@@ -146,14 +137,11 @@ class RunCheckpoint:
 
         self.validate()
         recovery = {
-            "format_version": self.format_version,
             "optimization": asdict(self.optimization),
             "run_state": self.run_state,
             "random_state": {"states": self.random_state.states},
             "loader_state": {"parts": self.loader_state.parts},
             "integration_state": {"values": self.integration_state.values},
-            "initialization_policy_version": ContractVersions.INITIALIZATION_POLICY,
-            "initialization_seed_derivation_version": ContractVersions.INITIALIZATION_SEED_DERIVATION,
             "dependencies": self.dependencies,
             "input_selection": self.input_selection,
             "command_identity": self.training_config._command_identity,
@@ -172,27 +160,12 @@ class RunCheckpoint:
 
         envelope = payload
         payload = recovery_payload(envelope, "supervised")
-        require_contract_version(
-            "supervised recovery",
-            payload.get("format_version"),
-            ContractVersions.SUPERVISED_RECOVERY,
-        )
 
-        require_contract_version(
-            "initialization policy",
-            payload.get("initialization_policy_version"),
-            ContractVersions.INITIALIZATION_POLICY,
-        )
-        require_contract_version(
-            "initialization seed derivation",
-            payload.get("initialization_seed_derivation_version"),
-            ContractVersions.INITIALIZATION_SEED_DERIVATION,
-        )
         model = ModelArtifact.from_state_dict(envelope["model"])
         training_config = read_training_plan(payload["training_config"])
+        training_config._command_identity = payload["command_identity"]
         loader_parts = payload["loader_state"]["parts"]
         checkpoint = cls(
-            format_version=payload["format_version"],
             model=model,
             optimization=OptimizationState(**dict(payload["optimization"])),
             run_state=dict(payload["run_state"]),
@@ -205,7 +178,7 @@ class RunCheckpoint:
             ),
             training_config=training_config,
             dependencies=dict(payload["dependencies"]),
-            input_selection=payload.get("input_selection", {}),
+            input_selection=payload["input_selection"],
         )
         checkpoint.validate()
         require_phase_boundary(envelope, checkpoint.phase_boundary())
@@ -213,46 +186,33 @@ class RunCheckpoint:
 
 
 class RunCheckpointStore:
-    """Own filesystem layout and atomic persistence of run checkpoints."""
+    """Resolve the rolling and per-phase checkpoint destinations."""
 
-    def __init__(
-        self, training_config: Any, model_name: str, *, checkpoint_model_name=None
-    ) -> None:
+    def __init__(self, training_config: Any, model_name: str) -> None:
         self.latest_path = checkpoint_path(training_config)
         self.model_name = model_name
         self.study_name = training_config.study_name
         self.project_root = training_config.project_root
-        self.checkpoint_model_name = checkpoint_model_name or model_name
         self.phases = training_config.training_plan
 
-    def path_for(
-        self, suffix: str | None, phase_index: int = 0, *, phase_offset: int = 0
-    ) -> Path:
+    def path_for(self, phase_index: int) -> Path:
         return phase_checkpoint_path(
             self.project_root,
-            self.checkpoint_model_name,
+            self.model_name,
             self.phases[phase_index].name,
             self.study_name,
         )
 
-    def save(self, checkpoint: RunCheckpoint, suffix: str | None) -> Path:
-        destination = self.path_for(suffix, checkpoint.run_state["phase_index"])
-        write_checkpoint_files(checkpoint.state_dict(), destination, self.latest_path)
-        return destination
 
-    def load(self, path: str | Path) -> RunCheckpoint:
-        return load_run_checkpoint(path)
+def load_run_checkpoint(path: str | Path, project_root) -> RunCheckpoint:
+    return RunCheckpoint.from_state_dict(load_checkpoint_for_plan(path, project_root))
 
 
-def load_run_checkpoint(path: str | Path) -> RunCheckpoint:
-    payload = torch.load(Path(path), map_location="cpu", weights_only=False)
-    if not isinstance(payload, Mapping):
-        raise ValueError("Run checkpoint payload must be a mapping.")
-    return RunCheckpoint.from_state_dict(payload)
-
-
-def write_checkpoint_files(payload, phase_path: Path, rolling_path: Path | None):
+def write_checkpoint_files(
+    payload, phase_path: Path, rolling_path: Path | None, project_root
+):
     """Serialize a single captured state to the phase and rolling destinations."""
+    payload = checkpoint_paths(payload, project_root, loading=False)
     if rolling_path is None or rolling_path == phase_path:
         atomic_save(phase_path, payload)
         return
@@ -268,26 +228,13 @@ def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Pat
     study_name = training_config.study_name
     root = Path(training_config.project_root)
     name = training_config.model_name
-    if configured_path:
-        path = (root / configured_path).resolve()
-        deferred = getattr(training_config, "_rollout_plan", None)
-        phases = (
-            deferred.ordered_phases
-            if deferred is not None
-            else getattr(training_config, "training_plan", ())
-        )
-        is_phase_checkpoint = any(
-            phase_checkpoint_path(root, name, phase.name, study_name) == path
-            for phase in phases
-        )
-        if for_read or (
-            path.is_relative_to((root / "checkpoints").resolve())
-            and not is_phase_checkpoint
-        ):
-            return path
+    if for_read and configured_path:
+        from os.path import abspath
+
+        return Path(abspath(root / configured_path))
     directory = checkpoint_run_directory(root, name, study_name)
-    path = (directory / f"{name}-latest.pt").resolve()
-    if directory not in path.parents:
+    path = directory / f"{name}-latest.pt"
+    if path.is_symlink() or path.parent != directory:
         raise ValueError(f"rolling checkpoint escapes run directory: {path}")
     return path
 
@@ -317,70 +264,37 @@ def select_run_checkpoint(path: Path, resume) -> Path | None:
     return None
 
 
-def load_checkpoint_for_plan(path, *, allow_damaged=False):
-    """Read checkpoint metadata without copying tensor storage on modern archives."""
-    from pickle import UnpicklingError
-    from zipfile import is_zipfile
+def load_checkpoint_for_plan(path, project_root):
+    from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
 
-    try:
-        return torch.load(
-            path, map_location="cpu", weights_only=False, mmap=is_zipfile(path)
-        )
-    except (EOFError, UnpicklingError, RuntimeError, IndexError):
-        if allow_damaged:
-            return None
-        raise
+    payload = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    validate_checkpoint_envelope(payload)
+    return checkpoint_paths(payload, project_root, loading=True)
 
 
 def read_resume_seed(run) -> int | None:
     """Read the saved run seed before resolving seed-dependent inputs."""
-    from sequifier.artifacts.checkpoint_envelope import validate_checkpoint_envelope
-
     resume = run.recovery.resume
     path = select_run_checkpoint(
         checkpoint_path(run, resume=resume, for_read=True), resume
     )
     if path is None:
         return None
-    import json
+    from sequifier.planning.artifacts import ProjectFiles
+    from sequifier.planning.training import checkpoint_matches, load_report
 
-    from sequifier.fingerprints import file_stamp
-    from sequifier.io.output_paths import run_manifest_path
-    from sequifier.planning.artifacts import read_record
-
-    try:
-        manifest = (
-            read_record(
-                Path(run.project_root)
-                / (run.outputs.report_path or run_manifest_path(run))
-            )
-            or {}
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        manifest = {}
-    publication = manifest.get("computation", {})
-    if (
-        manifest.get("checkpoint_path") == str(path)
-        and publication.get("checkpoint") == file_stamp(path)
-        and isinstance(publication.get("seed"), int)
-    ):
-        return publication["seed"]
-    owned = manifest.get("checkpoint_path") == str(path) and isinstance(
-        publication.get("seed"), int
-    )
-    envelope = load_checkpoint_for_plan(
-        path, allow_damaged=owned and resume.policy != "required"
-    )
-    if envelope is None:
-        return publication["seed"]
-    validate_checkpoint_envelope(envelope)
+    report = load_report(run, path)
+    if report:
+        publication = report["computation"]
+        if checkpoint_matches(
+            ProjectFiles(run.project_root), report["checkpoint_path"], publication
+        ):
+            return publication["seed"]
+        if resume.policy != "required":
+            return None
+    envelope = load_checkpoint_for_plan(path, run.project_root)
     recovery = envelope["recovery"]
     if envelope["recovery_type"] == "supervised":
-        require_contract_version(
-            "supervised recovery",
-            recovery.get("format_version"),
-            ContractVersions.SUPERVISED_RECOVERY,
-        )
         recovery = recovery["training_config"]["run"]["reproducibility"]
     elif envelope["recovery_type"] == "policy":
         recovery = recovery["plan"]

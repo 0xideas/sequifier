@@ -22,7 +22,6 @@ from sequifier.artifacts.reports import (
     publish_run_report,
     run_report,
 )
-from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.helpers import configure_determinism, configure_logger
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
 from sequifier.rl.checkpoint import (
@@ -96,7 +95,6 @@ def restore_policy_versions(actor, phases, results):
 
 def _initialize_history_actor(config):
     from sequifier.artifacts.model_artifact import load_execution_model
-    from sequifier.fingerprints import file_checksum
     from sequifier.model.history_transfer import (
         copy_history_weights,
         history_parameter_ids,
@@ -112,7 +110,6 @@ def _initialize_history_actor(config):
     history_ids = history_parameter_ids(actor.network, name)
     if any(id(parameter) in history_ids for parameter in decoder.parameters()):
         raise ValueError(f"{name}: history_only requires an untied action decoder")
-    checksum = file_checksum(config.initialize_from)
     random = capture_rng_state(actor.device)
     try:
         source, execution, _ = load_execution_model(
@@ -120,9 +117,6 @@ def _initialize_history_actor(config):
         )
     finally:
         restore_rng_state(actor.device, random)
-    require_equal(
-        checksum, file_checksum(config.initialize_from), "initialize_from.sha256"
-    )
     validate_history_transfer(execution, actor.execution_config, name)
     validate_independent_networks(source, actor.network)
     components = copy_history_weights(source, actor.network, name)
@@ -130,7 +124,7 @@ def _initialize_history_actor(config):
     actor.transfer_report = {
         "mode": "history_only",
         "interface": name,
-        "source_sha256": checksum,
+        "source_path": config.initialize_from,
         "source_preprocessing": "preserved",
         "transferred_components": components,
         "fresh_components": [f"interfaces.{name}.decoder"],
@@ -358,10 +352,9 @@ def execute_policy(
                 "path": config.initialize_from,
                 "transfer": actor.transfer_report,
                 "backbone_parent_revision_id": parent_revision_id,
-                "weight_hash": weight_fingerprint(incoming_actor),
             },
             incoming_actor,
-            capture_rng_state(strategy.device),
+            random_by_rank=[],
             completed=CommittedPhases(config.phases, config.phase_offset),
             run_id=identity.run_id,
             command_identity=config.parent._command_identity,
@@ -373,15 +366,13 @@ def execute_policy(
     if resuming and metrics is not None:
         metrics.writer.restore_positions(identity.run_id, recovery.metric_positions)
     references = PolicyReferences(config, recovery, resuming=resuming)
-    saved_random = capture_rng_state(strategy.device)
-    optimizations = preflight_optimization(config, actor, data)
-    random = recovery.random if resuming else saved_random
-    if "ranks" in random:
-        if len(random["ranks"]) != strategy.world_size:
+    if resuming:
+        if len(recovery.random_by_rank) != strategy.world_size:
             raise ValueError("Policy recovery requires its original world size")
-        random = random["ranks"][strategy.rank]
-    elif resuming and strategy.world_size != 1:
-        raise ValueError("Single-process policy recovery requires world size one")
+        random = recovery.random_by_rank[strategy.rank]
+    else:
+        random = capture_rng_state(strategy.device)
+    optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
     from sequifier.io.output_paths import phase_checkpoint_path
@@ -396,15 +387,15 @@ def execute_policy(
             recovery.phase_index if commit is None else recovery.phase_index - 1
         ]
         destination = phase_path(phase)
-        random = capture_rng_state(strategy.device)
-        if strategy.world_size > 1:
-            random = {"ranks": strategy.gather_for_writer(random)}
+        random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
         def publish():
             assert metrics is not None
             recovery.metric_positions = metrics.writer.checkpoint_positions()
-            payload = recovery.payload(strategy.device, state, random=random)
-            publication.checkpoint(payload, destination, checkpoint, commit)
+            payload = recovery.payload(state, random)
+            publication.checkpoint(
+                payload, destination, checkpoint, commit, config.project_root
+            )
 
         on_writer(strategy, publish)
 
@@ -421,32 +412,19 @@ def execute_policy(
         step_offset = progress_after(
             recovery.completed,
             publication.global_step_offset,
-            config.project_root,
-            config.model_name,
-            identity.run_id,
-            config.study_name,
         )
         if current_state:
-            if "global_step_offset" in current_state:
-                step_offset = current_state["global_step_offset"]
-            else:
-                # Earlier metric tables used the sum of this phase's role updates.
-                legacy_step = sum(
-                    role["steps"] for role in current_state["optimization"].values()
-                )
-                step_offset = max(
-                    step_offset, legacy_step - current_state["transaction"]
-                )
+            step_offset = current_state["global_step_offset"]
 
         dependencies.revalidate()
-        incoming_weight_hash = recovery.incoming_weight_hash
+        incoming_binding = recovery.incoming_binding(previous_commit)
         initialization = {}
         if phase.uses_actor_history:
             from sequifier.model.history_transfer import history_components
 
             initialization["history_initialization"] = {
                 "source": "phase_start_actor",
-                "source_weight_hash": incoming_weight_hash,
+                "source_binding": incoming_binding,
                 "transferred_components": list(
                     history_components(actor.network, actor.interface_name)
                 ),
@@ -455,10 +433,15 @@ def execute_policy(
         if phase_index == 0 and config.actor_initialization == "history_only":
             initialization["actor_initialization"] = recovery.initialization
         actor.eval()
-        reference, reference_identity = references.resolve(actor, phase_index)
+        reference, reference_identity = references.resolve(
+            actor, phase_index, incoming_binding
+        )
         evaluation = policy_evaluation_identity(
             phase,
-            representation.identity,
+            {
+                "interface": representation.interface,
+                "execution": representation.execution.contract(),
+            },
             evaluation_execution,
             validation=(
                 data_contract[position][1]
@@ -535,13 +518,17 @@ def execute_policy(
                     ),
                 }
             }
+        from sequifier.planning.settings import portable_settings
+
         result = result.model_copy(
             update={
                 "provenance": {
                     **result.provenance,
                     **distribution,
-                    "resolved_phase": phase.model_dump(mode="json"),
-                    "incoming_weight_hash": incoming_weight_hash,
+                    "resolved_phase": portable_settings(
+                        phase.model_dump(mode="json"), dependencies.project
+                    ),
+                    "incoming_binding": incoming_binding,
                     **initialization,
                     **artifacts.describe(),
                     "resource_accounting": prepared.accounting.snapshot(),
@@ -598,7 +585,9 @@ def execute_policy(
         start=recovery.phase_index,
         stopped=recovery.stopped,
         replay=lambda: (
-            publication.replay_native(recovery.completed) if writer else None
+            publication.replay_native(recovery.completed, config.project_root)
+            if writer
+            else None
         ),
         optimizer_continues=lambda phase: phase.optimizer_state == "continue",
     )
@@ -630,7 +619,14 @@ def execute_policy(
             resource_accounting=prepared.accounting.snapshot(),
         )
         results = tuple(PhaseResult.model_validate(phase) for phase in report["phases"])
-        artifact = policy_model_artifact(actor.eval(), metadata=report)
+        from sequifier.artifacts.reports import report_paths
+        from sequifier.planning.artifacts import ProjectFiles
+
+        project = ProjectFiles(config.project_root)
+        provenance = report_paths(report, project.name)
+        provenance["inputs"] = sorted(project.name(path) for path in data_identity)
+        provenance.pop("input_selection")
+        artifact = policy_model_artifact(actor.eval(), metadata=provenance)
         publish_policy_model(config.parent, artifact, graph_paths)
         publish_run_report(report, config)
         return results

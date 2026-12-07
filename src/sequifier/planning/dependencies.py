@@ -5,7 +5,6 @@ import shlex
 from collections import defaultdict, deque
 from pathlib import Path
 
-from sequifier.fingerprints import file_checksum, file_stamp
 from sequifier.planning.artifacts import brief
 from sequifier.planning.dependency_records import recorded_computations
 
@@ -16,7 +15,6 @@ class DependencyIndex:
         if not self.root.is_dir():
             raise ValueError(f"Project root is not a directory: {self.root}")
         self.errors = []
-        self.unconfirmed = defaultdict(set)
         self.consumers = defaultdict(list)
         self.producers = defaultdict(list)
         self.runs = list(recorded_computations(self.root, self.errors))
@@ -24,15 +22,10 @@ class DependencyIndex:
             for item in run.outputs:
                 self.producers[item.path].append((index, item))
             for item in run.inputs:
-                if item.kind == "unconfirmed split member":
-                    self.unconfirmed[item.path].add(index)
-                else:
-                    self.consumers[item.path].append((index, item))
+                self.consumers[item.path].append((index, item))
 
     def display(self, path):
-        return str(
-            path.relative_to(self.root) if path.is_relative_to(self.root) else path
-        )
+        return os.path.relpath(path, self.root)
 
     def direct(self, paths):
         hits = defaultdict(list)
@@ -40,50 +33,6 @@ class DependencyIndex:
             for index, item in self.consumers.get(path, ()):
                 hits[index].append(item)
         return hits
-
-    def _status(self, item, current):
-        if item.sha256 is None:
-            try:
-                return (
-                    ""
-                    if tuple(file_stamp(item.path)) == item.stamp
-                    else "source changed"
-                )
-            except FileNotFoundError:
-                return "missing"
-        if item.path not in current:
-            try:
-                stamp = tuple(file_stamp(item.path))
-                versions = [
-                    *self.consumers[item.path],
-                    *self.producers.get(item.path, ()),
-                ]
-                digest = next(
-                    (a.sha256 for _, a in versions if a.stamp == stamp and a.sha256),
-                    None,
-                )
-                if digest is None:
-                    if not item.path.is_file():
-                        raise ValueError("Expected a regular file")
-                    digest = file_checksum(item.path)
-                    if tuple(file_stamp(item.path)) != stamp:
-                        raise ValueError("Changed during inspection")
-                current[item.path] = digest
-            except FileNotFoundError:
-                current[item.path] = "missing"
-            except (OSError, ValueError):
-                current[item.path] = "unverified"
-        digest = current[item.path]
-        if digest in {"missing", "unverified"}:
-            return digest
-        if digest != item.sha256:
-            label = (
-                "used earlier contents at this path"
-                if item.path in self.producers or item.kind == "model"
-                else "source changed"
-            )
-            return f"{label} ({(item.sha256 or '')[:8]} → {digest[:8]})"
-        return ""
 
     def show_errors(self):
         if self.errors:
@@ -94,12 +43,6 @@ class DependencyIndex:
 
     def show(self, query):
         path = Path(os.path.abspath(self.root / query))
-        if (
-            path.is_symlink()
-            and path not in self.consumers
-            and path not in self.producers
-        ):
-            path = path.resolve()
         matched = [p for p in self.consumers if p.is_relative_to(path)]
         direct = self.direct(matched)
         print(self.display(path))
@@ -110,35 +53,19 @@ class DependencyIndex:
                 f"Recorded {description} from {run.command} → {self.display(run.destination)}"
             )
             models = [
-                f"{self.display(a.path)} ({a.sha256[:8]})"
+                self.display(a.path)
                 for a in run.inputs
-                if a.kind == "model"
-                and a.sha256
-                and run.output_models.get(path, a.path) == a.path
+                if a.kind == "model" and run.output_models.get(path, a.path) == a.path
             ]
             if models:
                 print("  Used model: " + brief(models))
-        possible = {
-            i
-            for p, runs in self.unconfirmed.items()
-            if p.is_relative_to(path)
-            for i in runs
-        } - direct.keys()
-        if possible:
-            print(
-                f"Split selection unrecorded for {len(possible)} runs that verified this dataset."
-            )
         if not direct:
-            print(
-                "No confirmed consumers under this project."
-                if possible
-                else "No recorded consumers under this project."
-            )
+            print("No recorded consumers under this project.")
             self.show_errors()
             return
 
         # A breadth-first spanning tree puts each consumer at its shortest distance.
-        # Follow an output only when the downstream run used that generation.
+        # Edges describe recorded path use, across all producer generations.
         def order(index):
             run = self.runs[index]
             return run.command, run.destination
@@ -158,7 +85,7 @@ class DependencyIndex:
                     continue
                 expanded[index].add(output)
                 for consumer, item in self.consumers.get(output.path, ()):
-                    if consumer != index and output.matches(item):
+                    if consumer != index:
                         following[consumer].add(item)
             for consumer in sorted(following, key=order):
                 items = following[consumer]
@@ -172,7 +99,6 @@ class DependencyIndex:
                     queue.append((consumer, new))
                     seen.update(new)
 
-        current = {}
         stack = [(i, "", i == roots[-1]) for i in reversed(roots)]
         while stack:
             index, prefix, last = stack.pop()
@@ -184,7 +110,7 @@ class DependencyIndex:
                 if a.path not in also_via[index] or a in direct.get(index, ())
             ]
             for item in sorted(primary or evidence[index], key=lambda a: a.path):
-                status = self._status(item, current) if index in direct else ""
+                status = "" if item.path.exists() else "missing"
                 reason = self.display(item.path)
                 if status:
                     changed.append(f"{reason} ({status})")
@@ -201,7 +127,7 @@ class DependencyIndex:
             branch = "└─ " if last else "├─ "
             print(
                 f"{prefix}{branch}{run.command} → {destination}"
-                f"  (uses {brief([*changed, *unchanged])})"
+                f"  (recorded use of {brief([*changed, *unchanged])})"
             )
             other = also_via[index] - {item.path for item in primary}
             if other:

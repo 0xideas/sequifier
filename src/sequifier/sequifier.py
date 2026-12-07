@@ -1,4 +1,4 @@
-from argparse import ArgumentParser, ArgumentTypeError
+from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError
 from typing import Any
 
 import yaml
@@ -43,7 +43,15 @@ def build_args_config(args: Any) -> dict[str, Any]:
     args_config = {
         k: v
         for k, v in vars(args).items()
-        if v is not None and k not in ["command", "config_path", "plan_command"]
+        if v is not None
+        and k
+        not in [
+            "command",
+            "config_path",
+            "plan_command",
+            "strict",
+            "apply_new_defaults",
+        ]
     }
     if "selected_columns" in args_config:
         if (
@@ -187,6 +195,19 @@ def setup_parser() -> ArgumentParser:
         "--project-root",
         help="Project to inspect with --affected-by (default: current directory)",
     )
+    for command in (plan, parser_preprocess, parser_train, parser_infer):
+        command.add_argument(
+            "--strict",
+            action="store_true",
+            default=SUPPRESS,
+            help="Compare file metadata. Copies must preserve modification times for strict reuse.",
+        )
+        command.add_argument(
+            "--apply-new-defaults",
+            action="store_true",
+            default=SUPPRESS,
+            help="Rerun when the installed Sequifier version derives different effective settings.",
+        )
     steps = plan.add_subparsers(dest="plan_command")
     for name, parent in (
         ("preprocess", parser_preprocess),
@@ -232,21 +253,20 @@ def main() -> None:
     if args.command != "hyperparameter-search":
         args_config = build_args_config(args)
 
-        if args.command == "plan":
-            if args.plan_command == "preprocess":
-                preprocess(args, args_config, preview=True)
-            elif args.plan_command == "train":
-                train(args, args_config, preview=True)
-            else:
-                infer(args, args_config, preview=True)
+        stage = args.plan_command if args.command == "plan" else args.command
+        if stage in {"preprocess", "train", "infer"}:
+            from sequifier.planning.artifacts import Comparison, comparing
+
+            options = Comparison(
+                getattr(args, "strict", False),
+                getattr(args, "apply_new_defaults", False),
+            )
+            with comparing(options):
+                {"preprocess": preprocess, "train": train, "infer": infer}[stage](
+                    args, args_config, preview=args.command == "plan"
+                )
         elif args.command == "make":
             make(args)
-        elif args.command == "preprocess":
-            preprocess(args, args_config)
-        elif args.command == "train":
-            train(args, args_config)
-        elif args.command == "infer":
-            infer(args, args_config)
         elif args.command == "visualize-training":
             visualize_training(args)
     elif args.command == "hyperparameter-search":

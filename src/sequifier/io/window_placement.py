@@ -4,11 +4,11 @@ import os
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from itertools import accumulate, pairwise
 
 import numpy as np
-
-from sequifier.typechecking import beartype
+import polars as pl
 
 
 @dataclass(frozen=True)
@@ -81,12 +81,88 @@ def cutoff_intervals(values, cutoffs):
     return list(pairwise(cuts))
 
 
+def _timestamp_to_microseconds(value: str | date | datetime) -> int:
+    """Convert an ISO timestamp-like cutoff to Unix microseconds."""
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise ValueError(f"Invalid timestamp split value: {value!r}") from error
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        parsed = datetime.combine(value, datetime.min.time())
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parsed.astimezone(timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    delta = parsed - epoch
+    return delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
+
+
+SPLIT_VALUE_COLUMN = "__sequifier_split_value"
+
+
+@dataclass(frozen=True)
+class CutoffSplit:
+    column: str
+    thresholds: tuple[int, ...]
+    temporal: bool
+
+    @classmethod
+    def from_settings(cls, settings):
+        values = settings.split_values
+        if values is None:
+            return None
+        if all(
+            isinstance(value, int) and not isinstance(value, bool) for value in values
+        ):
+            thresholds = tuple(values)
+            temporal = False
+        elif all(isinstance(value, (str, date)) for value in values):
+            thresholds = tuple(_timestamp_to_microseconds(value) for value in values)
+            temporal = True
+        else:
+            raise ValueError("split_values must contain either integers or timestamps")
+        if any(low >= high for low, high in pairwise(thresholds)):
+            raise ValueError("split_values must be strictly increasing")
+        return cls(settings.split_column, thresholds, temporal)
+
+    def normalize(self, data, source):
+        if self.column not in data.columns:
+            raise ValueError(f"split_column {self.column!r} not found in {source}")
+        dtype = data.schema[self.column]
+        value = pl.col(self.column)
+        if self.temporal and dtype == pl.String:
+            data = data.with_columns(
+                value.str.to_datetime(time_unit="us", time_zone="UTC", strict=True)
+            )
+            dtype = data.schema[self.column]
+        if self.temporal and isinstance(dtype, (pl.Date, pl.Datetime)):
+            value = value.dt.epoch("us")
+        elif not self.temporal and dtype.is_integer():
+            value = value.cast(pl.Int64)
+        else:
+            raise ValueError(
+                f"Split column {self.column!r} in {source} has incompatible dtype {dtype}"
+            )
+        return data.with_columns(value.alias(SPLIT_VALUE_COLUMN))
+
+    def counts(self, data):
+        groups = np.searchsorted(
+            self.thresholds, data[SPLIT_VALUE_COLUMN].to_numpy(), side="right"
+        )
+        return np.bincount(groups, minlength=len(self.thresholds) + 1).tolist()
+
+
 @dataclass(frozen=True)
 class SplitWindowPlan:
     widths: tuple[int, ...]
     stride: int
     ratios: tuple[float, ...]
     alignment: PredictionAlignment | None
+    cutoff: CutoffSplit | None
     arrivals: bool = False
 
     @classmethod
@@ -96,6 +172,7 @@ class SplitWindowPlan:
             settings.resolved_window_stride,
             tuple(settings.split_ratios or ()),
             PredictionAlignment.from_settings(settings),
+            CutoffSplit.from_settings(settings),
             arrivals,
         )
 
@@ -125,14 +202,31 @@ class SplitWindowPlan:
         else:
             raise ValueError(message)
 
-    def placements(self, first, count, *, assigned=None, bounds=None):
-        """Place windows in an assigned split, cutoff intervals, or ratio-based intervals."""
+    def assign_sequences(self, lengths, groups, seed):
+        from sequifier.io.partitioning import sequence_assignments
+
+        assignments = sequence_assignments(lengths, groups, list(self.ratios), seed)
+        counts = [0] * len(self.ratios)
+        for sid, length in lengths.items():
+            counts[assignments[sid]] += length
+        self.validate_training_share(counts)
+        return assignments
+
+    def intervals(self, count, assigned=None, bounds=None):
         if assigned is not None:
-            intervals = [(assigned, (0, count))]
-        else:
-            intervals = enumerate(
-                split_intervals(count, self.ratios) if bounds is None else bounds
+            return [(assigned, (0, count))]
+        return list(
+            enumerate(
+                bounds if bounds is not None else split_intervals(count, self.ratios)
             )
+        )
+
+    def training_length(self, count, assigned=None, bounds=None):
+        split, (_, stop) = self.intervals(count, assigned, bounds)[0]
+        return stop if split == 0 else 0
+
+    def placements(self, first, count, *, assigned=None, bounds=None):
+        intervals = self.intervals(count, assigned, bounds)
         for split, (low, high) in intervals:
             if low < high:
                 yield (
@@ -159,15 +253,6 @@ def window_count(
     if alignment is not None:
         return (span + alignment.spacing - 1) // alignment.spacing
     return 1 + (max(0, span - width) + stride - 1) // stride
-
-
-@beartype
-def get_subsequence_starts(
-    in_context_length: int, window_length: int, stride_for_split: int
-) -> np.ndarray:
-    return WindowPlacement.for_split(
-        0, 0, in_context_length, window_length, stride_for_split
-    ).starts
 
 
 @dataclass(frozen=True)

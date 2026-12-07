@@ -363,8 +363,8 @@ binding, field order, units and input transforms.
 Policy runs use the shared `RUN_CHECKPOINT` envelope with a `POLICY_RECOVERY`
 payload and a `POLICY_PHASE_STATE` record for the live phase. The embedded model owns
 the execution configuration. Recovery records the active interface and verifies
-the representation fingerprint on load. Checkpoints also retain plan, source,
-partition and adapter identities, selected phase summaries and checksums, RNG and live phase
+the ordered execution contract on load. Checkpoints also retain plan, source,
+partition and adapter identities, selected phase results and transaction bindings, RNG and live phase
 networks/optimization/sampler/selection state. Training and evaluation histories
 are journaled under each native phase directory. Keep the journal and committed
 phase models with the checkpoint so reports can be regenerated from the recorded

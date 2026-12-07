@@ -5,8 +5,6 @@ import math
 import torch
 from torch import Tensor, nn
 
-from sequifier.contract_versions import ContractVersions
-
 HASH_PRIME = 2_147_483_647
 
 
@@ -79,7 +77,6 @@ class CategoricalHashCodec(nn.Module):
         self.num_buckets = config.num_buckets
         self.num_hashes = config.num_hashes
         self.seed = config.seed if config.type == "multi_hash" else 0
-        self.version = ContractVersions.HASH_CODEC
         self.widths = (
             [config.num_buckets] * config.num_hashes
             if config.type == "multi_hash"
@@ -173,7 +170,6 @@ class CategoricalHashCodec(nn.Module):
 
     def contract(self) -> dict:
         return {
-            "version": self.version,
             "type": self.kind,
             "num_buckets": self.num_buckets,
             "num_hashes": self.num_hashes,
@@ -183,7 +179,7 @@ class CategoricalHashCodec(nn.Module):
             "offsets": self.offsets.tolist(),
             "codebook": self.codebook.tolist(),
             "decoder_ids": self.decoder_ids.tolist(),
-            "special_token_policy": f"reserve_complete_codes_0_1_2_v{ContractVersions.RESERVED_CODE_SPECIAL_TOKENS}"
+            "special_token_policy": "reserve_complete_codes_0_1_2"
             if self.kind == "multi_hash"
-            else f"qr_injective_v{ContractVersions.INJECTIVE_SPECIAL_TOKENS}",
+            else "qr_injective",
         }

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from typing import TypeVar
 
-import torch
 from torch import Tensor
 
 T = TypeVar("T")
@@ -39,25 +37,18 @@ def canonicalize_state_dict(state_dict: Mapping[str, T]) -> dict[str, T]:
 def validate_model_state_contract(state_dict: Mapping[str, Tensor]) -> None:
     """Validate the portable ``backbone.*``/``interfaces.*`` key contract."""
 
+    if not state_dict or not all(
+        isinstance(value, Tensor) for value in state_dict.values()
+    ):
+        raise ValueError("Portable model requires a non-empty tensor state dictionary")
     invalid = [
         name
         for name in state_dict
-        if not (name.startswith("backbone.") or name.startswith("interfaces."))
+        if not name.startswith(("backbone.", "interfaces."))
+        or name != canonical_parameter_name(name)
     ]
     if invalid:
         raise ValueError(
             "Portable model state contains keys outside the stable contract: "
             f"{invalid[:5]!r}."
         )
-
-
-def weight_fingerprint(weights: Mapping[str, Tensor]) -> str:
-    digest = hashlib.sha256()
-    for name, tensor in sorted(weights.items()):
-        value = tensor.detach().cpu().contiguous()
-        if ".prediction_scales.log_scales." in name and value.numel() == 1:
-            value = value.reshape(())
-        digest.update(name.encode())
-        digest.update(str((value.dtype, tuple(value.shape))).encode())
-        digest.update(value.reshape(-1).view(torch.uint8).numpy())
-    return digest.hexdigest()

@@ -1148,14 +1148,6 @@ class BERTSpecModel(ConfigModel):
     replacement_distribution: ReplacementDistribution
     span_masking: ProbabilityDistribution
 
-    @model_serializer(mode="wrap")
-    def serialize_mask_settings(self, serializer):
-        values = serializer(self)
-        # Preserve existing checkpoint and scoring fingerprints at the default.
-        if self.evaluation_mask_seed == 0:
-            values.pop("evaluation_mask_seed", None)
-        return values
-
 
 class NextOccurrenceConfigModel(ConfigModel):
     column_name: str

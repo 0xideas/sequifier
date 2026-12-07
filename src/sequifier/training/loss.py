@@ -19,8 +19,8 @@ class PreparedBatch:
     features: dict[str, Tensor]
     targets: dict[str, Tensor]
     metadata: dict[str, Tensor]
-    loss_targets: dict[str, Tensor] | None = None
-    loss_valid_mask: Tensor | None = None
+    loss_targets: dict[str, Tensor]
+    loss_valid_mask: Tensor
 
 
 def supervised_forward(
@@ -152,16 +152,6 @@ class LossService:
             raise RuntimeError(f"Missing target columns: {sorted(missing)!r}.")
         valid_mask = batch.loss_valid_mask
         targets = batch.loss_targets
-        if targets is None or valid_mask is None:
-            # Compatibility for callers constructing PreparedBatch directly.
-            valid_mask = dataset.objective.build_loss_mask(batch.metadata)
-            transformed, valid_mask = dataset.objective.transform_targets_for_loss(
-                batch.targets, valid_mask
-            )
-            targets = {
-                target: dataset.objective.target_values_for_loss(target, transformed)
-                for target in target_names
-            }
         decoded_length = max(value.shape[1] for value in output.logits.values())
         static_targets = set(getattr(interface, "static_target_columns", ()))
         if static_targets == set(target_names):

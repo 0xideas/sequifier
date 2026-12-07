@@ -1,5 +1,6 @@
 """Public inference requests, compiled to the model and storage resolver's inputs."""
 
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
@@ -135,8 +136,19 @@ class InferenceRequest(ConfigModel):
     artifact: ArtifactSelection
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
 
+    def effective_request(self):
+        values = self.model_dump(mode="json", exclude_none=True)
+        if "rollout" not in values and "output" not in values:
+            output_type = {
+                "forecast": ForecastOutput,
+                "policy": PolicyOutput,
+                "embedding": TableOutput,
+            }[values["task"]]
+            values["output"] = output_type().model_dump(exclude_none=True)
+        return values
+
     def resolver_values(self):
-        values = self.model_dump(exclude_unset=True, exclude_none=True)
+        values = self.effective_request()
         artifact = values.pop("artifact")
         values["model_paths"] = artifact["paths"]
         if "interface" in artifact:
@@ -165,8 +177,6 @@ class InferenceRequest(ConfigModel):
         if "format" in output:
             values["write_format"] = output.pop("format")
         values.update(output)
-        if "generation_steps" in values:
-            values["autoregressive_generation"] = True
         return values
 
 
@@ -221,6 +231,40 @@ REQUESTS = TypeAdapter(
         ForecastRequest | EmbeddingRequest | PolicyRequest, Field(discriminator="task")
     ]
 )
+
+
+def normalize_request_inputs(values):
+    """Accept input paths already prefixed with the configured relative project root."""
+    configured_root = values.get("run", {}).get("project_root")
+    if not isinstance(configured_root, str):
+        return
+    root = Path(configured_root)
+    if root.is_absolute() or root == Path("."):
+        return
+
+    def relative(path):
+        if isinstance(path, str) and root in Path(path).parents:
+            return str(Path(path).relative_to(root))
+        return path
+
+    artifact = values.get("artifact")
+    if isinstance(artifact, dict) and isinstance(artifact.get("paths"), list):
+        artifact["paths"] = [relative(path) for path in artifact["paths"]]
+    inputs = values.get("input")
+    if isinstance(inputs, dict):
+        for key in (
+            "path",
+            "metadata_config_path",
+            "static_data_path",
+            "static_features_path",
+        ):
+            if key in inputs:
+                inputs[key] = relative(inputs[key])
+        for key in ("image_paths", "preconditioning_image_paths"):
+            if isinstance(inputs.get(key), dict):
+                inputs[key] = {
+                    view: relative(path) for view, path in inputs[key].items()
+                }
 
 
 def inference_overrides(values):

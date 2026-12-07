@@ -5,16 +5,14 @@ from dataclasses import dataclass
 import torch
 
 from sequifier.artifacts.model_artifact import read_execution_artifact
-from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit, verify_artifact
+from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
 from sequifier.artifacts.reports import HandoffCandidate
-from sequifier.artifacts.state_dict import weight_fingerprint
 from sequifier.config.policy_plan import (
     DPOPhaseConfig,
     GRPOPhaseConfig,
     PolicyImitationPhaseConfig,
     PolicyPhase,
 )
-from sequifier.fingerprints import file_checksum
 from sequifier.io.atomic import atomic_save
 
 
@@ -25,12 +23,12 @@ class PolicyCandidate(HandoffCandidate):
 
 def policy_evaluation_identity(
     phase: PolicyPhase,
-    representation: str,
+    representation: dict,
     execution: dict,
     *,
     validation,
     adapter,
-    reference: str | None,
+    reference: dict | None,
 ) -> dict:
     evaluation = phase.evaluation.model_dump(
         mode="json", exclude={"cadence", "before_phase", "on_snapshot", "sources"}
@@ -75,9 +73,6 @@ def load_candidate(
     if selection is None or selection["evaluation"] != evaluation_identity:
         return PolicyCandidate()
     if identity := selection["weights"]:
-        verify_artifact(
-            identity["path"], identity["sha256"], "Committed policy candidate changed"
-        )
         weights = torch.load(identity["path"], map_location="cpu", weights_only=True)
     else:
         commit.verify_model()
@@ -95,16 +90,15 @@ def save_candidate(
     candidate: PolicyCandidate,
     evaluation_identity: dict,
     selected_weights: dict,
-    selected_hash: str,
 ) -> dict | None:
     if candidate.metric is None:
         return None
     weights = candidate.require_weights()
     identity = None
-    if weights is not selected_weights and weight_fingerprint(weights) != selected_hash:
+    if weights is not selected_weights:
         path = artifacts.best_weights
         atomic_save(path, weights)
-        identity = {"path": str(path), "sha256": file_checksum(path)}
+        identity = {"path": str(path)}
     return {
         "evaluation": evaluation_identity,
         "metric": candidate.metric,

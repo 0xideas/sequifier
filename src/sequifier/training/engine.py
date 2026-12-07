@@ -26,7 +26,6 @@ from sequifier.artifacts.reports import (
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import LoaderState
-from sequifier.artifacts.state_dict import canonicalize_state_dict
 from sequifier.evaluation.compatibility import compatible_supervised_phases
 from sequifier.evaluation.service import EvaluationContext, EvaluationResult
 from sequifier.export.service import ExportOptions
@@ -50,7 +49,6 @@ from sequifier.runtime.plan import (
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
-from sequifier.training.checkpoint_service import CheckpointRequest
 from sequifier.training.loss import supervised_forward
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
@@ -90,7 +88,7 @@ def capture_runtime_boundary(run: Any) -> RuntimeBoundary:
         run_state=run.state.snapshot(),
         random_state=deepcopy(run.random.capture_local()),
         loader_state=deepcopy(run.loader_state.state_dict(run.datasets)),
-        integration_state=deepcopy(run.integrations.checkpoint_state_dict()),
+        integration_state=deepcopy(run.integrations.state_dict()),
         optimization_state=run.optimization.capture_boundary_state(),
     )
 
@@ -221,13 +219,7 @@ class TrainingEngine:
             source_epoch=epoch,
         )
 
-    def _manifest(
-        self,
-        run: Any,
-        result: RunResult,
-        *,
-        status: str = "complete",
-    ) -> None:
+    def _manifest(self, run: Any, result: RunResult) -> None:
         if run.distributed.rank != 0:
             return
         publish_run_report(
@@ -239,7 +231,6 @@ class TrainingEngine:
                 resume=run.config.run.recovery.resume,
                 input_selection=run.dependencies.selection(),
                 source_provenance=run.dependencies.identity,
-                status=status,
                 completion_reason=result.completion_reason,
                 source_epoch=run.state.epoch,
                 additional_exports=result.exports,
@@ -266,7 +257,7 @@ class TrainingEngine:
             artifacts = PhaseArtifacts.for_phase(
                 run.config,
                 phase.name,
-                model_name=run.checkpoints.store.checkpoint_model_name,
+                model_name=run.checkpoints.store.model_name,
             )
             result = PhaseResult.from_phase(
                 index,
@@ -288,7 +279,7 @@ class TrainingEngine:
             return PhaseCommit.save_model(
                 artifacts,
                 result,
-                checkpoint_path=run.checkpoints.store.path_for(None, state.phase_index),
+                checkpoint_path=run.checkpoints.store.path_for(state.phase_index),
                 model=build_model_artifact(
                     run.network, run.config, state_dict=selected.require_weights()
                 ),
@@ -687,17 +678,11 @@ class TrainingEngine:
                             run.callable_network.train()
                         if update.snapshot:
                             state.last_snapshot_batch_step = state.global_batch_step
-                        run.checkpoints.save(
-                            CheckpointRequest(
-                                f"epoch-{current_epoch}-batch-{current_batch}",
-                                identity,
-                            ),
-                            run,
-                        )
+                        run.checkpoints.save(run, identity)
                         last_snapshot = time.monotonic()
                         last_latest = last_snapshot
                     elif latest_due:
-                        run.checkpoints.save(CheckpointRequest("latest", identity), run)
+                        run.checkpoints.save(run, identity)
                         last_latest = time.monotonic()
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
@@ -767,10 +752,7 @@ class TrainingEngine:
                     phase.checkpoint_interval_epochs,
                     final=phase_epoch == phase.budget.epochs,
                 ):
-                    run.checkpoints.save(
-                        CheckpointRequest(f"epoch-{current_epoch}", last_identity),
-                        run,
-                    )
+                    run.checkpoints.save(run, last_identity)
                 if stop_requested or phase_stop:
                     break
             return PhaseOutcome(
@@ -783,7 +765,9 @@ class TrainingEngine:
 
         def replay():
             if run.distributed.rank == 0:
-                run.checkpoints.publication.replay_native(state.phase_commits)
+                run.checkpoints.publication.replay_native(
+                    state.phase_commits, run.config.project_root
+                )
 
         def commit_phase(transition, outcome):
             nonlocal committing, boundary
@@ -795,9 +779,7 @@ class TrainingEngine:
                 outcome,
             )
             state.phase_commits.append(commit)
-            run.checkpoints.save(
-                CheckpointRequest("latest", last_identity), run, commit=commit
-            )
+            run.checkpoints.save(run, last_identity, commit=commit)
             boundary = capture_runtime_boundary(run)
             committing = False
 
@@ -833,9 +815,7 @@ class TrainingEngine:
             restore_runtime_boundary(run, boundary)
             run.optimization.zero_grad()
             if run.distributed.world_size == 1:
-                run.checkpoints.save(
-                    CheckpointRequest("latest", boundary_identity), run
-                )
+                run.checkpoints.save(run, boundary_identity)
             raise
 
         if not run.checkpoints.publication.standalone:
@@ -854,7 +834,7 @@ class TrainingEngine:
         )
         best_export = run.exporting.export(
             run.network,
-            canonicalize_state_dict(best_state),
+            best_state,
             ExportOptions("best", state.epoch),
         )
         publication = (

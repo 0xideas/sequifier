@@ -32,11 +32,7 @@ from sequifier.logging_paths import (  # noqa: E402
     artifact_directory,
     model_log_directory,
 )
-from sequifier.training.metrics import (  # noqa: E402
-    VALIDATION_FIELDS,
-    validate_metrics_csv_header,
-    validate_metrics_csv_row,
-)
+from sequifier.training.metrics import validate_metrics_csv_header  # noqa: E402
 
 _DUPLICATE_OF_USER_ATTR = "sequifier_duplicate_of"
 _MAX_CONSECUTIVE_DUPLICATE_PROPOSALS = 1000
@@ -60,7 +56,6 @@ class TrialObservation:
                 reader = csv.DictReader(line for line in file if line.endswith("\n"))
                 validate_metrics_csv_header(reader.fieldnames, self.training_table)
                 for row in reader:
-                    validate_metrics_csv_row(row, self.training_table)
                     if (
                         row["session_id"] != self.session_id
                         or row["phase"] != phase.name
@@ -80,7 +75,6 @@ class TrialEvaluations:
     """Follow the objective phase in its native model or dataset validation table."""
 
     def __init__(self, run_config, root):
-        self.single_phase = len(run_config.ordered_phases) == 1
         self.phase = run_config.ordered_phases[-1]
         self.monitor = self.phase.evaluation.monitor if self.phase.evaluation else None
         self.supervised = self.phase.algorithm == "supervised"
@@ -119,13 +113,6 @@ class TrialEvaluations:
                     continue
                 names = next(csv.reader([header.decode("utf-8")]))
                 validate_metrics_csv_header(names, path)
-                if names not in (
-                    VALIDATION_FIELDS,
-                    [key for key in VALIDATION_FIELDS if key != "iterations_total"],
-                ):
-                    raise ValueError(
-                        f"Unexpected validation metrics schema in {path}: {names!r}"
-                    )
                 if path in self.positions:
                     offset, previous = self.positions[path]
                     stream.seek(offset - len(previous))
@@ -135,7 +122,6 @@ class TrialEvaluations:
                 training_table = path.with_name(f"{prefix}-training-full.csv")
                 for row in csv.DictReader(self._lines(stream, path), fieldnames=names):
                     if None not in row.values():
-                        validate_metrics_csv_row(row, path)
                         yield {**row, "training_table": training_table}
 
     def observations(self):
@@ -147,13 +133,10 @@ class TrialEvaluations:
             if not evaluation_id or evaluation_id in self.seen:
                 continue
             selected = None
-            phase_clock = False
             for row in rows:
                 if row["algorithm"] != self.phase.algorithm:
                     continue
-                if row["phase"] != self.phase.name and not (
-                    self.supervised and row["phase"] == ""
-                ):
+                if row["phase"] != self.phase.name:
                     continue
                 if self.supervised and (
                     row["dataset"] != self.monitor.dataset
@@ -163,7 +146,6 @@ class TrialEvaluations:
                 if row["metric"] == "epochs_completed" and (
                     self.supervised or self.phase.algorithm == "policy_imitation"
                 ):
-                    phase_clock = True
                     self.completed_epochs = max(
                         self.completed_epochs, int(float(row["value"]))
                     )
@@ -179,15 +161,6 @@ class TrialEvaluations:
             value = float(selected["value"])
             if not math.isfinite(value):
                 continue
-            if (
-                self.supervised
-                and self.single_phase
-                and not phase_clock
-                and selected["evaluation_kind"] == "epoch_end"
-            ):
-                self.completed_epochs = max(
-                    self.completed_epochs, int(selected["epoch"])
-                )
             step = int(
                 selected["global_step"] if self.supervised else selected["iteration"]
             )
@@ -357,11 +330,12 @@ def objective(
         prune_path.unlink(missing_ok=True)
 
     from sequifier.io.output_paths import run_manifest_path
+    from sequifier.planning.artifacts import read_receipt
 
-    report_path = Path(config.run.project_root) / (
-        run_config.run.outputs.report_path or run_manifest_path(run_config.run)
-    )
-    report = json.loads(report_path.read_text())
+    receipt = run_manifest_path(run_config.run)
+    report = read_receipt(receipt, "train")
+    if report is None or report["status"] != "complete":
+        raise ValueError(f"Missing completed training receipt for trial: {receipt}")
     phases = report["phases"]
     if not phases:
         raise ValueError("Training completed without a selected phase")
@@ -372,7 +346,7 @@ def objective(
             raise ValueError("Search plan stopped before its objective phase")
         if selected_metric is None or not math.isfinite(selected_metric):
             raise ValueError("Search requires a finite final phase selection metric")
-    model_path = report["model_path"]
+    model_path = Path(config.run.project_root) / report["model_path"]
     evaluation_id = os.path.splitext(os.path.basename(model_path))[0]
 
     if config.evaluation_inference_config_path:
@@ -543,7 +517,7 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
 
 
 def _bind_study_objective(study, identity):
-    from sequifier.fingerprints import setting_difference
+    from sequifier.planning.artifacts import setting_difference
 
     key = "sequifier_objective"
     stored = study.user_attrs.get(key)

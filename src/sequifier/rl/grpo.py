@@ -39,8 +39,8 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
     strategy = session.strategy
     state = session.state
     sequences = CollectedSequences(context, state)
-    groups, env_steps = state.get("groups", 0), state.get("env_steps", 0)
-    restart_stream = state.get("restart_stream", 0)
+    groups, env_steps = (state["groups"], state["env_steps"]) if state else (0, 0)
+    restart_stream = state["restart_stream"] if state else 0
     if (
         not 0 <= groups <= phase.budget.groups
         or session.transaction
@@ -236,7 +236,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
         },
         {
             **sequences.publish(),
-            "reference_weight_hash": context.reference_identity,
+            "reference_binding": context.reference_identity,
             "adapter": identity,
         },
     )

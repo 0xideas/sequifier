@@ -1,7 +1,6 @@
 """Resolve sequence source files, manifests, and declared formats."""
 
 from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
 from stat import S_ISREG
 from typing import TYPE_CHECKING
@@ -10,7 +9,6 @@ from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.fingerprints import file_checksum, fingerprint
 
 if TYPE_CHECKING:
     from sequifier.io.images import ImageStore
@@ -24,13 +22,13 @@ def committed_parquet_path(directory, entry):
     ):
         raise ValueError("each manifest entry requires a nonempty path")
     path = directory / entry["path"]
+    if Path(entry["path"]).is_absolute() or not path.resolve().is_relative_to(
+        directory.resolve()
+    ):
+        raise ValueError(f"Invalid manifest member: {entry['path']}")
     stat = path.stat()
     if not S_ISREG(stat.st_mode):
         raise ValueError(f"Expected a committed Parquet file: {path}")
-    if stat.st_size != entry.get("size_bytes"):
-        raise ValueError(f"Committed Parquet file size changed: {path}")
-    if file_checksum(path) != entry.get("sha256"):
-        raise ValueError(f"Committed Parquet file content changed: {path}")
     return path
 
 
@@ -58,6 +56,9 @@ def _source_files(source, root, metadata, dependencies):
         entries = manifest.get("shards")
         if not isinstance(entries, list) or not entries:
             raise ValueError("source manifest requires a nonempty shards list")
+        dependencies.sequences[str(manifest_path)] = [
+            e["path"] for e in [manifest["sequence_metadata"], *entries]
+        ]
         paths = [
             committed_parquet_path(manifest_path.parent, entry) for entry in entries
         ]
@@ -79,28 +80,17 @@ class ResolvedSequenceSource:
     manifest: dict | None = None
     image_store: "ImageStore | None" = None
 
-    @cached_property
-    def cache_key(self) -> str:
-        return fingerprint(
-            {
-                "source": self.declaration.model_dump(mode="json"),
-                "project_root": str(self.project_root),
-                "paths": [str(path) for path in self.paths],
-                "kind": self.kind,
-                "files": self.dependencies.identity,
-            }
-        )
-
     def provenance(self):
         """Confirm the published dataset still describes the inputs we read."""
         self.dependencies.revalidate()
+        from sequifier.planning.settings import portable_settings
+
+        project = self.dependencies.project
         return {
-            "source": self.declaration.model_dump(mode="json"),
-            "project_root": str(self.project_root),
-            "files": [
-                {"path": path, **version}
-                for path, version in sorted(self.dependencies.identity.items())
-            ],
+            "source": portable_settings(
+                self.declaration.model_dump(mode="json"), project
+            ),
+            "files": sorted(project.name(path) for path in self.dependencies.identity),
         }
 
 
@@ -112,7 +102,7 @@ def resolve_source(
     prepared: bool = False,
 ) -> ResolvedSequenceSource:
     root = Path(project_root).resolve()
-    dependencies = DependencyManifest()
+    dependencies = DependencyManifest(root)
     metadata_path = (
         root / source.metadata_config_path if source.metadata_config_path else None
     )
@@ -180,7 +170,7 @@ def resolve_source(
     return ResolvedSequenceSource(
         source,
         root,
-        tuple(path.resolve() for path in paths),
+        tuple(path.absolute() for path in paths),
         kind,
         metadata_path,
         metadata,

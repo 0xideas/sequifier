@@ -48,7 +48,9 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
         details.append(f"Outputs by input part, starting at {brief(outputs)}")
     else:
         details.append(f"Output {brief(outputs)}")
-    Decision(decision.action, decision.reason, tuple(details)).show("infer")
+    Decision(decision.action, decision.reason, tuple(details), decision.warnings).show(
+        "infer"
+    )
     from sequifier.planning.dependencies import publication_notice
 
     publication_notice(

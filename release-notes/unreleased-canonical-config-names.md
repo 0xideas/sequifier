@@ -13,7 +13,7 @@
   `$variants` operators with canonical training paths and independent sampler seed.
 - Resolve run `seed: random` once. CLI flags mirror the canonical keys, with no
   short aliases or abbreviations and explicit boolean override values.
-- Update runtime consumers, fingerprints, scaffolding, templates, and guides.
+- Update runtime consumers, settings projections, scaffolding, templates, and guides.
 
 This is a breaking authoring change without an alias compatibility layer. See
 [the complete naming reference](../documentation/configs/naming.md). Configurations

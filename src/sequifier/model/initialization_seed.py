@@ -8,14 +8,14 @@ from contextlib import contextmanager
 import numpy as np
 import torch
 
-from sequifier.contract_versions import ContractVersions
+INITIALIZATION_SEED_NAMESPACE = 100
 
 
 def derived_seed(seed: int | None, path: tuple[str, ...], phase: str) -> int | None:
     if seed is None:
         return None
     value = json.dumps(
-        [ContractVersions.INITIALIZATION_SEED_DERIVATION, seed, path, phase],
+        [INITIALIZATION_SEED_NAMESPACE, seed, path, phase],
         separators=(",", ":"),
     )
     return int.from_bytes(hashlib.sha256(value.encode()).digest()[:8], "big") % (2**63)

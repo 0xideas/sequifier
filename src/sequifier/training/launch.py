@@ -1,7 +1,7 @@
 """Own process membership, device binding and the run lock across all phases."""
 
 import os
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from typing import Any
 
@@ -16,8 +16,45 @@ from sequifier.config.training_resolution import prepare_locked_run
 from sequifier.distributed.env import setup_distributed_env
 from sequifier.integration import IntegrationSpec
 from sequifier.io.output_paths import validate_training_destinations
+from sequifier.planning.artifacts import comparing, comparison
 from sequifier.runtime.context import ExecutionEnvironment
 from sequifier.typechecking import beartype
+
+
+@contextmanager
+def command_writer(run, *, preview):
+    """Share the receipt decision before torchrun workers resolve datasets."""
+    from sequifier.training.distributed_strategy import (
+        DistributedDataParallelStrategy,
+        LocalStrategy,
+    )
+
+    distribution = run.execution.distribution_settings
+    owns_group = not dist.is_initialized()
+    if (
+        preview
+        or not distribution.distributed
+        or (owns_group and "RANK" not in os.environ)
+    ):
+        yield LocalStrategy()
+        return
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    if distribution.backend == "nccl":
+        torch.cuda.set_device(local_rank)
+    if owns_group:
+        setup_distributed_env(
+            int(os.environ["RANK"]),
+            local_rank,
+            int(os.environ["WORLD_SIZE"]),
+            distribution.backend,
+        )
+    try:
+        yield DistributedDataParallelStrategy(
+            rank=dist.get_rank(), world_size=dist.get_world_size()
+        )
+    finally:
+        if owns_group:
+            dist.destroy_process_group()
 
 
 def _execution_device(config: TrainModel, local_rank: int) -> torch.device:
@@ -38,6 +75,7 @@ def train_worker(
     integration_specs: tuple[IntegrationSpec, ...] = (),
     integration_instances: tuple[Any, ...] = (),
     semantic_optimizer_grouping: bool = False,
+    comparison_options=None,
     *,
     global_rank: int | None = None,
 ):
@@ -66,7 +104,7 @@ def train_worker(
             if global_rank == 0
             else nullcontext()
         )
-        with lock:
+        with lock, comparing(comparison_options or comparison.get()):
             command_identity = config._command_identity
             if global_rank == 0:
                 config = prepare_locked_run(config)
@@ -77,6 +115,8 @@ def train_worker(
                     config = prepare_locked_run(config, seed[0])
             if command_identity:
                 from sequifier.planning.training import (
+                    freeze_training,
+                    producing_config,
                     repair_publication,
                     training_plan,
                 )
@@ -91,14 +131,43 @@ def train_worker(
                     work = training_plan(config)
                     work.decision.show("train")
                     if work.report is not None:
-                        repair_publication(config, work)
-                    return work.decision.action if work.report is None else "skip"
+                        repair_publication(
+                            producing_config(config.run, work.producing_settings)
+                            if work.producing_settings
+                            else config,
+                            work,
+                        )
+                        return "skip", None
+                    return work.decision.action, work.producing_settings
 
-                action = on_writer(strategy_for(execution, distribution), reconcile)
+                action, producing = on_writer(
+                    strategy_for(execution, distribution), reconcile
+                )
+                if producing:
+                    config = producing_config(config.run, producing)
                 if action == "skip":
                     return
                 if action == "train":
+                    if config._random_seed_inputs is not None:
+                        from sequifier.config.naming import resolve_run_seed
+
+                        seed = on_writer(
+                            strategy_for(execution, distribution),
+                            lambda: resolve_run_seed("random"),
+                        )
+                        config = prepare_locked_run(config, seed)
+                    from sequifier.planning.training import supersede_completed_run
+
+                    on_writer(
+                        strategy_for(execution, distribution),
+                        lambda: supersede_completed_run(config),
+                    )
                     config.run.recovery.resume.policy = "never"
+                if (
+                    config._command_identity
+                    and "resolved" not in config._command_identity
+                ):
+                    freeze_training(config)
             if config.run_mode != "supervised":
                 from sequifier.training.coordinator import execute_policy_plan
 
@@ -169,6 +238,7 @@ def launch_training(
                     integration_specs,
                     (),
                     semantic_optimizer_grouping,
+                    comparison.get(),
                 ),
                 nprocs=distribution.world_size,
                 join=True,

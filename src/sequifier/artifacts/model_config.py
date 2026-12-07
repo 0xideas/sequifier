@@ -4,20 +4,15 @@ from __future__ import annotations
 
 import json
 
-from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.components import BackboneComponentConfig
 from sequifier.config.metadata import validate_tensor_payload_contract
 from sequifier.config.model_interface import (
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
 )
-from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.helpers import ModelWindowView
+from sequifier.helpers import ModelWindowView, StoredWindowLayout
 from sequifier.model.execution import ModelExecution
-from sequifier.model.execution_options import (
-    DEFAULT_MAX_CONCAT_TENSORS,
-    ModelExecutionOptions,
-)
+from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.objectives import target_offset_for_objective
 from sequifier.typechecking import beartype
@@ -36,7 +31,7 @@ def validate_execution_attachment(
     current = model_execution_config(current_execution)
     if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
         raise ValueError("model attachment cannot change backbone architecture")
-    if source.get("layer_type_dtypes") != current.get("layer_type_dtypes"):
+    if source["layer_type_dtypes"] != current["layer_type_dtypes"]:
         raise ValueError("model attachment cannot silently change parameter precision")
     if source["context_length"] != current["context_length"]:
         raise ValueError("model attachment cannot change context length")
@@ -71,15 +66,8 @@ def validate_execution_attachment(
             "static_conditioning",
             "feature_layout",
         ):
-            default = (
-                {}
-                if key == "depth_layouts"
-                else True
-                if key == "normalize_real_columns"
-                else None
-            )
-            if to_jsonable_python(interface.get(key, default)) != to_jsonable_python(
-                current["interfaces"][name].get(key, default)
+            if to_jsonable_python(interface[key]) != to_jsonable_python(
+                current["interfaces"][name][key]
             ):
                 raise ValueError(
                     f"initial model execution differs at interfaces.{name}.{key}"
@@ -87,12 +75,7 @@ def validate_execution_attachment(
 
 
 def validate_interface_storage_versions(values: dict, depth_layouts=None) -> None:
-    storage = values.get("storage_layout")
-    require_contract_version(
-        "stored-window layout",
-        storage.get("version") if isinstance(storage, dict) else None,
-        ContractVersions.STORED_WINDOW_LAYOUT,
-    )
+    StoredWindowLayout(**values["storage_layout"])
     validate_tensor_payload_contract(
         values.get("tensor_payload_kind"),
         values.get("tensor_payload_version"),
@@ -104,7 +87,7 @@ def validate_interface_storage_versions(values: dict, depth_layouts=None) -> Non
 def split_interface_storage(
     values: dict,
 ) -> tuple[dict, ResolvedInterfaceStorage | None]:
-    """Read the flat storage fields used by existing artifact and checkpoint formats."""
+    """Extract the optional storage description from an execution interface."""
     if not ResolvedInterfaceStorage.model_fields.keys() & values.keys():
         return values, None
     validate_interface_storage_versions(values)
@@ -120,12 +103,9 @@ def split_interface_storage(
 def validate_interface_versions(interface: dict) -> None:
     if ResolvedInterfaceStorage.model_fields.keys() & interface.keys():
         validate_interface_storage_versions(interface)
-    schema = interface.get("execution_schema")
-    require_contract_version(
-        "model execution schema",
-        schema.get("version") if isinstance(schema, dict) else None,
-        ContractVersions.MODEL_EXECUTION_SCHEMA,
-    )
+    from sequifier.model.execution_schema import ExecutionSchema
+
+    ExecutionSchema.from_dict(interface["execution_schema"])
 
 
 @beartype
@@ -147,19 +127,15 @@ def model_execution_from_model_config(
 
     backbone = BackboneComponentConfig.model_validate(values["backbone"])
     context_length = int(values["context_length"])
-    target_offset = int(values.get("target_offset", 1))
+    target_offset = int(values["target_offset"])
     objective = str(values["training_objective"])
-    # Older policy artifacts described the decoder label slot rather than the
-    # physical arrival row. Their weights and decision histories are compatible.
-    if objective == "policy" and target_offset == 0:
-        target_offset = NEXT_ACTION_OFFSET
     options = ModelExecutionOptions(
         training_objective=objective,
-        forward_attention=values.get("forward_attention"),
+        forward_attention=values["forward_attention"],
         context_length=context_length,
         target_offset=target_offset,
-        layer_type_dtypes=values.get("layer_type_dtypes"),
-        max_concat_tensors=values.get("max_concat_tensors", DEFAULT_MAX_CONCAT_TENSORS),
+        layer_type_dtypes=values["layer_type_dtypes"],
+        max_concat_tensors=values["max_concat_tensors"],
     )
     resolved_interfaces = {}
     interface_storage = {}
@@ -194,9 +170,7 @@ def model_execution_from_model_config(
         resolved_interfaces,
         options,
         interface_storage=interface_storage,
-        embedding_layer_names=values.get(
-            "embedding_layer_names", ["backbone.final_norm"]
-        ),
+        embedding_layer_names=values["embedding_layer_names"],
     )
     return config.validate(), interface_name
 

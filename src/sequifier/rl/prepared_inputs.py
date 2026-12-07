@@ -1,5 +1,6 @@
 """Run-owned source identities, episode catalogs and policy partitions."""
 
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,7 +8,6 @@ from pathlib import Path
 from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.policy_config import PolicyBinding
 from sequifier.config.policy_inputs import PolicyFittingSpec
-from sequifier.fingerprints import fingerprint
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.memory_budget import resident_bytes
 from sequifier.runtime.resource_accounting import ResourceAccounting
@@ -45,9 +45,9 @@ class PreparedTrainingInputs:
     released as soon as metadata has been fitted.
     """
 
-    def __init__(self):
+    def __init__(self, root="."):
         self._sources = {}
-        self._baseline = DependencyManifest()
+        self._baseline = DependencyManifest(root)
         self._inputs = {}
         self._episode_records = {}
         self._memberships = {}
@@ -120,7 +120,7 @@ class PreparedTrainingInputs:
     @classmethod
     def for_run(cls, config):
         if config._prepared_inputs is None:
-            config._prepared_inputs = cls()
+            config._prepared_inputs = cls(config.project_root)
         return config._prepared_inputs
 
     def preference_pairs(self, path):
@@ -154,14 +154,14 @@ class PreparedTrainingInputs:
         else:
             preferences = {}
         sources = {name: inputs.sources[name] for name in sorted(names)}
-        dependencies = DependencyManifest()
+        dependencies = DependencyManifest(config.project_root)
         for source in sources.values():
             dependencies.merge(source.dependencies)
         dependencies.include_files(inputs.dependencies, preferences.values())
         return sources, preferences, dependencies
 
     def source(self, declaration, root, *, metadata=None):
-        key = fingerprint((str(root), declaration.model_dump(mode="json")))
+        key = json.dumps((str(root), declaration.model_dump(mode="json")))
         if key not in self._sources:
             self._sources[key] = resolve_source(declaration, root, metadata=metadata)
         return self._sources[key]
@@ -171,14 +171,14 @@ class PreparedTrainingInputs:
             name: self.source(source, config.project_root)
             for name, source in config.sources.items()
         }
-        key = fingerprint(
+        key = json.dumps(
             {
-                "sources": {name: source.cache_key for name, source in sources.items()},
+                "sources": {name: id(source) for name, source in sources.items()},
                 "preferences": config.preferences,
             }
         )
         if key not in self._inputs:
-            dependencies = DependencyManifest()
+            dependencies = DependencyManifest(config.project_root)
             for source in sources.values():
                 dependencies.merge(source.dependencies)
             for path in config.preferences.values():
@@ -211,19 +211,17 @@ class PreparedTrainingInputs:
         sources, preferences, dependencies = self.phase_dependencies(
             config, phase, inputs
         )
-        catalog_key = fingerprint(
+        catalog_key = json.dumps(
             {
-                "sources": {name: source.cache_key for name, source in sources.items()},
+                "sources": {name: id(source) for name, source in sources.items()},
                 "policy": _data_policy_contract(policy),
                 "episode_cache_size": config.episode_cache_size,
-                "cache_root": config.cache_root,
             }
         )
-        partition_key = fingerprint(
+        partition_key = json.dumps(
             {
                 "catalog": catalog_key,
                 "preferences": preferences,
-                "identity": dependencies.identity,
                 "partitions": {
                     name: view.model_dump() for name, view in config.partitions.items()
                 },
@@ -234,7 +232,7 @@ class PreparedTrainingInputs:
             catalog_views, partitions = {}, {}
             view_key = catalog_key
         else:
-            codec_key = fingerprint(policy.model_dump(mode="json"))
+            codec_key = json.dumps(policy.model_dump(mode="json"))
             catalog_views = self._catalogs
             view_key = (catalog_key, codec_key)
             partitions = self._partitions.setdefault((partition_key, codec_key), {})
@@ -244,7 +242,6 @@ class PreparedTrainingInputs:
                 policy,
                 config.episode_cache_size,
                 preference_manifests=self._preference_manifests,
-                cache_root=config.cache_root,
                 episode_records=self._episode_records.setdefault(catalog_key, {}),
                 cache_owner=self,
             )

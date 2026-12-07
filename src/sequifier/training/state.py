@@ -68,9 +68,11 @@ class RunState:
     @classmethod
     def from_state_dict(cls, state: Mapping[str, Any], phases) -> "RunState":
         fields = cls.__dataclass_fields__
-        unknown = set(state).difference(fields)
-        if unknown:
-            raise ValueError(f"Unknown run-state fields: {sorted(unknown)!r}.")
+        different = state.keys() ^ fields.keys()
+        if different:
+            raise ValueError(
+                f"Unexpected or missing run-state fields: {sorted(different)!r}"
+            )
         values = deepcopy(dict(state))
         values["selection"] = HandoffCandidate(**values["selection"])
         values["phase_commits"] = CommittedPhases.load(

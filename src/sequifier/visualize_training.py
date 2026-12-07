@@ -15,11 +15,7 @@ from plotly.subplots import make_subplots
 
 from sequifier.helpers import configure_logger
 from sequifier.logging_paths import model_log_directory
-from sequifier.training.metrics import (
-    TOTAL_TARGET,
-    validate_metrics_csv_header,
-    validate_metrics_csv_row,
-)
+from sequifier.training.metrics import TOTAL_TARGET, validate_metrics_csv_header
 from sequifier.typechecking import beartype
 
 
@@ -58,11 +54,9 @@ class StructuredMetricsParser:
 
     def parse_rows(self, training_rows, validation_rows, *, allow_training_only=False):
         policy_windows = {
-            (row["run_id"], row.get("phase"), row.get("iteration")): int(
-                float(row["value"])
-            )
+            (row["run_id"], row["phase"], row["iteration"]): int(float(row["value"]))
             for row in training_rows
-            if row.get("metric") == "window_iterations"
+            if row["metric"] == "window_iterations"
         }
         validation_rows = [
             row
@@ -72,11 +66,7 @@ class StructuredMetricsParser:
         total_training_rows = [
             row
             for row in training_rows
-            if row.get("target") == TOTAL_TARGET
-            and (
-                row.get("is_primary", "").lower() == "true"
-                or (not row.get("is_primary") and row.get("metric", "loss") == "loss")
-            )
+            if row["target"] == TOTAL_TARGET and row["is_primary"].lower() == "true"
         ]
         if not total_training_rows:
             raise DataContinuityError(
@@ -87,56 +77,54 @@ class StructuredMetricsParser:
             row for row in total_training_rows if row["run_id"] == run_id
         ]
         last_row = total_training_rows[-1]
-        policy_rows = last_row.get("algorithm") not in {None, "", "supervised"}
+        policy_rows = last_row["algorithm"] != "supervised"
         if policy_rows:
-            phase = last_row.get("phase")
-            training_metric = last_row.get("metric")
+            phase = last_row["phase"]
+            training_metric = last_row["metric"]
             total_training_rows = [
                 row
                 for row in total_training_rows
-                if row.get("phase") == phase and row.get("metric") == training_metric
+                if row["phase"] == phase and row["metric"] == training_metric
             ]
-            validation_rows = [
-                row for row in validation_rows if row.get("phase") == phase
-            ]
+            validation_rows = [row for row in validation_rows if row["phase"] == phase]
             primary_validation = [
                 row
                 for row in validation_rows
-                if row.get("run_id") == run_id
+                if row["run_id"] == run_id
                 and row.get("is_primary", "").lower() == "true"
             ]
             validation_metric = (
                 primary_validation[-1].get("metric") if primary_validation else None
             )
         else:
-            supervised = {None, "", "supervised"}
             total_training_rows = [
-                row for row in total_training_rows if row.get("algorithm") in supervised
+                row for row in total_training_rows if row["algorithm"] == "supervised"
             ]
             validation_rows = [
-                row for row in validation_rows if row.get("algorithm") in supervised
+                row for row in validation_rows if row["algorithm"] == "supervised"
             ]
             validation_metric = "loss"
         metrics = TrainingMetrics(use_iterations=policy_rows)
-        if total_training_rows[-1].get("algorithm") not in {None, "", "supervised"}:
-            metrics.training_label = total_training_rows[-1].get("metric", "Training")
+        if policy_rows:
+            metrics.training_label = last_row["metric"]
 
         for row in total_training_rows:
-            if row.get("run_id") != run_id:
+            if row["run_id"] != run_id:
                 continue
             epoch = 0 if policy_rows else int(row["epoch"])
             batch = int(row["iteration"] if policy_rows else row["batch"])
-            batches_total = int(row.get("iterations_total") or row["batches_total"])
+            batches_total = int(
+                row["iterations_total"] if policy_rows else row["batches_total"]
+            )
             metrics.train_losses.setdefault(epoch, {})[batch] = (
                 batches_total,
                 float(row["value"]),
             )
             previous_batches = metrics.train_window_batches.setdefault(epoch, {})
-            fallback_window_batches = batch - max(previous_batches, default=0)
             window_batches = (
-                policy_windows.get((run_id, row.get("phase"), row.get("iteration")), 1)
+                policy_windows[run_id, row["phase"], row["iteration"]]
                 if policy_rows
-                else int(row.get("window_batches") or fallback_window_batches)
+                else int(row["window_batches"])
             )
             if window_batches <= 0:
                 raise DataContinuityError(
@@ -146,24 +134,20 @@ class StructuredMetricsParser:
             previous_batches[batch] = window_batches
 
         for row in validation_rows:
-            if row.get("run_id") != run_id or row["value"] == "":
+            if row["run_id"] != run_id or row["value"] == "":
                 continue
             epoch_position = (
                 int(row["iteration"]) if policy_rows else self._epoch_position(row)
             )
-            metric = row.get("metric")
-            target = row.get("target")
+            metric = row["metric"]
+            target = row["target"]
             value = float(row["value"])
             if (
                 metric == validation_metric
                 and (not policy_rows or row.get("is_primary", "").lower() == "true")
             ) and target == TOTAL_TARGET:
                 metrics.val_losses[epoch_position] = value
-                if metric is not None and row.get("algorithm") not in {
-                    None,
-                    "",
-                    "supervised",
-                }:
+                if policy_rows:
                     metrics.validation_label = metric
             elif metric == "baseline_loss" and target == TOTAL_TARGET:
                 metrics.baseline_losses[epoch_position] = value
@@ -197,8 +181,6 @@ class StructuredMetricsParser:
             reader = csv.DictReader(file)
             validate_metrics_csv_header(reader.fieldnames, path)
             rows = list(reader)
-            for row in rows:
-                validate_metrics_csv_row(row, path)
             return rows
 
     @staticmethod
@@ -256,61 +238,31 @@ def _log_study(root, model):
     return None
 
 
-@beartype
-def get_metrics_filepaths(
-    args: argparse.Namespace, model: str, study_name: str | None = None
-) -> tuple[str, str]:
-    """Return canonical single-dataset metric paths for a model."""
-    if study_name is None:
-        study_name = _log_study(args.project_root, model)
-    prefix = model_log_directory(args.project_root, model, study_name) / model
-    training_file = f"{prefix}-training-full.csv"
-    validation_file = f"{prefix}-validation-full.csv"
-    missing = [
-        path for path in (training_file, validation_file) if not os.path.isfile(path)
-    ]
-    if missing:
-        raise FileNotFoundError(
-            f"Structured metric files not found for model {model!r}: {missing!r}"
-        )
-    return training_file, validation_file
-
-
 def _model_plot_data(args, model, study_name=None):
     """Match native phase tables to the same logical run before plotting them."""
     parser = StructuredMetricsParser(model)
     parent = model_log_directory(args.project_root, model, study_name)
     tables = []
-    directories = [parent]
-    if study_name is None:
-        phase_group = re.compile(re.escape(model) + r"-phase-\d{3,}")
-        directories.extend(
-            sorted(p for p in parent.parent.iterdir() if phase_group.fullmatch(p.name))
-        )
-    for directory in directories:
-        for path in sorted(directory.glob("*-training-full.csv")):
-            prefix = path.name.removesuffix("-training-full.csv")
-            if prefix != directory.name and not prefix.startswith(directory.name + "-"):
-                continue
-            rows = parser._read_rows(str(path))
-            if rows:
-                tables.append((directory, prefix, rows))
+    for path in sorted(parent.glob("*-training-full.csv")):
+        prefix = path.name.removesuffix("-training-full.csv")
+        if prefix != parent.name and not prefix.startswith(parent.name + "-"):
+            continue
+        rows = parser._read_rows(str(path))
+        if rows:
+            tables.append((prefix, rows))
 
-    parent_rows = [rows[-1] for directory, _, rows in tables if directory == parent]
-    if not parent_rows:
-        training, validation = get_metrics_filepaths(args, model, study_name)
-        return format_plot_data(
-            parser.parse_files(training, validation),
-            args.bucket_training_batches,
-            model,
+    if not tables:
+        raise DataContinuityError(
+            f"No training metrics found for {model!r} in {parent}"
         )
+    parent_rows = [rows[-1] for _, rows in tables]
     run_id = max(parent_rows, key=lambda row: row["timestamp_utc"])["run_id"]
     series = []
-    for directory, prefix, rows in tables:
+    for prefix, rows in tables:
         rows = [row for row in rows if row["run_id"] == run_id]
         if not rows:
             continue
-        validation = directory / f"{prefix}-validation-full.csv"
+        validation = parent / f"{prefix}-validation-full.csv"
         evaluations = (
             [
                 row
@@ -320,7 +272,7 @@ def _model_plot_data(args, model, study_name=None):
             if validation.is_file()
             else []
         )
-        dataset = prefix[len(directory.name) :].removeprefix("-")
+        dataset = prefix[len(parent.name) :].removeprefix("-")
         series.append((dataset, rows, evaluations))
 
     if len(series) == 1:

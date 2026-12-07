@@ -1,5 +1,6 @@
 """Run resources and durable model contracts, independent of learning algorithms."""
 
+from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
@@ -202,7 +203,13 @@ def portable_export():
 
 class RunSettings(Settings):
     retrain: bool = False
-    project_root: str = "."
+    project_root: str = Field(default=".", validate_default=True)
+
+    @field_validator("project_root")
+    @classmethod
+    def absolute_root(cls, path):
+        return str(Path(path).absolute())
+
     model_name: str
     study_name: StudyName | None = None
     execution: ExecutionSettings = Field(default_factory=ExecutionSettings)

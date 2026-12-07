@@ -133,7 +133,6 @@ def update_ppo(session, value, buffer):
                     for index in indices
                 ]
                 if not actor.action_plan.entropy_is_exact
-                and session.state.get("per_decision_entropy", not session.state)
                 else None
             )
             _, scores, entropy = actor.action_scores(

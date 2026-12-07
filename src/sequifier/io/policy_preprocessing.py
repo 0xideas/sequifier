@@ -14,7 +14,6 @@ from sequifier.config.depth_layout import (
     depth_mask_metadata_key,
 )
 from sequifier.config.policy_config import ResolvedPolicyBinding
-from sequifier.config.sequence_import_config import PreparePolicyConfig
 from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.episode_corpus import EpisodeMetadata, episode_metadata
 from sequifier.io.feature_fitting import (
@@ -32,9 +31,9 @@ from sequifier.io.sequence import (
     with_domain_record,
 )
 from sequifier.io.window_placement import (
+    SPLIT_VALUE_COLUMN,
     SplitWindowPlan,
     cutoff_intervals,
-    split_intervals,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
@@ -122,8 +121,9 @@ class PolicyFit:
     def observe(self, table, audit):
         length = audit.usable + 1
         if not self.all_data and audit.assigned is None:
-            bounds = audit.bounds or split_intervals(len(table), self.plan.ratios)
-            length = min(length, bounds[0][1])
+            length = min(
+                length, self.plan.training_length(len(table), bounds=audit.bounds)
+            )
         rows = _action_features(
             pl.from_arrow(table.slice(0, length)), self.policy, self.layout.actions
         )
@@ -174,17 +174,10 @@ class PolicyFit:
         return self.observe(self.table(source, source.load()), audit)
 
 
-def _episode_bounds(raw, episode, config):
-    from sequifier.preprocess import (
-        SPLIT_VALUE_COLUMN,
-        _add_normalized_split_column,
-        _normalized_split_cutoffs,
-    )
-
-    cutoffs = _normalized_split_cutoffs(config.split_values)
-    if cutoffs is None:
+def _episode_bounds(raw, episode, cutoff):
+    if cutoff is None:
         return None
-    column = config.split_column
+    column = cutoff.column
     if column in episode.observations:
         frame = pl.DataFrame({column: episode.observations[column]})
     elif column in episode.static_inputs:
@@ -193,18 +186,15 @@ def _episode_bounds(raw, episode, config):
         )
     else:
         frame = raw.columns_at(episode.positions, [column])
-    values = _add_normalized_split_column(
-        frame, column, config.split_values, episode.episode_id
-    )[SPLIT_VALUE_COLUMN]
+    values = cutoff.normalize(frame, episode.episode_id)[SPLIT_VALUE_COLUMN]
     if values.null_count():
         raise ValueError("split_column must contain a value for every observation")
-    return cutoff_intervals(values.to_numpy(), cutoffs)
+    return cutoff_intervals(values.to_numpy(), cutoff.thresholds)
 
 
 @dataclass
 class AuditEpisode:
     fit: PolicyFit
-    config: PreparePolicyConfig
     combined: bool
 
     def __call__(self, source, ordinal):
@@ -213,7 +203,9 @@ class AuditEpisode:
         record = episode_metadata(episode, self.fit.policy)
         usable = record.eligible_length
         bounds = (
-            _episode_bounds(raw, episode, self.config) if usable is not None else None
+            _episode_bounds(raw, episode, self.fit.plan.cutoff)
+            if usable is not None
+            else None
         )
         audit = EpisodeAudit(ordinal, record, usable, bounds)
         table = self.fit.table(source, episode)

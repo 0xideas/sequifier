@@ -193,10 +193,7 @@ class InferenceMetadataSource:
                 )
         if layout == "stored" and self.storage is not None:
             stored = self.storage.storage_layout
-            if (metadata.max_target_offset, metadata.stored_window_layout_version) != (
-                stored.max_target_offset,
-                stored.version,
-            ):
+            if metadata.max_target_offset != stored.max_target_offset:
                 raise ValueError(
                     f"Inference metadata storage_layout does not match {self.label}."
                 )
@@ -267,7 +264,6 @@ def _assert_folder_metadata_matches(
         allow_wider_layout
         and folder_layout.window_length > expected_layout.window_length
         and folder_layout.max_target_offset == expected_layout.max_target_offset
-        and folder_layout.version == expected_layout.version
     )
     if not layout_matches:
         mismatches.append("storage_layout")
@@ -371,8 +367,8 @@ def _resolve_policy_inference(
         from sequifier.config.policy_train_config import SequenceSourceConfig
         from sequifier.trajectory.sources import resolve_source
 
-        path = (root / config.data_path).resolve()
-        split_paths = [(root / part).resolve() for part in metadata.split_paths]
+        path = (root / config.data_path).absolute()
+        split_paths = [(root / part).absolute() for part in metadata.split_paths]
         split = (
             metadata.split_names[split_paths.index(path)]
             if metadata_path is not None and path in split_paths
@@ -396,7 +392,7 @@ def _resolve_policy_inference(
         source = SequenceSourceConfig(
             split=split,
             paths=[] if split is not None else [str(path)],
-            metadata_config_path=str(metadata_path.resolve())
+            metadata_config_path=str(metadata_path.absolute())
             if metadata_path
             else None,
             static_data_path=config.static_data_path,
@@ -427,25 +423,44 @@ def load_inferer_config(
     from sequifier.config.command_ownership import apply_run_overrides
 
     config_values, cli_values = apply_run_overrides(config_values, cli_values)
-    from sequifier.config.inference_request import REQUESTS, inference_overrides
+    from sequifier.config.inference_request import (
+        REQUESTS,
+        inference_overrides,
+        normalize_request_inputs,
+    )
 
     composed = merge_config_fragments((config_values, inference_overrides(cli_values)))
-    public_request = REQUESTS.validate_python(composed)
+    normalize_request_inputs(composed)
+    from sequifier.config.command_ownership import bind_request_seed
+
+    public_request = REQUESTS.validate_python(
+        bind_request_seed(composed, 0) if workspace_stack is not None else composed
+    )
     workspace = None
     if workspace_stack is not None:
         from sequifier.io.inference_workspace import inference_workspace
 
-        authored_seed = composed.get("run", {}).get("reproducibility", {}).get("seed")
         workspace = workspace_stack.enter_context(
             inference_workspace(
                 public_request,
                 preview=preview,
-                random_seed=authored_seed == "random",
+                authored=composed,
                 skip_metadata=skip_metadata,
             )
         )
         if workspace is None:
             return None
+        # A partial computation or repaired part must use the producing settings.
+        if not workspace.fresh:
+            values = dict(workspace.record["settings"]["effective"])
+            values.pop("metadata_source")
+            values["run"] = {
+                **values["run"],
+                "project_root": public_request.run.project_root,
+            }
+            public_request = REQUESTS.validate_python(
+                bind_request_seed(values, workspace.record["seed"])
+            )
         public_request.run.reproducibility.seed = workspace.record["seed"]
     config = _resolve_inference_request(public_request, skip_metadata, config_path)
     if preview and workspace is not None:
@@ -465,7 +480,7 @@ def _policy_training_route(values):
     from sequifier.config.training_resolution import TrainingSources
 
     root = Path(values.get("run", {}).get("project_root", "."))
-    path = (root / values["training_config_path"]).resolve()
+    path = (root / values["training_config_path"]).absolute()
     values["training_config_path"] = str(path)
     loaded = load_train_config_with_source(str(path), {}, False)
     config = loaded.config
@@ -477,7 +492,7 @@ def _policy_training_route(values):
             "Select an input.training_route.dataset from the training config"
         )
     sources = TrainingSources(
-        config, Path(config.run.project_root).resolve(), loaded.metadata
+        config, Path(config.run.project_root).absolute(), loaded.metadata
     )
     dataset = config.datasets[name]
     interface = dataset.model_interface
@@ -508,7 +523,7 @@ def _policy_training_route(values):
     ref = f"{name}.{refs[0]}"
     part = sources.parts[ref]
     if part.metadata_path is not None:
-        values.setdefault("metadata_config_path", str(part.metadata_path.resolve()))
+        values.setdefault("metadata_config_path", str(part.metadata_path.absolute()))
     if not values.get("data_path"):
         if part.indexed is None and part.spec.type not in {
             "indexed_sequence",
@@ -520,7 +535,7 @@ def _policy_training_route(values):
         path = sources.split_path(ref)
         if path is None:
             raise ValueError(f"{ref}: training view has no prepared data path")
-        values["data_path"] = str(Path(path).resolve())
+        values["data_path"] = str(Path(path).absolute())
         if hasattr(part.spec, "read_format"):
             values.setdefault("read_format", part.spec.read_format)
 
@@ -544,7 +559,7 @@ def _resolve_inference_request(public_request, skip_metadata, config_path):
     if route_path := authored_values.get("training_config_path"):
         root = authored_values.get("run", {}).get("project_root", ".")
         authored_values["training_config_path"] = str(
-            (Path(root) / route_path).resolve()
+            (Path(root) / route_path).absolute()
         )
     models = []
     request = InferenceConfig.model_validate(authored_values)
@@ -886,7 +901,6 @@ def _resolve_inference_config(
         storage_layout = StoredWindowLayout(
             window_view.context_length + window_view.target_offset,
             window_view.target_offset,
-            storage_layout.version,
         )
     elif indexed_view is not None:
         split_index = int(indexed_view.view["view"])
@@ -921,7 +935,7 @@ def _resolve_inference_config(
         alignment.validate_width(
             storage_layout.window_length, window_view, normalized_data_path
         )
-        if config.autoregressive_generation:
+        if config.generation_steps is not None:
             raise ValueError(
                 "Prediction aligned inference does not support autoregressive output"
             )
@@ -1007,8 +1021,7 @@ class _InferenceConfigBase(
     sample_from_distribution_columns: Optional[list[str]] = Field(default=None)
     infer_with_dropout: bool = Field(default=False)
     rollout: RolloutConfig | None = None
-    autoregressive_generation: bool = Field(default=False)
-    generation_steps: Optional[int] = Field(default=None)
+    generation_steps: int | None = Field(default=None, gt=0)
 
     def input_paths(self) -> list[str]:
         inputs = super().input_paths()
@@ -1079,7 +1092,6 @@ class InferenceConfig(
             "sample_from_distribution_columns",
             "decode_categories",
             "output_probabilities",
-            "autoregressive_generation",
             "generation_steps",
             "rollout",
         }
@@ -1115,13 +1127,20 @@ class ResolvedInferenceConfig(
 
     @model_validator(mode="after")
     def validate_generation_contract(self):
-        if not self.autoregressive_generation:
+        if self.generation_steps is None:
             return self
         if self.target_offset != 1:
             raise ValueError("Autoregressive generation requires target_offset=1")
-        if (self.generation_steps or 1) > 1:
+        if (
+            self.task != "forecast"
+            or not get_objective_class(self.training_objective).forward_looking
+        ):
+            raise ValueError(
+                "Autoregressive generation requires a forward-looking forecast"
+            )
+        if self.generation_steps > 1:
             validate_generation_inputs(
-                self.dataset_metadata.image_sources,
+                [*self.input_columns, *self.dataset_metadata.image_sources],
                 self.target_columns,
                 self.generation_inputs,
             )
@@ -1141,7 +1160,7 @@ class ResolvedInferenceConfig(
     def validate_numeric_rollout(self):
         if self.rollout is None:
             return self
-        if self.autoregressive_generation or self.generation_steps is not None:
+        if self.generation_steps is not None:
             raise ValueError(
                 "rollout uses max_steps, not autoregressive/generation_steps"
             )
@@ -1240,6 +1259,8 @@ class ResolvedInferenceConfig(
             self.prediction_length = objective_class.default_prediction_length(
                 self.window_view.context_length
             )
+        if self.generation_steps is not None and self.prediction_length != 1:
+            raise ValueError("Autoregressive generation requires prediction_length=1")
         if objective_class.forward_looking:
             decoded_length = (
                 self.window_view.context_length - self.decoder_support_length + 1
@@ -1288,58 +1309,6 @@ class ResolvedInferenceConfig(
         ):
             raise ValueError(f"{self.training_config_path} does not exist")
         return self
-
-    @field_validator("generation_steps")
-    @classmethod
-    @beartype
-    def validate_generation_steps(cls, v: Optional[int], info: Any) -> Optional[int]:
-        if v is None and info.data.get("autoregressive_generation") is True:
-            raise ValueError(
-                "If autoregressive_generation==True, 'generation_steps' needs to be set to an integer value."
-            )
-        if v is not None and v < 1:
-            raise ValueError("generation_steps must by >= 1.")
-        if v is not None and v > 1:
-            if not info.data.get("autoregressive_generation"):
-                raise ValueError(
-                    f"'generation_steps' can only be larger than 1 if 'autoregressive_generation' is true: {info.data.get('autoregressive_generation')}"
-                )
-
-            validate_generation_inputs(
-                info.data.get("input_columns") or [],
-                info.data.get("target_columns") or [],
-                info.data.get("generation_inputs") or {},
-            )
-        return v
-
-    @field_validator("autoregressive_generation")
-    @classmethod
-    @beartype
-    def validate_autoregressive(cls, v: bool, info: Any):
-        if v and info.data.get("task") == "embedding":
-            raise ValueError(
-                "Autoregressive inference is not possible for embedding models"
-            )
-        if (
-            v
-            and info.data.get("prediction_length") is not None
-            and info.data.get("prediction_length") > 1
-        ):
-            raise ValueError(
-                "Autoregressive inference is not possible for models with prediction_length > 1"
-            )
-        if (
-            v
-            and info.data.get("training_objective") is not None
-            and not get_objective_class(
-                info.data.get("training_objective")
-            ).forward_looking
-        ):
-            raise ValueError(
-                "Autoregressive inference is not possible with BERT-style models."
-            )
-
-        return v
 
     @field_validator("data_path")
     @classmethod

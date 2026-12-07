@@ -120,18 +120,12 @@ class LocalStrategy:
         return optimizer.state_dict()
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        network.load_state_dict(canonicalize_state_dict(state))
+        network.load_state_dict(state)
 
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
     ) -> None:
         optimizer.load_state_dict(state)
-        for name, parameter in network.named_parameters():
-            if ".prediction_scales.log_scales." in name:
-                slots = optimizer.state.get(parameter, {})
-                for key, value in slots.items():
-                    if key != "step" and isinstance(value, Tensor) and value.ndim == 0:
-                        slots[key] = value.reshape(1)
 
     def gather_objects(self, value: Any) -> list[Any]:
         return [value]
@@ -298,14 +292,11 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
         return get_optimizer_state_dict(network, optimizer, options=options)
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        state = canonicalize_state_dict(state)
-        for key, tensor in state.items():
-            if ".prediction_scales.log_scales." in key and tensor.ndim == 0:
-                state[key] = tensor.reshape(1)
         if self.cpu_offload:
             from torch.distributed.tensor import DTensor, distribute_tensor
 
             local = network.state_dict()
+            state = dict(state)
             for key, tensor in state.items():
                 target = local.get(key)
                 if isinstance(target, DTensor):
@@ -324,21 +315,11 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
     ) -> None:
-        state = dict(state)
-        slots = dict(state["state"])
+        slots = state["state"]
         if not slots:
             # SGD without momentum has no tensor state for DCP to distribute.
             optimizer.load_state_dict(state)
             return
-        for name, values in slots.items():
-            if isinstance(name, str) and ".prediction_scales.log_scales." in name:
-                slots[name] = {
-                    key: value.reshape(1)
-                    if key != "step" and isinstance(value, Tensor) and value.ndim == 0
-                    else value
-                    for key, value in values.items()
-                }
-        state["state"] = slots
         # DCP allocates destination slots for every trainable parameter. A route
         # that never received a gradient must still have no momentum or step.
         inactive = [
