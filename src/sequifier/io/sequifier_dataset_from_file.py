@@ -64,12 +64,12 @@ class SequifierDatasetFromFile(WindowDataset):
         if not self.sample_count:
             raise ValueError("No usable model windows were found in the dataset.")
         self.target_samples = len(range(self.rank, self.sample_count, self.world_size))
-        for mask in self.chunk.depth_valid_masks.values():
+        for mask in self.chunk.payload.depth_valid_masks.values():
             mask.share_memory_()
         if config.device.startswith("cuda"):
-            self.chunk.sequences = {
+            self.chunk.payload.sequences = {
                 name: tensor.pin_memory()
-                for name, tensor in self.chunk.sequences.items()
+                for name, tensor in self.chunk.payload.sequences.items()
             }
         logger.info(f"Dataset loaded with {self.sample_count} samples.")
 

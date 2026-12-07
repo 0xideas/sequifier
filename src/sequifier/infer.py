@@ -1,8 +1,7 @@
 import json
 import os
-import warnings
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -46,6 +45,7 @@ from sequifier.io.output_paths import (
     unique_paths,
 )
 from sequifier.io.preprocessing import denormalize_values
+from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
@@ -204,19 +204,13 @@ def _seed_inference(config):
 
 
 @beartype
-def load_pt_dataset(
-    data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
-) -> Iterator[Any]:
-    """Yield a percentage slice of sorted top-level PT files."""
+def load_pt_dataset(data_path: str, partition=(0, 1)) -> Iterator[Any]:
+    """Yield the assigned sorted top-level PT files."""
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
     from sequifier.config.metadata import validate_persisted_metadata_versions
     from sequifier.io.pt_payload import load_pt_payload
 
     pt_files = table_members(data_path, "pt")
-
-    total = len(pt_files)
-    start_idx = int(total * start_pct / 100)
-    end_idx = int(total * end_pct / 100)
 
     metadata_path = Path(data_path) / "metadata.json"
     layouts, classes = None, None
@@ -225,24 +219,16 @@ def load_pt_dataset(
         validate_persisted_metadata_versions(metadata)
         layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
         classes = metadata["n_classes"]
-    for pt_file in pt_files[start_idx + partition[0] : end_idx : partition[1]]:
+    for pt_file in pt_files[partition[0] :: partition[1]]:
         yield load_pt_payload(pt_file, layouts=layouts, n_classes=classes)
 
 
 @beartype
-def load_parquet_folder_dataset(
-    data_path: str, start_pct: float, end_pct: float, partition=(0, 1)
-) -> Iterator[Any]:
-    """Yield a percentage slice of sorted top-level Parquet files."""
+def load_parquet_folder_dataset(data_path: str, partition=(0, 1)) -> Iterator[Any]:
+    """Yield the assigned sorted top-level Parquet files."""
     parquet_files = table_members(data_path, "parquet")
 
-    total = len(parquet_files)
-    start_idx = int(total * start_pct / 100)
-    end_idx = int(total * end_pct / 100)
-
-    for parquet_file in parquet_files[
-        start_idx + partition[0] : end_idx : partition[1]
-    ]:
+    for parquet_file in parquet_files[partition[0] :: partition[1]]:
         yield pl.read_parquet(parquet_file)
 
 
@@ -339,28 +325,15 @@ class WindowedInferenceBatch:
 @beartype
 def _windowed_inference_batch_from_storage(
     config: ResolvedInferenceConfig,
-    sequences: dict[str, torch.Tensor],
-    sequence_ids: torch.Tensor,
-    subsequence_ids: torch.Tensor,
-    start_positions: torch.Tensor,
-    left_pad_lengths: torch.Tensor,
-    depth_valid_masks: Optional[dict[str, torch.Tensor]] = None,
-    split_start_positions: Optional[torch.Tensor] = None,
-    split_end_positions: Optional[torch.Tensor] = None,
+    payload: StoredTensorBatch,
 ) -> WindowedInferenceBatch:
-    from sequifier.io.window_sampling import target_valid_from_offsets
-
-    effective_split_start_positions: torch.Tensor = (
-        start_positions + left_pad_lengths
-        if split_start_positions is None
-        else split_start_positions
-    )
-    effective_split_end_positions: torch.Tensor = (
-        start_positions + config.storage_layout.window_length
-        if split_end_positions is None
-        else split_end_positions
+    from sequifier.io.static_features import table_for_config
+    from sequifier.io.window_sampling import (
+        gather_window_inputs,
+        target_valid_from_offsets,
     )
 
+    left_pad_lengths = payload.left_pad_lengths
     plan = resolve_window_sampling_plan(
         config.storage_layout,
         config.window_view,
@@ -384,72 +357,33 @@ def _windowed_inference_batch_from_storage(
         sample_index = plan.build_index(
             left_pad_lengths,
             target_valid_from_offsets(
-                left_pad_lengths, start_positions, effective_split_start_positions
+                left_pad_lengths,
+                payload.start_item_positions,
+                payload.split_start_item_positions,
             ),
         )
         logical_indices = torch.arange(len(sample_index), dtype=torch.int64)
         stored_rows, input_starts = sample_index.resolve(logical_indices)
-    inputs = {
-        column: plan.gather(
-            sequences[column],
-            stored_rows,
-            input_starts,
-        )
-        for column in config.input_columns
-    }
-    if config.static_columns:
-        from sequifier.io.static_features import table_for_config
-
-        static_table = table_for_config(config)
-        assert static_table is not None
-        inputs.update(static_table.lookup(sequence_ids[stored_rows]))
-    metadata = plan.build_masks(
-        left_pad_lengths[stored_rows],
+    inputs, metadata = gather_window_inputs(
+        payload,
+        config.input_columns,
+        plan,
+        stored_rows,
         input_starts,
+        config.image_store(),
     )
-    relative_positions = torch.arange(
-        config.window_view.context_length, dtype=torch.int64
-    )
-    target_positions = (
-        start_positions[stored_rows, None]
-        + input_starts[:, None]
-        + config.window_view.target_offset
-        + relative_positions[None, :]
-    )
-    metadata["target_valid_mask"] &= (
-        target_positions >= effective_split_start_positions[stored_rows, None]
-    ) & (target_positions < effective_split_end_positions[stored_rows, None])
-    if (
-        config.dataset_metadata.image_sources
-        or config.dataset_metadata.preconditioning_image is not None
-    ):
-        image_store = config.image_store()
-        assert image_store is not None
-        input_positions = (
-            start_positions[stored_rows, None]
-            + input_starts[:, None]
-            + relative_positions[None, :]
-        )
-        images, image_masks = image_store.gather(
-            sequence_ids[stored_rows],
-            input_positions,
-            metadata["attention_valid_mask"],
-        )
-        inputs.update(images)
-        metadata.update(image_masks)
-    for name, mask in (depth_valid_masks or {}).items():
-        metadata[depth_mask_metadata_key(name)] = plan.gather(
-            mask, stored_rows, input_starts
-        )
+    static = table_for_config(config)
+    if static is not None:
+        inputs.update(static.lookup(payload.sequence_ids[stored_rows]))
     return WindowedInferenceBatch(
         inputs=inputs,
         metadata=metadata,
-        sequence_ids=sequence_ids[stored_rows],
-        subsequence_ids=subsequence_ids[stored_rows],
-        model_start_positions=start_positions[stored_rows] + input_starts,
+        sequence_ids=payload.sequence_ids[stored_rows],
+        subsequence_ids=payload.subsequence_ids[stored_rows],
+        model_start_positions=payload.start_item_positions[stored_rows] + input_starts,
         window_start_offsets=input_starts,
-        split_start_positions=effective_split_start_positions[stored_rows],
-        split_end_positions=effective_split_end_positions[stored_rows],
+        split_start_positions=payload.split_start_item_positions[stored_rows],
+        split_end_positions=payload.split_end_item_positions[stored_rows],
     )
 
 
@@ -475,33 +409,18 @@ def _windowed_inference_batch_from_dataframe(
         config.storage_layout.window_length,
         sort_rows=False,
     )
-    return _windowed_inference_batch_from_storage(
-        config,
-        payload.sequences,
-        payload.sequence_ids,
-        payload.subsequence_ids,
-        payload.start_item_positions,
-        payload.left_pad_lengths,
-        split_start_positions=payload.split_start_item_positions,
-        split_end_positions=payload.split_end_item_positions,
-    )
+    return _windowed_inference_batch_from_storage(config, payload)
 
 
 @beartype
 def _windowed_inference_batch_from_pt(
     config: ResolvedInferenceConfig,
-    data: Any,
+    data: StoredTensorBatch,
     column_data_types: dict[str, torch.dtype],
 ) -> WindowedInferenceBatch:
-    from sequifier.io.pt_payload import StoredTensorBatch, validate_tensor_inputs
+    from sequifier.io.pt_payload import validate_tensor_inputs
 
-    if not isinstance(data, StoredTensorBatch):
-        raise TypeError(f"Unsupported preprocessed PT payload: {type(data).__name__}")
-    sequences = data.sequences
-    sequence_ids = data.sequence_ids
-    subsequence_ids = data.subsequence_ids
-    start_positions = data.start_item_positions
-    left_pad_lengths = data.left_pad_lengths
+    sequences = dict(data.sequences)
     layouts = config.dataset_metadata.depth_layouts
     selected = layouts.relevant_layouts(config.input_columns)
     masks = {name: data.depth_valid_masks[name] for name in selected.root}
@@ -526,15 +445,7 @@ def _windowed_inference_batch_from_pt(
             config.storage_layout.window_length,
         )
     return _windowed_inference_batch_from_storage(
-        config,
-        sequences,
-        sequence_ids,
-        subsequence_ids,
-        start_positions,
-        left_pad_lengths,
-        depth_valid_masks=masks,
-        split_start_positions=data.split_start_item_positions,
-        split_end_positions=data.split_end_item_positions,
+        config, replace(data, sequences=sequences, depth_valid_masks=masks)
     )
 
 
@@ -550,8 +461,6 @@ def _windowed_inference_batch(
             data,
             column_data_types,
         )
-    from sequifier.io.pt_payload import StoredTensorBatch
-
     if isinstance(data, StoredTensorBatch):
         return _windowed_inference_batch_from_pt(
             config,
@@ -600,7 +509,6 @@ def _indexed_inference_batches(config, partition=(0, 1)):
 @beartype
 def infer_worker(
     config: ResolvedInferenceConfig,
-    percentage_limits: tuple[float, float] = (0.0, 100.0),
     *,
     partition=(0, 1),
 ):
@@ -622,16 +530,15 @@ def infer_worker(
                 }
             )
             config._indexed_view = view
-            return infer_worker(config, percentage_limits)
+            return infer_worker(config, partition=partition)
     if config.run.execution.parallel is not None:
         from sequifier.io.parallel_inference import run_parallel_inference
 
-        return run_parallel_inference(config, percentage_limits)
+        return run_parallel_inference(config)
     logger.info(f"Reading data from '{config.data_path}'...")
     is_folder_input = not indexed and os.path.isdir(
         normalize_path(config.data_path, config.project_root)
     )
-    start_pct, end_pct = percentage_limits
     dataset = None
     if not is_folder_input and not indexed:
         # Standalone Single-File Path Execution
@@ -658,13 +565,9 @@ def infer_worker(
             dataset = _indexed_inference_batches(config, partition)
         elif is_folder_input:
             if config.read_format == "pt":
-                dataset = load_pt_dataset(
-                    config.data_path, start_pct, end_pct, partition
-                )
+                dataset = load_pt_dataset(config.data_path, partition)
             elif config.read_format == "parquet":
-                dataset = load_parquet_folder_dataset(
-                    config.data_path, start_pct, end_pct, partition
-                )
+                dataset = load_parquet_folder_dataset(config.data_path, partition)
 
         if dataset is None:
             raise Exception(
@@ -681,11 +584,8 @@ def infer_worker(
             if config.output_path is not None and config.output_probabilities:
                 part_count = 1
                 if is_folder_input:
-                    total = len(table_members(config.data_path, config.read_format))
                     part_count = len(
-                        range(total)[
-                            int(total * start_pct / 100) : int(total * end_pct / 100)
-                        ]
+                        table_members(config.data_path, config.read_format)
                     )
                 validate_probability_destinations(
                     config, model_id, inferer.target_column_types, part_count
@@ -926,9 +826,6 @@ def infer_embedding(
     partition=(0, 1),
 ) -> None:
     """Write embeddings for each dataset chunk."""
-    data_path = config.data_path
-    if data_path is None:
-        raise ValueError("data_path must be provided or resolved from metadata")
     for local_index, data in enumerate(dataset):
         data_id = partition[0] + local_index * partition[1]
         if not needs_part(config, model_id, data_id):
@@ -937,18 +834,11 @@ def infer_embedding(
         windowed = _windowed_inference_batch(config, data, column_data_types)
         if windowed.sequence_ids.numel() == 0:
             continue
-        if isinstance(data, pl.DataFrame) and configured_window_stride(config) is None:
-            embeddings = get_embeddings(
-                config, inferer, data, column_data_types, windowed=windowed
-            )
-        else:
-            embeddings = inferer.infer_embedding(
-                {key: value.numpy() for key, value in windowed.inputs.items()},
-                metadata={
-                    key: value.numpy() for key, value in windowed.metadata.items()
-                },
-                column_data_types=column_data_types,
-            )
+        embeddings = inferer.infer_embedding(
+            {key: value.numpy() for key, value in windowed.inputs.items()},
+            metadata={key: value.numpy() for key, value in windowed.metadata.items()},
+            column_data_types=column_data_types,
+        )
         model_start_positions = windowed.model_start_positions.numpy()
         if config.aligned_data_path:
             # The embedding at each selected model position represents the
@@ -1064,52 +954,19 @@ def infer_generative(
     if config.rollout is not None:
         infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
         return
-    data_path = config.data_path
-    if data_path is None:
-        raise ValueError("data_path must be provided or resolved from metadata")
     for local_index, data in enumerate(dataset):
         data_id = partition[0] + local_index * partition[1]
         if not needs_part(config, model_id, data_id):
             continue
-        if config.autoregressive_generation and isinstance(data, pl.DataFrame):
+        if config.generation_steps is not None and isinstance(data, pl.DataFrame):
             data = _autoregressive_seed_dataframe(config, data)
         windowed = _windowed_inference_batch(config, data, column_data_types)
         if windowed.sequence_ids.numel() == 0:
             continue
-        if config.autoregressive_generation and inferer.prediction_length != 1:
-            raise ValueError(
-                "prediction_length must be 1 for autoregressive inference, "
-                f"got {inferer.prediction_length}"
-            )
-
-        total_steps = (
-            config.generation_steps
-            if config.autoregressive_generation and config.generation_steps is not None
-            else 1
+        total_steps = config.generation_steps or 1
+        probs, preds = forecast_steps(
+            config, inferer, windowed, column_data_types, total_steps
         )
-        if (
-            isinstance(data, pl.DataFrame)
-            and total_steps == 1
-            and not config.dataset_metadata.image_sources
-            and config.dataset_metadata.preconditioning_image is None
-            and configured_window_stride(config) is None
-            and (not config.aligned_data_path or config.prediction_alignment_steps == 1)
-        ):
-            probs, preds = get_probs_preds_from_df(
-                config,
-                inferer,
-                data,
-                column_data_types,
-            )
-        else:
-            probs, preds = get_probs_preds_from_dict(
-                config,
-                inferer,
-                windowed.inputs,
-                windowed.metadata,
-                column_data_types,
-                total_steps,
-            )
 
         if total_steps == 1:
             output_count_per_window = inferer.prediction_length
@@ -1411,9 +1268,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
 
     def predict(history):
         inputs, masks = codec.model_inputs(history)
-        predictions = inferer.infer_generative(
-            inputs, masks, column_data_types=column_data_types, return_probs=False
-        )
+        predictions = inferer.forecast_outputs(inputs, masks, column_data_types)
         decoded = {}
         for column in config.target_columns:
             value = np.asarray(predictions[column])
@@ -1481,18 +1336,15 @@ def _merge_forecast_steps(
 
 
 @beartype
-def get_probs_preds_from_dict(
+def forecast_steps(
     config: Any,
     inferer: "Inferer",
-    data: dict[str, torch.Tensor],
-    metadata: dict[str, torch.Tensor],
+    windowed: WindowedInferenceBatch,
     column_data_types: dict[str, torch.dtype],
     total_steps: int = 1,
 ) -> tuple[Optional[dict[str, np.ndarray]], dict[str, np.ndarray]]:
-    """Infer PT predictions, flattened sample-major across autoregressive steps."""
-
-    if not isinstance(total_steps, int) or total_steps < 1:
-        raise ValueError("generation budget must be a positive integer")
+    """Advance prepared windows and collect sample-major predictions for each step."""
+    data, metadata = windowed.inputs, windowed.metadata
     X = {
         key: tensor.numpy()
         for key, tensor in data.items()
@@ -1520,25 +1372,12 @@ def get_probs_preds_from_dict(
     probability_steps = []
 
     for i in range(total_steps):
-        if config.output_probabilities:
-            probs_for_step = inferer.infer_generative(
-                X,
-                metadata_for_step,
-                column_data_types=column_data_types,
-                return_probs=True,
-            )
-            preds_for_step = inferer.infer_generative(
-                None, metadata_for_step, probs_for_step
-            )
-            probability_steps.append(probs_for_step)
-        else:
-            probs_for_step = None
-            preds_for_step = inferer.infer_generative(
-                X,
-                metadata_for_step,
-                column_data_types=column_data_types,
-                return_probs=False,
-            )
+        outputs = inferer.forecast_outputs(X, metadata_for_step, column_data_types)
+        preds_for_step, probabilities = inferer.decode_outputs(
+            outputs, include_probabilities=config.output_probabilities
+        )
+        if probabilities is not None:
+            probability_steps.append(probabilities)
         prediction_steps.append(preds_for_step)
         if i + 1 == total_steps:
             break
@@ -1587,60 +1426,6 @@ def get_probs_preds_from_dict(
         else None
     )
     return (final_probs, final_preds)
-
-
-@beartype
-def get_embeddings(
-    config: Any,
-    inferer: "Inferer",
-    data: pl.DataFrame,
-    column_data_types: dict[str, torch.dtype],
-    windowed: Optional[WindowedInferenceBatch] = None,
-) -> np.ndarray:
-    """Infer embeddings from a Polars chunk, reusing prepared windows when supplied."""
-    if windowed is None:
-        windowed = _windowed_inference_batch_from_dataframe(
-            config,
-            data,
-            column_data_types,
-        )
-    embeddings = inferer.infer_embedding(
-        {key: value.numpy() for key, value in windowed.inputs.items()},
-        metadata={key: value.numpy() for key, value in windowed.metadata.items()},
-        column_data_types=column_data_types,
-    )
-
-    return embeddings
-
-
-@beartype
-def get_probs_preds_from_df(
-    config: Any,
-    inferer: "Inferer",
-    data: pl.DataFrame,
-    column_data_types: dict[str, torch.dtype],
-) -> tuple[Optional[dict[str, np.ndarray]], dict[str, np.ndarray]]:
-    """Infer non-autoregressive predictions from a Polars chunk."""
-    windowed = _windowed_inference_batch_from_dataframe(
-        config,
-        data,
-        column_data_types,
-    )
-    X = {key: value.numpy() for key, value in windowed.inputs.items()}
-    metadata_np = {key: value.numpy() for key, value in windowed.metadata.items()}
-
-    if config.output_probabilities:
-        probs = inferer.infer_generative(
-            X, metadata_np, column_data_types=column_data_types, return_probs=True
-        )
-        preds = inferer.infer_generative(None, metadata_np, probs)
-    else:
-        probs = None
-        preds = inferer.infer_generative(
-            X, metadata_np, column_data_types=column_data_types
-        )
-
-    return (probs, preds)
 
 
 @beartype
@@ -1807,40 +1592,28 @@ class Inferer:
         self,
         values: np.ndarray,
         *,
-        is_log_probabilities: bool,
-        target_column: Optional[str] = None,
+        target_column: str,
     ) -> np.ndarray:
         """Remove the input-only BERT mask class and renormalize rows."""
         if self.training_objective != "bert":
             return values
 
         decoder_ids = self.target_decoder_ids.get(
-            target_column or "", list(range(values.shape[-1]))
+            target_column, range(values.shape[-1])
         )
         if SPECIAL_TOKEN_IDS.mask not in decoder_ids:
             return values
         mask_id = decoder_ids.index(SPECIAL_TOKEN_IDS.mask)
 
         adjusted = np.array(values, copy=True)
-        if is_log_probabilities:
-            adjusted[..., mask_id] = -np.inf
-            row_max = np.max(adjusted, axis=-1, keepdims=True)
-            if not np.isfinite(row_max).all():
-                raise ValueError(
-                    "BERT categorical outputs contain no generatable classes."
-                )
-            log_normalizers = row_max + np.log(
-                np.exp(adjusted - row_max).sum(axis=-1, keepdims=True)
-            )
-            return adjusted - log_normalizers
-
-        adjusted[..., mask_id] = 0.0
-        row_sums = adjusted.sum(axis=-1, keepdims=True)
-        if not np.isfinite(row_sums).all() or np.any(row_sums <= 0):
-            raise ValueError(
-                "BERT categorical probabilities contain no generatable classes."
-            )
-        return adjusted / row_sums
+        adjusted[..., mask_id] = -np.inf
+        row_max = np.max(adjusted, axis=-1, keepdims=True)
+        if not np.isfinite(row_max).all():
+            raise ValueError("BERT categorical outputs contain no generatable classes.")
+        log_normalizers = row_max + np.log(
+            np.exp(adjusted - row_max).sum(axis=-1, keepdims=True)
+        )
+        return adjusted - log_normalizers
 
     @beartype
     def infer_embedding(
@@ -1850,90 +1623,45 @@ class Inferer:
         column_data_types: dict[str, torch.dtype],
     ) -> np.ndarray:
         """Return embeddings for a feature-array batch."""
-        assert x is not None
-        size = x[list(x.keys())[0]].shape[0]
-        embedding = self.adjust_and_infer_embedding(
-            x, size, metadata, column_data_types
+        return self.adjust_and_infer_embedding(
+            x, len(next(iter(x.values()))), metadata, column_data_types
         )
 
-        return embedding
-
     @beartype
-    def infer_generative(
-        self,
-        x: Optional[dict[str, np.ndarray]],
-        metadata: dict[str, np.ndarray],
-        probs: Optional[dict[str, np.ndarray]] = None,
-        return_probs: bool = False,
-        column_data_types: Optional[dict[str, torch.dtype]] = None,
-    ) -> dict[str, np.ndarray]:
-        """Return target probabilities or decoded predictions."""
-        if probs is None or (
-            x is not None and len(set(x.keys()).difference(set(probs.keys()))) > 0
-        ):  # type: ignore
-            assert x is not None
-            size = x[list(x.keys())[0]].shape[0]
-            if (
-                probs is not None
-                and len(set(x.keys()).difference(set(probs.keys()))) > 0
-            ):  # type: ignore
-                assert x is not None
-                warnings.warn(
-                    f"Not all keys in x are in probs - {x.keys() = } != {probs.keys() = }. Full inference is executed."
-                )
+    def forecast_outputs(self, x, metadata, column_data_types):
+        size = len(next(iter(x.values())))
+        outputs = self.adjust_and_infer_generative(x, size, metadata, column_data_types)
+        for name, values in outputs.items():
+            if np.any(values == np.inf):
+                raise ValueError(f"Inference resulted in infinite values for {name}")
+            if self.target_column_types.get(name) == "categorical":
+                outputs[name] = self._exclude_mask_token(values, target_column=name)
+        return outputs
 
-            outs = self.adjust_and_infer_generative(
-                x, size, metadata, column_data_types or {}
+    def decode_outputs(self, outputs, *, include_probabilities):
+        sampled = self.sample_from_distribution_columns or ()
+        decoded = dict(outputs)
+        distributions = {}
+        for name in self.target_columns:
+            if self.target_column_types[name] != "categorical":
+                continue
+            scores = outputs[name]
+            if include_probabilities or name in sampled:
+                weights = np.exp(scores - scores.max(axis=-1, keepdims=True))
+                distributions[name] = weights / weights.sum(axis=-1, keepdims=True)
+            indices = (
+                sample_with_cumsum(distributions[name])
+                if name in sampled
+                else scores.argmax(-1)
             )
-
-            for target_column, target_outs in outs.items():
-                if np.any(target_outs == np.inf):
-                    raise ValueError(
-                        f"Inference resulted in infinite values: {target_outs}"
-                    )
-
-            if return_probs:
-                preds = {
-                    target_column: outputs
-                    for target_column, outputs in outs.items()
-                    if self.target_column_types.get(target_column) != "categorical"
-                }
-                logits = {
-                    target_column: self._exclude_mask_token(
-                        outputs,
-                        is_log_probabilities=True,
-                        target_column=target_column,
-                    )
-                    for target_column, outputs in outs.items()
-                    if self.target_column_types.get(target_column) == "categorical"
-                }
-                return {**preds, **normalize(logits)}
-        else:
-            outs = dict(probs)
-
-        for target_column in self.target_columns:
-            if self.target_column_types[target_column] == "categorical":
-                outs[target_column] = self._exclude_mask_token(
-                    outs[target_column],
-                    is_log_probabilities=probs is None,
-                    target_column=target_column,
-                )
-                if (
-                    self.sample_from_distribution_columns is None
-                    or target_column not in self.sample_from_distribution_columns
-                ):
-                    outs[target_column] = outs[target_column].argmax(-1)
-                else:
-                    outs[target_column] = sample_with_cumsum(
-                        outs[target_column].reshape(-1, outs[target_column].shape[-1]),
-                        is_log_probs=(probs is None),
-                    ).reshape(outs[target_column].shape[:-1])
-                if target_column in self.target_decoder_ids:
-                    outs[target_column] = np.asarray(
-                        self.target_decoder_ids[target_column]
-                    )[outs[target_column]]
-
-        return outs
+            decoded[name] = (
+                np.asarray(self.target_decoder_ids[name])[indices]
+                if name in self.target_decoder_ids
+                else indices
+            )
+        return decoded, (
+            {**outputs, **distributions} if include_probabilities else None
+        )
 
     @beartype
     def adjust_and_infer_embedding(
@@ -1959,8 +1687,6 @@ class Inferer:
                 self.inference_model,
                 x_adjusted,
                 self.device,
-                size,
-                self.target_columns,
                 metadata=metadata_adjusted,
                 column_data_types=column_data_types,
             )
@@ -2122,42 +1848,11 @@ class Inferer:
 
 
 @beartype
-def normalize(outs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Softmax logits by target column."""
-    shifted_values = {
-        target_column: target_values - np.max(target_values, axis=-1, keepdims=True)
-        for target_column, target_values in outs.items()
-    }
-    exp_values = {
-        target_column: np.exp(target_values)
-        for target_column, target_values in shifted_values.items()
-    }
-    probs = {
-        target_column: target_values / np.sum(target_values, axis=-1, keepdims=True)
-        for target_column, target_values in exp_values.items()
-    }
-    return probs
-
-
-@beartype
-def sample_with_cumsum(probs: np.ndarray, is_log_probs: bool = True) -> np.ndarray:
-    """Sample class indices from log-probabilities or probabilities."""
-    if is_log_probs:
-        sampling_probs = np.exp(probs)
-    else:
-        sampling_probs = probs
-
-    if not np.isfinite(sampling_probs).all():
+def sample_with_cumsum(probabilities: np.ndarray) -> np.ndarray:
+    """Draw one class per prediction, retaining its sample and depth axes."""
+    if not np.isfinite(probabilities).all():
         raise ValueError("Sampling probabilities must be finite.")
-    if np.any(sampling_probs < 0):
-        raise ValueError("Sampling probabilities must be non-negative.")
-
-    row_sums = sampling_probs.sum(axis=1)
-    if not np.allclose(row_sums, 1.0):
-        raise ValueError("Sampling probabilities must sum to 1.0 for each row.")
-
-    cumulative_probs = np.cumsum(sampling_probs, axis=1)
-    cumulative_probs[:, -1] = 1.0
-    random_threshold = np.random.rand(cumulative_probs.shape[0], 1)
-    random_threshold = np.repeat(random_threshold, probs.shape[1], axis=1)
-    return (random_threshold < cumulative_probs).argmax(axis=1)
+    cumulative = probabilities.cumsum(axis=-1)
+    cumulative[..., -1] = 1.0
+    threshold = np.random.random((*probabilities.shape[:-1], 1))
+    return (threshold < cumulative).argmax(axis=-1)

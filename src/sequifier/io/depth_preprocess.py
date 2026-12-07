@@ -41,7 +41,6 @@ from sequifier.io.pt_payload import (
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
-from sequifier.io.window_placement import split_intervals
 from sequifier.planning.artifacts import ProjectFiles, differences
 
 
@@ -791,10 +790,8 @@ def _render_depth_sequence(job):
 
 def preprocess_depth(owner, selected_columns):
     from sequifier.preprocess import (
-        _between_sequence_assignments,
         _validate_cardinality_columns,
         _validate_declared_column_roles,
-        assign_sequence_to_split,
         load_precomputed_id_maps,
     )
 
@@ -818,7 +815,6 @@ def preprocess_depth(owner, selected_columns):
     )
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
     schema_types = None
-    sample_position_presence = None
     required: list[str] = []
     for filename in files:
         scan = (
@@ -834,19 +830,9 @@ def preprocess_depth(owner, selected_columns):
             )
         if not columns:
             columns = [c for c in schema if c not in reserved_columns]
-        current_has_positions = bool(configured_curriculum_columns) and all(
-            column in schema for column in configured_curriculum_columns
-        )
-        if configured_curriculum_columns and not current_has_positions:
-            missing = set(configured_curriculum_columns) - set(schema)
+        if missing := set(configured_curriculum_columns) - set(schema):
             raise ValueError(
                 f"{filename} is missing curriculum columns {sorted(missing)}"
-            )
-        if sample_position_presence is None:
-            sample_position_presence = current_has_positions
-        elif sample_position_presence != current_has_positions:
-            raise ValueError(
-                "The curriculum column must be present in every input file"
             )
         for curriculum_column in configured_curriculum_columns:
             if not schema[curriculum_column].is_integer():
@@ -882,7 +868,7 @@ def preprocess_depth(owner, selected_columns):
                 "Depth source files must use consistent selected feature dtypes"
             )
         schema_types = types
-    owner.has_sample_positions = bool(sample_position_presence)
+    owner.has_sample_positions = bool(configured_curriculum_columns)
     if not schema_types:
         raise ValueError("Depth preprocessing source is empty")
 
@@ -965,14 +951,9 @@ def preprocess_depth(owner, selected_columns):
     )
     sequence_counts = dict(sequence_counts)
     assignments = (
-        _between_sequence_assignments(
-            sequence_counts,
-            owner.window_plan,
-            config.seed,
-            owner._sequence_assignments(sequence_counts),
-        )
+        owner._sequence_assignments(sequence_counts)
         if config.split_method == "between_sequence"
-        else {}
+        else None
     )
     first_positions = dict(first_positions)
     existing = owner._frozen_metadata
@@ -981,8 +962,6 @@ def preprocess_depth(owner, selected_columns):
         frozen_layouts = DepthLayoutRegistryModel.model_validate(
             existing["depth_layouts"]
         )
-        if owner.indexed_prediction:
-            frozen_layouts = frozen_layouts.relevant_layouts(columns)
         if frozen_layouts != layouts:
             raise ValueError(
                 "metadata_config_path requires identical complete depth layouts"
@@ -1003,15 +982,11 @@ def preprocess_depth(owner, selected_columns):
     if existing is None:
         for sid, count in sequence_counts.items():
             if not config.normalize_on_all_data:
-                if config.split_method == "between_sequence":
-                    split = assignments.get(
-                        sid,
-                        assign_sequence_to_split(sid, config.split_ratios, config.seed),
-                    )
-                    if split != 0:
-                        continue
-                else:
-                    _, count = split_intervals(count, config.split_ratios)[0]
+                count = owner.window_plan.training_length(
+                    count, assignments[sid] if assignments is not None else None
+                )
+                if not count:
+                    continue
             fit_end[sid] = first_positions[sid] + count
     fit_plan = DepthFitPlan(
         layout,
@@ -1197,11 +1172,7 @@ def preprocess_depth(owner, selected_columns):
             sid,
             first_positions[sid],
             count,
-            assignments.get(
-                sid, assign_sequence_to_split(sid, config.split_ratios, config.seed)
-            )
-            if config.split_method == "between_sequence"
-            else None,
+            assignments[sid] if assignments is not None else None,
         )
         for sid, count in sequence_counts.items()
     )

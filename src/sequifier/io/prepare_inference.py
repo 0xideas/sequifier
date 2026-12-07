@@ -254,9 +254,7 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        run = Preprocessor(options)
-        run.sequence_table_provenance = sequence_provenance
-        run.run(indexed_writer=writer, indexed_prediction=True)
+        Preprocessor(options).prepare_prediction(writer, sequence_provenance)
     return IndexedView.load(destination / "predict.split.json")
 
 

@@ -259,7 +259,8 @@ class IndexedOutput:
     def capture_source(self, data, captured, part):
         return captured
 
-    def __init__(self, run, writer):
+    def __init__(self, run, writer, *, prediction=False):
+        self.prediction = prediction
         self.run = run
         self.writer = writer
         self.metadata = {}
@@ -307,15 +308,13 @@ class IndexedOutput:
         self.feature_columns = columns
         names = (
             ["predict"]
-            if run.indexed_prediction
+            if self.prediction
             else [str(index) for index in range(run.n_splits)]
         )
         metadata.update(
             split_paths=[f"{name}.split.json" for name in names],
             indexed_views=names,
-            split_names=["predict"]
-            if run.indexed_prediction
-            else list(run.config.splits),
+            split_names=["predict"] if self.prediction else list(run.config.splits),
             indexed_passthrough=run.config.indexed_passthrough,
             fit_split_indices=(
                 []
@@ -336,12 +335,11 @@ class IndexedOutput:
         for start, stop in zip(arrays.run_starts.tolist(), arrays.run_stops.tolist()):
             views = (
                 {}
-                if run.indexed_prediction
+                if self.prediction
                 else _place_sequence_windows_for_splits(
                     arrays,
                     start,
                     stop,
-                    run.config,
                     run.window_plan,
                     assignments,
                 )

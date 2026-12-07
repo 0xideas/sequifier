@@ -176,8 +176,6 @@ class InferenceRequest(ConfigModel):
         if "format" in output:
             values["write_format"] = output.pop("format")
         values.update(output)
-        if "generation_steps" in values:
-            values["autoregressive_generation"] = True
         return values
 
 

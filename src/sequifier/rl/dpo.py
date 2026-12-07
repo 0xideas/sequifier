@@ -62,19 +62,6 @@ def dpo_accounting(actor, reference, dataset, phase, positions):
     return accounting
 
 
-def evaluate_dpo(actor, reference, dataset, phase, strategy=None):
-    indices = (
-        range(strategy.rank, len(dataset), strategy.world_size)
-        if strategy
-        else range(len(dataset))
-    )
-    accounting = dpo_accounting(actor, reference, dataset, phase, indices)
-    return {
-        name.removeprefix("validation_"): total / len(dataset)
-        for (name, _), (total, _) in accounting.totals.items()
-    }
-
-
 def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
     actor, phase, data, reference = (
         context.actor.eval(),

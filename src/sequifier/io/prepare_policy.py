@@ -26,7 +26,6 @@ from sequifier.io.indexed_sequences import (
     EncodedItems,
     IndexedSequenceWriter,
 )
-from sequifier.io.policy_dataset import assign_policy_splits
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
@@ -726,22 +725,19 @@ def _assign_splits(config, fit, audits):
     if config.split_method == "within_sequence":
         plan.validate_training_share(plan.ratios)
         return
-    counts = [0] * len(config.splits)
     if config.split_method == "between_sequence":
-        sequences = [audit.record.sequence_id for audit in audits]
-        assignments = assign_policy_splits(
-            sequences,
-            [audit.record.group_id for audit in audits],
-            list(plan.ratios),
-            config.run.reproducibility.seed,
+        lengths = {audit.record.sequence_id: audit.record.length for audit in audits}
+        groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
+        assignments = plan.assign_sequences(
+            lengths, groups, config.run.reproducibility.seed
         )
-        for audit, split in zip(audits, assignments, strict=True):
-            audit.assigned = split
-            counts[split] += audit.record.length
-    else:
         for audit in audits:
-            for split, (low, high) in enumerate(audit.bounds):
-                counts[split] += high - low
+            audit.assigned = assignments[audit.record.sequence_id]
+        return
+    counts = [0] * len(plan.widths)
+    for audit in audits:
+        for split, (low, high) in enumerate(audit.bounds):
+            counts[split] += high - low
     plan.validate_training_share(counts)
 
 
@@ -819,7 +815,7 @@ def _audit_episodes(config, sources, fit, workers, combined):
     audits, names = [], {}
     jobs = [(index, index) for index in range(len(sources))]
     for audit, current, summary in episode_results(
-        AuditEpisode(fit, config, combined), sources, jobs, workers
+        AuditEpisode(fit, combined), sources, jobs, workers
     ):
         record = audit.record
         register_sequence_name(names, record.sequence_id, record.episode_id)

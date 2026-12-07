@@ -152,12 +152,9 @@ def infer_with_embedding_model(
     model: LoadedInferenceModel,
     x: list[dict[str, np.ndarray]],
     device: str,
-    size: int,
-    target_columns: list[str],
     metadata: list[dict[str, np.ndarray]],
     column_data_types: dict[str, torch.dtype],
 ) -> np.ndarray:
-    del size, target_columns
     sites = tuple(
         embedding_layer_trace_site(name) for name in model.config.embedding_layer_names
     )

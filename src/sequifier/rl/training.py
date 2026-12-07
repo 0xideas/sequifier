@@ -18,7 +18,6 @@ from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
-from sequifier.training.metrics import TOTAL_TARGET
 
 
 def action_nll(actor, batch):
@@ -121,17 +120,6 @@ def imitation_accounting(actor, dataset, indices, batch_size, objective):
                 partial(objective, accounting=accounting, previous=device.previous),
             )
     return accounting
-
-
-def evaluate_imitation(actor, dataset, batch_size, objective, strategy=None):
-    indices = (
-        range(strategy.rank, len(dataset), strategy.world_size)
-        if strategy
-        else range(len(dataset))
-    )
-    accounting = imitation_accounting(actor, dataset, indices, batch_size, objective)
-    key = f"validation_{objective.config.metric}", TOTAL_TARGET
-    return accounting.totals.get(key, (0.0, 0))[0] / len(dataset)
 
 
 def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, OfflineData]):

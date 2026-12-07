@@ -930,7 +930,7 @@ def _resolve_inference_config(
         alignment.validate_width(
             storage_layout.window_length, window_view, normalized_data_path
         )
-        if config.autoregressive_generation:
+        if config.generation_steps is not None:
             raise ValueError(
                 "Prediction aligned inference does not support autoregressive output"
             )
@@ -1016,8 +1016,7 @@ class _InferenceConfigBase(
     sample_from_distribution_columns: Optional[list[str]] = Field(default=None)
     infer_with_dropout: bool = Field(default=False)
     rollout: RolloutConfig | None = None
-    autoregressive_generation: bool = Field(default=False)
-    generation_steps: Optional[int] = Field(default=None)
+    generation_steps: int | None = Field(default=None, gt=0)
 
     def input_paths(self) -> list[str]:
         inputs = super().input_paths()
@@ -1088,7 +1087,6 @@ class InferenceConfig(
             "sample_from_distribution_columns",
             "decode_categories",
             "output_probabilities",
-            "autoregressive_generation",
             "generation_steps",
             "rollout",
         }
@@ -1124,13 +1122,20 @@ class ResolvedInferenceConfig(
 
     @model_validator(mode="after")
     def validate_generation_contract(self):
-        if not self.autoregressive_generation:
+        if self.generation_steps is None:
             return self
         if self.target_offset != 1:
             raise ValueError("Autoregressive generation requires target_offset=1")
-        if (self.generation_steps or 1) > 1:
+        if (
+            self.task != "forecast"
+            or not get_objective_class(self.training_objective).forward_looking
+        ):
+            raise ValueError(
+                "Autoregressive generation requires a forward-looking forecast"
+            )
+        if self.generation_steps > 1:
             validate_generation_inputs(
-                self.dataset_metadata.image_sources,
+                [*self.input_columns, *self.dataset_metadata.image_sources],
                 self.target_columns,
                 self.generation_inputs,
             )
@@ -1150,7 +1155,7 @@ class ResolvedInferenceConfig(
     def validate_numeric_rollout(self):
         if self.rollout is None:
             return self
-        if self.autoregressive_generation or self.generation_steps is not None:
+        if self.generation_steps is not None:
             raise ValueError(
                 "rollout uses max_steps, not autoregressive/generation_steps"
             )
@@ -1249,6 +1254,8 @@ class ResolvedInferenceConfig(
             self.prediction_length = objective_class.default_prediction_length(
                 self.window_view.context_length
             )
+        if self.generation_steps is not None and self.prediction_length != 1:
+            raise ValueError("Autoregressive generation requires prediction_length=1")
         if objective_class.forward_looking:
             decoded_length = (
                 self.window_view.context_length - self.decoder_support_length + 1
@@ -1297,58 +1304,6 @@ class ResolvedInferenceConfig(
         ):
             raise ValueError(f"{self.training_config_path} does not exist")
         return self
-
-    @field_validator("generation_steps")
-    @classmethod
-    @beartype
-    def validate_generation_steps(cls, v: Optional[int], info: Any) -> Optional[int]:
-        if v is None and info.data.get("autoregressive_generation") is True:
-            raise ValueError(
-                "If autoregressive_generation==True, 'generation_steps' needs to be set to an integer value."
-            )
-        if v is not None and v < 1:
-            raise ValueError("generation_steps must by >= 1.")
-        if v is not None and v > 1:
-            if not info.data.get("autoregressive_generation"):
-                raise ValueError(
-                    f"'generation_steps' can only be larger than 1 if 'autoregressive_generation' is true: {info.data.get('autoregressive_generation')}"
-                )
-
-            validate_generation_inputs(
-                info.data.get("input_columns") or [],
-                info.data.get("target_columns") or [],
-                info.data.get("generation_inputs") or {},
-            )
-        return v
-
-    @field_validator("autoregressive_generation")
-    @classmethod
-    @beartype
-    def validate_autoregressive(cls, v: bool, info: Any):
-        if v and info.data.get("task") == "embedding":
-            raise ValueError(
-                "Autoregressive inference is not possible for embedding models"
-            )
-        if (
-            v
-            and info.data.get("prediction_length") is not None
-            and info.data.get("prediction_length") > 1
-        ):
-            raise ValueError(
-                "Autoregressive inference is not possible for models with prediction_length > 1"
-            )
-        if (
-            v
-            and info.data.get("training_objective") is not None
-            and not get_objective_class(
-                info.data.get("training_objective")
-            ).forward_looking
-        ):
-            raise ValueError(
-                "Autoregressive inference is not possible with BERT-style models."
-            )
-
-        return v
 
     @field_validator("data_path")
     @classmethod

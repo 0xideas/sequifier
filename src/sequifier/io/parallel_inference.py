@@ -31,7 +31,7 @@ def assignments(models, devices, sharded):
         yield devices[slot], jobs
 
 
-def _run_slot(slot, *, config, limits, directory, repair, pending):
+def _run_slot(slot, *, config, directory, repair, pending):
     device, jobs = slot
     from sequifier.config.inference_common import ResolvedInferenceModel
     from sequifier.infer import _seed_inference, infer_worker
@@ -57,7 +57,7 @@ def _run_slot(slot, *, config, limits, directory, repair, pending):
                 original_seed, Path(path).stem, partition[0]
             ) % (2**32)
             _seed_inference(config)
-            infer_worker(config, limits, partition=partition)
+            infer_worker(config, partition=partition)
         for path, index in work.outputs.items():
             if not repair or path in repair:
                 result.append((path, work.work / f"output-{index}", work.parts[path]))
@@ -66,7 +66,7 @@ def _run_slot(slot, *, config, limits, directory, repair, pending):
         _active.reset(token)
 
 
-def run_parallel_inference(config, limits):
+def run_parallel_inference(config):
     devices = config.run.execution.parallel.devices
     models = [m.path for m in config._models]
     if len({Path(p).stem for p in models}) != len(models):
@@ -95,7 +95,6 @@ def run_parallel_inference(config, limits):
         worker = partial(
             _run_slot,
             config=child_config,
-            limits=limits,
             directory=directory,
             repair=parent.repair if parent else (),
             pending=parent.pending_parts if parent else None,
