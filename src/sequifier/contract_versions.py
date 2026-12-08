@@ -3,21 +3,21 @@
 
 class ContractVersions:
     # Checkpoint envelope and runner-owned payloads.
-    RUN_CHECKPOINT = 103
+    RUN_CHECKPOINT = 100
 
     # Portable artifacts and training telemetry.
-    MODEL_ARTIFACT = 102
-    BACKBONE_MANIFEST = 101
+    MODEL_ARTIFACT = 100
+    BACKBONE_MANIFEST = 100
 
     # Dataset storage and preprocessing resume records.
     PT_TENSOR_BATCH = 100
-    DATASET_TENSOR_METADATA = 101
-    DEPTH_TENSOR_METADATA = 101
-    INDEXED_SEQUENCES = 101
-    VIDEO_FRAME_INDEX = 101
+    DATASET_TENSOR_METADATA = 100
+    DEPTH_TENSOR_METADATA = 100
+    INDEXED_SEQUENCES = 100
+    VIDEO_FRAME_INDEX = 100
 
     # Rollout records and offline source manifests.
-    SEQUENCE_DATA_MANIFEST = 101
+    SEQUENCE_DATA_MANIFEST = 100
 
     FORECAST_ROLLOUT_ADAPTER = 100
     ONLINE_POLICY_ADAPTER = 100
