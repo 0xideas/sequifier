@@ -12,12 +12,15 @@ The transformer can be causal or masked (like BERT), emit predictions, autoregre
 
 Scaling across CPUs and GPUs, together with a self-supervised loss, enables the training of foundation models on large amounts of data, that learn general representations of a domain and support multiple downstream applications.
 
+<Diverse data visualisation, as suggested by ChatGPT>
 
 ## Why use sequifier?
 
 sequifier provides a *declarative interface* for the model you want, trained on your data. It boils down the architectural decisions you need to make to it's most concise form, and once defined, takes care of the implementation. It manages project state, so that the evolution of a modelling project remains tractable.
 
 Developing a foundation modelling repo with a general purpose machine learning framework, such as pytorch, jax or keras, is like an artisanal process, where a plethora of technical decisions need to be manually implemented, and unexpected interactions and edge cases warded off. Sequifier is the automation of this process: it translates technical decisions captured in a structured config into a scalable program that implements these decisions. You can focus on the training data, evaluation and architectural choices, instead of being bogged down in implementation details.
+
+sequifier also provides *state management*: As modelling projects evolve, keeping track of dependencies between datasets, configurations, checkpoints and predictions becomes increasingly difficult. Sequifier maintains project state, identifies which computations need to be rerun and reuses compatible existing artifacts. You can inspect the planned work before executing it. It does for foundation modelling what terraform does for cloud infrastructure management.
 
 pytorch, jax, keras
 
@@ -33,9 +36,7 @@ weaving with loom
 
 Language, image and video generation, protein modelling, and general-purpose robotics have large ecosystems of open-source software, supported by the enormous economic value that these domains provide. But many applications of foundation models are smaller, and do not promise trillions in economic value, but are nonetheless worth pursuing. Examples include specialised applications in finance, industrial automation, ecology, health, computer systems, biology and neuroscience, and consumer-facing applications. By standardising onto the general purpose framework that sequifier provides, we can amortise the development cost of model implementations and interpretability and experimentation tooling across many applications. This will lead to better, and better-understood, models across domains.
 
-In terms of UX, sequifier aims to become the *terraform for foundation modelling*: It provides a declarative interface to data preparation, model architecture, training and optimization hyperparameters, and inference.
-It also manages state and identifies mismatches between invoked configurations and the current recorded state of the project.
-
+In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficienctly expressive to give the user full control, and the project state should be transparently available.
 
 infographic of model economic value on log
 
