@@ -65,7 +65,7 @@ For fresh raw input and prepared prediction views, the adapter receives the orig
 reads the incoming action on each observation. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
 [inference options](configs/infer.md#policy-model-interfaces) and the
-[Python example](example_inputs/ppo_toy_control.py) using the shipped PPO scaffold.
+[Python example](example_inputs/ppo_toy_control.py) which accepts a PPO config path.
 
 Both modes accept a physical seed coordinate in the selected input split. Use exactly
 one selector. Existing configs can continue using a zero-based `seed_window_index`

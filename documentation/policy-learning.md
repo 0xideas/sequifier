@@ -1,13 +1,8 @@
 # Policy learning
 
-Use `sequifier train --config-path configs/train-policy.yaml`. All algorithms use
-`phases`; model interfaces and datasets follow the
-[training reference](configs/train.md). Use `sequifier make` to create standalone
-training configs for imitation learning, IQL, PPO, DPO and GRPO. The three control examples
-combine a [shared actor and binding](../src/sequifier/templates/control/actor.yaml)
-with the settings for [PPO](../src/sequifier/templates/control/train-ppo.yaml),
-[DPO](../src/sequifier/templates/control/train-dpo.yaml), or
-[GRPO](../src/sequifier/templates/control/train-grpo.yaml).
+Save your policy config as `configs/train-policy.yaml` and run
+`sequifier train --config-path configs/train-policy.yaml`. All algorithms use
+`phases`. Model interfaces and datasets follow the [training reference](configs/train.md).
 [Artifact transfer](supervised-policy-learning.md) covers joint real/categorical
 actions and mixed supervised/policy plans.
 

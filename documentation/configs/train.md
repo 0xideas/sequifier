@@ -1370,8 +1370,7 @@ the full value and Q prediction from normalized inputs. Environment interaction,
 action sampling, and phase orchestration run eagerly. Checkpoints and exported
 actors use the same weight format across modes.
 
-See the complete [supervised template](../../src/sequifier/templates/train-supervised.yaml),
-[policy template](../../src/sequifier/templates/train-policy.yaml), and
+See the complete [supervised template](../../src/sequifier/templates/train-supervised.yaml) and
 [supervised-to-policy template](../../src/sequifier/templates/train-supervised-to-policy.yaml).
 The [policy guide](../policy-learning.md) describes algorithm budgets and
 [the mixed-plan guide](../supervised-policy-learning.md) describes artifact handoffs.
