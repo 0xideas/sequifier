@@ -26,6 +26,11 @@ checkpoints/
 outputs/
 data/
 state/
+rollouts/
+configs/metadata_configs/
+.sequifier/
+.sequifier-preprocessing/
+.sequifier-inference/
 .DS_Store"""
 
 
