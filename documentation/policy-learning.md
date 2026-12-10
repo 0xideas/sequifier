@@ -88,6 +88,12 @@ windows are constructed on demand. `import_sequences` exports a canonical raw
 Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
+Set `sampling_order: global` on a `policy_imitation` phase to shuffle training
+examples across episodes without replacement each epoch. Each example is a
+decision or a causal window, depending on the training view. The default,
+`episode_grouped`, shuffles episodes and then their examples for disk locality.
+Both orders preserve the time order inside each history.
+
 Imitation learning minimizes joint expert-action NLL by default. For continuous actions,
 set the phase's `loss.criterion` to `L1Loss`, `MSELoss`, or `HuberLoss` (delta 1).
 Regression compares the deterministic rollout command to the recorded expert command

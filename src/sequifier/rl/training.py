@@ -132,7 +132,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         len(training),
         phase.batch_size * phase.accumulation_batches,
         context.identity.sampling_seed,
-        sample=training.sampler,
+        sample=training.sampler if phase.sampling_order == "episode_grouped" else None,
         state=state["batch_order"] if state else None,
     )
     if (
