@@ -106,7 +106,7 @@ If you are running on a single machine that has multiple GPUs (e.g., an AWS EC2 
 You simply run the standard command:
 
 ```bash
-sequifier train --config-path configs/train.yaml
+sequifier train configs/train.yaml
 
 ```
 
@@ -128,7 +128,7 @@ MASTER_NODE=$(scontrol show hostnames $SLURM_JOB_NODELIST | head -n 1)
 
 srun torchrun \
     [-- torchrun args]...
-    $(which sequifier) train --config-path=configs/train.yaml
+    $(which sequifier) train configs/train.yaml
 ```
 
 ### Important Considerations for Multi-Node

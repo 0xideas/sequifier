@@ -32,7 +32,7 @@ input:
   split: test
 ```
 
-Run `sequifier infer --config-path configs/infer.yaml`. `seed_window_index` selects
+Run `sequifier infer configs/infer.yaml`. `seed_window_index` selects
 one prepared window in dataset/chunk order, following normal stride/window rules
 before first-subsequence filtering. Each temporal input needs exactly one producer;
 static inputs cannot have bindings. Extra/missing environment fields fail validation.

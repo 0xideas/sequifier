@@ -35,6 +35,10 @@ There are seven standalone commands within sequifier: `make`, `preprocess`, `tra
 | `visualize-training` | Generate interactive HTML plots from structured training metrics. |
 | `docs` | Print the consolidated documentation, or the guide for `train`, `preprocess`, or `infer`. |
 
+For `preprocess`, `train`, `infer`, and `hyperparameter-search`, put the config path
+immediately after the command, as in `sequifier train experiment.yaml --seed 42`.
+Omit it to load `configs/<command>.yaml` from the current directory.
+
 Run `sequifier docs` for all documentation, or `sequifier docs train`, `sequifier docs preprocess`, or `sequifier docs infer` for one command guide.
 
 The processing and visualization commands have dedicated documentation pages:
@@ -127,9 +131,9 @@ Once you have your data in the input format described above, you can train a tra
 Use the same config and overrides for a preview and its corresponding command.
 
 ```console
-sequifier plan preprocess --config-path configs/preprocess.yaml
-sequifier plan train --config-path configs/train.yaml
-sequifier plan infer --config-path configs/infer.yaml
+sequifier plan preprocess configs/preprocess.yaml
+sequifier plan train configs/train.yaml
+sequifier plan infer configs/infer.yaml
 ```
 
 A plan reads the current inputs and publications. It names the work and its reason, or prints `no work` when the request is already satisfied. Running the top-level command checks again before executing.

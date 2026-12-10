@@ -100,16 +100,18 @@ def setup_parser() -> ArgumentParser:
         "visualize-training", help="Visualize training losses"
     )
 
-    for subparser in [
-        parser_preprocess,
-        parser_train,
-        parser_infer,
-        parser_hyperparameter_search,
+    for subparser, default_config in [
+        (parser_preprocess, "configs/preprocess.yaml"),
+        (parser_train, "configs/train.yaml"),
+        (parser_infer, "configs/infer.yaml"),
+        (parser_hyperparameter_search, "configs/hyperparameter-search.yaml"),
     ]:
         subparser.add_argument(
-            "--config-path",
-            type=str,
-            help="File path to config for current processing step",
+            "config_path",
+            nargs="?",
+            metavar="CONFIG_PATH",
+            default=default_config,
+            help="Path to the config file (default: %(default)s)",
         )
 
     for subparser in [parser_preprocess, parser_train, parser_infer]:

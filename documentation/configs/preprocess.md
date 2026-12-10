@@ -5,7 +5,7 @@ The `sequifier preprocess` command transforms raw tabular data (CSV or Parquet) 
 ## Usage
 
 ```console
-sequifier preprocess --config-path configs/preprocess.yaml
+sequifier preprocess configs/preprocess.yaml
 ```
 
 ## CLI Overrides

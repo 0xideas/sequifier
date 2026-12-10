@@ -8,7 +8,7 @@ named model interfaces. An interface is an ingestion module, its generated
 adapter, and a decoder. Phases own batching, learning, trainability and lifecycle controls; datasets own sources; `model` owns architecture and execution contracts. See the [ownership reference](ownership.md) for the complete field map.
 
 ```console
-sequifier train --config-path configs/train.yaml
+sequifier train configs/train.yaml
 ```
 
 ## Training precision

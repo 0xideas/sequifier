@@ -35,7 +35,7 @@ input:
 PyTorch (`.pt`) or ONNX (`.onnx`) model.
 
 ```console
-sequifier infer --config-path configs/infer.yaml
+sequifier infer configs/infer.yaml
 ```
 
 ## Parallel offline inference

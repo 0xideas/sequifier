@@ -1,7 +1,7 @@
 # Policy learning
 
 Save your policy config as `configs/train-policy.yaml` and run
-`sequifier train --config-path configs/train-policy.yaml`. All algorithms use
+`sequifier train configs/train-policy.yaml`. All algorithms use
 `phases`. Model interfaces and datasets follow the [training reference](configs/train.md).
 [Artifact transfer](supervised-policy-learning.md) covers joint real/categorical
 actions and mixed supervised/policy plans.

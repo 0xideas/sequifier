@@ -261,7 +261,7 @@ def objective(
         env["SEQUIFIER_SEARCH_PRUNE_PATH"] = str(prune_path)
     else:
         env.pop("SEQUIFIER_HYPERPARAMETER_SEARCH_RUN", None)
-    cmd = ["sequifier", "train", f"--config-path={config_path}"]
+    cmd = ["sequifier", "train", str(config_path)]
     process = subprocess.Popen(
         cmd,
         env=env,
@@ -363,7 +363,7 @@ def objective(
             [
                 "sequifier",
                 "infer",
-                f"--config-path={evaluation_inference_config_path}",
+                evaluation_inference_config_path,
                 f"--model-paths={inference_model_path}",
             ],
             check=True,

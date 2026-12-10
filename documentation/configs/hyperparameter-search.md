@@ -8,7 +8,7 @@ monitor value and optimization direction by default. See
 [Training artifacts](../training/artifacts.md).
 
 ```console
-sequifier hyperparameter-search --config-path configs/hyperparameter-search.yaml
+sequifier hyperparameter-search configs/hyperparameter-search.yaml
 ```
 
 ## Minimal search configuration
