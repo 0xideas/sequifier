@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 
-from sequifier.config.naming import RunSeed
+from sequifier.config.naming import RunSeed, directory_name
 from sequifier.config.ownership import ReproducibilitySettings, Settings
 
 
@@ -41,12 +41,22 @@ class InferenceExecutionSettings(Settings):
 
 
 class InferenceRunSettings(CommandRunSettings):
+    inference_name: str | None = None
     execution: InferenceExecutionSettings = Field(
         default_factory=InferenceExecutionSettings
     )
     reproducibility: ReproducibilitySettings = Field(
         default_factory=ReproducibilitySettings
     )
+
+    @field_validator("inference_name")
+    @classmethod
+    def validate_inference_name(cls, value):
+        if value is not None and (
+            not value.strip() or "\\" in value or "\x00" in value
+        ):
+            raise ValueError("inference_name must be a nonempty directory name")
+        return directory_name(value) if value is not None else None
 
 
 class PreprocessingSeed(Settings):

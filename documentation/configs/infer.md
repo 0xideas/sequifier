@@ -162,6 +162,7 @@ fragments or define the same field twice.
 | `task` | Required | `forecast`, `policy`, or `embedding`. |
 | `run.execution.device` | `cpu` | ONNX: `cpu` or `cuda`; PT also supports `mps`. ONNX CUDA requires an installed runtime exposing `CUDAExecutionProvider`. |
 | `run.project_root` | `.` | Base for project paths; normally `.`. |
+| `run.inference_name` | null | Optional suffix for generated inference output directories. |
 | `input.path` | Named test or sole split | Input file or folder. Usually required with artifact-only inference because artifacts do not store split paths. |
 | `input.split` | Named test or sole split | Read a named split from `input.metadata_config_path`. |
 | `input.metadata_config_path` | `null` | Explicit preprocessing metadata. |
@@ -257,8 +258,20 @@ available for forecast and embedding requests.
   `outputs/probabilities/<model>/<target-column>/part-NNN.<format>`.
 - Embeddings: `outputs/embeddings/<model>/part-NNN.<format>`.
 
-`<model>` is the model artifact filename without its extension. Prediction and
-embedding outputs contain sequence and window identifiers. Probability files
+`<model>` is the model artifact filename without its extension. Set
+`run.inference_name: holdout` to append `-holdout` to each selected model's
+output directory. For example, `models/demand-best-3.pt` writes predictions to
+`outputs/predictions/demand-best-3-holdout/part-000.csv`. An explicit
+`output.path` takes precedence for predictions and embeddings. Generated
+probability files still use the named directory.
+
+`sequifier infer` and `sequifier plan infer` stop and print the path when a
+finished output already exists. Use `sequifier plan infer CONFIG_PATH --replace`
+to preview replacement. Run `sequifier infer CONFIG_PATH --replace` to purge
+all outputs owned by that config and run inference again. Interrupted
+publications resume from their journal.
+
+Prediction and embedding outputs contain sequence and window identifiers. Probability files
 contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
 predictions are decoded when `output.decode_categories` is enabled, and normalized
 real predictions are restored to their original scale. Every input writes one

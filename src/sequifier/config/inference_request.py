@@ -136,6 +136,13 @@ class InferenceRequest(ConfigModel):
     artifact: ArtifactSelection
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
 
+    @model_validator(mode="after")
+    def validate_output_selection(self):
+        output = getattr(self, "output", None)
+        if output and output.path is not None and len(self.artifact.paths) != 1:
+            raise ValueError("output.path requires exactly one model path")
+        return self
+
     def effective_request(self):
         values = self.model_dump(mode="json", exclude_none=True)
         if "rollout" not in values and "output" not in values:

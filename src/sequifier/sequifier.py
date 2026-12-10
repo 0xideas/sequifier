@@ -156,6 +156,11 @@ def setup_parser() -> ArgumentParser:
     parser_train.add_argument("--phases", type=yaml.safe_load)
 
     parser_infer.add_argument("--model-paths", type=str, nargs="+")
+    parser_infer.add_argument(
+        "--replace",
+        action="store_true",
+        help="If inference outputs exist, purge this config's outputs before inference",
+    )
     parser_infer.add_argument("--enforce-determinism", type=parse_boolean, default=None)
     parser_infer.add_argument(
         "--action-selection", choices=("deterministic", "stochastic")
@@ -292,8 +297,11 @@ def main() -> None:
 
         stage = args.plan_command if args.command == "plan" else args.command
         if stage in {"preprocess", "train", "infer"}:
-            from sequifier.planning.artifacts import Comparison, comparing
-            from sequifier.planning.training import FinishedModelExistsError
+            from sequifier.planning.artifacts import (
+                Comparison,
+                FinishedOutputExistsError,
+                comparing,
+            )
 
             options = Comparison(
                 getattr(args, "strict", False),
@@ -304,7 +312,7 @@ def main() -> None:
                     {"preprocess": preprocess, "train": train, "infer": infer}[stage](
                         args, args_config, preview=args.command == "plan"
                     )
-            except FinishedModelExistsError as error:
+            except FinishedOutputExistsError as error:
                 parser.exit(1, f"{error}\n")
         elif args.command == "make":
             make(args)

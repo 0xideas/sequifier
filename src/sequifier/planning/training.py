@@ -20,6 +20,7 @@ from sequifier.io.output_paths import (
 )
 from sequifier.planning.artifacts import (
     Decision,
+    FinishedOutputExistsError,
     ProjectFiles,
     brief,
     compare_settings,
@@ -159,7 +160,7 @@ def training_writer(run, identity, *, training=False):
     return capture_outputs(root, root / identity["config_path"], locations, lock=lock)
 
 
-class FinishedModelExistsError(FileExistsError):
+class FinishedModelExistsError(FinishedOutputExistsError):
     """The CLI would overwrite a finished training model."""
 
 

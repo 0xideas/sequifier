@@ -1,10 +1,12 @@
 """Destination-scoped execution and publication for the inference command."""
 
 import json
+import re
 import shutil
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
+from shlex import quote
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -18,6 +20,7 @@ from sequifier.io.output_paths import (
 from sequifier.planning.artifacts import (
     RECEIPT_FORMAT,
     Decision,
+    FinishedOutputExistsError,
     ProjectFiles,
     brief,
     compare_settings,
@@ -49,7 +52,7 @@ def _read(path):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def _primary(request):
+def _primary(request, model_path=None):
     root = request.run.project_root
     rollout = getattr(request, "rollout", None)
     if rollout:
@@ -62,11 +65,70 @@ def _primary(request):
         root,
         output.format if output else "csv",
         "embeddings" if request.task == "embedding" else "predictions",
-        Path(request.artifact.paths[0]).stem,
+        Path(model_path or request.artifact.paths[0]).stem,
         0,
         output_path=path,
+        inference_name=request.run.inference_name,
     )
     return destination
+
+
+def _existing_parts(first):
+    """Find numbered siblings, including later parts when part zero is absent."""
+    prefix = first.stem.removesuffix("000")
+    pattern = re.compile(
+        re.escape(prefix) + r"(?:[0-9]{3}|[1-9][0-9]{3,})" + re.escape(first.suffix)
+    )
+    for path in first.parent.glob("*"):
+        if pattern.fullmatch(path.name):
+            yield path
+
+
+def _finished_outputs(request, project, record):
+    """Find published destinations while allowing an interrupted writer to resume."""
+    candidates = set()
+    if getattr(request, "rollout", None):
+        candidates.add(Path(_primary(request)))
+    else:
+        from sequifier.infer import _inference_destination
+
+        for model in request.artifact.paths:
+            candidates.update(_existing_parts(_primary(request, model)))
+            if getattr(request.output, "output_probabilities", False):
+                first, _ = _inference_destination(
+                    request.run.project_root,
+                    request.output.format,
+                    "probabilities",
+                    Path(model).stem,
+                    0,
+                    inference_name=request.run.inference_name,
+                )
+                for target in first.parent.glob("*"):
+                    candidates.update(_existing_parts(target / first.name))
+
+    if record:
+        outputs = record.get("outputs", {})
+        if record["state"] == "complete":
+            candidates.update(project.path(name) for name in outputs)
+        else:
+            # A ready journal records ownership before publishing each staged file.
+            recovering = set(record.get("owned", ()))
+            recovering.update(
+                name for name, entry in outputs.items() if entry.get("owned")
+            )
+            candidates = {
+                p
+                for p in candidates
+                if project.name(p.parent.resolve() / p.name) not in recovering
+            }
+    return sorted(p for p in candidates if p.is_file())
+
+
+def _finished_output_error(path):
+    return FinishedOutputExistsError(
+        f"Finished inference output already exists at {path}. "
+        "Use --replace to purge this config's outputs before inference."
+    )
 
 
 def table_members(directory, extension):
@@ -171,17 +233,21 @@ class InferenceWorkspace:
             for parent in sorted({path.parent for path in paths}):
                 locks.enter_context(file_lock(parent / _DIRECTORY / "publish.lock"))
             for name, entry in outputs.items():
-                if not entry.get("pending"):
-                    continue
                 path = self.project.path(name)
                 if (
-                    path.exists()
+                    entry.get("pending")
+                    and path.exists()
                     and not entry.get("owned")
                     and "published" not in entry
                 ):
-                    raise FileExistsError(
-                        f"Inference publication would overwrite another output: {path}"
+                    raise FinishedOutputExistsError(
+                        f"Inference publication would overwrite another output: {path}. "
+                        "Use --replace to purge this config's outputs before inference."
                     )
+            for name, entry in outputs.items():
+                if not entry.get("pending"):
+                    continue
+                path = self.project.path(name)
                 if not self.staged(entry):
                     return False
                 validate_inference_destination(
@@ -233,8 +299,7 @@ def _settings(request, authored, project, skip_metadata):
     )
 
 
-def _plan_inference(request, primary, directory, settings, project):
-    record = read_receipt(directory / "run.json", "infer")
+def _plan_inference(request, primary, directory, settings, project, record):
     previous = None
     previous_outputs = []
     reason = "no previous execution"
@@ -347,7 +412,7 @@ def _plan_inference(request, primary, directory, settings, project):
 
 @contextmanager
 def inference_workspace(
-    request, *, authored, skip_metadata, preview=False, config_path=None
+    request, *, authored, skip_metadata, preview=False, config_path=None, replace=False
 ):
     primary = _entry(_primary(request))
     # Check declared sources before creating the destination's lock directory.
@@ -365,6 +430,26 @@ def inference_workspace(
     directory = _control(primary)
     project = ProjectFiles(request.run.project_root)
     settings = _settings(request, authored, project, skip_metadata)
+    receipt = directory / "run.json"
+    record = read_receipt(receipt, "infer")
+    if config_path and (finished := _finished_outputs(request, project, record)):
+        if not replace:
+            raise _finished_output_error(finished[0])
+        if preview:
+            print(
+                f"Would run sequifier purge {quote(str(config_path))} and then run inference."
+            )
+            yield None
+            return
+        from sequifier.purge import purge
+
+        purge(config_path, project_root=request.run.project_root)
+        for path in finished:
+            if path.is_file():
+                raise FinishedOutputExistsError(
+                    f"Finished inference output still exists at {path} after "
+                    f"purging outputs owned by {config_path}."
+                )
     lock = directory / "run.lock"
     with (
         nullcontext()
@@ -373,7 +458,15 @@ def inference_workspace(
             project.root, config_path, [directory], lock=file_lock(lock)
         )
     ):
-        work, decision = _plan_inference(request, primary, directory, settings, project)
+        if not preview:
+            record = read_receipt(receipt, "infer")
+            if config_path and (
+                finished := _finished_outputs(request, project, record)
+            ):
+                raise _finished_output_error(finished[0])
+        work, decision = _plan_inference(
+            request, primary, directory, settings, project, record
+        )
         record = work.record
         if preview:
             from sequifier.planning.dependencies import publication_notice

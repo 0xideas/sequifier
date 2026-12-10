@@ -13,6 +13,10 @@ from pathlib import Path
 RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
 
 
+class FinishedOutputExistsError(FileExistsError):
+    """A CLI request targets an existing finished output."""
+
+
 @dataclass(frozen=True)
 class Comparison:
     strict: bool = False
