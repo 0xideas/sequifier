@@ -37,8 +37,8 @@ from sequifier.helpers import (
 from sequifier.typechecking import beartype
 
 
-def preprocessing_request(config_path, args_config):
-    config_values = load_composed_yaml_config(config_path)
+def preprocessing_request(config_path, args_config, *, input_paths=None):
+    config_values = load_composed_yaml_config(config_path, input_paths=input_paths)
 
     from sequifier.config.command_ownership import apply_run_overrides
 

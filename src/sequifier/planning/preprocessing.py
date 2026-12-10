@@ -15,7 +15,8 @@ from sequifier.config.sequence_import_config import (
     SequenceImportConfig,
 )
 from sequifier.helpers import normalize_path
-from sequifier.io.atomic import file_lock, write_json_atomic
+from sequifier.io.atomic import destination_lock
+from sequifier.io.output_paths import require_public_destination
 from sequifier.io.preprocessing_workspace import (
     WORKSPACE_DIR,
     partial_directory,
@@ -29,8 +30,13 @@ from sequifier.planning.artifacts import (
     compare_settings,
     differences,
     files_under,
-    read_receipt,
     settings_snapshot,
+)
+from sequifier.planning.catalog import (
+    current_receipt,
+    input_changes,
+    publish,
+    write_journal,
 )
 from sequifier.planning.ownership import capture_outputs, published
 from sequifier.planning.settings import declaration_order, portable_settings
@@ -266,7 +272,7 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
             return settings_for(replayed, project, authored)["effective"]
 
         reason, warnings = compare_settings(saved["settings"], settings, replay)
-        if changed := differences(saved["inputs"], inputs):
+        if changed := input_changes(project, saved["inputs"], inputs):
             reason = f"source changed: {brief(changed)}" + (
                 f"; {reason}" if reason else ""
             )
@@ -361,8 +367,10 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
             ProjectFiles(config.run.project_root).name(dest / path.relative_to(stage))
             for path in directory_members(stage)
         }
-        write_json_atomic(
-            record_path, {**pending, "owned": sorted(members.union(pending["owned"]))}
+        write_journal(
+            config.run.project_root,
+            record_path,
+            {**pending, "owned": sorted(members.union(pending["owned"]))},
         )
     if dest.is_dir():
         if backup.exists():
@@ -382,15 +390,17 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
         shutil.rmtree(backup)
 
 
-def reconcile(config, execute, *, preview, authored=None, config_path=None):
+def reconcile(
+    config, execute, *, preview, authored=None, config_path=None, config_files=()
+):
     dest = destination(config).absolute()
+    require_public_destination(dest)
     if WORKSPACE_DIR in dest.parts:
         raise ValueError(f"Reserved preprocessing destination: {dest}")
     control = dest.parent / WORKSPACE_DIR
     record_path = control / f"{dest.name}.run.json"
     windows = isinstance(config, PreprocessorModel) and not config.indexed_output_path
     directory = not windows and not isinstance(config, ExportMetadataConfig)
-    lock = control / f"{dest.name}.run.lock"
     stage = control / f"{dest.name}.replacement"
     locations = [stage, partial_directory(stage), control / f"{dest.name}.previous"]
     if not directory and not dest.is_dir():
@@ -401,11 +411,16 @@ def reconcile(config, execute, *, preview, authored=None, config_path=None):
         nullcontext()
         if preview
         else capture_outputs(
-            config.run.project_root, config_path, locations, lock=file_lock(lock)
+            config.run.project_root, config_path, locations, lock=destination_lock(dest)
         )
     ):
         project = ProjectFiles(config.run.project_root)
-        saved = read_receipt(record_path, "preprocess") or {}
+        saved = (
+            current_receipt(
+                project.root, record_path, "preprocess", recover=not preview
+            )
+            or {}
+        )
         backup = control / f"{dest.name}.previous"
         if not preview and backup.exists() and not dest.exists():
             backup.rename(dest)
@@ -466,6 +481,7 @@ def reconcile(config, execute, *, preview, authored=None, config_path=None):
         record = {
             "format": RECEIPT_FORMAT,
             "stage": "preprocess",
+            "config_files": project.require(config_files),
             "selection": binding,
             "settings": settings,
             "seed": reproducibility.seed if reproducibility else None,
@@ -516,7 +532,7 @@ def reconcile(config, execute, *, preview, authored=None, config_path=None):
                     )
                 shutil.rmtree(scratch)
         pending = {**record, "owned": sorted(project.name(p) for p in owned)}
-        write_json_atomic(record_path, pending)
+        write_journal(project.root, record_path, pending)
         if directory or (not windows and dest.exists()):
             replace_publication(config, execute, dest, stage, record_path, pending)
         else:
@@ -527,6 +543,10 @@ def reconcile(config, execute, *, preview, authored=None, config_path=None):
             paths = directory_members(dest)
         elif windows:
             paths = list(window_outputs(config, dest))
+        if directory:
+            record["destination_observation"] = project.require([dest])[
+                project.name(dest)
+            ]
         outputs = project.inventory(paths)
         if not outputs or not all(outputs.values()):
             raise ValueError(f"Preprocessing did not produce all outputs for {dest}")
@@ -550,4 +570,4 @@ def reconcile(config, execute, *, preview, authored=None, config_path=None):
                 )
                 if key in values
             }
-        write_json_atomic(record_path, {**record, "outputs": outputs})
+        publish(project.root, record_path, dest, {**record, "outputs": outputs})

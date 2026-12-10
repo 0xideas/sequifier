@@ -1199,12 +1199,16 @@ def _inline_metadata(
 
 @beartype
 def load_training_request(
-    config_path: str, args_config: dict[str, Any], skip_metadata: bool
+    config_path: str,
+    args_config: dict[str, Any],
+    skip_metadata: bool,
+    *,
+    input_paths: list[str] | None = None,
 ):
     from sequifier.config.composition import load_composed_yaml_config
     from sequifier.helpers import try_catch_excess_keys
 
-    raw = load_composed_yaml_config(config_path)
+    raw = load_composed_yaml_config(config_path, input_paths=input_paths)
     args = {
         key: value
         for key, value in args_config.items()

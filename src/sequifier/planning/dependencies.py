@@ -1,4 +1,4 @@
-"""Rebuild a project impact index from completed command publications."""
+"""Trace path impact and exact publication lineage in the project catalog."""
 
 import os
 import shlex
@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from sequifier.planning.artifacts import brief
-from sequifier.planning.dependency_records import recorded_computations
+from sequifier.planning.catalog import recorded_computations
 
 
 class DependencyIndex:
@@ -14,43 +14,108 @@ class DependencyIndex:
         self.root = Path(root).resolve()
         if not self.root.is_dir():
             raise ValueError(f"Project root is not a directory: {self.root}")
-        self.errors = []
+        self.runs = {run.publication: run for run in recorded_computations(self.root)}
         self.consumers = defaultdict(list)
         self.producers = defaultdict(list)
-        self.runs = list(recorded_computations(self.root, self.errors))
-        for index, run in enumerate(self.runs):
+        for key, run in self.runs.items():
             for item in run.outputs:
-                self.producers[item.path].append((index, item))
+                self.producers[item.path].append((key, item))
             for item in run.inputs:
-                self.consumers[item.path].append((index, item))
+                self.consumers[item.path].append((key, item))
 
     def display(self, path):
         return os.path.relpath(path, self.root)
 
-    def direct(self, paths):
+    def direct(self, paths, versions=None):
         hits = defaultdict(list)
         for path in paths:
             for index, item in self.consumers.get(path, ()):
-                hits[index].append(item)
+                if versions is None or item.publication == versions.get(path):
+                    hits[index].append(item)
         return hits
 
-    def show_errors(self):
-        if self.errors:
-            print(
-                f"Skipped {len(self.errors)} unreadable or unsupported record locations: "
-                + brief(self.display(Path(p)) for p in self.errors)
-            )
+    def describe(self, run):
+        config = f" ({run.config})" if run.config else ""
+        history = "" if run.current else " [historical]"
+        return f"{run.command}{config} [{run.publication}]{history}"
 
-    def show(self, query):
+    def lineage(self, query, publication=None):
+        """Show the upstream versions for one published file, including shared ancestors."""
+        path = Path(os.path.abspath(self.root / query))
+        producers = [self.runs[i] for i, _ in self.producers.get(path, ())]
+        if publication is not None:
+            producers = [run for run in producers if run.publication == publication]
+        if not producers:
+            raise ValueError(f"No recorded publication for {self.display(path)}")
+        # Show the most recent publication unless a particular generation is selected.
+        queue = deque([(producers[-1], path)])
+        expanded = set()
+        while queue:
+            run, output = queue.popleft()
+            if (run.publication, output) in expanded:
+                continue
+            expanded.add((run.publication, output))
+            print(f"{self.display(output)} ← {self.describe(run)}")
+            for item in run.inputs:
+                if (
+                    item.kind == "model"
+                    and run.output_models.get(output, item.path) != item.path
+                ):
+                    continue
+                source = self.runs.get(item.publication)
+                stamp = item.observation or {}
+                version = source.publication if source else "observed input"
+                if not source and stamp.get("kind") == "file":
+                    version = f"{stamp['size']} bytes, mtime_ns={stamp['mtime_ns']}"
+                print(f"  {self.display(item.path)} [{version}]")
+                if source:
+                    queue.append((source, item.path))
+
+    def downstream(self, direct):
+        """Follow each affected output version once, even when branches converge."""
+        queue = deque(direct.items())
+        inputs, outputs = defaultdict(set), defaultdict(set)
+        while queue:
+            key, incoming = queue.popleft()
+            new = set(incoming) - inputs[key]
+            if new:
+                inputs[key].update(new)
+                for output in self.runs[key].affected_outputs(new):
+                    if output in outputs[key]:
+                        continue
+                    outputs[key].add(output)
+                    for consumer, item in self.consumers.get(output.path, ()):
+                        if consumer != key and item.publication == output.publication:
+                            queue.append((consumer, [item]))
+        return inputs, outputs
+
+    def show(self, query, publication=None):
         path = Path(os.path.abspath(self.root / query))
         matched = [p for p in self.consumers if p.is_relative_to(path)]
-        direct = self.direct(matched)
+        versions = None
+        if publication is not None:
+            run = self.runs.get(publication)
+            if run is None or not any(
+                item.path.is_relative_to(path) for item in run.outputs
+            ):
+                raise ValueError(
+                    f"No recorded publication {publication} for {self.display(path)}"
+                )
+            versions = {
+                item.path: item.publication
+                for item in run.outputs
+                if item.path.is_relative_to(path)
+            }
+            matched = versions.keys()
+        direct = self.direct(matched, versions)
         print(self.display(path))
         for index, item in self.producers.get(path, ()):
             run = self.runs[index]
+            if publication and run.publication != publication:
+                continue
             description = item.kind if item.kind != "file" else "output"
             print(
-                f"Recorded {description} from {run.command} → {self.display(run.destination)}"
+                f"Recorded {description} from {self.describe(run)} → {self.display(run.destination)}"
             )
             models = [
                 self.display(a.path)
@@ -61,87 +126,24 @@ class DependencyIndex:
                 print("  Used model: " + brief(models))
         if not direct:
             print("No recorded consumers under this project.")
-            self.show_errors()
             return
 
-        # A breadth-first spanning tree puts each consumer at its shortest distance.
-        # Edges describe recorded path use, across all producer generations.
-        def order(index):
-            run = self.runs[index]
-            return run.command, run.destination
-
-        roots = sorted(direct, key=order)
-        queue = deque((i, set(direct[i])) for i in roots)
-        evidence = {i: set(direct[i]) for i in roots}
-        parents = dict.fromkeys(roots)
-        children = defaultdict(list)
-        also_via = defaultdict(set)
-        expanded = defaultdict(set)
-        while queue:
-            index, incoming = queue.popleft()
-            following = defaultdict(set)
-            for output in self.runs[index].affected_outputs(incoming):
-                if output in expanded[index]:
-                    continue
-                expanded[index].add(output)
-                for consumer, item in self.consumers.get(output.path, ()):
-                    if consumer != index:
-                        following[consumer].add(item)
-            for consumer in sorted(following, key=order):
-                items = following[consumer]
-                if consumer not in parents:
-                    parents[consumer] = index
-                    children[index].append(consumer)
-                if parents[consumer] != index:
-                    also_via[consumer].update(item.path for item in items)
-                seen = evidence.setdefault(consumer, set())
-                if new := items - seen:
-                    queue.append((consumer, new))
-                    seen.update(new)
-
-        stack = [(i, "", i == roots[-1]) for i in reversed(roots)]
-        while stack:
-            index, prefix, last = stack.pop()
-            run = self.runs[index]
-            changed, unchanged = [], []
-            primary = [
-                a
-                for a in evidence[index]
-                if a.path not in also_via[index] or a in direct.get(index, ())
-            ]
-            for item in sorted(primary or evidence[index], key=lambda a: a.path):
-                status = "" if item.path.exists() else "missing"
-                reason = self.display(item.path)
-                if status:
-                    changed.append(f"{reason} ({status})")
-                else:
-                    unchanged.append(reason)
+        inputs, outputs = self.downstream(direct)
+        for key, used in inputs.items():
+            run = self.runs[key]
+            targets = {item.path for item in outputs[key]}
             destination = self.display(run.destination)
-            if run.output_models and all(
-                a.path != run.destination for a in expanded[index]
-            ):
-                destination = brief(
-                    self.display(a.path)
-                    for a in sorted(expanded[index], key=lambda a: a.path)
-                )
-            branch = "└─ " if last else "├─ "
+            if run.output_models and run.destination not in targets:
+                destination = brief(self.display(p) for p in sorted(targets))
+            reasons = [
+                self.display(p) + ("" if p.exists() else " (missing)")
+                for p in sorted({item.path for item in used})
+            ]
+            relation = "direct" if key in direct else "downstream"
             print(
-                f"{prefix}{branch}{run.command} → {destination}"
-                f"  (recorded use of {brief([*changed, *unchanged])})"
+                f"  {relation}: {self.describe(run)} → {destination} (uses {brief(reasons)})"
             )
-            other = also_via[index] - {item.path for item in primary}
-            if other:
-                print(
-                    f"{prefix}{'   ' if last else '│  '}   also via {brief(self.display(p) for p in sorted(other))}"
-                )
-            descendants = children[index]
-            stack.extend(
-                (i, prefix + ("   " if last else "│  "), i == descendants[-1])
-                for i in reversed(descendants)
-            )
-        downstream = len(evidence) - len(direct)
-        print(f"{len(direct)} direct, {downstream} downstream.")
-        self.show_errors()
+        print(f"{len(direct)} direct, {len(inputs) - len(direct)} downstream.")
 
 
 def publication_notice(project_root, targets, *, members=(), recorded=(), possible=()):
@@ -184,4 +186,3 @@ def publication_notice(project_root, targets, *, members=(), recorded=(), possib
         )
     if len(groups) > 3:
         print(f"  {len(groups) - 3} more affected paths have recorded consumers.")
-    index.show_errors()

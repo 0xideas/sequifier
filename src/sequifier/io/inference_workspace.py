@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from loguru import logger
 
 from sequifier.helpers import normalize_path
-from sequifier.io.atomic import atomic_path, file_lock, write_json_atomic
+from sequifier.io.atomic import atomic_path, destination_lock, file_lock
 from sequifier.io.output_paths import (
     require_file_destinations,
     validate_inference_destination,
@@ -26,8 +26,13 @@ from sequifier.planning.artifacts import (
     compare_settings,
     differences,
     matches,
-    read_receipt,
     settings_snapshot,
+)
+from sequifier.planning.catalog import (
+    current_receipt,
+    input_changes,
+    publish,
+    write_journal,
 )
 from sequifier.planning.ownership import capture_outputs
 from sequifier.planning.settings import portable_settings
@@ -188,10 +193,10 @@ class InferenceWorkspace:
         return self.directory / UUID(self.record["id"]).hex
 
     def save(self):
-        write_json_atomic(self.directory / "run.json", self.record)
+        write_journal(self.project.root, self.directory / "run.json", self.record)
 
     def begin(self, inputs):
-        self.work.mkdir(exist_ok=True)
+        self.work.mkdir(parents=True, exist_ok=True)
         if not self.repair:
             self.record["state"] = "running"
             self.record["bindings"] = sorted(
@@ -225,7 +230,7 @@ class InferenceWorkspace:
         if "rollout" not in self.record["settings"]["effective"] and self.work.exists():
             shutil.rmtree(self.work)
 
-    def publish(self):
+    def publish(self, primary):
         """Serialize overlapping output sets, including another run's sidecars."""
         outputs = self.record["outputs"]
         paths = [self.project.path(name) for name in outputs]
@@ -266,7 +271,12 @@ class InferenceWorkspace:
                     del entry["staged"]
             self.record["state"] = "complete"
             self.record.pop("owned", None)
-            self.save()
+            publish(
+                self.project.root,
+                self.directory / "run.json",
+                primary,
+                self.record,
+            )
             self.clean_staging()
         return True
 
@@ -333,7 +343,7 @@ def _plan_inference(request, primary, directory, settings, project, record):
         reason, warnings = compare_settings(record["settings"], settings, replay)
         if not reason:
             current = observed_inputs(project, record)
-            if changes := differences(record["inputs"], current):
+            if changes := input_changes(project, record["inputs"], current):
                 reason = f"input changed: {brief(changes)}"
         if reason:
             previous = directory / UUID(record["id"]).hex
@@ -412,7 +422,14 @@ def _plan_inference(request, primary, directory, settings, project, record):
 
 @contextmanager
 def inference_workspace(
-    request, *, authored, skip_metadata, preview=False, config_path=None, replace=False
+    request,
+    *,
+    authored,
+    skip_metadata,
+    preview=False,
+    config_path=None,
+    config_files=(),
+    replace=False,
 ):
     primary = _entry(_primary(request))
     # Check declared sources before creating the destination's lock directory.
@@ -431,7 +448,7 @@ def inference_workspace(
     project = ProjectFiles(request.run.project_root)
     settings = _settings(request, authored, project, skip_metadata)
     receipt = directory / "run.json"
-    record = read_receipt(receipt, "infer")
+    record = current_receipt(project.root, receipt, "infer", recover=not preview)
     if config_path and (finished := _finished_outputs(request, project, record)):
         if not replace:
             raise _finished_output_error(finished[0])
@@ -450,16 +467,17 @@ def inference_workspace(
                     f"Finished inference output still exists at {path} after "
                     f"purging outputs owned by {config_path}."
                 )
-    lock = directory / "run.lock"
     with (
         nullcontext()
         if preview
         else capture_outputs(
-            project.root, config_path, [directory], lock=file_lock(lock)
+            project.root, config_path, [directory], lock=destination_lock(primary)
         )
     ):
         if not preview:
-            record = read_receipt(receipt, "infer")
+            record = current_receipt(
+                project.root, receipt, "infer", recover=not preview
+            )
             if config_path and (
                 finished := _finished_outputs(request, project, record)
             ):
@@ -485,7 +503,7 @@ def inference_workspace(
             return
         decision.show("infer")
         if decision.action in {"skip", "publish"}:
-            if decision.action == "publish" and not work.publish():
+            if decision.action == "publish" and not work.publish(primary):
                 raise RuntimeError("Missing staged inference output")
             if decision.action == "skip":
                 work.clean_staging()
@@ -499,6 +517,8 @@ def inference_workspace(
             from sequifier.config.naming import resolve_run_seed
 
             record["seed"] = resolve_run_seed("random")
+        if work.fresh:
+            record["config_files"] = project.require(config_files)
         token = _active.set(work)
         try:
             yield work
@@ -528,7 +548,7 @@ def inference_workspace(
             ):
                 raise ValueError("Inference inputs changed during execution")
             work.save()
-            if not work.publish():
+            if not work.publish(primary):
                 raise RuntimeError("Missing staged inference output")
         finally:
             _active.reset(token)

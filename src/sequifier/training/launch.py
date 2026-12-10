@@ -102,7 +102,7 @@ def train_worker(
         from sequifier.planning.training import training_writer
 
         lock = (
-            training_writer(config.run, config._command_identity, training=True)
+            training_writer(config, training=True)
             if global_rank == 0
             else nullcontext()
         )

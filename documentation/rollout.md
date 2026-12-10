@@ -108,7 +108,7 @@ uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the projec
 | `collections/<phase>/batches/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
 | `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet`, `sequence-metadata.parquet`, and the recovery `manifest.json` |
 | `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
-| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Per-consumer preparation locks and resumable partial workspaces |
+| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Preparation journals and resumable partial workspaces |
 | `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
 
 The manifest records relative member paths for the temporal

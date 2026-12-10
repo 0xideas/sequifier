@@ -699,8 +699,9 @@ each new store. A repeated invocation checks them before reusing completed or
 partial work. With `seed: random`, retries reuse the recorded draw.
 When the selected inputs or numerical settings change, preprocessing clears superseded partial work under the publication lock before recording the new request. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
 
-Checkpoints live under `.sequifier-preprocessing` beside the destination
-until publication succeeds.
+The project catalog stores completed preprocessing receipts. The adjacent
+`.sequifier-preprocessing` directory holds the execution journal and replacement
+workspace. After publication the journal contains its catalog publication ID.
 
 To prepare fresh model inputs explicitly, reuse the JSON that was generated for
 training. Give the fresh data its own output location.

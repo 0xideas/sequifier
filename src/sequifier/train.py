@@ -54,15 +54,16 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
         training_plan,
     )
 
+    config_files = []
     authored, metadata, request = load_training_request(
-        config_path, args_config, args.skip_metadata
+        config_path, args_config, args.skip_metadata, input_paths=config_files
     )
     identity = command_identity(authored, metadata, request)
     from sequifier.planning.artifacts import ProjectFiles
 
-    identity["config_path"] = ProjectFiles(authored.run.project_root).name(
-        Path(config_path).resolve()
-    )
+    project = ProjectFiles(authored.run.project_root)
+    identity["config_files"] = project.require(config_files)
+    identity["config_path"] = project.name(Path(config_path).resolve())
     from sequifier.training.distributed_strategy import on_writer
     from sequifier.training.launch import command_writer
 

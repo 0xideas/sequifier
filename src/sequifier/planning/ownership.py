@@ -3,25 +3,95 @@
 import errno
 import fcntl
 import os
-import sqlite3
 import stat
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-_DATABASE = Path(".sequifier/artifacts.sqlite3")
-_publications: ContextVar[set[Path] | None] = ContextVar(
-    "published_artifacts", default=None
+from sequifier.planning.artifacts import ProjectFiles, file_identity
+from sequifier.planning.catalog import (
+    SEARCH_CONFIG_ENV,
+    connection,
+    database_path,
+    deliver_receipt,
+    own,
 )
-SEARCH_CONFIG_ENV = "SEQUIFIER_PARENT_SEARCH_CONFIG"
+
+
+@dataclass
+class OutputCapture:
+    root: Path
+    config: str | None
+    search: str | None
+    locations: list[Path]
+    model: Path | None = None
+    receipt: Path | None = None
+    files: set[Path] = field(default_factory=set)
+    before: dict = field(default_factory=dict)
+
+    @contextmanager
+    def claims(self):
+        after = _snapshot(self.locations)
+        changed = {
+            p: stamp for p, stamp in after.items() if self.before.get(p) != stamp
+        }
+        for path in self.files:
+            if (stamp := _stamp(path)) is not None:
+                changed[path] = stamp
+        entries = [
+            (
+                os.path.relpath(path.parent.resolve() / path.name, self.root),
+                self.config,
+                self.search,
+                stamp.identity,
+            )
+            for path, stamp in changed.items()
+            if ".sequifier-locks" not in path.parts
+            and not (
+                path.name == "publish.lock"
+                and path.parent.name == ".sequifier-inference"
+            )
+        ]
+        yield self.config, self.search, entries
+        self.before = after
+        self.files.clear()
+
+
+_capture: ContextVar[OutputCapture | None] = ContextVar("output_capture", default=None)
+
+
+def captured_outputs(project):
+    capture = _capture.get()
+    if capture is None or capture.root != project.root.resolve():
+        return nullcontext((None, None, []))
+    return capture.claims()
+
+
+def before_replace(path, temporary):
+    """Remember the final model's inode before it can become visible without a receipt."""
+    capture = _capture.get()
+    if capture is None or capture.receipt is None or capture.model != path.absolute():
+        return
+    with connection(capture.root, write=True) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO unfinished_models VALUES (?, ?, ?, ?, ?)",
+            (
+                os.path.relpath(path, capture.root),
+                os.path.relpath(capture.receipt, capture.root),
+                capture.config,
+                capture.search,
+                file_identity(temporary.lstat()),
+            ),
+        )
 
 
 def published(paths):
     """Include explicit publications whose destinations are determined during a run."""
-    files = _publications.get()
-    if files is not None:
-        files.update(map(Path, paths))
+    capture = _capture.get()
+    if capture is not None:
+        capture.files.update(Path(p).absolute() for p in paths)
 
 
 def output_directory(path):
@@ -36,16 +106,6 @@ def output_directory(path):
             raise
     else:
         published([path])
-
-
-@contextmanager
-def _collect_publications():
-    files = set()
-    token = _publications.set(files)
-    try:
-        yield files
-    finally:
-        _publications.reset(token)
 
 
 class _Entry(NamedTuple):
@@ -77,7 +137,7 @@ def _stamp(path):
     ):
         return None
     # Appending to a log changes its contents while retaining its file identity.
-    identity = f"{info.st_dev}:{info.st_ino}:{getattr(info, 'st_birthtime', '')}"
+    identity = file_identity(info)
     if stat.S_ISDIR(info.st_mode):
         return _Entry(identity, True, 0, 0)
     return _Entry(identity, False, info.st_size, info.st_mtime_ns)
@@ -97,69 +157,38 @@ def _snapshot(locations):
     return entries
 
 
-def _database(root):
-    path = root / _DATABASE
-    if path.is_symlink() or path.parent.is_symlink():
-        raise ValueError(f"Artifact index must be inside the project: {path}")
-    return path
-
-
-def _save(root, config, entries):
-    database = _database(root)
-    database.parent.mkdir(exist_ok=True)
-    parent = os.environ.get(SEARCH_CONFIG_ENV)
-    owner = os.path.relpath(config, root)
-    search = os.path.relpath(parent, root) if parent else None
-    with closing(sqlite3.connect(database, timeout=60)) as db, db:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS artifacts "
-            "(path TEXT PRIMARY KEY, config TEXT NOT NULL, search TEXT, stamp TEXT NOT NULL)"
-        )
-        db.executemany(
-            "INSERT OR REPLACE INTO artifacts VALUES (?, ?, ?, ?)",
-            (
-                (
-                    os.path.relpath(p.parent.resolve() / p.name, root),
-                    owner,
-                    search,
-                    s.identity,
-                )
-                for p, s in entries.items()
-            ),
-        )
-
-
 @contextmanager
-def capture_outputs(root, config, locations, *, lock=None):
-    """Track changes within a writer's reserved destinations and its explicit publications."""
-    if config is None:
-        with lock or nullcontext():
-            yield
-        return
+def capture_outputs(root, config, locations, *, lock=None, model=None, receipt=None):
+    """Capture writes while the stage owns its destination and purge is excluded."""
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    config = Path(config).resolve()
-    locations = [Path(p).absolute() for p in locations]
-    with _project_lock(root, fcntl.LOCK_SH), _collect_publications() as files:
-        # The writer lock itself may create part of the output directory tree.
-        missing_dirs = {
-            directory
-            for p in locations
-            for directory in (p, *p.parents)
-            if not directory.exists()
-        }
-        with lock or nullcontext():
-            before = _snapshot(locations)
-            try:
-                yield
-            finally:
-                after = _snapshot(locations)
-                changed = {p: s for p, s in after.items() if before.get(p) != s}
-                for p in files | {p for p in missing_dirs if p.is_dir()}:
-                    if (stamp := _stamp(p)) is not None:
-                        changed[p] = stamp
-                if changed:
-                    _save(root, config, changed)
+    parent = _capture.get()
+    owner = os.path.relpath(Path(config).resolve(), root) if config else None
+    if owner is None and parent and parent.root == root:
+        owner = parent.config
+    search = os.environ.get(SEARCH_CONFIG_ENV)
+    capture = OutputCapture(
+        root,
+        owner,
+        os.path.relpath(search, root) if search else None,
+        [Path(p).absolute() for p in locations],
+        model,
+        receipt,
+    )
+    with _project_lock(root, fcntl.LOCK_SH):
+        token = _capture.set(capture)
+        try:
+            with lock or nullcontext():
+                capture.before = _snapshot(capture.locations)
+                try:
+                    yield
+                finally:
+                    with capture.claims() as (_, _, entries):
+                        if entries:
+                            with connection(root, write=True) as db:
+                                own(db, entries)
+        finally:
+            _capture.reset(token)
 
 
 def _remove(path, identity):
@@ -181,41 +210,74 @@ def _remove(path, identity):
     return True
 
 
+def _remove_outputs(root, targets):
+    """Coordinate deletion with other projects publishing to the same destinations."""
+    from sequifier.io.atomic import destination_lock_path, file_lock
+
+    paths = [Path(os.path.abspath(root / name)) for name in targets]
+    primary = {destination_lock_path(path) for path in paths}
+    parents = {path.parent.resolve() for path in paths}
+    publishers = [
+        parent / ".sequifier-inference" / "publish.lock" for parent in sorted(parents)
+    ]
+    with ExitStack() as locks:
+        # Inference takes its primary lock before the per-directory publication locks.
+        for group in (sorted(primary), publishers):
+            for lock in group:
+                if lock.is_file() and not lock.is_symlink():
+                    locks.enter_context(file_lock(lock))
+        return sum(
+            _remove(Path(os.path.abspath(root / name)), targets[name])
+            for name in sorted(targets, key=len, reverse=True)
+        )
+
+
 def purge_outputs(root, config=None):
     """Remove recorded files and empty output directories for the selected configs."""
     root = Path(root).resolve(strict=True)
-    database = _database(root)
+    database = database_path(root)
     config = Path(config).resolve(strict=True) if config is not None else None
     with _project_lock(root, fcntl.LOCK_EX):
         if not database.is_file():
             return 0
-        with closing(sqlite3.connect(database)) as db, db:
-            owners = set()
-            if config is not None:
-                owners.add(os.path.relpath(config, root))
+        project = ProjectFiles(root)
+        with connection(root, write=True) as db:
+            if config:
+                owners = {project.name(config)}
             else:
-                for (name,) in db.execute(
-                    "SELECT config FROM artifacts UNION SELECT search FROM artifacts"
-                ):
-                    if name and not name.startswith("../") and (root / name).is_file():
-                        owners.add(name)
-            targets = {
-                name: stamp
-                for name, owner, search, stamp in db.execute(
-                    "SELECT path, config, search, stamp FROM artifacts"
-                )
-                if owner in owners or search in owners
-            }
-            removed = sum(
-                _remove(Path(os.path.abspath(root / name)), targets[name])
-                for name in sorted(targets, key=len, reverse=True)
+                owners = {
+                    name
+                    for (name,) in db.execute(
+                        "SELECT config FROM artifacts UNION SELECT search FROM artifacts "
+                        "UNION SELECT config FROM publications UNION SELECT search FROM publications "
+                        "UNION SELECT config FROM unfinished_models UNION SELECT search FROM unfinished_models"
+                    )
+                    if name
+                    and not name.startswith("../")
+                    and project.path(name).is_file()
+                }
+            for row in db.execute(
+                "SELECT * FROM publications WHERE pending IS NOT NULL"
+            ).fetchall():
+                if row["config"] in owners or row["search"] in owners:
+                    deliver_receipt(db, project, row)
+            targets = {}
+            for name, owner, search, stamp in db.execute(
+                "SELECT path, config, search, stamp FROM artifacts UNION ALL "
+                "SELECT path, config, search, stamp FROM unfinished_models"
+            ):
+                if owner in owners or search in owners:
+                    current = _stamp(project.path(name))
+                    if current and current.identity == stamp:
+                        targets[name] = stamp
+            removed = _remove_outputs(root, targets)
+            selected = [(owner, owner) for owner in owners]
+            db.executemany("DELETE FROM artifacts WHERE config=? OR search=?", selected)
+            db.executemany(
+                "DELETE FROM unfinished_models WHERE config=? OR search=?", selected
             )
             db.executemany(
-                "DELETE FROM artifacts WHERE path = ?", ((n,) for n in targets)
+                "UPDATE publications SET status='historical' WHERE config=? OR search=?",
+                selected,
             )
-            empty = db.execute("SELECT 1 FROM artifacts LIMIT 1").fetchone() is None
-        if empty:
-            database.unlink()
-            if not any(database.parent.iterdir()):
-                database.parent.rmdir()
         return removed

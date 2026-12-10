@@ -476,7 +476,7 @@ output part. Concurrent copies of the command share the execution. A
 File references identify inputs and models. Use a new destination when
 replacing their contents in place and requesting fresh inference.
 
-Sequifier keeps run records under `.sequifier-inference` beside the outputs.
+Sequifier stores completed run records in the project catalog. An adjacent `.sequifier-inference` directory holds the execution journal, staged files and completed publication ID.
 Interrupted prediction work can restart as a whole. Publication can resume
 from staged files. A completed rollout keeps a copy of its trajectory so a
 missing output can be restored without contacting the environment.

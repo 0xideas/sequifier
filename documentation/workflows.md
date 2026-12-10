@@ -39,12 +39,11 @@ For `preprocess`, `train`, `infer`, and `hyperparameter-search`, put the config 
 immediately after the command, as in `sequifier train experiment.yaml --seed 42`.
 Omit it to load `configs/<command>.yaml` from the current directory.
 
-Run `sequifier purge configs/train.yaml` to remove files produced by that config,
-including checkpoints, logs, model exports, and reports. The recorded paths cover
-previous runs of the same config even after you edit its output settings.
-Run `sequifier purge --global` from the project directory to remove outputs for
-every config that still exists there. Purge requires outputs recorded by this
-version of Sequifier or later.
+Run `sequifier purge configs/train.yaml` to remove outputs owned by that config,
+including files at previous destinations. Purge checks each file's identity
+and retains the publication history. Use `plan --affected-by` to inspect consumers. Reading a
+shared dataset gives the consumer no ownership of it. Run `sequifier purge --global`
+from the project directory to purge outputs of configs that still exist in the project.
 
 Run `sequifier docs` for all documentation, or `sequifier docs train`, `sequifier docs preprocess`, or `sequifier docs infer` for one command guide.
 
@@ -71,6 +70,7 @@ YOUR_PROJECT_NAME/
 │   └── infer.yaml
 ├── data/
 │   └── (Place your CSV/Parquet files here)
+├── .sequifier/artifacts.sqlite3  (project catalog)
 ├── models/
 ├── checkpoints/
 ├── outputs/
@@ -145,7 +145,7 @@ sequifier plan infer configs/infer.yaml
 
 A plan reads the current inputs and publications. It names the work and its reason, or prints `no work` when the request is already satisfied. Running the top-level command checks again before executing.
 
-By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. Replacing a model, dataset or prediction at the same path preserves its identity. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively, prepared inference folders use the selected top-level format, and training follows the selected split manifest.
+By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. A newly published Sequifier artifact at the same path can invalidate a consumer. External inputs use path and kind by default. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively, prepared inference folders use the selected top-level format, and training follows the selected split manifest.
 
 Use `--strict` to compare file size, modification time and, in the same workspace and filesystem, device, inode and change time. An ordinary skip preserves the producing observations. A copied project can reuse its results in strict mode when file sizes and modification times are preserved. Keep external files reachable by their recorded relative routes.
 
@@ -172,7 +172,34 @@ sequifier plan --affected-by data/events.csv
 sequifier plan --affected-by models/forecast.pt --project-root ./experiment
 ```
 
-The query follows recorded input and output paths through preprocessing receipts, training reports and inference journals. It lists direct and transitive consumers, including the model path recorded for an inference part. Missing paths are identified in the output. Use a command-specific plan to see whether a consumer will run.
+The project catalog lives at `.sequifier/artifacts.sqlite3` under `run.project_root`.
+Each completed preprocessing, training or inference publication has an ID, its
+producing settings, and the versions of inputs it observed. Config files and
+their fragments are inputs. Relative paths in the catalog can reach external
+destinations. Copy the catalog with the project to preserve its history.
+
+`--affected-by` starts with all recorded uses of a path or directory, then
+follows the specific versions consumed downstream. A multi-model inference
+run records which model produced each output part. Use the publication ID from
+the listing to restrict a query to one generation. Historical publications
+remain queryable after replacement or purge.
+
+```console
+sequifier plan --lineage models/forecast.pt
+sequifier plan --lineage models/forecast.pt --publication PUBLICATION_ID
+sequifier plan --affected-by data/events/train --publication PUBLICATION_ID
+```
+
+`--lineage` starts with the latest recorded publication at the requested path,
+or the selected publication, and follows its inputs upstream. Raw inputs have
+filesystem observations. Sequifier-produced inputs can also name a producer.
+
+Models, checkpoints, prepared data and reports stay at their configured paths.
+Destination locks live in adjacent `.sequifier-locks/` directories. Interrupted
+preprocessing and inference keep local journals and staged files. On completion
+their journal holds the catalog publication ID. The catalog commits the receipt,
+dependencies and pending receipt delivery together so an interrupted delivery
+can finish when the destination is next opened.
 
 ## Key Features
 

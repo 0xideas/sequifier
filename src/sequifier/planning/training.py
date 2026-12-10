@@ -26,8 +26,13 @@ from sequifier.planning.artifacts import (
     compare_settings,
     differences,
     matches,
-    read_receipt,
     settings_snapshot,
+)
+from sequifier.planning.catalog import (
+    current_receipt,
+    input_changes,
+    supersede,
+    unfinished_model,
 )
 from sequifier.planning.settings import declaration_order, portable_settings
 
@@ -141,15 +146,17 @@ def producing_config(run, identity):
     return restored
 
 
-def training_writer(run, identity, *, training=False):
+def training_writer(config, *, training=False):
     from sequifier.artifacts.run_checkpoint import training_lock
     from sequifier.logging_paths import artifact_directory
     from sequifier.planning.ownership import capture_outputs
 
-    checkpoint = checkpoint_path(run, resume=run.recovery.resume)
-    lock = training_lock(checkpoint)
-    if not identity or "config_path" not in identity:
-        return lock
+    run = config.run
+    identity = config._command_identity
+    checkpoint = checkpoint_path(config)
+    # A lock's parent must not create a directory where an output file belongs.
+    validate_training_destinations(config, checkpoint, ())
+    lock = training_lock(checkpoint, (run.outputs.model_path, run.outputs.report_path))
     root = Path(run.project_root)
     locations = []
     if training:
@@ -157,18 +164,36 @@ def training_writer(run, identity, *, training=False):
             artifact_directory(root, category, run.study_name, run.model_name)
             for category in ("logs", "checkpoints", "rollouts")
         ]
-    return capture_outputs(root, root / identity["config_path"], locations, lock=lock)
+    config_path = (
+        root / identity["config_path"]
+        if identity and "config_path" in identity
+        else None
+    )
+    return capture_outputs(
+        root,
+        config_path,
+        locations,
+        lock=lock,
+        model=Path(run.outputs.model_path).absolute(),
+        receipt=run_manifest_path(run),
+    )
 
 
 class FinishedModelExistsError(FinishedOutputExistsError):
     """The CLI would overwrite a finished training model."""
 
 
-def finished_model_path(run):
+def finished_model_path(run, identity, *, recover=False):
     model = Path(run.outputs.model_path)
+    report = current_receipt(
+        run.project_root, run_manifest_path(run), "train", recover=recover
+    )
     if model.is_file():
+        if unfinished_model(
+            run.project_root, model, run_manifest_path(run), identity.get("config_path")
+        ):
+            return None
         return model
-    report = read_receipt(run_manifest_path(run), "train")
     if report and report["status"] == "complete":
         published = Path(run.project_root) / report["model_path"]
         if published.is_file():
@@ -189,7 +214,7 @@ def completed_request(run, identity, *, preview, replace=False):
 
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
-    if model := finished_model_path(run):
+    if model := finished_model_path(run, identity, recover=not preview):
         if not replace:
             raise finished_model_error(run, model)
         from sequifier.purge import purge
@@ -210,23 +235,25 @@ def completed_request(run, identity, *, preview, replace=False):
     if run.retrain:
         return False
     checkpoint = checkpoint_path(run, resume=run.recovery.resume, for_read=True)
-    with nullcontext() if preview else training_writer(run, identity):
-        if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
-            raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
-        report = load_report(run, checkpoint)
-        if not report:
+    if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
+        raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
+    report = load_report(run, checkpoint)
+    if not report:
+        return False
+    project = ProjectFiles(run.project_root)
+    change, _ = compare_request(report["settings"], identity, project)
+    if change:
+        return False
+    config = producing_config(run, report["settings"])
+    config._command_identity = identity
+    with nullcontext() if preview else training_writer(config):
+        if load_report(run, checkpoint).get("publication") != report["publication"]:
             return False
         saved = report["computation"]
-        project = ProjectFiles(run.project_root)
-        change, _ = compare_request(report["settings"], identity, project)
-        if (
-            change
-            or not checkpoint_matches(project, report["checkpoint_path"], saved)
-            or changed_dependencies(report["inputs"], saved, project)
-        ):
+        if not checkpoint_matches(
+            project, report["checkpoint_path"], saved
+        ) or changed_dependencies(report["inputs"], saved, project):
             return False
-        config = producing_config(run, report["settings"])
-        config._command_identity = identity
         work = training_plan(config)
         if work.report is None:
             return False
@@ -239,13 +266,7 @@ def completed_request(run, identity, *, preview, replace=False):
 
 
 def supersede_completed_run(config):
-    from sequifier.io.atomic import write_json_atomic
-
-    path = run_manifest_path(config)
-    record = read_receipt(path, "train")
-    if record and record["status"] == "complete":
-        record["status"] = "superseded"
-        write_json_atomic(path, record)
+    supersede(config.project_root, run_manifest_path(config))
 
 
 def embedded_references(config, committed):
@@ -277,7 +298,7 @@ def changed_dependencies(dependencies, saved, project):
         raise FileNotFoundError(f"Missing training input: {brief(missing)}")
     changed = [
         p
-        for p in differences(dependencies, current)
+        for p in input_changes(project, dependencies, current)
         if p not in ignored and (current[p] or p not in optional)
     ]
     from sequifier.artifacts.dependencies import changed_groups
@@ -288,15 +309,19 @@ def changed_dependencies(dependencies, saved, project):
 
 def outdated_reports(config, report):
     project = ProjectFiles(config.project_root)
+    receipt = run_manifest_path(config)
     destination = Path(config.outputs.report_path)
-    expected = [] if destination == run_manifest_path(config) else [destination]
+    expected = [] if destination == receipt else [destination]
     saved = report["computation"].get("report", {})
-    return [destination] if differences(saved, project.inventory(expected)) else []
+    stale = [destination] if differences(saved, project.inventory(expected)) else []
+    if not receipt.is_file() and receipt not in stale:
+        stale.append(receipt)
+    return stale
 
 
 def load_report(config, checkpoint):
     project = ProjectFiles(config.project_root)
-    record = read_receipt(run_manifest_path(config), "train")
+    record = current_receipt(config.project_root, run_manifest_path(config), "train")
     if (
         record
         and record["status"] == "complete"
@@ -348,9 +373,11 @@ def publication_observations(config, report, selection):
     ]
     if not previous:
         checked = selection.get("validation_only", ())
-        report["inputs"] = project.inventory(
-            p for p in report["inputs"] if p not in checked
-        )
+        report["inputs"] = {
+            project.name(path): stamp
+            for path, stamp in report["inputs"].items()
+            if path not in checked
+        }
     if previous:
         selected = previous["selected_checkpoint"]
     else:
@@ -582,9 +609,9 @@ def training_plan(config):
     receipt = run_manifest_path(config)
     # A queued CLI invocation can acquire the writer lock after another finishes.
     if config._command_identity and "config_path" in config._command_identity:
-        if model := finished_model_path(config.run):
+        if model := finished_model_path(config.run, config._command_identity):
             raise finished_model_error(config.run, model)
-    previous = read_receipt(receipt, "train")
+    previous = current_receipt(config.project_root, receipt, "train")
     if receipt.is_symlink():
         raise FileExistsError(f"Training receipt destination is occupied: {receipt}")
     if previous:
@@ -595,7 +622,11 @@ def training_plan(config):
         }
     else:
         owned = set()
-    for path in (Path(config.outputs.model_path), Path(config.outputs.report_path)):
+    model = Path(config.outputs.model_path)
+    owner = (config._command_identity or {}).get("config_path")
+    if model.is_file() and unfinished_model(project.root, model, receipt, owner):
+        owned.add(project.name(model))
+    for path in (model, Path(config.outputs.report_path)):
         if (
             path != receipt
             and (path.exists() or path.is_symlink())

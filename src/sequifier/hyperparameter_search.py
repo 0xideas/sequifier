@@ -34,8 +34,8 @@ from sequifier.logging_paths import (  # noqa: E402
     artifact_directory,
     model_log_directory,
 )
+from sequifier.planning.catalog import SEARCH_CONFIG_ENV, current_receipt  # noqa: E402
 from sequifier.planning.ownership import (  # noqa: E402
-    SEARCH_CONFIG_ENV,
     capture_outputs,
     output_directory,
     published,
@@ -344,12 +344,12 @@ def objective(
         prune_path.unlink(missing_ok=True)
 
     from sequifier.io.output_paths import run_manifest_path
-    from sequifier.planning.artifacts import read_receipt
 
     receipt = run_manifest_path(run_config.run)
-    report = read_receipt(receipt, "train")
+    report = current_receipt(config.run.project_root, receipt, "train", recover=True)
     if report is None or report["status"] != "complete":
         raise ValueError(f"Missing completed training receipt for trial: {receipt}")
+    trial.set_user_attr("sequifier_training_publication", report["publication"])
     phases = report["phases"]
     if not phases:
         raise ValueError("Training completed without a selected phase")

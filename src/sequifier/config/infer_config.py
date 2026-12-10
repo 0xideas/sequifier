@@ -416,7 +416,8 @@ def load_inferer_config(
 ) -> "ResolvedInferenceConfig | ResolvedPolicyInferenceConfig | None":
     """Compose inference YAML, load model defaults, and resolve metadata."""
 
-    config_values = load_composed_yaml_config(config_path)
+    config_files = []
+    config_values = load_composed_yaml_config(config_path, input_paths=config_files)
 
     cli_values = {
         key: value for key, value in args_config.items() if key != "skip_metadata"
@@ -445,6 +446,7 @@ def load_inferer_config(
             inference_workspace(
                 public_request,
                 config_path=config_path,
+                config_files=config_files,
                 preview=preview,
                 replace=replace,
                 authored=composed,

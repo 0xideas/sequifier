@@ -218,14 +218,25 @@ def setup_parser() -> ArgumentParser:
     plan = subparsers.add_parser(
         "plan", help="Preview the work a command would perform"
     )
-    plan.add_argument(
+    queries = plan.add_mutually_exclusive_group()
+    queries.add_argument(
         "--affected-by",
         metavar="PATH",
         help="Show recorded consumers of a file or directory",
     )
+    queries.add_argument(
+        "--lineage",
+        metavar="PATH",
+        help="Show the input versions used to produce an artifact",
+    )
+    plan.add_argument(
+        "--publication",
+        metavar="ID",
+        help="Select an artifact publication for the query",
+    )
     plan.add_argument(
         "--project-root",
-        help="Project to inspect with --affected-by (default: current directory)",
+        help="Project catalog to inspect (default: current directory)",
     )
     for command in (plan, parser_preprocess, parser_train, parser_infer):
         command.add_argument(
@@ -270,22 +281,28 @@ def main() -> None:
         return
 
     if args.command == "plan":
-        if args.plan_command is None and args.affected_by is not None:
+        if args.publication and not (args.lineage or args.affected_by):
+            parser.error("--publication requires --lineage or --affected-by")
+        if args.plan_command is None and (args.affected_by or args.lineage):
             from sequifier.planning.dependencies import DependencyIndex
 
             try:
                 index = DependencyIndex(args.project_root or ".")
+                if args.lineage:
+                    index.lineage(args.lineage, args.publication)
+                else:
+                    index.show(args.affected_by, args.publication)
             except ValueError as error:
                 parser.error(str(error))
-            index.show(args.affected_by)
             return
         if (
             args.plan_command is None
+            or args.lineage is not None
             or args.affected_by is not None
             or args.project_root is not None
         ):
             parser.error(
-                "use plan {preprocess,train,infer} or plan --affected-by PATH [--project-root ROOT]"
+                "use plan {preprocess,train,infer} or plan {--affected-by,--lineage} PATH [--project-root ROOT]"
             )
 
     if args.command == "docs":

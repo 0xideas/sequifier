@@ -46,7 +46,7 @@ checkpoint is recorded as a training input, including when it lives under
 
 The run checkpoint commits the selected phase model path and transaction after the model is published. Its recovery state includes optimizer, RNG, loader and metric positions. A completed training receipt records project-relative dependencies, the rolling checkpoint, exports and phase reports. Strict comparison checks their filesystem observations. Sequifier can regenerate a phase report from its recorded result or re-export a model from its saved weights.
 
-The canonical training receipt lives at `checkpoints/<model_name>.json` for a standalone run. Setting a different `run.outputs.report_path` also publishes a readable report at that path. The receipt records the report as an output.
+The project catalog stores each training receipt and publishes a readable copy with its publication ID at `checkpoints/<model_name>.json` for a standalone run. Setting a different `run.outputs.report_path` also publishes a readable report at that path. The receipt records the report as an output.
 
 Logging directories and collection output directories are reserved
 output namespaces. Model, report, checkpoint and manifest files must be distinct

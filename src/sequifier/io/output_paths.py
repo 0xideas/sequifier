@@ -36,7 +36,15 @@ def validate_path_conflicts(paths, protected, *, label, check_each_other=True):
                 raise ValueError(f"{label} {path} conflicts with input/output {other}")
 
 
+def require_public_destination(path):
+    if {".sequifier", ".sequifier-locks"}.intersection(Path(path).resolve().parts):
+        raise ValueError(
+            f"Destination is inside the reserved project state directory: {path}"
+        )
+
+
 def validate_inference_destination(destination, inputs, *, label):
+    require_public_destination(destination)
     entry = Path(destination)
     # Atomic replacement acts on the directory entry even if it is a symlink.
     entry = entry.parent.resolve() / entry.name
@@ -57,12 +65,14 @@ def validate_inference_destination(destination, inputs, *, label):
 
 def require_file_destinations(paths):
     for path in paths:
+        require_public_destination(path)
         if path.is_dir() or any(p.exists() and not p.is_dir() for p in path.parents):
             raise ValueError(f"output requires a file destination: {path}")
 
 
 def require_directory_destinations(paths):
     for path in paths:
+        require_public_destination(path)
         if path.exists() and not path.is_dir():
             raise ValueError(f"output requires a directory: {path}")
 

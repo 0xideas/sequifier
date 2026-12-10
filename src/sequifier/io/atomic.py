@@ -7,21 +7,27 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from sequifier.planning.ownership import output_directory, published
+from sequifier.planning.ownership import before_replace, output_directory, published
 
 
 @contextmanager
-def atomic_path(path, *, durable=False):
+def atomic_path(path, *, durable=False, track=True):
     path = Path(path)
-    output_directory(path.parent)
+    if track:
+        output_directory(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         yield temporary
         if durable:
             with temporary.open("rb") as stream:
                 os.fsync(stream.fileno())
+        if track:
+            before_replace(path, temporary)
         temporary.replace(path)
-        published([path])
+        if track:
+            published([path])
         if durable and os.name != "nt":
             descriptor = os.open(path.parent, os.O_RDONLY)
             try:
@@ -44,24 +50,27 @@ def atomic_save(path, payload, *, durable=True):
         torch.save(payload, temporary)
 
 
-def write_json_atomic(path, payload, **options):
+def write_json_atomic(path, payload, *, track=True, **options):
     options = {"indent": 2, "allow_nan": False, **options}
-    with atomic_path(path, durable=True) as temporary:
+    with atomic_path(path, durable=True, track=track) as temporary:
         temporary.write_text(json.dumps(payload, **options) + "\n", encoding="utf-8")
 
 
 @contextmanager
 def file_lock(path):
-    """Serialize publishers sharing a destination on POSIX."""
+    """Keep the lock inode stable across runs and project-scoped purges."""
     import fcntl
 
-    output_directory(path.parent)
-    try:
-        stream = path.open("x+b")
-    except FileExistsError:
-        stream = path.open("a+b")
-    else:
-        published([path])
-    with stream as lock:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def destination_lock_path(path):
+    path = Path(path)
+    return path.parent.resolve() / ".sequifier-locks" / path.name
+
+
+def destination_lock(path):
+    return file_lock(destination_lock_path(path))
