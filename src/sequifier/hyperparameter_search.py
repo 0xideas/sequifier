@@ -9,6 +9,7 @@ import sys
 import time
 import warnings
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby
@@ -27,12 +28,21 @@ torch._dynamo.config.suppress_errors = True
 from sequifier.config.hyperparameter_search_config import (  # noqa: E402
     load_hyperparameter_search_config,
 )
+from sequifier.io.atomic import file_lock  # noqa: E402
 from sequifier.io.yaml import TrainModelDumper  # noqa: E402
 from sequifier.logging_paths import (  # noqa: E402
     artifact_directory,
     model_log_directory,
 )
+from sequifier.planning.ownership import (  # noqa: E402
+    SEARCH_CONFIG_ENV,
+    capture_outputs,
+    output_directory,
+    published,
+)
 from sequifier.training.metrics import validate_metrics_csv_header  # noqa: E402
+
+_search_config: ContextVar[str | None] = ContextVar("search_config", default=None)
 
 _DUPLICATE_OF_USER_ATTR = "sequifier_duplicate_of"
 _MAX_CONSECUTIVE_DUPLICATE_PROPOSALS = 1000
@@ -215,7 +225,7 @@ def objective(
         artifact_directory(config.run.project_root, "configs", evaluations.study_name)
         / f"{run_name}.yaml"
     )
-    config_path.parent.mkdir(parents=True, exist_ok=True)
+    output_directory(config_path.parent)
 
     final_phase = run_config.ordered_phases[-1]
     if not config.evaluation_script_path and evaluations.monitor is None:
@@ -241,8 +251,10 @@ def objective(
             sort_keys=False,
         )
 
+    published([config_path])
+
     log_dir = evaluations.log_directory
-    log_dir.mkdir(parents=True, exist_ok=True)
+    output_directory(log_dir)
     prune_path = (log_dir / f"{run_name}.prune").resolve()
     prune_path.unlink(missing_ok=True)
     single_objective = len(config.evaluation_metrics or ()) <= 1
@@ -256,6 +268,8 @@ def objective(
         evaluations.seen.update(row["evaluation_id"] for row in evaluations.rows())
 
     env = os.environ.copy()
+    if search := _search_config.get():
+        env[SEARCH_CONFIG_ENV] = str(search)
     if report_intermediate and config.prune_trials:
         env["SEQUIFIER_HYPERPARAMETER_SEARCH_RUN"] = "1"
         env["SEQUIFIER_SEARCH_PRUNE_PATH"] = str(prune_path)
@@ -367,27 +381,26 @@ def objective(
                 f"--model-paths={inference_model_path}",
             ],
             check=True,
+            env={**os.environ, SEARCH_CONFIG_ENV: search} if search else None,
         )
 
     if config.evaluation_script_path and config.evaluation_metrics:
         eval_script_path = config.evaluation_script_path
         cmd = [sys.executable, eval_script_path, evaluation_id]
 
-        eval_process = subprocess.run(
-            cmd, capture_output=True, text=True, cwd=config.run.project_root
+        eval_json_path = Path(
+            config.run.project_root, "outputs", "evaluations", f"{evaluation_id}.json"
         )
+        with capture_outputs(config.run.project_root, search, [eval_json_path]):
+            eval_process = subprocess.run(
+                cmd, capture_output=True, text=True, cwd=config.run.project_root
+            )
 
         if eval_process.returncode != 0:
             raise RuntimeError(
                 f"Evaluation script failed (exit code {eval_process.returncode}):\n{eval_process.stderr}"
             )
 
-        eval_json_path = os.path.join(
-            config.run.project_root,
-            "outputs",
-            "evaluations",
-            f"{evaluation_id}.json",
-        )
         if not os.path.exists(eval_json_path):
             raise FileNotFoundError(
                 f"Evaluation JSON not found at expected path: {eval_json_path}"
@@ -541,19 +554,16 @@ def hyperparameter_search(config_path: str, skip_metadata: bool) -> None:
     """Load config, create Optuna study, and optimize trials."""
     config = load_hyperparameter_search_config(config_path, skip_metadata)
 
-    os.makedirs(os.path.join(config.run.project_root, "state", "optuna"), exist_ok=True)
-
-    storage_path = os.path.join(
-        config.run.project_root, "state", "optuna", f"{config.run.study_name}.db"
-    )
-
-    # The accepted-run index owns the trial YAML, marker and artifact paths.
-    # Hold a study-specific lock until all trial results have been committed.
-    import fcntl
-
-    with open(f"{storage_path}.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        _run_study(config, storage_path)
+    root = Path(config.run.project_root)
+    storage = root / "state" / "optuna" / f"{config.run.study_name}.db"
+    lock = storage.with_suffix(".db.lock")
+    config_path = str(Path(config_path).resolve())
+    token = _search_config.set(config_path)
+    try:
+        with capture_outputs(root, config_path, [storage], lock=file_lock(lock)):
+            _run_study(config, str(storage))
+    finally:
+        _search_config.reset(token)
 
 
 def _run_study(config, storage_path):

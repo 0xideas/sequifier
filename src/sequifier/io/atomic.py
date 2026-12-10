@@ -7,11 +7,13 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from sequifier.planning.ownership import output_directory, published
+
 
 @contextmanager
 def atomic_path(path, *, durable=False):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    output_directory(path.parent)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         yield temporary
@@ -19,6 +21,7 @@ def atomic_path(path, *, durable=False):
             with temporary.open("rb") as stream:
                 os.fsync(stream.fileno())
         temporary.replace(path)
+        published([path])
         if durable and os.name != "nt":
             descriptor = os.open(path.parent, os.O_RDONLY)
             try:
@@ -52,7 +55,13 @@ def file_lock(path):
     """Serialize publishers sharing a destination on POSIX."""
     import fcntl
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as lock:
+    output_directory(path.parent)
+    try:
+        stream = path.open("x+b")
+    except FileExistsError:
+        stream = path.open("a+b")
+    else:
+        published([path])
+    with stream as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield

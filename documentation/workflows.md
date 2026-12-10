@@ -21,9 +21,7 @@ The second modelling primitive is the `static variable`. It is a variable which 
 Sequifier currently supports categorical and real-valued target variables, but not images (sequences will be supported, but aren't yet). This is because training generative models for video outputs requires modelling approaches that are not supported by sequifier, and the recommendation is to use other frameworks that are specialised in the development of such models.
 
 
-## The Seven Commands
-
-There are seven standalone commands within sequifier: `make`, `preprocess`, `train`, `infer`, `hyperparameter-search`, `visualize-training`, and `docs`.
+## Commands
 
 | Command | Purpose |
 | --- | --- |
@@ -33,11 +31,20 @@ There are seven standalone commands within sequifier: `make`, `preprocess`, `tra
 | `infer` | Generate predictions, probabilities, embeddings, or policy actions and rollouts. |
 | `hyperparameter-search` | Use Optuna to find optimal configurations across multiple training runs. |
 | `visualize-training` | Generate interactive HTML plots from structured training metrics. |
+| `plan` | Preview a run or inspect its recorded dependencies. |
+| `purge` | Remove the recorded outputs of one config or all existing project configs. |
 | `docs` | Print the consolidated documentation, or the guide for `train`, `preprocess`, or `infer`. |
 
 For `preprocess`, `train`, `infer`, and `hyperparameter-search`, put the config path
 immediately after the command, as in `sequifier train experiment.yaml --seed 42`.
 Omit it to load `configs/<command>.yaml` from the current directory.
+
+Run `sequifier purge configs/train.yaml` to remove files produced by that config,
+including checkpoints, logs, model exports, and reports. The recorded paths cover
+previous runs of the same config even after you edit its output settings.
+Run `sequifier purge --global` from the project directory to remove outputs for
+every config that still exists there. Purge requires outputs recorded by this
+version of Sequifier or later.
 
 Run `sequifier docs` for all documentation, or `sequifier docs train`, `sequifier docs preprocess`, or `sequifier docs infer` for one command guide.
 

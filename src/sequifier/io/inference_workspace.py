@@ -26,6 +26,7 @@ from sequifier.planning.artifacts import (
     read_receipt,
     settings_snapshot,
 )
+from sequifier.planning.ownership import capture_outputs
 from sequifier.planning.settings import portable_settings
 
 _DIRECTORY = ".sequifier-inference"
@@ -345,7 +346,9 @@ def _plan_inference(request, primary, directory, settings, project):
 
 
 @contextmanager
-def inference_workspace(request, *, authored, skip_metadata, preview=False):
+def inference_workspace(
+    request, *, authored, skip_metadata, preview=False, config_path=None
+):
     primary = _entry(_primary(request))
     # Check declared sources before creating the destination's lock directory.
     declared = [
@@ -362,7 +365,14 @@ def inference_workspace(request, *, authored, skip_metadata, preview=False):
     directory = _control(primary)
     project = ProjectFiles(request.run.project_root)
     settings = _settings(request, authored, project, skip_metadata)
-    with nullcontext() if preview else file_lock(directory / "run.lock"):
+    lock = directory / "run.lock"
+    with (
+        nullcontext()
+        if preview
+        else capture_outputs(
+            project.root, config_path, [directory], lock=file_lock(lock)
+        )
+    ):
         work, decision = _plan_inference(request, primary, directory, settings, project)
         record = work.record
         if preview:

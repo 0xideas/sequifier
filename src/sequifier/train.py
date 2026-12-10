@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -57,6 +58,11 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
         config_path, args_config, args.skip_metadata
     )
     identity = command_identity(authored, metadata, request)
+    from sequifier.planning.artifacts import ProjectFiles
+
+    identity["config_path"] = ProjectFiles(authored.run.project_root).name(
+        Path(config_path).resolve()
+    )
     from sequifier.training.distributed_strategy import on_writer
     from sequifier.training.launch import command_writer
 

@@ -13,6 +13,7 @@ from torch import Tensor, nn
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_save, write_json_atomic
 from sequifier.planning.artifacts import setting_difference
+from sequifier.planning.ownership import output_directory, published
 from sequifier.typechecking import beartype
 
 ARTIFACT_TYPE = "sequifier_backbone"
@@ -300,7 +301,7 @@ def _publish_state(
 
     repository_path = Path(directory)
     revisions_path = repository_path / "revisions"
-    revisions_path.mkdir(parents=True, exist_ok=True)
+    output_directory(revisions_path)
 
     with _publication_lock(repository_path):
         pointer = latest_pointer(repository_path)
@@ -332,6 +333,7 @@ def _publish_state(
         revision_id = _new_revision_id()
         revision_path = revisions_path / revision_id
         revision_path.mkdir(exist_ok=False)
+        published([revision_path])
         weights_path = revision_path / "weights.pt"
         state_dict = {key: value.detach().cpu().clone() for key, value in state.items()}
         atomic_save(weights_path, state_dict)

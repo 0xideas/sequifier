@@ -139,9 +139,27 @@ def producing_config(run, identity):
     return restored
 
 
+def training_writer(run, identity, *, training=False):
+    from sequifier.artifacts.run_checkpoint import training_lock
+    from sequifier.logging_paths import artifact_directory
+    from sequifier.planning.ownership import capture_outputs
+
+    checkpoint = checkpoint_path(run, resume=run.recovery.resume)
+    lock = training_lock(checkpoint)
+    if not identity or "config_path" not in identity:
+        return lock
+    root = Path(run.project_root)
+    locations = []
+    if training:
+        locations = [
+            artifact_directory(root, category, run.study_name, run.model_name)
+            for category in ("logs", "checkpoints", "rollouts")
+        ]
+    return capture_outputs(root, root / identity["config_path"], locations, lock=lock)
+
+
 def completed_request(run, identity, *, preview):
     """Check a completed publication before fitting policy metadata or loading tensors."""
-    from sequifier.artifacts.run_checkpoint import training_lock
     from sequifier.io.output_paths import resolve_training_output_paths
 
     if run.retrain:
@@ -149,11 +167,7 @@ def completed_request(run, identity, *, preview):
     checkpoint = checkpoint_path(run, resume=run.recovery.resume, for_read=True)
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
-    with (
-        nullcontext()
-        if preview
-        else training_lock(checkpoint_path(run, resume=run.recovery.resume))
-    ):
+    with nullcontext() if preview else training_writer(run, identity):
         if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
             raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
         report = load_report(run, checkpoint)

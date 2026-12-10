@@ -185,6 +185,25 @@ def setup_parser() -> ArgumentParser:
         help="Path to the project root directory.",
     )
 
+    purge = subparsers.add_parser(
+        "purge",
+        help="Remove outputs produced by config files",
+        usage="%(prog)s (CONFIG_PATH | --global)",
+    )
+    scope = purge.add_mutually_exclusive_group(required=True)
+    scope.add_argument(
+        "config_path",
+        nargs="?",
+        metavar="CONFIG_PATH",
+        help="Config whose outputs to remove",
+    )
+    scope.add_argument(
+        "--global",
+        dest="global_scope",
+        action="store_true",
+        help="Purge outputs of all existing configs in the project",
+    )
+
     plan = subparsers.add_parser(
         "plan", help="Preview the work a command would perform"
     )
@@ -228,6 +247,16 @@ def main() -> None:
     """
     parser = setup_parser()
     args = parser.parse_args()
+
+    if args.command == "purge":
+        from sequifier.purge import purge
+
+        try:
+            count = purge(args.config_path)
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Removed {count} artifact{'s' if count != 1 else ''}.")
+        return
 
     if args.command == "plan":
         if args.plan_command is None and args.affected_by is not None:

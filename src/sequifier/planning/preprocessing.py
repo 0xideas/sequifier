@@ -32,6 +32,7 @@ from sequifier.planning.artifacts import (
     read_receipt,
     settings_snapshot,
 )
+from sequifier.planning.ownership import capture_outputs, published
 from sequifier.planning.settings import declaration_order, portable_settings
 
 
@@ -370,6 +371,9 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         stage.replace(dest)
+        published([dest])
+        if dest.is_dir():
+            published(dest.rglob("*"))
     except BaseException:
         if backup.exists():
             backup.rename(dest)
@@ -378,7 +382,7 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
         shutil.rmtree(backup)
 
 
-def reconcile(config, execute, *, preview, authored=None):
+def reconcile(config, execute, *, preview, authored=None, config_path=None):
     dest = destination(config).absolute()
     if WORKSPACE_DIR in dest.parts:
         raise ValueError(f"Reserved preprocessing destination: {dest}")
@@ -386,7 +390,20 @@ def reconcile(config, execute, *, preview, authored=None):
     record_path = control / f"{dest.name}.run.json"
     windows = isinstance(config, PreprocessorModel) and not config.indexed_output_path
     directory = not windows and not isinstance(config, ExportMetadataConfig)
-    with nullcontext() if preview else file_lock(control / f"{dest.name}.run.lock"):
+    lock = control / f"{dest.name}.run.lock"
+    stage = control / f"{dest.name}.replacement"
+    locations = [stage, partial_directory(stage), control / f"{dest.name}.previous"]
+    if not directory and not dest.is_dir():
+        locations.append(dest)
+    if windows:
+        locations.extend(window_destinations(config))
+    with (
+        nullcontext()
+        if preview
+        else capture_outputs(
+            config.run.project_root, config_path, locations, lock=file_lock(lock)
+        )
+    ):
         project = ProjectFiles(config.run.project_root)
         saved = read_receipt(record_path, "preprocess") or {}
         backup = control / f"{dest.name}.previous"
@@ -481,7 +498,6 @@ def reconcile(config, execute, *, preview, authored=None):
         if isinstance(config, PreprocessorModel) and windows:
             config = config.model_copy()
             config._owned_window_outputs = {Path(path) for path in owned}
-        stage = control / f"{dest.name}.replacement"
         if windows or directory:
             scratch = (
                 project.root / "data" / f"{window_name(config)}-temp"

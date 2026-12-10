@@ -291,7 +291,13 @@ def preprocess(
 
     request = preprocessing_request(config_path, args_config)
     config = resolve_preprocessing_request(bind_request_seed(request, 0), config_path)
-    reconcile(config, _execute_preprocessing, preview=preview, authored=request)
+    reconcile(
+        config,
+        _execute_preprocessing,
+        preview=preview,
+        authored=request,
+        config_path=config_path,
+    )
 
 
 def _execute_preprocessing(config):

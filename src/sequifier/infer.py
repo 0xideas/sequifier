@@ -49,6 +49,7 @@ from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
+from sequifier.planning.ownership import output_directory
 from sequifier.special_tokens import (
     ONNX_CATEGORICAL_TARGET_CODECS_KEY,
     SPECIAL_TOKEN_IDS,
@@ -761,7 +762,7 @@ def inference_output_path(
     if config is not None:
         config.validate_output_destination(destination, label=label)
     note_output_part(destination, model_id, data_id)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    output_directory(destination.parent)
     return str(destination)
 
 

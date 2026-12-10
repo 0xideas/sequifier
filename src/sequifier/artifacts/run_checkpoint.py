@@ -245,7 +245,9 @@ def training_lock(checkpoint: Path):
     import fcntl
     import os
 
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    from sequifier.planning.ownership import output_directory
+
+    output_directory(checkpoint.parent)
     descriptor = os.open(checkpoint.parent, os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)

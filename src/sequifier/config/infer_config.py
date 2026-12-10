@@ -443,6 +443,7 @@ def load_inferer_config(
         workspace = workspace_stack.enter_context(
             inference_workspace(
                 public_request,
+                config_path=config_path,
                 preview=preview,
                 authored=composed,
                 skip_metadata=skip_metadata,
