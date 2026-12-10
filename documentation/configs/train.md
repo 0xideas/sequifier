@@ -701,10 +701,14 @@ the masks from the phase seed, including when `run.reproducibility.seed` is
 index. BERT evaluation recomputes its previous-input baseline from the corrupted inputs on the same selected positions. Training masks use the training random stream.
 
 Frozen normalization is an interface input contract or inherited artifact fact.
-Repeating `sequifier train` resumes the latest compatible checkpoint by default.
-A completed run reuses its published outputs. Set `run.retrain: true` to start
-a fresh run at the configured destinations. This switch overrides the resume
-policy. The legacy `resume.policy: never` setting alone now uses the default
+If the finished model already exists, `sequifier train` and `sequifier plan train`
+stop and print its path. Run `sequifier train CONFIG_PATH --replace` to purge
+the outputs owned by that config and start training again. Use
+`sequifier plan train CONFIG_PATH --replace` to preview those steps.
+
+An unfinished run resumes the latest compatible checkpoint by default.
+Set `run.retrain: true` to start an unfinished run again from scratch.
+The legacy `resume.policy: never` setting alone uses the default
 resume behavior. Use `run.recovery.resume.policy: required` with an explicit
 checkpoint path to fail if the checkpoint is missing.
 

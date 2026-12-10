@@ -159,7 +159,7 @@ sequifier preprocess --strict
 
 Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference can finish an interrupted publication from staged files.
 
-A random seed is retained across retries of the same computation. To request another replicate, pass a different integer with `--seed`, or use `run.retrain: true` for a fresh training run. Give a replicate its own model name or output destination to keep both results.
+A random seed is retained across retries of the same computation. If the finished model already exists, both training commands stop and show its path. Use `sequifier plan train CONFIG_PATH --replace` to preview replacement, then `sequifier train CONFIG_PATH --replace` to purge that config's outputs and train again. To keep both results, give the replicate its own model name and distinct output paths.
 
 ### Finding downstream consumers
 

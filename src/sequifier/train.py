@@ -68,7 +68,13 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
 
     with command_writer(authored.run, preview=preview) as writer:
         if on_writer(
-            writer, lambda: completed_request(authored.run, identity, preview=preview)
+            writer,
+            lambda: completed_request(
+                authored.run,
+                identity,
+                preview=preview,
+                replace=getattr(args, "replace", False),
+            ),
         ):
             return
         random_request = (

@@ -51,6 +51,7 @@ def build_args_config(args: Any) -> dict[str, Any]:
             "plan_command",
             "strict",
             "apply_new_defaults",
+            "replace",
         ]
     }
     if "selected_columns" in args_config:
@@ -144,6 +145,11 @@ def setup_parser() -> ArgumentParser:
         help="Space-separated list of selected columns",
     )
     parser_train.add_argument("--model-name", type=str)
+    parser_train.add_argument(
+        "--replace",
+        action="store_true",
+        help="If the finished model exists, purge this config's outputs before training",
+    )
     for subparser in (parser_train, parser_infer, parser_preprocess):
         subparser.add_argument("--run", type=yaml.safe_load)
     parser_train.add_argument("--plan", type=yaml.safe_load)
@@ -287,15 +293,19 @@ def main() -> None:
         stage = args.plan_command if args.command == "plan" else args.command
         if stage in {"preprocess", "train", "infer"}:
             from sequifier.planning.artifacts import Comparison, comparing
+            from sequifier.planning.training import FinishedModelExistsError
 
             options = Comparison(
                 getattr(args, "strict", False),
                 getattr(args, "apply_new_defaults", False),
             )
-            with comparing(options):
-                {"preprocess": preprocess, "train": train, "infer": infer}[stage](
-                    args, args_config, preview=args.command == "plan"
-                )
+            try:
+                with comparing(options):
+                    {"preprocess": preprocess, "train": train, "infer": infer}[stage](
+                        args, args_config, preview=args.command == "plan"
+                    )
+            except FinishedModelExistsError as error:
+                parser.exit(1, f"{error}\n")
         elif args.command == "make":
             make(args)
         elif args.command == "visualize-training":
