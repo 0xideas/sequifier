@@ -8,7 +8,7 @@ monitor value and optimization direction by default. See
 [Training artifacts](../training/artifacts.md).
 
 ```console
-sequifier hyperparameter-search --config-path configs/hyperparameter-search.yaml
+sequifier hyperparameter-search configs/hyperparameter-search.yaml
 ```
 
 ## Minimal search configuration
@@ -273,3 +273,5 @@ directory, published model under `models/<study>/`, and checkpoints under
 `checkpoints/<study>/<trial>/`. See [training artifacts](../training/artifacts.md)
 for individual filenames. The Optuna database and lock live at
 `state/optuna/<study>.db` and `state/optuna/<study>.db.lock`.
+
+Each scored Optuna trial records its training publication ID in the `sequifier_training_publication` user attribute.

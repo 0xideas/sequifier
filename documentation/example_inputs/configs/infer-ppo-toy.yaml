@@ -13,7 +13,7 @@ input:
   layout: raw
   metadata_config_path: configs/metadata_configs/online-ppo.json
   path: documentation/example_inputs/ppo-observations.csv
-  format: csv
+  read_format: csv
 output:
   path: outputs/ppo-actions.csv
-  format: csv
+  write_format: csv

@@ -1,6 +1,5 @@
 """Portable file observations and settings comparisons shared by stage receipts."""
 
-import json
 import os
 import stat
 from contextlib import contextmanager
@@ -11,6 +10,10 @@ from importlib.metadata import version
 from pathlib import Path
 
 RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
+
+
+class FinishedOutputExistsError(FileExistsError):
+    """A CLI request targets an existing finished output."""
 
 
 @dataclass(frozen=True)
@@ -31,11 +34,7 @@ def comparing(options):
         comparison.reset(token)
 
 
-def read_receipt(path, stage):
-    try:
-        record = json.loads(Path(path).read_text())
-    except FileNotFoundError:
-        return None
+def validate_receipt(record, stage, path):
     if (
         not isinstance(record, dict)
         or record.get("format") != RECEIPT_FORMAT
@@ -73,6 +72,10 @@ def read_receipt(path, stage):
     return record
 
 
+def file_identity(info):
+    return f"{info.st_dev}:{info.st_ino}:{getattr(info, 'st_birthtime', '')}"
+
+
 class ProjectFiles:
     def __init__(self, root):
         self.root = Path(root).absolute()
@@ -104,7 +107,10 @@ class ProjectFiles:
                 entries[name] = None
                 continue
             if stat.S_ISDIR(info.st_mode):
-                entries[name] = {"kind": "directory"}
+                entries[name] = {
+                    "kind": "directory",
+                    "local": [info.st_dev, info.st_ino, info.st_mtime_ns],
+                }
             elif stat.S_ISREG(info.st_mode):
                 path = self.path(name)
                 if path.is_relative_to(self.root):

@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 from torch import Tensor
@@ -10,6 +11,7 @@ from torch import Tensor
 from sequifier.io.atomic import write_json_atomic
 from sequifier.io.output_paths import run_manifest_path
 from sequifier.planning.artifacts import RECEIPT_FORMAT, ProjectFiles
+from sequifier.planning.catalog import publish
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -139,17 +141,21 @@ def run_report(
 
 def completed_run_report(config, checkpoint, run_id, commits):
     """Reuse a completed publication only for its validated recovery boundary."""
-    from sequifier.planning.training import load_report
+    from sequifier.planning.training import load_report, outdated_reports
 
     report = load_report(config, checkpoint)
     if (
         not report
         or report["run_id"] != run_id
         or report["phases"] != [c.result for c in commits]
+        or report["model_path"] != str(config.outputs.model_path)
+        or any(not Path(path).is_file() for path in report["exports"])
     ):
         return None
     for commit in commits:
         commit.publish_report(config.project_root)
+    if outdated_reports(config, report):
+        write_run_report(config, report)
     return report
 
 
@@ -230,6 +236,7 @@ def report_paths(report, convert):
 def write_run_report(config, report):
     project = ProjectFiles(config.project_root)
     record = report_paths(report, project.name)
+    record["publication"] = uuid4().hex
     destination = Path(config.outputs.report_path)
     receipt = run_manifest_path(config)
     if destination != receipt:
@@ -243,4 +250,4 @@ def write_run_report(config, report):
         record["computation"]["report"] = project.inventory([destination])
     else:
         record["computation"].pop("report", None)
-    write_json_atomic(receipt, record)
+    publish(project.root, receipt, project.path(record["model_path"]), record)

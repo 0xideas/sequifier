@@ -386,7 +386,10 @@ class OnnxModelExporter:
                 _expected_dropout_sites(wrapper, inputs) if training else ({}, {}, {})
             )
             destination = Path(destination)
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            from sequifier.planning.ownership import output_directory
+            from sequifier.planning.ownership import published as record_outputs
+
+            output_directory(destination.parent)
             previous_external_files = set()
             if destination.exists():
                 try:
@@ -560,6 +563,7 @@ class OnnxModelExporter:
                     for final_file in published:
                         final_file.unlink(missing_ok=True)
                     raise
+                record_outputs([destination, *published])
                 current_external_files = {
                     (destination.parent / external_file.name).resolve()
                     for external_file in external_files.values()

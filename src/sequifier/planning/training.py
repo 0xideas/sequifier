@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
+from shlex import quote
 
 from sequifier.artifacts.phase import PhaseCommit
 from sequifier.artifacts.reports import (
@@ -19,13 +20,19 @@ from sequifier.io.output_paths import (
 )
 from sequifier.planning.artifacts import (
     Decision,
+    FinishedOutputExistsError,
     ProjectFiles,
     brief,
     compare_settings,
     differences,
     matches,
-    read_receipt,
     settings_snapshot,
+)
+from sequifier.planning.catalog import (
+    current_receipt,
+    input_changes,
+    supersede,
+    unfinished_model,
 )
 from sequifier.planning.settings import declaration_order, portable_settings
 
@@ -139,64 +146,139 @@ def producing_config(run, identity):
     return restored
 
 
-def completed_request(run, identity, *, preview):
-    """Check a completed publication before fitting policy metadata or loading tensors."""
+def training_writer(config, *, training=False):
     from sequifier.artifacts.run_checkpoint import training_lock
+    from sequifier.logging_paths import artifact_directory
+    from sequifier.planning.ownership import capture_outputs
+
+    run = config.run
+    identity = config._command_identity
+    checkpoint = checkpoint_path(config)
+    # A lock's parent must not create a directory where an output file belongs.
+    validate_training_destinations(config, checkpoint, ())
+    lock = training_lock(checkpoint, (run.outputs.model_path, run.outputs.report_path))
+    root = Path(run.project_root)
+    locations = []
+    if training:
+        locations = [
+            artifact_directory(root, category, run.study_name, run.model_name)
+            for category in ("logs", "checkpoints", "rollouts")
+        ]
+    config_path = (
+        root / identity["config_path"]
+        if identity and "config_path" in identity
+        else None
+    )
+    return capture_outputs(
+        root,
+        config_path,
+        locations,
+        lock=lock,
+        model=Path(run.outputs.model_path).absolute(),
+        receipt=run_manifest_path(run),
+    )
+
+
+class FinishedModelExistsError(FinishedOutputExistsError):
+    """The CLI would overwrite a finished training model."""
+
+
+def finished_model_path(run, identity, *, recover=False):
+    model = Path(run.outputs.model_path)
+    report = current_receipt(
+        run.project_root, run_manifest_path(run), "train", recover=recover
+    )
+    if model.is_file():
+        if unfinished_model(
+            run.project_root, model, run_manifest_path(run), identity.get("config_path")
+        ):
+            return None
+        return model
+    if report and report["status"] == "complete":
+        published = Path(run.project_root) / report["model_path"]
+        if published.is_file():
+            return published
+    return None
+
+
+def finished_model_error(run, model):
+    return FinishedModelExistsError(
+        f"Finished model '{run.model_name}' already exists at {model}. "
+        "Use --replace to purge this config's outputs before training."
+    )
+
+
+def completed_request(run, identity, *, preview, replace=False, lineage=None):
+    """Check a completed publication before fitting policy metadata or loading tensors."""
     from sequifier.io.output_paths import resolve_training_output_paths
 
+    run = run.model_copy(deep=True)
+    resolve_training_output_paths(run)
+    if preview and lineage:
+        project = ProjectFiles(run.project_root)
+        receipt = current_receipt(project.root, run_manifest_path(run), "train")
+        lineage.bind(
+            project,
+            identity["config_files"],
+            receipt,
+            destination=run.outputs.model_path,
+        )
+    elif model := finished_model_path(run, identity, recover=not preview):
+        if not replace:
+            raise finished_model_error(run, model)
+        from sequifier.purge import purge
+
+        config_path = str(Path(run.project_root) / identity["config_path"])
+        if preview:
+            print(
+                f"Would run sequifier purge {quote(config_path)} "
+                f"and then train '{run.model_name}'."
+            )
+            return True
+        purge(config_path, project_root=run.project_root)
+        if model.is_file():
+            raise FinishedModelExistsError(
+                f"Finished model '{run.model_name}' still exists at {model} after "
+                f"purging outputs owned by {config_path}."
+            )
     if run.retrain:
         return False
     checkpoint = checkpoint_path(run, resume=run.recovery.resume, for_read=True)
-    run = run.model_copy(deep=True)
-    resolve_training_output_paths(run)
-    with (
-        nullcontext()
-        if preview
-        else training_lock(checkpoint_path(run, resume=run.recovery.resume))
-    ):
-        if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
-            raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
-        report = load_report(run, checkpoint)
-        if not report:
+    if run.recovery.resume.checkpoint_path and not checkpoint.is_file():
+        raise FileNotFoundError(f"Missing selected checkpoint: {checkpoint}")
+    report = load_report(run, checkpoint)
+    if not report:
+        return False
+    project = ProjectFiles(run.project_root)
+    change, _ = compare_request(report["settings"], identity, project)
+    if change:
+        return False
+    config = producing_config(run, report["settings"])
+    config._command_identity = identity
+    with nullcontext() if preview else training_writer(config):
+        if load_report(run, checkpoint).get("publication") != report["publication"]:
             return False
         saved = report["computation"]
-        project = ProjectFiles(run.project_root)
-        change, warnings = compare_request(report["settings"], identity, project)
-        if (
-            change
-            or not checkpoint_matches(project, report["checkpoint_path"], saved)
-            or changed_dependencies(report["inputs"], saved, project)
-        ):
+        if not checkpoint_matches(
+            project, report["checkpoint_path"], saved
+        ) or changed_dependencies(report["inputs"], saved, project):
             return False
-        if (
-            report["model_path"] != run.outputs.model_path
-            or saved["export"] != run.export.model_dump(mode="json")
-            or differences(report["outputs"], project.inventory(report["outputs"]))
-            or outdated_reports(run, report)
-        ):
-            config = producing_config(run, report["settings"])
-            config._command_identity = identity
-            work = training_plan(config)
-            if work.report is None:
-                return False
-            if preview:
-                work.show_preview(config)
-            else:
-                work.decision.show("train")
-                repair_publication(config, work)
+        if preview and lineage:
+            show_global_training_preview(config, lineage, replace, report=report)
             return True
-        Decision("skip", warnings=warnings).show("train")
+        work = training_plan(config)
+        if work.report is None:
+            return False
+        if preview:
+            work.show_preview(config)
+        else:
+            work.decision.show("train")
+            repair_publication(config, work)
         return True
 
 
 def supersede_completed_run(config):
-    from sequifier.io.atomic import write_json_atomic
-
-    path = run_manifest_path(config)
-    record = read_receipt(path, "train")
-    if record and record["status"] == "complete":
-        record["status"] = "superseded"
-        write_json_atomic(path, record)
+    supersede(config.project_root, run_manifest_path(config))
 
 
 def embedded_references(config, committed):
@@ -228,7 +310,7 @@ def changed_dependencies(dependencies, saved, project):
         raise FileNotFoundError(f"Missing training input: {brief(missing)}")
     changed = [
         p
-        for p in differences(dependencies, current)
+        for p in input_changes(project, dependencies, current)
         if p not in ignored and (current[p] or p not in optional)
     ]
     from sequifier.artifacts.dependencies import changed_groups
@@ -239,15 +321,19 @@ def changed_dependencies(dependencies, saved, project):
 
 def outdated_reports(config, report):
     project = ProjectFiles(config.project_root)
+    receipt = run_manifest_path(config)
     destination = Path(config.outputs.report_path)
-    expected = [] if destination == run_manifest_path(config) else [destination]
+    expected = [] if destination == receipt else [destination]
     saved = report["computation"].get("report", {})
-    return [destination] if differences(saved, project.inventory(expected)) else []
+    stale = [destination] if differences(saved, project.inventory(expected)) else []
+    if not receipt.is_file() and receipt not in stale:
+        stale.append(receipt)
+    return stale
 
 
 def load_report(config, checkpoint):
     project = ProjectFiles(config.project_root)
-    record = read_receipt(run_manifest_path(config), "train")
+    record = current_receipt(config.project_root, run_manifest_path(config), "train")
     if (
         record
         and record["status"] == "complete"
@@ -299,9 +385,11 @@ def publication_observations(config, report, selection):
     ]
     if not previous:
         checked = selection.get("validation_only", ())
-        report["inputs"] = project.inventory(
-            p for p in report["inputs"] if p not in checked
-        )
+        report["inputs"] = {
+            project.name(path): stamp
+            for path, stamp in report["inputs"].items()
+            if path not in checked
+        }
     if previous:
         selected = previous["selected_checkpoint"]
     else:
@@ -525,13 +613,70 @@ class TrainingPlan:
             publication_notice(config.project_root, paths, recorded=recorded)
 
 
-def training_plan(config):
+def _preview_input_paths(config):
+    from sequifier.artifacts.backbone_repository import select_revision
+    from sequifier.artifacts.dependencies import (
+        add_backbone_revision,
+        policy_dependencies,
+        supervised_dependencies,
+    )
+    from sequifier.config.training_resolution import policy_run_config
+    from sequifier.rl.prepared_inputs import PreparedTrainingInputs
+
+    manifest = supervised_dependencies(config)
+    if config.policy_data:
+        prepared = PreparedTrainingInputs.for_run(config)
+        resolved = prepared.resolve(config.policy_data)
+        for index, phase in enumerate(config.training_plan):
+            if phase.algorithm != "supervised":
+                native = policy_run_config(config, [phase], index=index)
+                manifest.merge(policy_dependencies(native, prepared, resolved))
+    if not config.initialize_from and config.backbone_repository_path:
+        revision = select_revision(
+            config.execution.backbone, config.backbone_repository_path
+        )
+        if revision:
+            add_backbone_revision(manifest, config, revision["revision_id"])
+    paths = manifest.identity.keys() - manifest.validation_only
+    if config.run.recovery.resume.checkpoint_path:
+        paths.add(str(checkpoint_path(config, for_read=True)))
+    return paths
+
+
+def show_global_training_preview(config, lineage, replace, *, report=None):
+    project = ProjectFiles(config.project_root)
+    paths = report["inputs"] if report is not None else _preview_input_paths(config)
+    inputs = project.inventory(paths)
+    identity = config._command_identity
+    finished = finished_model_path(config.run, identity)
+    if finished and not lineage.has_receipt and not replace:
+        raise finished_model_error(config.run, finished)
+    if finished and replace:
+        decision = Decision("replace", f"finished model at {finished}")
+    else:
+        decision = training_plan(config, inspect_finished=True).decision
+    decision = lineage.check(inputs, decision)
+    lineage.show(
+        decision,
+        "Use --replace to rerun training with the existing model." if finished else "",
+    )
+
+
+def training_plan(config, *, inspect_finished=False):
     checkpoint = checkpoint_path(config, for_read=True)
     resume = config.run.recovery.resume
     project = ProjectFiles(config.project_root)
     warnings = ()
     receipt = run_manifest_path(config)
-    previous = read_receipt(receipt, "train")
+    # A queued CLI invocation can acquire the writer lock after another finishes.
+    if (
+        not inspect_finished
+        and config._command_identity
+        and "config_path" in config._command_identity
+    ):
+        if model := finished_model_path(config.run, config._command_identity):
+            raise finished_model_error(config.run, model)
+    previous = current_receipt(config.project_root, receipt, "train")
     if receipt.is_symlink():
         raise FileExistsError(f"Training receipt destination is occupied: {receipt}")
     if previous:
@@ -542,7 +687,11 @@ def training_plan(config):
         }
     else:
         owned = set()
-    for path in (Path(config.outputs.model_path), Path(config.outputs.report_path)):
+    model = Path(config.outputs.model_path)
+    owner = (config._command_identity or {}).get("config_path")
+    if model.is_file() and unfinished_model(project.root, model, receipt, owner):
+        owned.add(project.name(model))
+    for path in (model, Path(config.outputs.report_path)):
         if (
             path != receipt
             and (path.exists() or path.is_symlink())

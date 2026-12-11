@@ -32,7 +32,7 @@ input:
   split: test
 ```
 
-Run `sequifier infer --config-path configs/infer.yaml`. `seed_window_index` selects
+Run `sequifier infer configs/infer.yaml`. `seed_window_index` selects
 one prepared window in dataset/chunk order, following normal stride/window rules
 before first-subsequence filtering. Each temporal input needs exactly one producer;
 static inputs cannot have bindings. Extra/missing environment fields fail validation.
@@ -65,7 +65,7 @@ For fresh raw input and prepared prediction views, the adapter receives the orig
 reads the incoming action on each observation. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
 [inference options](configs/infer.md#policy-model-interfaces) and the
-[Python example](example_inputs/ppo_toy_control.py) using the shipped PPO scaffold.
+[Python example](example_inputs/ppo_toy_control.py) which accepts a PPO config path.
 
 Both modes accept a physical seed coordinate in the selected input split. Use exactly
 one selector. Existing configs can continue using a zero-based `seed_window_index`
@@ -108,7 +108,7 @@ uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the projec
 | `collections/<phase>/batches/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
 | `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet`, `sequence-metadata.parquet`, and the recovery `manifest.json` |
 | `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
-| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Per-consumer preparation locks and resumable partial workspaces |
+| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Preparation journals and resumable partial workspaces |
 | `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
 
 The manifest records relative member paths for the temporal

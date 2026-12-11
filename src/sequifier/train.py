@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -45,7 +46,9 @@ class LoadedInferenceModel:
 
 
 @beartype
-def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
+def train(
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
+) -> None:
     config_path = args.config_path or "configs/train.yaml"
     from sequifier.planning.training import (
         command_identity,
@@ -53,16 +56,29 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
         training_plan,
     )
 
+    config_files = []
     authored, metadata, request = load_training_request(
-        config_path, args_config, args.skip_metadata
+        config_path, args_config, args.skip_metadata, input_paths=config_files
     )
     identity = command_identity(authored, metadata, request)
+    from sequifier.planning.artifacts import ProjectFiles
+
+    project = ProjectFiles(authored.run.project_root)
+    identity["config_files"] = project.require(config_files)
+    identity["config_path"] = project.name(Path(config_path).resolve())
     from sequifier.training.distributed_strategy import on_writer
     from sequifier.training.launch import command_writer
 
     with command_writer(authored.run, preview=preview) as writer:
         if on_writer(
-            writer, lambda: completed_request(authored.run, identity, preview=preview)
+            writer,
+            lambda: completed_request(
+                authored.run,
+                identity,
+                preview=preview,
+                replace=getattr(args, "replace", False),
+                lineage=lineage,
+            ),
         ):
             return
         random_request = (
@@ -87,7 +103,14 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
             )
         config._command_identity = identity
         if preview:
-            training_plan(config).show_preview(config)
+            if lineage:
+                from sequifier.planning.training import show_global_training_preview
+
+                show_global_training_preview(
+                    config, lineage, getattr(args, "replace", False)
+                )
+            else:
+                training_plan(config).show_preview(config)
         else:
             run_training(config)
 

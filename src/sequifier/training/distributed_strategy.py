@@ -255,6 +255,10 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
                 reduce_dtype=self.mixed_precision_dtype,
                 cast_forward_inputs=False,
             )
+        if self.world_size > 1:
+            from sequifier.training.sharded_images import align_image_gradients
+
+            align_image_gradients(network, group, self.device)
         fully_shard(network, **kwargs)
         self.barrier()
         return PreparedNetwork(network, network)

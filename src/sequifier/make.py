@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from sequifier.scaffolds import CONTROL_TEMPLATES, template_text
+from sequifier.scaffolds import template_text
 from sequifier.typechecking import beartype
 
 preprocess_config_string = """preprocessing_data_path: data/events.csv
@@ -26,6 +26,12 @@ checkpoints/
 outputs/
 data/
 state/
+rollouts/
+configs/metadata_configs/
+.sequifier/
+.sequifier-locks/
+.sequifier-preprocessing/
+.sequifier-inference/
 .DS_Store"""
 
 
@@ -53,8 +59,3 @@ def make(args):
 
     with open(f"{project_name}/configs/infer.yaml", "w") as f:
         f.write(infer_config_string)
-
-    for name in ("train-policy", "infer-policy", "train-iql", *CONTROL_TEMPLATES):
-        Path(project_name, "configs", f"{name}.yaml").write_text(
-            template_text(name), encoding="utf-8"
-        )

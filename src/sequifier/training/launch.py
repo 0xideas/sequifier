@@ -10,7 +10,7 @@ import torch.distributed as dist
 from torch.multiprocessing.spawn import ProcessExitedException, spawn
 
 from sequifier.artifacts.dependencies import supervised_dependencies
-from sequifier.artifacts.run_checkpoint import checkpoint_path, training_lock
+from sequifier.artifacts.run_checkpoint import checkpoint_path
 from sequifier.config.train_config import ResolvedSequifierConfig as TrainModel
 from sequifier.config.training_resolution import prepare_locked_run
 from sequifier.distributed.env import setup_distributed_env
@@ -99,8 +99,10 @@ def train_worker(
         if distribution.strategy != "local" and distribution.backend == "nccl":
             # Object collectives carry CPU simulator buffers and recovery snapshots.
             execution = replace(execution, control_group=dist.new_group(backend="gloo"))
+        from sequifier.planning.training import training_writer
+
         lock = (
-            training_lock(checkpoint_path(config))
+            training_writer(config, training=True)
             if global_rank == 0
             else nullcontext()
         )

@@ -31,6 +31,7 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
                 Path(path).stem,
                 0,
                 output_path=config.output_path,
+                inference_name=config.run.inference_name,
             )[0]
             for path in config.model_paths
         ]

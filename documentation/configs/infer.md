@@ -35,7 +35,7 @@ input:
 PyTorch (`.pt`) or ONNX (`.onnx`) model.
 
 ```console
-sequifier infer --config-path configs/infer.yaml
+sequifier infer configs/infer.yaml
 ```
 
 ## Parallel offline inference
@@ -162,6 +162,7 @@ fragments or define the same field twice.
 | `task` | Required | `forecast`, `policy`, or `embedding`. |
 | `run.execution.device` | `cpu` | ONNX: `cpu` or `cuda`; PT also supports `mps`. ONNX CUDA requires an installed runtime exposing `CUDAExecutionProvider`. |
 | `run.project_root` | `.` | Base for project paths; normally `.`. |
+| `run.inference_name` | null | Optional suffix for generated inference output directories. |
 | `input.path` | Named test or sole split | Input file or folder. Usually required with artifact-only inference because artifacts do not store split paths. |
 | `input.split` | Named test or sole split | Read a named split from `input.metadata_config_path`. |
 | `input.metadata_config_path` | `null` | Explicit preprocessing metadata. |
@@ -170,8 +171,8 @@ fragments or define the same field twice.
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
 | `input.training_route.dataset` / `input.training_route.view` | `null` | Select a dataset and named view from the training config. |
 | `artifact.interface` | Implicit when unique | Select a route from a training config or portable artifact. |
-| `input.format` | `parquet` | `csv`, `parquet`, or folder-based `pt`. |
-| `output.format` | `csv` | `csv` or `parquet`. |
+| `input.read_format` | `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
+| `output.write_format` | `csv` | `csv` or `parquet`. |
 | `run.execution.batch_size` | `1` | Sequences processed per batch. |
 
 ### Model contract
@@ -257,8 +258,20 @@ available for forecast and embedding requests.
   `outputs/probabilities/<model>/<target-column>/part-NNN.<format>`.
 - Embeddings: `outputs/embeddings/<model>/part-NNN.<format>`.
 
-`<model>` is the model artifact filename without its extension. Prediction and
-embedding outputs contain sequence and window identifiers. Probability files
+`<model>` is the model artifact filename without its extension. Set
+`run.inference_name: holdout` to append `-holdout` to each selected model's
+output directory. For example, `models/demand-best-3.pt` writes predictions to
+`outputs/predictions/demand-best-3-holdout/part-000.csv`. An explicit
+`output.path` takes precedence for predictions and embeddings. Generated
+probability files still use the named directory.
+
+`sequifier infer` and `sequifier plan infer` stop and print the path when a
+finished output already exists. Use `sequifier plan infer CONFIG_PATH --replace`
+to preview replacement. Run `sequifier infer CONFIG_PATH --replace` to purge
+all outputs owned by that config and run inference again. Interrupted
+publications resume from their journal.
+
+Prediction and embedding outputs contain sequence and window identifiers. Probability files
 contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
 predictions are decoded when `output.decode_categories` is enabled, and normalized
 real predictions are restored to their original scale. Every input writes one
@@ -289,11 +302,11 @@ artifact:
   - models/item-model-best-5.onnx
 input:
   path: data/raw-items-split2
-  format: pt
+  read_format: pt
 ```
 
 Use the corresponding embedding artifact with `task: embedding`, or change
-`artifact.paths` to a portable PT model. `input.format: pt` describes preprocessed
+`artifact.paths` to a portable PT model. `input.read_format: pt` describes preprocessed
 input; it is independent of the model artifact extension. Deep inputs retain
 `[B,T,D]` and explicit boolean depth masks through batching. New graphs accept
 symbolic batch size with fixed temporal/depth capacities, including a partial
@@ -425,7 +438,7 @@ input: {path: data/new-events-indexed/predict.split.json}
 Both paths apply the same frozen maps, casting rules, and statistics. The
 prepared manifest carries a snapshot of the original metadata.
 Rollout manifests also work with `input.layout: raw` and the original metadata.
-Use `input.format: sequence` for a manifest without a `.json` suffix.
+Use `input.read_format: sequence` for a manifest without a `.json` suffix.
 Every sequence includes its final observation.
 
 For policy prediction, the direct and prepared paths use the same categorical
@@ -449,7 +462,7 @@ output_path: configs/metadata_configs/online-ppo.json
 Older hashed actors can load the original categorical
 settings through `load_policy(..., metadata_config_path=...)`.
 
-For a folder of raw files, set `input.format` to their source format.
+For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
 data. Supply prior items when a new batch contains only a sequence fragment.
@@ -463,7 +476,7 @@ output part. Concurrent copies of the command share the execution. A
 File references identify inputs and models. Use a new destination when
 replacing their contents in place and requesting fresh inference.
 
-Sequifier keeps run records under `.sequifier-inference` beside the outputs.
+Sequifier stores completed run records in the project catalog. An adjacent `.sequifier-inference` directory holds the execution journal, staged files and completed publication ID.
 Interrupted prediction work can restart as a whole. Publication can resume
 from staged files. A completed rollout keeps a copy of its trajectory so a
 missing output can be restored without contacting the environment.

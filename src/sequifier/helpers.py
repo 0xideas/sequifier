@@ -779,7 +779,16 @@ def configure_logger(
         dataset_names,
         rank_specific,
     )
-    if _LOGGER_CONFIGURATION == configuration:
+    names = (None, *dataset_names) if len(dataset_names) > 1 else (None,)
+    directory = model_log_directory(project_root, model_name, study_name)
+    rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
+    paths = {}
+    for name in names:
+        dataset_suffix = f"-{name}" if name is not None else ""
+        paths[name] = directory / f"{model_name}{dataset_suffix}{rank_suffix}.log"
+    if _LOGGER_CONFIGURATION == configuration and all(
+        p.is_file() for p in paths.values()
+    ):
         return logger
 
     logger.remove()
@@ -791,16 +800,7 @@ def configure_logger(
             level="INFO",
         )
 
-    names: tuple[str | None, ...] = (
-        (None, *dataset_names) if len(dataset_names) > 1 else (None,)
-    )
-    for dataset_name in names:
-        dataset_suffix = f"-{dataset_name}" if dataset_name is not None else ""
-        rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
-        path = (
-            model_log_directory(project_root, model_name, study_name)
-            / f"{model_name}{dataset_suffix}{rank_suffix}.log"
-        )
+    for dataset_name, path in paths.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         logger.add(
             str(path),

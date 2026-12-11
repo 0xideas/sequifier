@@ -281,7 +281,7 @@ def _resolve_pt_extraction_type(column_data_types: dict[str, str]) -> Any:
 
 @beartype
 def preprocess(
-    args: Any, args_config: dict[str, Any], *, preview: bool = False
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
 ) -> None:
     """Load preprocessing config and run preprocessing."""
     from sequifier.planning.preprocessing import reconcile
@@ -289,9 +289,18 @@ def preprocess(
     config_path = args.config_path or "configs/preprocess.yaml"
     from sequifier.config.command_ownership import bind_request_seed
 
-    request = preprocessing_request(config_path, args_config)
+    config_files = []
+    request = preprocessing_request(config_path, args_config, input_paths=config_files)
     config = resolve_preprocessing_request(bind_request_seed(request, 0), config_path)
-    reconcile(config, _execute_preprocessing, preview=preview, authored=request)
+    reconcile(
+        config,
+        _execute_preprocessing,
+        preview=preview,
+        authored=request,
+        config_path=config_path,
+        config_files=config_files,
+        lineage=lineage,
+    )
 
 
 def _execute_preprocessing(config):
@@ -337,7 +346,14 @@ def _folder_input_files(data_path, read_format, excluded=()):
         directories[:] = sorted(
             name
             for name in directories
-            if name != WORKSPACE_DIR and (parent / name).resolve() not in excluded
+            if name
+            not in {
+                WORKSPACE_DIR,
+                ".sequifier",
+                ".sequifier-locks",
+                ".sequifier-inference",
+            }
+            and (parent / name).resolve() not in excluded
         )
         for name in sorted(files):
             path = parent / name

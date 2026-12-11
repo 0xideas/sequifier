@@ -49,6 +49,7 @@ from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
+from sequifier.planning.ownership import output_directory
 from sequifier.special_tokens import (
     ONNX_CATEGORICAL_TARGET_CODECS_KEY,
     SPECIAL_TOKEN_IDS,
@@ -160,7 +161,9 @@ def load_onnx_target_decoder_ids(
 
 
 @beartype
-def infer(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
+def infer(
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
+) -> None:
     """Load inference config and dispatch the worker."""
     if not preview:
         logger.info("--- Starting Inference ---")
@@ -176,6 +179,8 @@ def infer(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
             skip_metadata,
             workspace_stack=stack,
             preview=preview,
+            replace=getattr(args, "replace", False),
+            lineage=lineage,
         )
         if config is not None:
             bind_inference_inputs(config)
@@ -724,12 +729,15 @@ def _inference_destination(
     data_id: int,
     target_column: str | None = None,
     output_path: str | None = None,
+    *,
+    inference_name: str | None = None,
 ) -> tuple[Path, str]:
     if output_path is not None and artifact_type in {"predictions", "embeddings"}:
         destination = inference_part_path(Path(project_root) / output_path, data_id)
         label = "output_path"
     else:
-        output_dir = Path(project_root) / "outputs" / artifact_type / model_id
+        directory = f"{model_id}-{inference_name}" if inference_name else model_id
+        output_dir = Path(project_root) / "outputs" / artifact_type / directory
         if target_column is not None:
             output_dir /= target_column
         destination = output_dir / f"part-{data_id:03d}.{write_format}"
@@ -757,11 +765,12 @@ def inference_output_path(
         data_id,
         target_column,
         output_path,
+        inference_name=config.run.inference_name if config else None,
     )
     if config is not None:
         config.validate_output_destination(destination, label=label)
     note_output_part(destination, model_id, data_id)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    output_directory(destination.parent)
     return str(destination)
 
 
@@ -785,6 +794,7 @@ def reserve_prediction_part(
             model_id,
             part,
             output_path=config.output_path,
+            inference_name=config.run.inference_name,
         )[0],
         *(
             _inference_destination(
@@ -794,6 +804,7 @@ def reserve_prediction_part(
                 model_id,
                 part,
                 target,
+                inference_name=config.run.inference_name,
             )[0]
             for target, kind in target_types.items()
             if kind == "categorical"

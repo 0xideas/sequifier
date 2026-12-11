@@ -106,10 +106,13 @@ class PhaseConfig(PhaseControls):
         return self
 
     @model_serializer(mode="wrap")
-    def serialize_history_initialization(self, handler):
+    def serialize_phase_settings(self, handler):
         values = handler(self)
         if values.get("history_initialization") == "random":
             values.pop("history_initialization")
+        # Older checkpoint contracts use episode-grouped sampling implicitly.
+        if values.get("sampling_order") == "episode_grouped":
+            values.pop("sampling_order")
         return values
 
     @field_validator("name")
@@ -174,6 +177,7 @@ class ImitationEvaluationConfig(PolicyEvaluationTriggers):
 
 class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
     algorithm: Literal["policy_imitation"]
+    sampling_order: Literal["episode_grouped", "global"] = "episode_grouped"
     budget: EpochBudget
     loss: ImitationLossConfig = Field(default_factory=ImitationLossConfig)
     evaluation: ImitationEvaluationConfig = Field(
