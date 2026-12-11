@@ -22,10 +22,22 @@ Developing a foundation modelling repo with a general purpose machine learning f
 
 sequifier also provides *state management*: As modelling projects evolve, keeping track of dependencies between datasets, configurations, checkpoints and predictions becomes increasingly difficult. Sequifier maintains project state, identifies which computations need to be rerun and reuses compatible existing artifacts. You can inspect the planned work before executing it. It does for foundation modelling what terraform does for cloud infrastructure management.
 
-<p align="center">
-  <img src="./design/hand-braiding.png" width="45%" />
-  <img src="./design/braiding-machine.png" width="45%" />
-</p>
+
+<table>
+  <tr>
+    <th width="50%">pytorch, jax, keras, etc</th>
+    <th width="50%">sequifier</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="./design/hand-braiding.png" width="100%">
+    </td>
+    <td align="center">
+      <img src="./design/braiding-machine.png" width="100%">
+    </td>
+  </tr>
+</table>
+
 
 
 ## The larger vision
