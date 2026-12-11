@@ -68,7 +68,7 @@ def _primary(request, model_path=None):
     path = output.path if output else None
     destination, _ = _inference_destination(
         root,
-        output.format if output else "csv",
+        output.write_format if output else "csv",
         "embeddings" if request.task == "embedding" else "predictions",
         Path(model_path or request.artifact.paths[0]).stem,
         0,
@@ -102,7 +102,7 @@ def _finished_outputs(request, project, record):
             if getattr(request.output, "output_probabilities", False):
                 first, _ = _inference_destination(
                     request.run.project_root,
-                    request.output.format,
+                    request.output.write_format,
                     "probabilities",
                     Path(model).stem,
                     0,

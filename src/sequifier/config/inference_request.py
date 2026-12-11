@@ -29,7 +29,7 @@ class TrainingRoute(ConfigModel):
 
 class InferenceInput(ConfigModel):
     training_route: TrainingRoute | None = None
-    format: Literal["csv", "parquet", "pt", "sequence"] | None = None
+    read_format: Literal["csv", "parquet", "pt", "sequence"] | None = None
     path: str | None = None
     split: str | None = None
     layout: Literal["auto", "raw", "indexed"] = "auto"
@@ -48,7 +48,7 @@ class InferenceInput(ConfigModel):
 
     @model_validator(mode="after")
     def select_split(self):
-        if (self.format == "sequence") and self.layout != "raw":
+        if self.read_format == "sequence" and self.layout != "raw":
             raise ValueError("Sequence manifest input requires input.layout: raw")
         if self.split is not None and (
             self.path or self.layout == "raw" or not self.has_split_metadata()
@@ -121,7 +121,7 @@ class ForecastAssertions(ContractAssertions):
 
 class TableOutput(ConfigModel):
     path: str | None = None
-    format: Literal["csv", "parquet"] = "csv"
+    write_format: Literal["csv", "parquet"] = "csv"
 
 
 class PolicyOutput(TableOutput):
@@ -172,7 +172,6 @@ class InferenceRequest(ConfigModel):
                 values[new] = route[old]
         for old, new in (
             ("path", "data_path"),
-            ("format", "read_format"),
             ("layout", "input_layout"),
         ):
             if old in inputs:
@@ -181,8 +180,6 @@ class InferenceRequest(ConfigModel):
         output = values.pop("output", {})
         if "path" in output:
             values["output_path"] = output.pop("path")
-        if "format" in output:
-            values["write_format"] = output.pop("format")
         values.update(output)
         return values
 

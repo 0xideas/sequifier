@@ -171,8 +171,8 @@ fragments or define the same field twice.
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
 | `input.training_route.dataset` / `input.training_route.view` | `null` | Select a dataset and named view from the training config. |
 | `artifact.interface` | Implicit when unique | Select a route from a training config or portable artifact. |
-| `input.format` | `parquet` | `csv`, `parquet`, or folder-based `pt`. |
-| `output.format` | `csv` | `csv` or `parquet`. |
+| `input.read_format` | `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
+| `output.write_format` | `csv` | `csv` or `parquet`. |
 | `run.execution.batch_size` | `1` | Sequences processed per batch. |
 
 ### Model contract
@@ -302,11 +302,11 @@ artifact:
   - models/item-model-best-5.onnx
 input:
   path: data/raw-items-split2
-  format: pt
+  read_format: pt
 ```
 
 Use the corresponding embedding artifact with `task: embedding`, or change
-`artifact.paths` to a portable PT model. `input.format: pt` describes preprocessed
+`artifact.paths` to a portable PT model. `input.read_format: pt` describes preprocessed
 input; it is independent of the model artifact extension. Deep inputs retain
 `[B,T,D]` and explicit boolean depth masks through batching. New graphs accept
 symbolic batch size with fixed temporal/depth capacities, including a partial
@@ -438,7 +438,7 @@ input: {path: data/new-events-indexed/predict.split.json}
 Both paths apply the same frozen maps, casting rules, and statistics. The
 prepared manifest carries a snapshot of the original metadata.
 Rollout manifests also work with `input.layout: raw` and the original metadata.
-Use `input.format: sequence` for a manifest without a `.json` suffix.
+Use `input.read_format: sequence` for a manifest without a `.json` suffix.
 Every sequence includes its final observation.
 
 For policy prediction, the direct and prepared paths use the same categorical
@@ -462,7 +462,7 @@ output_path: configs/metadata_configs/online-ppo.json
 Older hashed actors can load the original categorical
 settings through `load_policy(..., metadata_config_path=...)`.
 
-For a folder of raw files, set `input.format` to their source format.
+For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
 data. Supply prior items when a new batch contains only a sequence fragment.
