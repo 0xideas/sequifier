@@ -465,8 +465,9 @@ def reconcile(
             )
         if preview and lineage:
             decision = lineage.check(inputs, decision)
+        show = lineage.show if preview and lineage else lambda d: d.show("preprocess")
         if decision.action == "skip":
-            decision.show("preprocess")
+            show(decision)
             return
         owned = {
             str(project.path(p)) for p in saved.get("outputs") or saved.get("owned", [])
@@ -488,8 +489,10 @@ def reconcile(
                         raise FileExistsError(
                             f"Unowned preprocessing output: {brief(unowned)}"
                         )
-        decision.show("preprocess")
+        show(decision)
         if preview:
+            if lineage and lineage.plan.overview:
+                return
             from sequifier.planning.dependencies import publication_notice
 
             publication_notice(

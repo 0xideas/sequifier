@@ -476,9 +476,12 @@ def inference_workspace(
             config = _resolve_inference_request(request, skip_metadata, config_path)
             inputs = bind_inference_inputs(config, preview_workspace=work)
         decision = lineage.check(inputs, decision)
-        decision.show("infer")
-        if finished and decision.action != "skip":
-            print("  Use --replace to rerun inference with existing outputs.")
+        lineage.show(
+            decision,
+            "Use --replace to rerun inference with existing outputs."
+            if finished
+            else "",
+        )
         yield None
         return
     if finished:

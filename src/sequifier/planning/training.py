@@ -656,9 +656,10 @@ def show_global_training_preview(config, lineage, replace, *, report=None):
     else:
         decision = training_plan(config, inspect_finished=True).decision
     decision = lineage.check(inputs, decision)
-    decision.show("train")
-    if finished and decision.action != "skip":
-        print("  Use --replace to rerun training with the existing model.")
+    lineage.show(
+        decision,
+        "Use --replace to rerun training with the existing model." if finished else "",
+    )
 
 
 def training_plan(config, *, inspect_finished=False):

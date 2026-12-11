@@ -1,4 +1,5 @@
 from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -217,7 +218,9 @@ def setup_parser() -> ArgumentParser:
     )
 
     plan = subparsers.add_parser(
-        "plan", help="Preview the work a command would perform"
+        "plan",
+        help="Summarize project state or preview a stage",
+        description="Summarize configs/ and their upstream work, or select a stage for a detailed preview.",
     )
     queries = plan.add_mutually_exclusive_group()
     queries.add_argument(
@@ -237,7 +240,7 @@ def setup_parser() -> ArgumentParser:
     )
     plan.add_argument(
         "--project-root",
-        help="Project catalog to inspect (default: current directory)",
+        help="Project directory for the overview or catalog query (default: current directory)",
     )
     for command in (plan, parser_preprocess, parser_train, parser_infer):
         command.add_argument(
@@ -279,14 +282,24 @@ def preview_global_plan(parser, args, commands):
         prior = parser.parse_args(["plan", command, config_path])
         # Each stage has its own config and accepts a subset of the CLI overrides.
         shared = vars(prior).keys() & vars(args).keys()
-        for name in shared - {"plan_command", "config_path"}:
+        for name in shared - {"plan_command", "config_path", "project_root"}:
             setattr(prior, name, getattr(args, name))
         commands[command](prior, build_args_config(prior), preview=True, lineage=step)
 
-    plan = GlobalPlan(preview)
+    overview = args.plan_command is None
+    plan = GlobalPlan(preview, overview=overview)
     try:
-        plan.run(args.plan_command, args.config_path)
-    except ValueError as error:
+        if overview:
+            from sequifier.planning.overview import show_overview
+
+            root = Path(args.project_root or ".")
+            if not (root / "configs").is_dir():
+                parser.error(f"No configs directory in {root.resolve()}")
+            if show_overview(plan, root):
+                parser.exit(1)
+        else:
+            plan.run(args.plan_command, args.config_path)
+    except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     if plan.blocked:
         parser.exit(1)
@@ -327,9 +340,8 @@ def main() -> None:
             except ValueError as error:
                 parser.error(str(error))
             return
-        if (
-            args.plan_command is None
-            or args.lineage is not None
+        if args.plan_command is not None and (
+            args.lineage is not None
             or args.affected_by is not None
             or args.project_root is not None
         ):
@@ -345,7 +357,7 @@ def main() -> None:
         args_config = build_args_config(args)
 
         stage = args.plan_command if args.command == "plan" else args.command
-        if stage in {"preprocess", "train", "infer"}:
+        if args.command == "plan" or stage in {"preprocess", "train", "infer"}:
             from sequifier.planning.artifacts import (
                 Comparison,
                 FinishedOutputExistsError,
@@ -359,7 +371,9 @@ def main() -> None:
             commands = {"preprocess": preprocess, "train": train, "infer": infer}
             try:
                 with comparing(options):
-                    if args.command == "plan" and getattr(args, "global_scope", False):
+                    if stage is None or (
+                        args.command == "plan" and getattr(args, "global_scope", False)
+                    ):
                         preview_global_plan(parser, args, commands)
                         return
                     commands[stage](args, args_config, preview=args.command == "plan")

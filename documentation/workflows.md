@@ -135,6 +135,19 @@ Once you have your data in the input format described above, you can train a tra
 
 ### Previewing work
 
+Run `sequifier plan` from the project directory for an overview. It scans
+`.yaml` and `.yml` files recursively under `configs/`, identifies stages by
+their settings, and follows recorded producers. Each entry gets one line with
+its stage, planned action and reason. Shared fragments are checked through the
+entries that include them. Search configs show completed or pruned trials
+against the configured budget.
+
+The summary counts configs that are up to date, need work or are blocked, and
+lists search studies separately. A blocked config gives the command exit code
+1 after it has reported the other configs. Use `sequifier plan --strict` to
+include file metadata changes or `sequifier plan --project-root ./experiment`
+to inspect another project.
+
 Use the same config and overrides for a preview and its corresponding command.
 
 ```console

@@ -9,8 +9,9 @@ from sequifier.planning.dependencies import DependencyIndex
 
 
 class GlobalPlan:
-    def __init__(self, preview):
+    def __init__(self, preview, *, overview=False):
         self.preview = preview
+        self.overview = overview
         self.indexes = {}
         self.completed = {}
         self.active = set()
@@ -29,31 +30,28 @@ class GlobalPlan:
             return self.completed[key]
         if key in self.active:
             raise ValueError(f"Circular plan dependency at {command} {config}")
-        self.active.add(key)
         step = PlanStep(self, command, config, project, source)
+        self.active.add(key)
         try:
             self.preview(command, str(config), step)
-        except (FileNotFoundError, ValueError) as error:
+        except Exception as error:
             missing = error if isinstance(error, FileNotFoundError) else error.__cause__
-            if not isinstance(missing, FileNotFoundError):
+            if not self.overview and not isinstance(missing, FileNotFoundError):
                 raise
             # A missing intermediate can prevent the local planner from resolving
             # its config. Follow the receipt's input versions to its producer.
-            decision = Decision("blocked", str(error))
-            if step.project is not None:
+            decision = Decision("blocked", str(error) or type(error).__name__)
+            if isinstance(missing, FileNotFoundError) and step.project is not None:
                 paths = [*step.previous, *step.declared]
                 if missing.filename:
                     paths.append(missing.filename)
                 decision = step.check(step.project.inventory(paths), decision)
-            else:
-                print(step.label)
-                step.changed = True
-            decision.show(command)
+            step.show(decision)
             self.blocked = True
         finally:
             self.active.remove(key)
-        self.completed[key] = step.changed
-        return step.changed
+        self.completed[key] = step.decision
+        return step.decision
 
 
 class PlanStep:
@@ -61,7 +59,7 @@ class PlanStep:
         self.plan = plan
         self.command = command
         self.label = f"{command} ({config})"
-        self.changed = False
+        self.decision: Decision
         self.recorded_producers = {}
         self.source = source
         self.producing_project = project
@@ -103,6 +101,7 @@ class PlanStep:
                 producers[source.publication] = self.project, source
 
         changed = []
+        blocked = []
         for project, source in producers.values():
             if not source.config:
                 raise ValueError(
@@ -112,12 +111,19 @@ class PlanStep:
             # A multi-phase run can consume one of its own committed outputs.
             if source.publication == self.publication or source is self.source:
                 continue
-            if self.plan.run(
+            result = self.plan.run(
                 source.command, producer_config, project=project, source=source
-            ):
-                changed.append(join([source.command, source.config]))
+            )
+            if result.action != "skip":
+                producer = join([source.command, source.config])
+                if self.plan.overview and result.action == "blocked":
+                    blocked.append(producer)
+                else:
+                    changed.append(producer)
 
         reasons = []
+        if blocked:
+            reasons.append("upstream blocked: " + brief(blocked))
         if changed:
             reasons.append("upstream work required: " + brief(changed))
         if (
@@ -140,8 +146,21 @@ class PlanStep:
         if reasons:
             if decision.reason:
                 reasons.append(decision.reason)
-            action = "blocked" if decision.action == "blocked" else "rerun"
+            action = "blocked" if blocked or decision.action == "blocked" else "rerun"
             decision = Decision(action, ". ".join(reasons), warnings=decision.warnings)
-        print(self.label)
-        self.changed = decision.action != "skip"
         return decision
+
+    def show(self, decision, replacement_hint=""):
+        self.decision = decision
+        if self.plan.overview:
+            if replacement_hint and decision.action != "skip":
+                self.decision = Decision(
+                    decision.action,
+                    f"requires --replace. {decision.reason}",
+                    warnings=decision.warnings,
+                )
+            return
+        print(self.label)
+        decision.show(self.command)
+        if replacement_hint and decision.action != "skip":
+            print(f"  {replacement_hint}")

@@ -549,13 +549,22 @@ def _bind_study_objective(study, identity):
         )
 
 
+def study_storage_path(config):
+    return (
+        Path(config.run.project_root)
+        / "state"
+        / "optuna"
+        / f"{config.run.study_name}.db"
+    )
+
+
 @beartype
 def hyperparameter_search(config_path: str, skip_metadata: bool) -> None:
     """Load config, create Optuna study, and optimize trials."""
     config = load_hyperparameter_search_config(config_path, skip_metadata)
 
     root = Path(config.run.project_root)
-    storage = root / "state" / "optuna" / f"{config.run.study_name}.db"
+    storage = study_storage_path(config)
     lock = storage.with_suffix(".db.lock")
     config_path = str(Path(config_path).resolve())
     token = _search_config.set(config_path)
