@@ -178,8 +178,14 @@ def ensure_export_preflight(config, distributed):
                         "description": description,
                         "diagnostics": result.stdout[-16000:],
                     }
+                    # The capability cache is shared by training configs in this project.
                     write_json_atomic(
-                        record_path, record, sort_keys=True, default=str, allow_nan=True
+                        record_path,
+                        record,
+                        track=False,
+                        sort_keys=True,
+                        default=str,
+                        allow_nan=True,
                     )
         except Exception as error:
             failure = f"Media ONNX capability preflight failed: {error}"
