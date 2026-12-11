@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="720">
+  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="80%">
 </p>
 
 ## What can I do with sequifier?
@@ -46,8 +46,9 @@ Language, image and video generation, protein modelling, and general-purpose rob
 
 In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficienctly expressive to give the user full control, and the project state should be transparently available.
 
-
-infographic of model economic value on log
+<p align="center">
+  <img src="./design/sequifier-global.png" alt="Sequifier" width="90%">
+</p>
 
 
 ## What about AI agents?
