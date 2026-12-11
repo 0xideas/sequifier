@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./design/sequifier.png" alt="Sequifier" width="720">
+  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="720">
 </p>
 
 ## What can I do with sequifier?
