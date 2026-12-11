@@ -161,7 +161,9 @@ def load_onnx_target_decoder_ids(
 
 
 @beartype
-def infer(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
+def infer(
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
+) -> None:
     """Load inference config and dispatch the worker."""
     if not preview:
         logger.info("--- Starting Inference ---")
@@ -178,6 +180,7 @@ def infer(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
             workspace_stack=stack,
             preview=preview,
             replace=getattr(args, "replace", False),
+            lineage=lineage,
         )
         if config is not None:
             bind_inference_inputs(config)

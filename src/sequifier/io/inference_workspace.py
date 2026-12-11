@@ -430,6 +430,7 @@ def inference_workspace(
     config_path=None,
     config_files=(),
     replace=False,
+    lineage=None,
 ):
     primary = _entry(_primary(request))
     # Check declared sources before creating the destination's lock directory.
@@ -449,7 +450,38 @@ def inference_workspace(
     settings = _settings(request, authored, project, skip_metadata)
     receipt = directory / "run.json"
     record = current_receipt(project.root, receipt, "infer", recover=not preview)
-    if config_path and (finished := _finished_outputs(request, project, record)):
+    finished = _finished_outputs(request, project, record) if config_path else []
+    if preview and lineage:
+        lineage.bind(
+            project,
+            project.require(config_files),
+            record,
+            destination=primary,
+            declared=declared,
+        )
+        if finished and replace:
+            work = InferenceWorkspace(directory, {}, project)
+            decision = Decision("replace", f"finished output at {finished[0]}")
+        else:
+            if finished and not (record and record["state"] == "complete"):
+                raise _finished_output_error(finished[0])
+            work, decision = _plan_inference(
+                request, primary, directory, settings, project, record
+            )
+        if "bindings" in work.record:
+            inputs = observed_inputs(project, work.record)
+        else:
+            from sequifier.config.infer_config import _resolve_inference_request
+
+            config = _resolve_inference_request(request, skip_metadata, config_path)
+            inputs = bind_inference_inputs(config, preview_workspace=work)
+        decision = lineage.check(inputs, decision)
+        decision.show("infer")
+        if finished and decision.action != "skip":
+            print("  Use --replace to rerun inference with existing outputs.")
+        yield None
+        return
+    if finished:
         if not replace:
             raise _finished_output_error(finished[0])
         if preview:
@@ -612,8 +644,8 @@ def rollout_journal():
     return None
 
 
-def bind_inference_inputs(config):
-    work = _active.get()
+def bind_inference_inputs(config, *, preview_workspace=None):
+    work = preview_workspace or _active.get()
     if work is not None:
         if not work.repair:
             work.record["resolved"] = portable_settings(
@@ -694,6 +726,11 @@ def bind_inference_inputs(config):
             folders[work.project.name(path.absolute())] = selection
         if not work.repair:
             work.record["folders"] = folders
+        if preview_workspace is not None:
+            return observed_inputs(
+                work.project,
+                {**work.record, "bindings": [work.project.name(p) for p in inputs]},
+            )
         work.begin(inputs)
 
 

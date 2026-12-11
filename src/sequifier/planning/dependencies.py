@@ -5,7 +5,7 @@ import shlex
 from collections import defaultdict, deque
 from pathlib import Path
 
-from sequifier.planning.artifacts import brief
+from sequifier.planning.artifacts import brief, matches
 from sequifier.planning.catalog import recorded_computations
 
 
@@ -25,6 +25,29 @@ class DependencyIndex:
 
     def display(self, path):
         return os.path.relpath(path, self.root)
+
+    def input_producer(self, name, current, previous=None):
+        path = Path(os.path.abspath(self.root / name))
+        candidates = self.producers.get(path, ())
+        if not candidates:
+            return None
+        # Prefer the version on disk, then the version this consumer last used.
+        # Copied files can retain their version across filesystem identities.
+        for stamp in (current, previous):
+            if stamp is None:
+                continue
+            for publication, output in reversed(candidates):
+                if output.observation == stamp:
+                    return self.runs[output.publication or publication]
+            if stamp["kind"] == "file":
+                for publication, output in reversed(candidates):
+                    if matches(output.observation, stamp, strict=True):
+                        return self.runs[output.publication or publication]
+        # An edited or missing output can still have a current producing command.
+        return next(
+            (self.runs[p] for p, _ in reversed(candidates) if self.runs[p].current),
+            None,
+        )
 
     def direct(self, paths, versions=None):
         hits = defaultdict(list)

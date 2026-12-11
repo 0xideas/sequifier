@@ -413,6 +413,7 @@ def load_inferer_config(
     workspace_stack=None,
     preview=False,
     replace=False,
+    lineage=None,
 ) -> "ResolvedInferenceConfig | ResolvedPolicyInferenceConfig | None":
     """Compose inference YAML, load model defaults, and resolve metadata."""
 
@@ -449,6 +450,7 @@ def load_inferer_config(
                 config_files=config_files,
                 preview=preview,
                 replace=replace,
+                lineage=lineage,
                 authored=composed,
                 skip_metadata=skip_metadata,
             )

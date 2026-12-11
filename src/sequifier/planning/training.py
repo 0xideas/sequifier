@@ -208,13 +208,22 @@ def finished_model_error(run, model):
     )
 
 
-def completed_request(run, identity, *, preview, replace=False):
+def completed_request(run, identity, *, preview, replace=False, lineage=None):
     """Check a completed publication before fitting policy metadata or loading tensors."""
     from sequifier.io.output_paths import resolve_training_output_paths
 
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
-    if model := finished_model_path(run, identity, recover=not preview):
+    if preview and lineage:
+        project = ProjectFiles(run.project_root)
+        receipt = current_receipt(project.root, run_manifest_path(run), "train")
+        lineage.bind(
+            project,
+            identity["config_files"],
+            receipt,
+            destination=run.outputs.model_path,
+        )
+    elif model := finished_model_path(run, identity, recover=not preview):
         if not replace:
             raise finished_model_error(run, model)
         from sequifier.purge import purge
@@ -254,6 +263,9 @@ def completed_request(run, identity, *, preview, replace=False):
             project, report["checkpoint_path"], saved
         ) or changed_dependencies(report["inputs"], saved, project):
             return False
+        if preview and lineage:
+            show_global_training_preview(config, lineage, replace, report=report)
+            return True
         work = training_plan(config)
         if work.report is None:
             return False
@@ -601,14 +613,66 @@ class TrainingPlan:
             publication_notice(config.project_root, paths, recorded=recorded)
 
 
-def training_plan(config):
+def _preview_input_paths(config):
+    from sequifier.artifacts.backbone_repository import select_revision
+    from sequifier.artifacts.dependencies import (
+        add_backbone_revision,
+        policy_dependencies,
+        supervised_dependencies,
+    )
+    from sequifier.config.training_resolution import policy_run_config
+    from sequifier.rl.prepared_inputs import PreparedTrainingInputs
+
+    manifest = supervised_dependencies(config)
+    if config.policy_data:
+        prepared = PreparedTrainingInputs.for_run(config)
+        resolved = prepared.resolve(config.policy_data)
+        for index, phase in enumerate(config.training_plan):
+            if phase.algorithm != "supervised":
+                native = policy_run_config(config, [phase], index=index)
+                manifest.merge(policy_dependencies(native, prepared, resolved))
+    if not config.initialize_from and config.backbone_repository_path:
+        revision = select_revision(
+            config.execution.backbone, config.backbone_repository_path
+        )
+        if revision:
+            add_backbone_revision(manifest, config, revision["revision_id"])
+    paths = manifest.identity.keys() - manifest.validation_only
+    if config.run.recovery.resume.checkpoint_path:
+        paths.add(str(checkpoint_path(config, for_read=True)))
+    return paths
+
+
+def show_global_training_preview(config, lineage, replace, *, report=None):
+    project = ProjectFiles(config.project_root)
+    paths = report["inputs"] if report is not None else _preview_input_paths(config)
+    inputs = project.inventory(paths)
+    identity = config._command_identity
+    finished = finished_model_path(config.run, identity)
+    if finished and not lineage.has_receipt and not replace:
+        raise finished_model_error(config.run, finished)
+    if finished and replace:
+        decision = Decision("replace", f"finished model at {finished}")
+    else:
+        decision = training_plan(config, inspect_finished=True).decision
+    decision = lineage.check(inputs, decision)
+    decision.show("train")
+    if finished and decision.action != "skip":
+        print("  Use --replace to rerun training with the existing model.")
+
+
+def training_plan(config, *, inspect_finished=False):
     checkpoint = checkpoint_path(config, for_read=True)
     resume = config.run.recovery.resume
     project = ProjectFiles(config.project_root)
     warnings = ()
     receipt = run_manifest_path(config)
     # A queued CLI invocation can acquire the writer lock after another finishes.
-    if config._command_identity and "config_path" in config._command_identity:
+    if (
+        not inspect_finished
+        and config._command_identity
+        and "config_path" in config._command_identity
+    ):
         if model := finished_model_path(config.run, config._command_identity):
             raise finished_model_error(config.run, model)
     previous = current_receipt(config.project_root, receipt, "train")

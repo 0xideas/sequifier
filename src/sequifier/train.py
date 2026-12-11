@@ -46,7 +46,9 @@ class LoadedInferenceModel:
 
 
 @beartype
-def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> None:
+def train(
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
+) -> None:
     config_path = args.config_path or "configs/train.yaml"
     from sequifier.planning.training import (
         command_identity,
@@ -75,6 +77,7 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
                 identity,
                 preview=preview,
                 replace=getattr(args, "replace", False),
+                lineage=lineage,
             ),
         ):
             return
@@ -100,7 +103,14 @@ def train(args: Any, args_config: dict[str, Any], *, preview: bool = False) -> N
             )
         config._command_identity = identity
         if preview:
-            training_plan(config).show_preview(config)
+            if lineage:
+                from sequifier.planning.training import show_global_training_preview
+
+                show_global_training_preview(
+                    config, lineage, getattr(args, "replace", False)
+                )
+            else:
+                training_plan(config).show_preview(config)
         else:
             run_training(config)
 

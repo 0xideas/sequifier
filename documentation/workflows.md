@@ -149,6 +149,8 @@ By default, each stage compares its effective settings and the project-relative 
 
 Use `--strict` to compare file size, modification time and, in the same workspace and filesystem, device, inode and change time. An ordinary skip preserves the producing observations. A copied project can reuse its results in strict mode when file sizes and modification times are preserved. Keep external files reachable by their recorded relative routes.
 
+Use `sequifier plan infer configs/infer.yaml --global --strict` to check the full lineage of an inference request, including changes to raw input files. `--global` also works with `plan preprocess` and `plan train`. The plan looks up each input's producing config in the project catalog, previews each producer once, and lists producers before their consumers. Each preview uses the comparison flags and command-line overrides accepted by that stage. If preprocessing needs work, the plan marks dependent training and inference commands for rerun even when their immediate inputs still match. For finished models and inference outputs, it also indicates when execution requires `--replace`.
+
 After an upgrade, a changed numerical default produces a warning with the old and new values. Use `--apply-new-defaults` to run with the new values. Both flags work on execution commands and on either side of the stage name in a plan.
 
 ```console

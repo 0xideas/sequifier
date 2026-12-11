@@ -391,7 +391,14 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
 
 
 def reconcile(
-    config, execute, *, preview, authored=None, config_path=None, config_files=()
+    config,
+    execute,
+    *,
+    preview,
+    authored=None,
+    config_path=None,
+    config_files=(),
+    lineage=None,
 ):
     dest = destination(config).absolute()
     require_public_destination(dest)
@@ -425,6 +432,18 @@ def reconcile(
         if not preview and backup.exists() and not dest.exists():
             backup.rename(dest)
         settings = settings_for(config, project, authored)
+        if preview and lineage:
+            lineage.bind(
+                project,
+                project.require(config_files),
+                saved,
+                destination=dest,
+                declared=(
+                    getattr(config, "preprocessing_data_path", None),
+                    getattr(config, "metadata_config_path", None),
+                    getattr(config, "model_path", None),
+                ),
+            )
         reproducibility = getattr(config.run, "reproducibility", None)
         binding = dict(saved["selection"]) if saved else {}
         inputs = source_inventory(config, binding)
@@ -444,6 +463,8 @@ def reconcile(
                 "source membership or shard order changed",
                 warnings=decision.warnings,
             )
+        if preview and lineage:
+            decision = lineage.check(inputs, decision)
         if decision.action == "skip":
             decision.show("preprocess")
             return

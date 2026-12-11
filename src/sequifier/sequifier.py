@@ -49,6 +49,7 @@ def build_args_config(args: Any) -> dict[str, Any]:
             "command",
             "config_path",
             "plan_command",
+            "global_scope",
             "strict",
             "apply_new_defaults",
             "replace",
@@ -252,14 +253,43 @@ def setup_parser() -> ArgumentParser:
             help="Rerun when the installed Sequifier version derives different effective settings.",
         )
     steps = plan.add_subparsers(dest="plan_command")
+    plan_parsers = [plan]
     for name, parent in (
         ("preprocess", parser_preprocess),
         ("train", parser_train),
         ("infer", parser_infer),
     ):
-        steps.add_parser(name, parents=[parent], add_help=False)
+        plan_parsers.append(steps.add_parser(name, parents=[parent], add_help=False))
+    for subparser in plan_parsers:
+        subparser.add_argument(
+            "--global",
+            dest="global_scope",
+            action="store_true",
+            default=SUPPRESS,
+            help="Preview producing commands recursively and report downstream reruns",
+        )
 
     return parser
+
+
+def preview_global_plan(parser, args, commands):
+    from sequifier.planning.global_plan import GlobalPlan
+
+    def preview(command, config_path, step):
+        prior = parser.parse_args(["plan", command, config_path])
+        # Each stage has its own config and accepts a subset of the CLI overrides.
+        shared = vars(prior).keys() & vars(args).keys()
+        for name in shared - {"plan_command", "config_path"}:
+            setattr(prior, name, getattr(args, name))
+        commands[command](prior, build_args_config(prior), preview=True, lineage=step)
+
+    plan = GlobalPlan(preview)
+    try:
+        plan.run(args.plan_command, args.config_path)
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
+    if plan.blocked:
+        parser.exit(1)
 
 
 @beartype
@@ -284,6 +314,8 @@ def main() -> None:
         if args.publication and not (args.lineage or args.affected_by):
             parser.error("--publication requires --lineage or --affected-by")
         if args.plan_command is None and (args.affected_by or args.lineage):
+            if getattr(args, "global_scope", False):
+                parser.error("--global requires a plan subcommand")
             from sequifier.planning.dependencies import DependencyIndex
 
             try:
@@ -324,11 +356,13 @@ def main() -> None:
                 getattr(args, "strict", False),
                 getattr(args, "apply_new_defaults", False),
             )
+            commands = {"preprocess": preprocess, "train": train, "infer": infer}
             try:
                 with comparing(options):
-                    {"preprocess": preprocess, "train": train, "infer": infer}[stage](
-                        args, args_config, preview=args.command == "plan"
-                    )
+                    if args.command == "plan" and getattr(args, "global_scope", False):
+                        preview_global_plan(parser, args, commands)
+                        return
+                    commands[stage](args, args_config, preview=args.command == "plan")
             except FinishedOutputExistsError as error:
                 parser.exit(1, f"{error}\n")
         elif args.command == "make":

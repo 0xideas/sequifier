@@ -281,7 +281,7 @@ def _resolve_pt_extraction_type(column_data_types: dict[str, str]) -> Any:
 
 @beartype
 def preprocess(
-    args: Any, args_config: dict[str, Any], *, preview: bool = False
+    args: Any, args_config: dict[str, Any], *, preview: bool = False, lineage=None
 ) -> None:
     """Load preprocessing config and run preprocessing."""
     from sequifier.planning.preprocessing import reconcile
@@ -299,6 +299,7 @@ def preprocess(
         authored=request,
         config_path=config_path,
         config_files=config_files,
+        lineage=lineage,
     )
 
 
