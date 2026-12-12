@@ -24,7 +24,7 @@ from sequifier.preprocess import (
 def _add_static_metadata(metadata, path, columns, fields):
     metadata.update(static_features_path=str(path), static_columns=columns)
     for name, additions in fields.items():
-        metadata[name].update(additions)
+        metadata.setdefault(name, {}).update(additions)
 
 
 class WindowOutput:
