@@ -8,10 +8,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict
 from torch import Tensor
 
-from sequifier.io.atomic import write_json_atomic
 from sequifier.io.output_paths import run_manifest_path
-from sequifier.planning.artifacts import RECEIPT_FORMAT, ProjectFiles
-from sequifier.planning.catalog import publish
+from sequifier.planning.artifacts import TRAINING_RECEIPT_FORMAT, ProjectFiles
+from sequifier.planning.catalog import publish, restore_training_manifest
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -55,7 +54,7 @@ class HandoffCandidate:
 class PhaseResult(BaseModel):
     """Selected phase outcome shared by runners, checkpoints, and reports."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     index: int
     name: str
@@ -64,10 +63,11 @@ class PhaseResult(BaseModel):
     monitor: str | None
     direction: str | None
     selected_metric: float | None
+    selected_phase_index: int | None
     selected_transaction: int | None
     clocks: dict
     provenance: dict
-    metrics: tuple[dict, ...] = ()
+    model_path: str | None = None
     stop_scope: str | None
     completion_reason: str
 
@@ -97,20 +97,9 @@ class PhaseResult(BaseModel):
             selected_metric=selection.metric,
             selected_transaction=selection.transaction,
             clocks=clocks,
-            provenance={**provenance, "selected_phase_index": selection.phase_index},
+            selected_phase_index=selection.phase_index,
+            provenance=provenance,
         )
-
-    def report(self, checkpoint_path, report_path):
-        result = self.model_dump(mode="json")
-        result["provenance"].update(
-            actor_path=str(checkpoint_path), report_path=str(report_path)
-        )
-        return {
-            **result,
-            "artifact_type": "sequifier_phase_report",
-            "model_path": str(checkpoint_path),
-            "checkpoint_path": str(checkpoint_path),
-        }
 
 
 def run_report(
@@ -142,33 +131,15 @@ def run_report(
         "initialization": {},
         "resume": resume.model_dump(mode="json") if resume is not None else {},
         **details,
-        "format": RECEIPT_FORMAT,
+        "format": TRAINING_RECEIPT_FORMAT,
         "stage": "train",
     }
 
 
-def publish_selected_model(config, artifact, *, report=None, graphs=None):
+def publish_selected_model(config, artifact, *, graphs=None):
     """Export the terminal checkpoint's executable model at the public destination."""
-    from dataclasses import replace
-
     from sequifier.artifacts.model_artifact import save_model_artifact
 
-    if report is not None:
-        project = ProjectFiles(config.project_root)
-        provenance = report_paths(report, project.name)
-        for key in (
-            "computation",
-            "settings",
-            "outputs",
-            "input_selection",
-            "publication",
-        ):
-            provenance.pop(key, None)
-        provenance["inputs"] = sorted(project.name(path) for path in report["inputs"])
-        provenance["transfer"] = report["initialization"]["transfer"]
-        artifact = replace(
-            artifact, metadata=replace(artifact.metadata, provenance=provenance)
-        )
     if graphs:
         from sequifier.export.policy import export_policy_graphs
 
@@ -178,7 +149,7 @@ def publish_selected_model(config, artifact, *, report=None, graphs=None):
 
 def completed_run_report(config, checkpoint, run_id, commits):
     """Reuse a completed publication only for its validated recovery boundary."""
-    from sequifier.planning.training import load_report, outdated_reports
+    from sequifier.planning.training import load_report
 
     report = load_report(config, checkpoint)
     if (
@@ -189,10 +160,9 @@ def completed_run_report(config, checkpoint, run_id, commits):
         or any(not Path(path).is_file() for path in report["exports"])
     ):
         return None
-    for commit in commits:
-        commit.publish_report(config.project_root)
-    if outdated_reports(config, report):
-        write_run_report(config, report)
+    manifest = run_manifest_path(config)
+    if not manifest.is_file():
+        restore_training_manifest(config.project_root, manifest, report["publication"])
     return report
 
 
@@ -235,8 +205,6 @@ def report_paths(report, convert):
     fields = {
         "model_path",
         "checkpoint_path",
-        "actor_path",
-        "report_path",
         "manifest_path",
         "weights_path",
         "sequence_manifest",
@@ -274,17 +242,5 @@ def write_run_report(config, report):
     project = ProjectFiles(config.project_root)
     record = report_paths(report, project.name)
     record["publication"] = uuid4().hex
-    destination = Path(config.outputs.report_path)
     receipt = run_manifest_path(config)
-    if destination != receipt:
-        readable = {
-            k: v
-            for k, v in record.items()
-            if k not in {"format", "stage", "computation"}
-        }
-        readable["artifact_type"] = "sequifier_training_report"
-        write_json_atomic(destination, readable)
-        record["computation"]["report"] = project.inventory([destination])
-    else:
-        record["computation"].pop("report", None)
     publish(project.root, receipt, project.path(record["model_path"]), record)

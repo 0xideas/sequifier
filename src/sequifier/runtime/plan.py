@@ -112,13 +112,10 @@ def run_phases(
     start: int = 0,
     stopped: bool = False,
     completion_reason: str = NORMAL_COMPLETION,
-    replay: Callable[[], None] | None = None,
     terminal_reason: str | None = None,
     optimizer_continues: Callable[[Phase], bool] | None = None,
 ) -> str:
-    """Replay committed publications, then advance only after a durable commit."""
-    if replay is not None:
-        replay()
+    """Advance to the next phase only after its predecessor commits."""
     if stopped:
         return "early_stopping"
     if terminal_reason is not None:

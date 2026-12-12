@@ -633,6 +633,7 @@ class ResolvedSequifierConfig(ConfigModel):
     @beartype
     def validate_model_execution_plans(self):
         """Compile each route while validation errors still retain Pydantic context."""
+        self.run.logging.validate_interfaces(self.interfaces)
 
         for dataset in self.dataset_training.values():
             if dataset.model_interface not in self.interfaces:

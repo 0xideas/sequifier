@@ -206,7 +206,7 @@ class EvaluationService:
                             device=context.device,
                             dtype=torch.int64,
                         )
-                        for target in dataset.learning.class_share_log_columns
+                        for target in dataset.class_share_columns
                     }
                     correct_counts = {
                         target: torch.zeros(
@@ -328,7 +328,7 @@ class EvaluationService:
                         length = max(value.shape[1] for value in output.logits.values())
                         if set(dataset.interface.static_target_columns) == set(targets):
                             valid_mask = valid_mask.any(dim=1, keepdim=True)
-                        for target in correct_counts.keys() | class_counts.keys():
+                        for target in correct_counts:
                             logits = output.logits[target]
                             if logits.ndim == 3 and logits.shape[1] == 1 and length > 1:
                                 logits = logits.expand(-1, length, -1)
@@ -346,18 +346,17 @@ class EvaluationService:
                                     ][:, -length:]
                                 )
                             predicted = logits.argmax(dim=-1)[mask]
-                            if target in correct_counts:
-                                labels = prepared.loss_targets[target][:, -length:][
-                                    mask
-                                ].long()
-                                lookup = torch.tensor(
-                                    dataset.interface.target_global_to_decoder[target],
-                                    device=labels.device,
-                                )
-                                correct_counts[target] += (
-                                    predicted == lookup[labels]
-                                ).sum()
-                                accuracy_counts[target] += mask.sum()
+                            labels = prepared.loss_targets[target][:, -length:][
+                                mask
+                            ].long()
+                            lookup = torch.tensor(
+                                dataset.interface.target_global_to_decoder[target],
+                                device=labels.device,
+                            )
+                            correct_counts[target] += (
+                                predicted == lookup[labels]
+                            ).sum()
+                            accuracy_counts[target] += mask.sum()
                             if target in class_counts:
                                 counts = class_counts[target]
                                 counts += torch.bincount(

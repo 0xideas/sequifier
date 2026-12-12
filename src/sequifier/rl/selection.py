@@ -101,7 +101,7 @@ def candidate_record(candidate, evaluation, result, following):
     )
     if expected != evaluation:
         return None
-    selected = (result.provenance["selected_phase_index"], result.selected_transaction)
+    selected = (result.selected_phase_index, result.selected_transaction)
     return {
         "evaluation": evaluation,
         "metric": candidate.metric,

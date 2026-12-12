@@ -10,6 +10,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
+TRAINING_RECEIPT_FORMAT = "sequifier.stage-receipt/v4"
 
 
 class FinishedOutputExistsError(FileExistsError):
@@ -37,7 +38,8 @@ def comparing(options):
 def validate_receipt(record, stage, path):
     if (
         not isinstance(record, dict)
-        or record.get("format") != RECEIPT_FORMAT
+        or record.get("format")
+        != (TRAINING_RECEIPT_FORMAT if stage == "train" else RECEIPT_FORMAT)
         or record.get("stage") != stage
     ):
         raise ValueError(f"Unsupported {stage} receipt at {path}")

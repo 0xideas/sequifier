@@ -187,6 +187,7 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
             session.complete_update(
                 online=True,
                 final=env_steps == phase.budget.env_steps,
+                rollout_diagnostics={"episodes": episodes} if episodes else None,
                 training={
                     **record,
                     "collection_seconds": collection_seconds,
@@ -194,7 +195,6 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                     "collection_env_steps_per_second": horizon / collection_seconds,
                     "env_steps": env_steps,
                     "policy_version": actor.ppo_policy_version,
-                    "episodes": episodes,
                     **(
                         {
                             "simulator_workers": min(

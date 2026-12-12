@@ -19,7 +19,7 @@ def process_metrics(file_path: str) -> Path:
         context = [
             key
             for key in VALIDATION_FIELDS
-            if key not in {"metric", "target", "value", "is_primary"}
+            if key not in {"metric", "target", "value", "count", "is_primary"}
         ]
         for row in reader:
             identity = (row["run_id"], row["evaluation_id"])

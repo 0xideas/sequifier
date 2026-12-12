@@ -25,7 +25,12 @@ from sequifier.artifacts.reports import (
     run_report,
 )
 from sequifier.helpers import configure_determinism, configure_logger
-from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
+from sequifier.io.output_paths import (
+    policy_graph_paths,
+    run_manifest_path,
+    validate_training_destinations,
+)
+from sequifier.planning.settings import portable_settings
 from sequifier.rl.checkpoint import policy_model_artifact, validate_policy_weights
 from sequifier.rl.compilation import compiled_policies
 from sequifier.rl.preparation import (
@@ -323,7 +328,7 @@ def execute_policy(
                     ),
                     representation,
                     config.outputs.model_path,
-                    config.outputs.report_path,
+                    str(run_manifest_path(config)),
                     config.checkpoint_path,
                 )
     logger = configure_logger(
@@ -377,14 +382,17 @@ def execute_policy(
             recovery.metric_positions = metrics.writer.checkpoint_positions()
             model = None
             if commit is not None:
-                from sequifier.artifacts.reports import report_paths
-                from sequifier.planning.artifacts import ProjectFiles
-
                 model = policy_model_artifact(
                     actor,
                     weights=recovery.incoming_actor,
-                    metadata=report_paths(
-                        commit.result, ProjectFiles(config.project_root).name
+                    metadata=portable_settings(
+                        {
+                            "run_id": identity.run_id,
+                            "handoff": commit.model_identity,
+                            "initialize_from": recovery.initialization["path"],
+                            "transfer": recovery.initialization["transfer"],
+                        },
+                        dependencies.project,
                     ),
                 )
             payload = recovery.payload(state, random, model=model)
@@ -475,10 +483,6 @@ def execute_policy(
             )
 
         artifacts = PhaseArtifacts.for_phase(config, phase.name, identity.run_id)
-        history = {
-            key: list(current_state["history"][key]) if writer and current_state else []
-            for key in ("metrics", "evaluations", "continuations")
-        }
         context = PhaseContext(
             config,
             phase_identity,
@@ -490,7 +494,6 @@ def execute_policy(
             current_state,
             commit,
             optimizations[position],
-            history,
             adapter_contract,
             metrics=metrics,
             strategy=strategy,
@@ -532,16 +535,11 @@ def execute_policy(
                     ),
                 }
             }
-        from sequifier.planning.settings import portable_settings
-
         result = result.model_copy(
             update={
                 "provenance": {
                     **result.provenance,
                     **distribution,
-                    "resolved_phase": portable_settings(
-                        phase.model_dump(mode="json"), dependencies.project
-                    ),
                     "incoming_binding": incoming_binding,
                     "session_id": identity.session_id,
                     **initialization,
@@ -550,13 +548,11 @@ def execute_policy(
             }
         )
         execution = replace(execution, result=result)
-        return PhaseOutcome(
-            (execution, history, evaluation, artifacts), result.stop_scope
-        )
+        return PhaseOutcome((execution, evaluation, artifacts), result.stop_scope)
 
     def commit_phase(transition, outcome):
         nonlocal actor
-        execution, history, evaluation, artifacts = outcome.result
+        execution, evaluation, artifacts = outcome.result
         actor = execution.actor
         following = publication.successor(config.phases, transition.index, outcome)
         destination = (
@@ -567,7 +563,7 @@ def execute_policy(
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, history, evaluation, destination, artifacts, following
+                execution, evaluation, destination, following
             ),
         )
         save_checkpoint(commit=commit, best=execution.best)
@@ -603,11 +599,6 @@ def execute_policy(
         commit_phase,
         start=recovery.phase_index,
         stopped=recovery.stopped,
-        replay=lambda: (
-            publication.replay_native(recovery.completed, config.project_root)
-            if writer
-            else None
-        ),
         optimizer_continues=lambda phase: phase.optimizer_state == "continue",
     )
 
@@ -643,7 +634,6 @@ def execute_policy(
         publish_selected_model(
             config.parent,
             read_execution_artifact(checkpoint),
-            report=report,
             graphs=graph_paths,
         )
         publish_run_report(report, config)
@@ -656,6 +646,6 @@ def execute_policy(
         results,
         representation,
         config.outputs.model_path,
-        config.outputs.report_path,
+        str(run_manifest_path(config)),
         config.checkpoint_path,
     )

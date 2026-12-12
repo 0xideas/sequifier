@@ -124,7 +124,11 @@ def imitation_accounting(actor, dataset, indices, batch_size, objective):
 
 def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, OfflineData]):
     actor, phase, data = context.actor.eval(), context.phase, context.data
-    objective = ImitationLoss(phase.loss, actor.config.actions)
+    objective = ImitationLoss(
+        phase.loss,
+        actor.config.actions,
+        class_share_columns=context.run.class_share_columns,
+    )
     session = PhaseSession(context)
     state = session.state
     training = data.training if data.windows is None else data.windows

@@ -176,9 +176,6 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                             len(set(scores[i : i + phase.collection.group_size])) == 1
                             for i in range(0, len(scores), phase.collection.group_size)
                         ),
-                        "lengths": lengths,
-                        "cutoffs": cutoffs,
-                        "start_tokens": tokens,
                         "buffer_bytes": int(
                             strategy.sum(buffer.estimated_bytes if buffer else 0)
                         ),
@@ -203,6 +200,11 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             session.complete_update(
                 online=True,
                 final=groups == phase.budget.groups,
+                rollout_diagnostics={
+                    "lengths": lengths,
+                    "cutoffs": cutoffs,
+                    "start_tokens": tokens,
+                },
                 training=training_metrics,
                 evaluate=lambda: session.evaluate_online(adapter),
                 checkpoint=lambda: dict(

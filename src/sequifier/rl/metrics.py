@@ -37,11 +37,28 @@ _PRIMARY = {
 class PolicyMetrics:
     def __init__(self, config, identity):
         self.writer = StructuredMetricWriters(
-            config.project_root, config.model_name, 0, study_name=config.study_name
+            config.project_root,
+            config.model_name,
+            0,
+            study_name=config.study_name,
+            class_share_columns=config.class_share_columns,
         )
         self.run_id = identity.run_id
         self.session_id = identity.session_id
         self.window: dict = {}
+
+    def record_diagnostic(self, session, event, payload):
+        phase = session.context.phase
+        self.writer.write_rollout_diagnostic(
+            run_id=self.run_id,
+            session_id=self.session_id,
+            phase=phase.name,
+            algorithm=phase.algorithm,
+            iteration=session.transaction,
+            global_step=session.global_step,
+            event=event,
+            payload=payload,
+        )
 
     def record(
         self,
@@ -57,9 +74,9 @@ class PolicyMetrics:
     ):
         phase = session.context.phase
         scalars = {
-            k: float(v)
+            k: None if v is None else float(v)
             for k, v in values.items()
-            if isinstance(v, (int, float)) and k != "initial"
+            if (v is None or isinstance(v, (int, float))) and k != "initial"
         }
         if validation:
             scalars[primary] = values.get(primary)
@@ -77,15 +94,18 @@ class PolicyMetrics:
                 initial=initial,
                 source=source,
                 target_metrics=values.get("target_metrics"),
+                target_counts=values.get("target_counts"),
                 class_distributions=values.get("class_distributions"),
             )
             return
 
         window = self.window
         counter = _SCORED[phase.algorithm]
-        weight = scalars[counter]
+        weight = values[counter]
         means = MetricAccounting(totals=window.setdefault("totals", {}))
         for name, value in scalars.items():
+            if value is None:
+                continue
             if name in _ITEM_MEANS or name.startswith("training_"):
                 means.add(name, value * weight, weight)
             elif name.endswith("_seconds"):
@@ -116,7 +136,7 @@ class PolicyMetrics:
             session.context.actor
         )
         targets = values.pop("target_metrics", {})
-        values.pop("target_counts", None)
+        counts = values.pop("target_counts", {})
         scalars = {
             **window["latest"],
             **values,
@@ -131,6 +151,7 @@ class PolicyMetrics:
             window["seconds"] / window["iterations"],
             validation=False,
             target_metrics=targets,
+            target_counts=counts,
         )
         self.window = {}
 

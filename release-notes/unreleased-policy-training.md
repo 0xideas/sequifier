@@ -19,14 +19,14 @@
   report a discontinuity. Failed/partial groups are never reused.
 - One atomic policy recovery checkpoint owns phase progress,
   role-keyed optimizer/network state, references, source identities and RNG.
-  Phase actors are durable exports bound to the selected phase and transaction; reports are derived
-  and regenerated on resume. No phase manifests are needed.
+  Phase handoffs bind selected actors to their phase and transaction. The run
+  manifest summarizes them. Metric and rollout diagnostic tables hold the detailed history.
 - Shared phase sessions handle selection, checkpoints and optimization. Each
   phase configures optimizer roles under `optimization`; gradient validation
   and clipping precede all optimizer steps in a transaction.
 - Actor-only portable artifacts remain usable for inference, rollout and cross-run
-  initialization. Default output is `models/<name>.pt`; phase reports and
-  selected actors use indexed directories.
+  initialization. The default output is `models/<name>.pt`. The training
+  manifest is published at `checkpoints/<name>.json`.
 - Templates, examples, public exports and guides use the canonical schema. The
   pre-existing supervised training runtime remains independent.
 

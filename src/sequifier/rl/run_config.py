@@ -23,6 +23,10 @@ class ResolvedPolicyRun:
     checkpoint_path: str
 
     @property
+    def class_share_columns(self):
+        return self.parent.run.logging.class_share_columns(self.policy.interface_name)
+
+    @property
     def outputs(self):
         return self.parent.outputs
 

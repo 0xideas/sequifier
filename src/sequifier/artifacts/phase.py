@@ -1,32 +1,27 @@
-"""Phase handoffs, retained recovery points and their reports."""
+"""Phase handoffs and retained recovery points."""
 
-import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from sequifier.artifacts.reports import PhaseResult
-from sequifier.io.atomic import write_json_atomic
 
 
 @dataclass(frozen=True)
 class PhaseArtifacts:
     directory: Path
-    report: Path
 
     @classmethod
     def for_phase(cls, config, name, run_id, *, model_name=None):
         from sequifier.config.naming import directory_name
         from sequifier.io.output_paths import checkpoint_history_directory
-        from sequifier.logging_paths import model_log_directory
 
         owner = model_name or config.model_name
         history = checkpoint_history_directory(
             config.project_root, owner, config.study_name
         )
         folder = history / directory_name(run_id) / directory_name(name)
-        logs = model_log_directory(config.project_root, owner, config.study_name)
-        return cls(folder, logs.resolve() / f"{name}-report.json")
+        return cls(folder)
 
     def handoff(self, session_id):
         from sequifier.config.naming import directory_name
@@ -47,10 +42,11 @@ class PhaseCommit:
     policy_selection: dict | None = None
 
     @classmethod
-    def create(
-        cls, result: PhaseResult, checkpoint, report_path, policy_selection=None
-    ):
-        return cls(result.report(checkpoint, report_path), policy_selection)
+    def create(cls, result: PhaseResult, checkpoint, policy_selection=None):
+        return cls(
+            {**result.model_dump(mode="json"), "model_path": str(checkpoint)},
+            policy_selection,
+        )
 
     def as_dict(self):
         return asdict(self)
@@ -58,9 +54,10 @@ class PhaseCommit:
     @classmethod
     def load(cls, values):
         commit = cls(**values)
-        PhaseResult.model_validate(commit.result)
-        provenance = commit.result["provenance"]
-        if snapshot := provenance.get("committed_sequence_manifest"):
+        result = PhaseResult.model_validate(commit.result)
+        if not result.model_path:
+            raise ValueError("A committed phase must identify its handoff checkpoint")
+        if snapshot := result.provenance.get("committed_sequence_manifest"):
             from sequifier.config.policy_train_config import SequenceSourceConfig
             from sequifier.trajectory.sources import resolve_source
 
@@ -76,22 +73,6 @@ class PhaseCommit:
         from sequifier.artifacts.checkpoint_envelope import selected_model_identity
 
         return selected_model_identity(self.result)
-
-    def publish_report(self, project_root, *, force=False):
-        from sequifier.artifacts.reports import report_paths
-        from sequifier.planning.artifacts import ProjectFiles
-
-        report = report_paths(self.result, ProjectFiles(project_root).name)
-        report_path = Path(self.result["provenance"]["report_path"])
-        try:
-            if (
-                not force
-                and json.loads(report_path.read_text(encoding="utf-8")) == report
-            ):
-                return
-        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
-        write_json_atomic(report_path, report)
 
 
 class CommittedPhases(Sequence[PhaseCommit]):
@@ -138,14 +119,9 @@ class CommittedPhases(Sequence[PhaseCommit]):
         return self[-1].model_identity if self else None
 
 
-def publish_phase_reports(commits: Iterable[PhaseCommit], project_root) -> None:
-    for commit in commits:
-        commit.publish_report(project_root)
-
-
 @dataclass(frozen=True)
 class PhasePublication:
-    """Publish once the checkpoint that owns a phase boundary is durable."""
+    """Route a phase checkpoint through the runner that owns its recovery boundary."""
 
     save_parent: Callable[[dict, PhaseCommit | None, Path | None], None] | None = None
     global_step_offset: int = 0
@@ -169,10 +145,3 @@ class PhasePublication:
             write_checkpoint(payload, latest, config, pin=pin)
         else:
             self.save_parent(payload, commit, pin)
-
-        if commit is not None:
-            commit.publish_report(config.project_root)
-
-    def replay_native(self, commits: Iterable[PhaseCommit], project_root):
-        if self.standalone:
-            publish_phase_reports(commits, project_root)

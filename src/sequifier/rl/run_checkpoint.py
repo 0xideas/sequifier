@@ -104,7 +104,7 @@ class RunCheckpoint:
         result = previous.result if previous is not None else None
         return {
             "run": self.run_id,
-            "phase": result["provenance"]["selected_phase_index"] if result else None,
+            "phase": result["selected_phase_index"] if result else None,
             "transaction": result["selected_transaction"] if result else None,
         }
 
@@ -179,31 +179,17 @@ class RunCheckpoint:
         for record in self.completed:
             result = PhaseResult.model_validate(record.result)
             artifacts = PhaseArtifacts.for_phase(config, result.name, self.run_id)
-            require_equal(
-                str(artifacts.report),
-                result.provenance["report_path"],
-                "resume.report_path",
-            )
             if Path(record.model_path) not in (
                 artifacts.handoff(result.provenance["session_id"]),
                 Path(config.checkpoint_path),
             ):
                 raise ValueError(f"Unexpected handoff path: {record.model_path}")
-            require_equal(
-                record.model_path, result.provenance["actor_path"], "resume.actor_path"
-            )
             validate_finite_state(record.result, "completed_phase")
         state = self.phase_state
         if state is None:
             return
         if self.phase_index == len(config.phases):
             raise ValueError("completed run cannot have a live phase state")
-        for key in ("metrics", "evaluations", "continuations"):
-            rows = state["history"][key]
-            if not isinstance(rows, list) or not all(
-                isinstance(row, dict) for row in rows
-            ):
-                raise ValueError(f"Invalid policy checkpoint history for {key}")
         transaction = state["transaction"]
         if (
             not isinstance(transaction, int) or isinstance(transaction, bool)
@@ -315,24 +301,14 @@ class RunCheckpoint:
     def finish_phase(
         self,
         execution: PhaseExecution,
-        history,
         evaluation,
         checkpoint,
-        artifacts,
         following,
     ):
         result = execution.result
-        provenance = dict(result.provenance)
-        if result.algorithm in {"ppo", "grpo"}:
-            for key in ("evaluations", "continuations"):
-                provenance[key] = history[key]
-        report_result = result.model_copy(
-            update={"metrics": tuple(history["metrics"]), "provenance": provenance}
-        )
         commit = PhaseCommit.create(
-            report_result,
+            result,
             checkpoint,
-            artifacts.report,
             candidate_record(execution.best, evaluation, result, following),
         )
         self.completed.append(commit)

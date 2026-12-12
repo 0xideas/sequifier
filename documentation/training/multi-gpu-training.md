@@ -35,7 +35,7 @@ prescribed online seeds. Sharded peers participate in the required model forward
 
 Resume with the same world size. The native policy checkpoint includes shared
 model and optimizer state and each rank's RNG and simulator state. Rank zero
-publishes the selected actor, sequence output and reports. The phase report
+publishes the selected actor, sequence output and run manifest. Each phase summary
 includes per-rank timing for the current session, working-storage estimates and
 the process peak CUDA allocation. Scoring time measures host time inside active
 model forwards and overlaps collection and updates.

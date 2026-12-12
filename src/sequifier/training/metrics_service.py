@@ -37,16 +37,8 @@ class MetricsService:
                     config.project_root,
                     log_model_name or config.model_name,
                     context.rank,
-                    class_share_columns=list(
-                        dict.fromkeys(
-                            column
-                            for phase in config.training_plan
-                            for column in (
-                                phase.learning.datasets[name].class_share_log_columns
-                                if name in phase.learning.datasets
-                                else []
-                            )
-                        )
+                    class_share_columns=config.run.logging.class_share_columns(
+                        dataset.model_interface
                     ),
                     study_name=config.study_name,
                     dataset_name=name,

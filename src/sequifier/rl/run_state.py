@@ -2,7 +2,6 @@
 
 import math
 import time
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
 
@@ -130,7 +129,6 @@ class PhaseContext(Generic[PhaseType, DataType]):
     resume_state: dict | None
     commit: Callable[[dict], None]
     optimization: PhaseOptimization
-    history: dict[str, list[dict]]
     adapter_contract: dict
     precision: PrecisionPolicy
     metrics: "PolicyMetrics | None" = None
@@ -400,21 +398,6 @@ class PhaseSession:
                 self.transaction,
             )
 
-    def record_history(self, kind, record):
-        if self.strategy.rank == 0:
-            self.context.history[kind].append(deepcopy(record))
-
-    def record_evaluation(self, metric, *, elapsed_seconds, **record):
-        self.observe(metric, elapsed_seconds=elapsed_seconds, **record)
-        self.record_history("metrics", {"transaction": self.transaction, **record})
-
-    def record_training(self, *, elapsed_seconds, final=False, **record):
-        self.record_history("metrics", {"transaction": self.transaction, **record})
-        if self.context.metrics is not None:
-            self.context.metrics.record(
-                self, record, elapsed_seconds=elapsed_seconds, final=final
-            )
-
     def evaluate_sources(self, size, evaluator, **progress):
         """Score each held-out item once. Selection always uses the pooled population."""
         refs = self.context.phase.data_sources.evaluation
@@ -426,7 +409,6 @@ class PhaseSession:
         pooled = MetricAccounting()
         start = 0
         started = time.monotonic()
-        sources = []
         for ref, count in zip(refs, sizes, strict=True):
             source_started = time.monotonic()
             indices = range(
@@ -437,28 +419,24 @@ class PhaseSession:
             source = local.reduced(self.strategy)
             pooled.merge(source)
             start += count
-            if len(refs) > 1:
+            if len(refs) > 1 and self.context.metrics is not None:
                 observation = dict(
                     source.observation(self.context.actor),
                     evaluated_items=count,
                     **progress,
                 )
                 elapsed = time.monotonic() - source_started
-                sources.append(dict(source=ref.source, **observation))
-                if self.context.metrics is not None:
-                    self.context.metrics.record(
-                        self,
-                        observation,
-                        validation=True,
-                        primary=self.monitor.metric,
-                        source=ref,
-                        initial=self.transaction == 0,
-                        elapsed_seconds=elapsed,
-                    )
+                self.context.metrics.record(
+                    self,
+                    observation,
+                    validation=True,
+                    primary=self.monitor.metric,
+                    source=ref,
+                    initial=self.transaction == 0,
+                    elapsed_seconds=elapsed,
+                )
         observation = pooled.observation(self.context.actor)
-        if sources:
-            observation["sources"] = sources
-        self.record_evaluation(
+        self.observe(
             observation[self.monitor.metric],
             elapsed_seconds=time.monotonic() - started,
             **observation,
@@ -474,6 +452,7 @@ class PhaseSession:
         evaluate,
         checkpoint=None,
         online=False,
+        rollout_diagnostics=None,
     ):
         self.transaction += 1
         elapsed = time.monotonic() - self.iteration_started
@@ -492,7 +471,14 @@ class PhaseSession:
             metrics.update(
                 transaction=self.transaction, evaluation_seconds=evaluation_seconds
             )
-        self.record_training(final=final, elapsed_seconds=elapsed, **metrics)
+        if self.context.metrics is not None:
+            if rollout_diagnostics:
+                self.context.metrics.record_diagnostic(
+                    self, "collection", rollout_diagnostics
+                )
+            self.context.metrics.record(
+                self, metrics, final=final, elapsed_seconds=elapsed
+            )
         if schedule is None:
             schedule = self.transaction_schedule(final)
             if schedule.evaluate:
@@ -505,17 +491,17 @@ class PhaseSession:
         return {f"{role}_optimizer_steps": steps for role, steps in self.steps.items()}
 
     def record_continuation(self, **record):
-        self.record_history(
-            "continuations", {"transaction": self.transaction, **record}
-        )
+        if self.context.metrics is not None:
+            self.context.metrics.record_diagnostic(self, "continuation", record)
 
     def evaluate_online(self, adapter, **progress):
         from sequifier.rl.ppo_evaluation import evaluate_policy
 
         phase = self.context.phase
         with self.rounds.scope(defer_deadline=True):
-            result = (
-                evaluate_policy(
+            result = {}
+            if self.strategy.rank == 0:
+                result = evaluate_policy(
                     self.context.actor,
                     phase.evaluation,
                     forbidden_adapter=adapter,
@@ -526,15 +512,25 @@ class PhaseSession:
                         f"{self.context.index}.evaluation"
                     ],
                 )
-                if self.strategy.rank == 0
-                else None
-            )
-        result = self.strategy.broadcast(result)
-        record = {**result, "transaction": self.transaction, **progress}
+                if self.context.metrics is not None:
+                    self.context.metrics.record_diagnostic(
+                        self,
+                        "evaluation",
+                        {
+                            key: result[key]
+                            for key in (
+                                "episodes",
+                                "action_selection",
+                                "selection_metric",
+                            )
+                        },
+                    )
         self.observe(
-            result["selection_value"], elapsed_seconds=result["seconds"], **record
+            result.get("selection_value"),
+            elapsed_seconds=result.get("seconds", 0),
+            **result,
+            **progress,
         )
-        self.record_history("evaluations", record)
 
     def partition(self, indices, offset=0):
         """A valid forward on an empty rank contributes zero to the global sum."""
@@ -596,9 +592,6 @@ class PhaseSession:
                 "metric_window": self.context.metrics.window
                 if self.context.metrics
                 else None,
-                "history": {
-                    key: list(rows) for key, rows in self.context.history.items()
-                },
                 "reference": self.strategy.capture_model_state(
                     self.context.reference.network
                 )

@@ -40,7 +40,7 @@ bounded by the shard size, so an individual shard must fit its working allowance
 
 ## Policy run resource accounting
 
-Policy run reports include a `resource_accounting` section. Policy phase reports
+Policy run manifests include a `resource_accounting` section. Policy phase summaries
 carry the cumulative snapshot in `provenance.resource_accounting`. The snapshots
 show current and peak estimated bytes by category and the peak of their combined
 demand at a single point in execution. A resumed invocation starts a fresh

@@ -153,13 +153,30 @@ class RecoverySettings(Settings):
 
 
 class LoggingSettings(Settings):
+    class_share_log_columns: dict[str, list[str]] = Field(default_factory=dict)
     log_interval_batches: int | None = Field(default=None, gt=0)
     log_interval_iterations: int | None = Field(default=None, gt=0)
+
+    def class_share_columns(self, interface: str) -> tuple[str, ...]:
+        return tuple(self.class_share_log_columns.get(interface, ()))
+
+    def validate_interfaces(self, interfaces):
+        for name, columns in self.class_share_log_columns.items():
+            if name not in interfaces:
+                raise ValueError(f"Unknown class-share interface {name!r}")
+            interface = interfaces[name]
+            for column in columns:
+                if (
+                    column not in interface.target_decoder_ids
+                    or not interface.id_maps.get(column)
+                ):
+                    raise ValueError(
+                        f"{name}: class-share column {column!r} requires a categorical target with a codec"
+                    )
 
 
 class OutputSettings(Settings):
     model_path: str = ""
-    report_path: str = ""
 
 
 class PortableExport(Settings):

@@ -866,7 +866,6 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
 
         # Trial models always use the study layout, including replays of the sampled YAML.
         outputs.pop("model_path", None)
-        scope_file(outputs, "report_path")
         recovery = values["run"].get("recovery", {}).get("resume") or {}
         if location := recovery.get("checkpoint_path"):
             path = Path(location)

@@ -22,13 +22,9 @@ from sequifier.artifacts.dependencies import (
     add_initialization,
 )
 from sequifier.artifacts.model_artifact import ModelArtifact, read_execution_artifact
-from sequifier.artifacts.phase import (
-    CommittedPhases,
-    PhaseCommit,
-    PhasePublication,
-    publish_phase_reports,
-)
+from sequifier.artifacts.phase import CommittedPhases, PhaseCommit, PhasePublication
 from sequifier.artifacts.reports import (
+    PhaseResult,
     completed_run_report,
     publish_run_report,
     publish_selected_model,
@@ -42,7 +38,11 @@ from sequifier.artifacts.run_checkpoint import (
     write_checkpoint,
 )
 from sequifier.config.components import ResumeConfig
-from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
+from sequifier.io.output_paths import (
+    policy_graph_paths,
+    run_manifest_path,
+    validate_training_destinations,
+)
 from sequifier.planning.artifacts import setting_difference
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -74,7 +74,7 @@ class LearningRunResult:
     model_path: str
     checkpoint_path: str
     report_path: str
-    phases: tuple[dict, ...]
+    phases: tuple[PhaseResult, ...]
 
 
 def run_training(
@@ -494,9 +494,6 @@ def _run_learning_plan(config, prepared, environment):
         finish_group,
         start=start,
         stopped=stopped and state["active"] is None,
-        replay=lambda: (
-            publish_phase_reports(completed, config.project_root) if writer else None
-        ),
     )
 
     def publish_final():
@@ -556,7 +553,6 @@ def _run_learning_plan(config, prepared, environment):
 def published_training_result(config):
     """Return a local view of the result written by a spawned worker group."""
 
-    from sequifier.artifacts.reports import PhaseResult
     from sequifier.planning.training import load_report
     from sequifier.rl.checkpoint import load_policy
     from sequifier.rl.learner import restore_policy_versions
@@ -578,7 +574,7 @@ def published_training_result(config):
         tuple(PhaseResult.model_validate(phase) for phase in report["phases"]),
         ActorRepresentation.from_actor(actor),
         report["model_path"],
-        config.outputs.report_path,
+        str(run_manifest_path(config)),
         checkpoint,
     )
 
@@ -587,12 +583,6 @@ def _learning_result(config, checkpoint, manifest_report):
     return LearningRunResult(
         config.outputs.model_path,
         str(checkpoint),
-        config.outputs.report_path,
-        tuple(
-            {
-                **{key: report[key] for key in ("name", "algorithm", "model_path")},
-                "report": report,
-            }
-            for report in manifest_report["phases"]
-        ),
+        str(run_manifest_path(config)),
+        tuple(PhaseResult.model_validate(phase) for phase in manifest_report["phases"]),
     )

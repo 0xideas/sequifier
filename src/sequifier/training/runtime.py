@@ -5,7 +5,6 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 import torch
@@ -28,6 +27,7 @@ from sequifier.helpers import normalize_path
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.folder_dataset import load_folder_dataset
 from sequifier.io.memory_budget import DataLoadingBudget, plan_data_loading
+from sequifier.io.output_paths import run_manifest_path
 from sequifier.io.sequifier_dataset_from_file import SequifierDatasetFromFile
 from sequifier.io.window_dataset import WindowDataset
 from sequifier.model.network import ComposableTransformerNetwork, GenerationRequest
@@ -275,6 +275,7 @@ class DatasetRuntime:
     criteria: dict[str, nn.Module]
     learning: DatasetLearningConfig
     frozen_parameter_ids: frozenset[int]
+    class_share_columns: tuple[str, ...] = ()
     generation: GenerationRequest | None = None
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
 
@@ -463,7 +464,7 @@ class PreparedSupervisedGroup:
         from sequifier.training.scheduler_budgets import resolve_scheduler_budgets
 
         config = config.model_copy()
-        checking_publication = Path(config.outputs.report_path).is_file()
+        checking_publication = run_manifest_path(config).is_file()
         with logger.contextualize(training_preflight=checking_publication):
             plan = SupervisedRunPlan.from_config(config)
             parts = build_dataset_parts(config, plan, plan_data_loading(config))
@@ -522,6 +523,9 @@ def build_dataset_runtimes(
             generation=generation,
             learning=learning,
             frozen_parameter_ids=masks[name],
+            class_share_columns=config.run.logging.class_share_columns(
+                dataset.model_interface
+            ),
             metrics=metrics[name],
         )
     return DatasetRuntimeRegistry(runtimes)

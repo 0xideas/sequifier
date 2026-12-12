@@ -4,12 +4,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from sequifier.artifacts.phase import PhaseCommit
 from sequifier.artifacts.reports import (
     publish_run_report,
     publish_selected_model,
     report_paths,
-    write_run_report,
 )
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
 from sequifier.export.service import ExportOptions, ExportService, export_paths
@@ -31,6 +29,7 @@ from sequifier.planning.artifacts import (
 from sequifier.planning.catalog import (
     current_receipt,
     input_changes,
+    restore_training_manifest,
     supersede,
     unfinished_model,
 )
@@ -154,7 +153,7 @@ def training_writer(config, *, training=False):
     checkpoint = checkpoint_path(config)
     # A lock's parent must not create a directory where an output file belongs.
     validate_training_destinations(config, checkpoint, ())
-    lock = training_lock(checkpoint, (run.outputs.model_path, run.outputs.report_path))
+    lock = training_lock(checkpoint, (run.outputs.model_path, run_manifest_path(run)))
     root = Path(run.project_root)
     locations = []
     if training:
@@ -212,6 +211,7 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
 
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
+    manifest_only = False
     if preview and lineage:
         project = ProjectFiles(run.project_root)
         receipt = current_receipt(project.root, run_manifest_path(run), "train")
@@ -223,21 +223,24 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
         )
     elif model := finished_model_path(run, identity, recover=not preview):
         if not replace:
-            raise finished_model_error(run, model)
-        from sequifier.purge import purge
+            if run.retrain or run_manifest_path(run).exists():
+                raise finished_model_error(run, model)
+            manifest_only = True
+        else:
+            from sequifier.purge import purge
 
-        config_path = str(Path(run.project_root) / identity["config_path"])
-        if preview:
-            print(
-                f"Would replace outputs owned by {config_path} and train '{run.model_name}', preserving checkpoint history."
-            )
-            return True
-        purge(config_path, project_root=run.project_root, replacement=True)
-        if model.is_file():
-            raise FinishedModelExistsError(
-                f"Finished model '{run.model_name}' still exists at {model} after "
-                f"purging outputs owned by {config_path}."
-            )
+            config_path = str(Path(run.project_root) / identity["config_path"])
+            if preview:
+                print(
+                    f"Would replace outputs owned by {config_path} and train '{run.model_name}', preserving checkpoint history."
+                )
+                return True
+            purge(config_path, project_root=run.project_root, replacement=True)
+            if model.is_file():
+                raise FinishedModelExistsError(
+                    f"Finished model '{run.model_name}' still exists at {model} after "
+                    f"purging outputs owned by {config_path}."
+                )
     if run.retrain:
         return False
     checkpoint = checkpoint_path(run, resume=run.recovery.resume, for_read=True)
@@ -263,7 +266,9 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
         if preview and lineage:
             show_global_training_preview(config, lineage, replace, report=report)
             return True
-        work = training_plan(config)
+        work = training_plan(config, inspect_finished=manifest_only)
+        if manifest_only and work.decision.action != "restore":
+            raise finished_model_error(run, run.outputs.model_path)
         if work.report is None:
             return False
         if preview:
@@ -316,18 +321,6 @@ def changed_dependencies(dependencies, saved, project):
     return changed
 
 
-def outdated_reports(config, report):
-    project = ProjectFiles(config.project_root)
-    receipt = run_manifest_path(config)
-    destination = Path(config.outputs.report_path)
-    expected = [] if destination == receipt else [destination]
-    saved = report["computation"].get("report", {})
-    stale = [destination] if differences(saved, project.inventory(expected)) else []
-    if not receipt.is_file() and receipt not in stale:
-        stale.append(receipt)
-    return stale
-
-
 def load_report(config, checkpoint):
     project = ProjectFiles(config.project_root)
     record = current_receipt(config.project_root, run_manifest_path(config), "train")
@@ -344,7 +337,6 @@ def load_report(config, checkpoint):
 def phase_outputs(report):
     for phase in report["phases"]:
         yield Path(phase["model_path"])
-        yield Path(phase["provenance"]["report_path"])
 
 
 def publication_observations(config, report, selection):
@@ -574,8 +566,6 @@ class TrainingPlan:
     report: dict | None = None
     exports: tuple[Path, ...] = ()
     auxiliary: tuple[Path, ...] = ()
-    phases: bool = False
-    changed_publications: tuple[Path, ...] = ()
     producing_settings: dict | None = None
 
     def show_preview(self, config):
@@ -601,11 +591,11 @@ class TrainingPlan:
                 possible=possible,
             )
         else:
-            paths = [*self.exports, *self.auxiliary, *self.changed_publications]
+            paths = [*self.exports, *self.auxiliary, run_manifest_path(config)]
             recorded = [
                 *self.report["exports"],
                 *self.auxiliary,
-                *self.changed_publications,
+                run_manifest_path(config),
             ]
             publication_notice(config.project_root, paths, recorded=recorded)
 
@@ -680,7 +670,6 @@ def training_plan(config, *, inspect_finished=False):
         owned = {
             previous["model_path"],
             *previous["outputs"],
-            *previous["computation"].get("report", {}),
         }
     else:
         owned = set()
@@ -688,21 +677,16 @@ def training_plan(config, *, inspect_finished=False):
     owner = (config._command_identity or {}).get("config_path")
     if model.is_file() and unfinished_model(project.root, model, receipt, owner):
         owned.add(project.name(model))
-    for path in (model, Path(config.outputs.report_path)):
-        if (
-            path != receipt
-            and (path.exists() or path.is_symlink())
-            and project.name(path) not in owned
-        ):
-            # A local recovery checkpoint can finish an interrupted first publication.
-            if (
-                previous
-                or not checkpoint.is_file()
-                or checkpoint != checkpoint_path(config)
-            ):
-                raise FileExistsError(
-                    f"Training output has no owning publication: {path}"
-                )
+    if (
+        (model.exists() or model.is_symlink())
+        and project.name(model) not in owned
+        and (
+            previous
+            or not checkpoint.is_file()
+            or checkpoint != checkpoint_path(config)
+        )
+    ):
+        raise FileExistsError(f"Training output has no owning publication: {model}")
 
     def fresh(reason):
         if resume.policy == "required":
@@ -848,7 +832,7 @@ def publication_plan(config, report, changed_auxiliary):
     expected = requested_exports(config, report)
     saved_outputs = report["outputs"]
     project = ProjectFiles(config.project_root)
-    current = project.inventory([*expected, *phase_outputs(report)])
+    current = project.inventory(expected)
     missing = [
         path
         for path in expected
@@ -889,37 +873,22 @@ def publication_plan(config, report, changed_auxiliary):
                 for path in policy_graph_paths(config).values()
                 if path not in missing
             )
-    changed_phases = [
-        p
-        for p in phase_outputs(report)
-        if not matches(saved_outputs.get(project.name(p)), current[project.name(p)])
-    ]
-    stale_reports = outdated_reports(config, report)
-    if (
-        missing
-        or changed_phases
-        or changed_auxiliary
-        or export_changed
-        or stale_reports
-        or set(report["exports"]) != set(map(str, expected))
-    ):
-        reason = "requested publication is missing or changed"
+    changed = [*missing, *changed_auxiliary]
+    if changed or export_changed or set(report["exports"]) != set(map(str, expected)):
         return TrainingPlan(
             Decision(
                 "export" if missing else "publish",
-                reason,
-                (
-                    brief(
-                        [*missing, *changed_phases, *changed_auxiliary, *stale_reports]
-                    )
-                    or "Update run report",
-                ),
+                "requested publication is missing or changed",
+                (brief(changed) or "Update run manifest",),
             ),
             report,
             tuple(missing),
             tuple(map(project.path, changed_auxiliary)),
-            bool(changed_phases),
-            tuple([*changed_phases, *stale_reports]),
+        )
+    manifest = run_manifest_path(config)
+    if not manifest.is_file():
+        return TrainingPlan(
+            Decision("restore", "run manifest is missing", (str(manifest),)), report
         )
     return TrainingPlan(Decision("skip"))
 
@@ -938,19 +907,11 @@ def repair_publication(config, plan):
         config, checkpoint, set(map(project.path, report["inputs"]))
     )
     requested = set(plan.exports)
-    if (
-        not requested
-        and not plan.phases
-        and not plan.auxiliary
-        and report["computation"]["export"] == config.run.export.model_dump(mode="json")
-        and set(report["exports"]) == set(map(str, requested_exports(config, report)))
-    ):
-        write_run_report(config, report)
+    if plan.decision.action == "restore":
+        restore_training_manifest(
+            config.project_root, run_manifest_path(config), report["publication"]
+        )
         return
-    if plan.phases:
-        for phase in report["phases"]:
-            if Path(phase["provenance"]["report_path"]) in plan.changed_publications:
-                PhaseCommit(phase).publish_report(config.project_root, force=True)
     if requested or plan.auxiliary:
         envelope = load_checkpoint_for_plan(
             Path(report["checkpoint_path"]), config.project_root
@@ -962,9 +923,7 @@ def repair_publication(config, plan):
         canonical = Path(config.outputs.model_path)
         if canonical in requested:
             artifact = ModelArtifact.from_state_dict(envelope["model"])
-            publish_selected_model(
-                config, artifact, report=report if config.run_mode == "policy" else None
-            )
+            publish_selected_model(config, artifact)
         if config.run_mode == "supervised":
             for kind in ("best", "last"):
                 options = ExportOptions(kind, report["source_epoch"])
@@ -990,8 +949,5 @@ def repair_publication(config, plan):
         model_path=config.outputs.model_path,
         exports=list(map(str, requested_exports(config, report))),
     )
-    report["_repaired"] = [
-        project.name(p)
-        for p in [*requested, *plan.auxiliary, *plan.changed_publications]
-    ]
+    report["_repaired"] = [project.name(p) for p in [*requested, *plan.auxiliary]]
     publish_run_report(report, config)

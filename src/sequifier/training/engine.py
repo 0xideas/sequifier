@@ -280,7 +280,7 @@ class TrainingEngine:
             if following is not None
             else run.checkpoints.store.latest_path
         )
-        return PhaseCommit.create(result, checkpoint, artifacts.report)
+        return PhaseCommit.create(result, checkpoint)
 
     def run(self, run: Any) -> RunResult:
         config = run.config
@@ -794,12 +794,6 @@ class TrainingEngine:
 
         committing = False
 
-        def replay():
-            if run.distributed.rank == 0:
-                run.checkpoints.publication.replay_native(
-                    state.phase_commits, run.config.project_root
-                )
-
         def commit_phase(transition, outcome):
             nonlocal committing, boundary
             committing = True
@@ -822,7 +816,6 @@ class TrainingEngine:
                 start=len(state.phase_commits),
                 stopped=state.plan_stopped
                 and len(state.phase_commits) > state.phase_index,
-                replay=replay,
                 optimizer_continues=lambda view: view.optimizer_state == "continue",
                 terminal_reason=(
                     "integration_requested_stop"

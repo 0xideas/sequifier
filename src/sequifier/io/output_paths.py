@@ -138,9 +138,7 @@ def validate_training_destinations(
     directories = [model_log_directory(root, owner, config.study_name).resolve()]
     files = [checkpoint]
     if not group:
-        files.extend([config.outputs.model_path, config.outputs.report_path])
-        if Path(config.outputs.report_path) != run_manifest_path(config):
-            files.append(run_manifest_path(config))
+        files.extend([config.outputs.model_path, run_manifest_path(config)])
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
@@ -177,10 +175,6 @@ def validate_training_destinations(
                 protected.add((root / path).resolve())
 
     for phase in phases:
-        report = directories[0] / f"{phase.name}-report.json"
-        require_file_destinations([report])
-        if report.is_symlink():
-            raise ValueError(f"phase output is a symlink: {report}")
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
             directory = collection_directory(config, phase.name)
@@ -233,6 +227,3 @@ def resolve_training_output_paths(run):
     if model.suffix.lower() != ".pt":
         raise ValueError("run.outputs.model_path must name a .pt portable model")
     run.outputs.model_path = str(model)
-    run.outputs.report_path = str(
-        project.path(run.outputs.report_path or run_manifest_path(run))
-    )

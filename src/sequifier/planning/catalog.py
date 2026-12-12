@@ -111,6 +111,16 @@ def deliver_receipt(db, project, row):
     db.execute("UPDATE publications SET pending=NULL WHERE id=?", (publication,))
 
 
+def restore_training_manifest(root, path, publication):
+    """Redeliver a missing manifest without creating a new publication."""
+    project = ProjectFiles(root)
+    with connection(root, write=True) as db:
+        row = _head(db, project.name(path))
+        if not row or row["id"] != publication or row["status"] != "complete":
+            raise ValueError(f"Current training publication changed: {path}")
+        deliver_receipt(db, project, {**row, "pending": ""})
+
+
 def _journal_catalog(root, path):
     return os.path.relpath(database_path(root).absolute(), Path(path).parent)
 

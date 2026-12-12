@@ -8,7 +8,8 @@ from sequifier.training.criteria import unreduced_criterion
 
 
 class ImitationLoss:
-    def __init__(self, config, actions):
+    def __init__(self, config, actions, *, class_share_columns=()):
+        self.class_share_columns = frozenset(class_share_columns)
         self.config = config
         self.horizons = config.horizons or [ActionHorizon(fields=list(actions))]
         self.offsets = {
@@ -125,6 +126,8 @@ class ImitationLoss:
                     predicted.numel(),
                     name,
                 )
+                if name not in self.class_share_columns:
+                    continue
                 counts = torch.bincount(
                     predicted.cpu(),
                     minlength=len(distribution.plan.fields[name].spec.values),

@@ -18,7 +18,7 @@ def phase_boundary(run_id, *, selected=None, active=None):
 def selected_model_identity(result):
     return {
         "path": result["model_path"],
-        "phase": result["provenance"]["selected_phase_index"],
+        "phase": result["selected_phase_index"],
         "transaction": result["selected_transaction"],
     }
 

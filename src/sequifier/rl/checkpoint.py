@@ -29,13 +29,14 @@ def validate_policy_weights(policy: Policy) -> None:
 def save_policy(
     policy: Policy, path: str | Path, *, metadata: dict | None = None
 ) -> None:
-    save_model_artifact(policy_model_artifact(policy, metadata=metadata), path)
+    provenance = {**(metadata or {}), "transfer": policy.transfer_report}
+    save_model_artifact(policy_model_artifact(policy, metadata=provenance), path)
 
 
 def policy_model_artifact(
     policy: Policy,
     *,
-    metadata: dict | None = None,
+    metadata: dict,
     weights: dict[str, torch.Tensor] | None = None,
 ) -> ModelArtifact:
     validate_policy_weights(policy)
@@ -47,10 +48,7 @@ def policy_model_artifact(
     return build_model_artifact(
         policy.network,
         policy.execution_config,
-        provenance={
-            **(metadata or {}),
-            "transfer": policy.transfer_report,
-        },
+        provenance=metadata,
         state_dict=weights,
     )
 

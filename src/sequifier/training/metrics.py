@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
+import sys
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
@@ -49,6 +51,7 @@ TRAINING_FIELDS = FULL_COMMON_FIELDS + [
     "window_batches",
     "target",
     "value",
+    "count",
     "learning_rate",
     "seconds_per_batch",
     "seconds_per_iteration",
@@ -82,6 +85,7 @@ VALIDATION_FIELDS = FULL_COMMON_FIELDS + [
     "metric",
     "target",
     "value",
+    "count",
     "learning_rate",
     "elapsed_seconds",
 ]
@@ -91,6 +95,17 @@ VALIDATION_CONDENSED_FIELDS = [
     "iterations_total",
     "metric",
     "value",
+]
+
+ROLLOUT_DIAGNOSTIC_FIELDS = [
+    "run_id",
+    "session_id",
+    "phase",
+    "algorithm",
+    "iteration",
+    "global_step",
+    "event",
+    "payload",
 ]
 
 CLASS_SHARE_FIELDS = COMMON_FIELDS + [
@@ -177,6 +192,7 @@ def progress_after(commits, offset):
 
 
 METRIC_SCHEMAS = {
+    "-rollout-diagnostics.csv": ROLLOUT_DIAGNOSTIC_FIELDS,
     "-training.csv": TRAINING_CONDENSED_FIELDS,
     "-training-full.csv": TRAINING_FIELDS,
     "-validation.csv": VALIDATION_CONDENSED_FIELDS,
@@ -197,11 +213,21 @@ def model_metric_tables(project_root, model_name, study_name=None, *, recorded=(
                 break
 
 
-def _metric_rows(stream, fields):
-    rows = csv.DictReader(stream)
-    if rows.fieldnames != fields:
+def _metric_rows(stream, fields, *, offset=0):
+    reader = csv.DictReader(stream)
+    if reader.fieldnames != fields:
         raise ValueError("Unexpected metric table header in checkpoint recovery")
-    return rows
+    if offset:
+        stream.seek(offset)
+    if fields != ROLLOUT_DIAGNOSTIC_FIELDS:
+        yield from reader
+        return
+    # Simulator tokens and episode lists can exceed the parser's default limit.
+    previous = csv.field_size_limit(sys.maxsize)
+    try:
+        yield from reader
+    finally:
+        csv.field_size_limit(previous)
 
 
 def retain_metric_history(envelope, tables):
@@ -274,8 +300,22 @@ def restore_metric_positions(tables, run_id, positions):
     for path, fields in tables:
         # A table first created after a mixed-run boundary has no committed rows.
         offset = positions.get(path.name, 0)
+        if (
+            not offset
+            and path.is_file()
+            and fields in (CLASS_SHARE_FIELDS, ROLLOUT_DIAGNOSTIC_FIELDS)
+        ):
+            # Restore the absence of an opt-in table while preserving other runs.
+            with path.open(encoding="utf-8", newline="") as stream:
+                shared = sizes[path.name] > 0 and any(
+                    row["run_id"] != run_id for row in _metric_rows(stream, fields)
+                )
+            if not shared:
+                path.unlink()
+                continue
         if isinstance(offset, bytes):
-            _restore_retained_rows(path, fields, run_id, offset)
+            if offset or path.is_file():
+                _restore_retained_rows(path, fields, run_id, offset)
             continue
         if sizes.get(path.name, 0) == offset:
             continue
@@ -296,11 +336,7 @@ def restore_metric_positions(tables, run_id, positions):
                 if offset == 0:
                     writer.writeheader()
                 with path.open(encoding="utf-8", newline="") as source:
-                    rows = csv.DictReader(source)
-                    if rows.fieldnames != fields:
-                        raise ValueError(f"Unexpected metric table header in {path}")
-                    if offset:
-                        source.seek(offset)
+                    rows = _metric_rows(source, fields, offset=offset)
                     writer.writerows(row for row in rows if row["run_id"] != run_id)
 
 
@@ -373,48 +409,42 @@ class StructuredMetricWriters:
         self.iteration = 0
         self.dataset_name = dataset_name
         self.rank = rank
-        self.class_share_columns = tuple(class_share_columns)
-        self.training_path = Path(f"{prefix}-training.csv")
-        self.training_full_path = Path(f"{prefix}-training-full.csv")
-        self.validation_path = Path(f"{prefix}-validation.csv")
-        self.validation_full_path = Path(f"{prefix}-validation-full.csv")
-        self.class_share_path = Path(f"{prefix}-validation-class-shares.csv")
-        self._training = _CsvAppender(self.training_path, TRAINING_CONDENSED_FIELDS)
-        self._training_full = _CsvAppender(self.training_full_path, TRAINING_FIELDS)
-        self._validation: _CsvAppender | None = (
-            _CsvAppender(self.validation_path, VALIDATION_CONDENSED_FIELDS)
-            if validation_enabled
-            else None
-        )
-        self._validation_full: _CsvAppender | None = (
-            _CsvAppender(self.validation_full_path, VALIDATION_FIELDS)
-            if validation_enabled
-            else None
-        )
+        self.class_share_columns = frozenset(class_share_columns)
         self.validation_enabled = validation_enabled
-        self._class_shares: _CsvAppender | None = None
+        self._paths = {suffix: Path(f"{prefix}{suffix}") for suffix in METRIC_SCHEMAS}
+        self._writers: dict[str, _CsvAppender] = {}
+        self._writer("-training.csv")
+        self._writer("-training-full.csv")
+        if validation_enabled:
+            self._writer("-validation.csv")
+            self._writer("-validation-full.csv")
 
-    def _tables(self):
-        return (
-            (self.training_path, TRAINING_CONDENSED_FIELDS),
-            (self.training_full_path, TRAINING_FIELDS),
-            (self.validation_path, VALIDATION_CONDENSED_FIELDS),
-            (self.validation_full_path, VALIDATION_FIELDS),
-            (self.class_share_path, CLASS_SHARE_FIELDS),
-        )
+    def _writer(self, suffix: str) -> _CsvAppender:
+        if suffix not in self._writers:
+            self._writers[suffix] = _CsvAppender(
+                self._paths[suffix], METRIC_SCHEMAS[suffix]
+            )
+        return self._writers[suffix]
 
     def checkpoint_positions(self):
         return {
             path.name: path.stat().st_size if path.is_file() else 0
-            for path, _ in self._tables()
+            for path in self._paths.values()
         }
 
     def restore_positions(self, run_id, positions):
         """Remove this run's uncommitted suffix, preserving other runs' rows."""
-        tables = self._tables()
-        if positions.keys() != {path.name for path, _ in tables}:
+        if positions.keys() != {path.name for path in self._paths.values()}:
             raise ValueError("Checkpoint metric positions differ from the run's tables")
+        tables = [
+            (path, METRIC_SCHEMAS[suffix]) for suffix, path in self._paths.items()
+        ]
         restore_metric_positions(tables, run_id, positions)
+        self._writers = {
+            suffix: writer
+            for suffix, writer in self._writers.items()
+            if writer.path.is_file()
+        }
 
     @beartype
     def _common(
@@ -514,6 +544,7 @@ class StructuredMetricWriters:
             "loss",
             evaluation_id=evaluation_id,
             evaluation_kind=evaluation_kind,
+            class_distributions=class_distributions,
             elapsed_seconds=elapsed_seconds,
             learning_rate=learning_rate,
         )
@@ -523,11 +554,6 @@ class StructuredMetricWriters:
             f"Baseline Loss: {_format_number(baseline_value)}"
         )
 
-        if class_distributions and not self.class_share_columns:
-            raise ValueError("Class-share rows require configured class-share columns.")
-        self._write_class_shares(
-            common, evaluation_id, evaluation_kind, class_distributions
-        )
         return evaluation_id
 
     def _write_class_shares(
@@ -535,6 +561,8 @@ class StructuredMetricWriters:
     ):
         if not class_distributions:
             return
+        if unexpected := class_distributions.keys() - self.class_share_columns:
+            raise ValueError(f"Unconfigured class-share targets: {sorted(unexpected)}")
         rows = []
         for target, distribution in class_distributions.items():
             context = dict(
@@ -550,25 +578,36 @@ class StructuredMetricWriters:
                     dict(context, status="no_valid_predictions", count=0, total_count=0)
                 ]
             )
-        if self._class_shares is None:
-            self._class_shares = _CsvAppender(self.class_share_path, CLASS_SHARE_FIELDS)
-        self._class_shares.append(rows, durable=True)
+        self._writer("-validation-class-shares.csv").append(rows, durable=True)
 
     def _write_metrics(
-        self, common, totals, targets, primary, *, source_detail=False, **metadata
+        self,
+        common,
+        totals,
+        targets,
+        primary,
+        *,
+        target_counts=None,
+        class_distributions=None,
+        source_detail=False,
+        **metadata,
     ):
         """Project one set of measurements into its full and condensed tables."""
         validation = "evaluation_id" in metadata
-        full, condensed = (
-            (self._validation_full, self._validation)
-            if validation
-            else (self._training_full, self._training)
-        )
-        if full is None or condensed is None:
+        if validation and not self.validation_enabled:
             raise ValueError("Metric tables are disabled for this dataset")
+        stage = "validation" if validation else "training"
+        if validation:
+            self._write_class_shares(
+                common,
+                metadata["evaluation_id"],
+                metadata["evaluation_kind"],
+                class_distributions,
+            )
         context = {
             key: value for key, value in common.items() if key in FULL_COMMON_FIELDS
         }
+        target_counts = target_counts or {}
         measurements = [(name, TOTAL_TARGET, value) for name, value in totals.items()]
         for name, fields in targets.items():
             measurements.extend(
@@ -581,16 +620,17 @@ class StructuredMetricWriters:
                 metric=name,
                 target=target,
                 value=None if value is None else _metric_value(value),
+                count=target_counts.get(name, {}).get(target),
                 is_primary=name == primary and target == TOTAL_TARGET,
             )
             for name, target, value in measurements
         ]
-        full.append(rows, durable=validation)
+        self._writer(f"-{stage}-full.csv").append(rows, durable=validation)
         if not source_detail:
             fields = (
                 VALIDATION_CONDENSED_FIELDS if validation else TRAINING_CONDENSED_FIELDS
             )
-            condensed.append(
+            self._writer(f"-{stage}.csv").append(
                 [
                     {key: row[key] for key in fields if key in row}
                     for row in rows
@@ -599,6 +639,13 @@ class StructuredMetricWriters:
                 ],
                 durable=validation,
             )
+
+    def write_rollout_diagnostic(self, *, payload, **position):
+        row = dict(
+            position,
+            payload=json.dumps(payload, allow_nan=False, separators=(",", ":")),
+        )
+        self._writer("-rollout-diagnostics.csv").append([row], durable=True)
 
     def write_observation(
         self,
@@ -612,6 +659,7 @@ class StructuredMetricWriters:
         elapsed_seconds=0.0,
         initial=False,
         target_metrics=None,
+        target_counts=None,
         class_distributions=None,
         source_detail=False,
         **position,
@@ -630,10 +678,6 @@ class StructuredMetricWriters:
                 evaluation_kind=kind,
                 elapsed_seconds=elapsed_seconds,
             )
-            if class_distributions:
-                self._write_class_shares(
-                    common, evaluation_id, kind, class_distributions
-                )
         else:
             metadata["seconds_per_iteration"] = elapsed_seconds
         self._write_metrics(
@@ -642,6 +686,8 @@ class StructuredMetricWriters:
             target_metrics or {},
             primary,
             source_detail=source_detail,
+            target_counts=target_counts,
+            class_distributions=class_distributions,
             **metadata,
         )
         if source_detail:
