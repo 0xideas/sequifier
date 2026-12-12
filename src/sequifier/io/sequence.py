@@ -52,6 +52,24 @@ def validate_sequence_ids(frame, column="sequenceId"):
     ids.cast(pl.Int64, strict=True)
 
 
+def validate_static_coverage(sequence_ids, counts):
+    """Require one static row for each sequence participating in this operation."""
+    bad = [sequence for sequence in sequence_ids if counts.get(sequence, 0) != 1]
+    if bad:
+        raise ValueError(
+            f"Static data requires one row per selected sequenceId: {sorted(bad)[:10]}"
+        )
+
+
+def select_static_rows(static, sequence_ids):
+    validate_sequence_ids(static)
+    selected = set(sequence_ids)
+    static = static.filter(pl.col("sequenceId").is_in(selected))
+    counts = dict(static.group_by("sequenceId").len().iter_rows())
+    validate_static_coverage(selected, counts)
+    return static
+
+
 def ordered_sequence_rows(frame, position_column="itemPosition"):
     """Share explicit temporal ordering and gap validation across table consumers."""
     if position_column not in frame.columns:

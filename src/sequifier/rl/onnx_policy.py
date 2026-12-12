@@ -80,7 +80,13 @@ class OnnxPolicy(ExecutablePolicy):
         for descriptor in self.schema.inputs:
             if descriptor.name in self.input_names:
                 tensors = metadata if descriptor.role == "metadata" else features
-                feeds[descriptor.name] = tensors[descriptor.key].detach().cpu().numpy()
+                feeds[descriptor.name] = (
+                    tensors[descriptor.key]
+                    .detach()
+                    .cpu()
+                    .numpy()
+                    .astype(descriptor.dtype, copy=False)
+                )
         values = self.session.run(None, feeds)
         outputs = {
             item.name: torch.from_numpy(value)

@@ -13,9 +13,13 @@ if TYPE_CHECKING:
     from sequifier.io.indexed_sequences import IndexedView
 
 
-def _source_files(source, root, metadata, dependencies):
+def _source_files(source, root, metadata, dependencies, include_static):
     manifest = None
-    static_path = root / source.static_data_path if source.static_data_path else None
+    static_path = (
+        root / source.static_data_path
+        if include_static and source.static_data_path
+        else None
+    )
     if source.split is not None:
         index = metadata.named_split_index(source.split)
         paths = [root / metadata.split_paths[index]]
@@ -32,7 +36,7 @@ def _source_files(source, root, metadata, dependencies):
         metadata_entry = manifest.get("sequence_metadata")
         static_path = (
             committed_member(directory, metadata_entry["path"])
-            if metadata_entry is not None
+            if include_static and metadata_entry is not None
             else None
         )
     if not paths or len({path.resolve() for path in paths}) != len(paths):
@@ -87,6 +91,8 @@ def _require_item_table(path):
 def resolve_source(
     source: SequenceSourceConfig,
     project_root: str | Path = ".",
+    *,
+    include_static: bool = True,
 ) -> ResolvedSequenceSource:
     from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
 
@@ -100,7 +106,9 @@ def resolve_source(
         dependencies.add(metadata_path)
         metadata = load_dataset_metadata(str(metadata_path))
     # Keep manifest-relative locations for symlink revalidation.
-    paths, manifest, static_path = _source_files(source, root, metadata, dependencies)
+    paths, manifest, static_path = _source_files(
+        source, root, metadata, dependencies, include_static
+    )
 
     view = None
     if manifest is not None:

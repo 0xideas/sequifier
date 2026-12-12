@@ -380,6 +380,7 @@ def supervised_manifest_input(
     mask_column=None,
     split_column=None,
     curriculum_columns=(),
+    static_fields=None,
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
@@ -395,6 +396,7 @@ def supervised_manifest_input(
         resolved = resolve_source(
             SequenceSourceConfig(manifest_path=str(path)),
             dependencies.project.root if dependencies is not None else path.parent,
+            include_static=static_fields is None or bool(static_fields),
         )
         manifest = resolved.manifest
         assert manifest is not None
@@ -415,9 +417,9 @@ def supervised_manifest_input(
             .alias(INCOMING_ACTION_PRESENT)
         )
         static = manifest["static_columns"]
-        static_path = None
-        if resolved.static_path is not None:
-            metadata = pl.scan_parquet(resolved.static_path)
+        static_path = resolved.static_path
+        if static_path is not None and static_fields is None:
+            metadata = pl.scan_parquet(static_path)
             static_path = table.with_suffix(".static.parquet")
             metadata.select("sequenceId", *static).sink_parquet(static_path)
             auxiliary = set(curriculum_columns) | {split_column}

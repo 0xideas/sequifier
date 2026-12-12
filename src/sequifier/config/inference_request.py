@@ -5,10 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
-from sequifier.config.column_names import (
-    validate_column_names,
-    validate_policy_column_types,
-)
+from sequifier.config.column_names import normalize_column_dtypes, validate_column_names
 from sequifier.config.command_ownership import InferenceRunSettings
 from sequifier.config.image_config import MediaPath
 from sequifier.config.naming import ConfigModel
@@ -214,7 +211,7 @@ class PolicyRequest(InferenceRequest):
 
     @model_validator(mode="after")
     def select_output(self):
-        self.assertions.column_data_types = validate_policy_column_types(
+        self.assertions.column_data_types = normalize_column_dtypes(
             self.assertions.column_data_types
         )
         if self.rollout and self.output:

@@ -79,7 +79,12 @@ def observed_inputs(project, record):
     if manifest := record.get("sequence_manifest"):
         from sequifier.trajectory.manifest import sequence_files
 
-        paths.extend(sequence_files(project.path(manifest)))
+        paths.extend(
+            sequence_files(
+                project.path(manifest["path"]),
+                include_static=manifest["include_static"],
+            )
+        )
     if view := record.get("view"):
         from sequifier.io.indexed_sequences import IndexedView
 
@@ -504,7 +509,13 @@ def bind_inference_inputs(config, *, preview_workspace=None):
             else None
         )
         if source is not None and config._sequence_dependencies:
-            work.record["sequence_manifest"] = work.project.name(source)
+            from sequifier.io.prepare_inference import prediction_static_fields
+
+            work.record["sequence_manifest"] = {
+                "path": work.project.name(source),
+                "include_static": not config.static_data_path
+                and bool(prediction_static_fields(config, metadata, recorded=True)),
+            }
             members = set(config._sequence_dependencies) - {str(source)}
             inputs = [p for p in inputs if str(p) not in members]
         folders = {}

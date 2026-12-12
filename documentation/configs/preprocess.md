@@ -37,7 +37,7 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | `run.project_root` | `str` | **Yes** | - | The root directory of your Sequifier project. Usually `.` |
 | `additional_config_paths` | `list[str]` or `null` | No | `null` | Direct complementary YAML fragments. Relative paths resolve against `project_root`; recursive composition and duplicate fields are rejected. |
 | `preprocessing_data_path` | `str` | **Yes** | - | Path to the raw input file or folder. |
-| `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing requires its ID set to match the sequence data in both directions and writes a processed static feature table. |
+| `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing selects the rows for the source sequences and writes one processed row for each of those IDs. |
 | `static_categorical_columns` | `list[str]` | No | `[]` | Static columns to treat as categorical when their source dtype would not make that intent clear. |
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
 | `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
@@ -55,8 +55,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 
 Static columns are read from `static_data_path`, not `selected_columns` or the
 sequence rows. The static table may reside in the sequence input folder; it is
-excluded from sequence-file discovery. Its `sequenceId` column must be an
-integer without nulls or duplicates. Static feature columns must have finite,
+excluded from sequence-file discovery. Each selected sequence needs one row. Additional sequence IDs are ignored. Its `sequenceId` column must be an
+integer without nulls. Static feature columns must have finite,
 non-null values and must not share names with temporal columns. Categorical
 maps and real normalization are fitted using sequences represented in training
 split 0, unless `normalize_on_all_data` is enabled. The processed feature
@@ -175,14 +175,14 @@ indexes remains readable through a worker-local scan.
 | `categorical_columns` | `list[str]` | No | `null` | Explicitly classify supported discrete processed columns as categorical instead of relying on dtype inference. Undeclared columns retain dtype-based inference. Columns cannot also appear in `real_columns`. When `column_data_types` is set, these columns must use an integer output dtype. |
 | `real_columns` | `list[str]` | No | `null` | Explicitly classify processed numeric columns as real-valued. This is useful for integer-valued amounts, counts, and epoch timestamps that must retain ordinal meaning. Undeclared columns retain dtype-based inference. Columns cannot also appear in `categorical_columns`. When `column_data_types` is set, these columns must use a floating-point output dtype. |
 | `cardinality_config` | `dict[str, object]` | No | `{}` | Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See [Categorical cardinality and hashing](#4-categorical-cardinality-and-hashing). |
-| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. If set, every processed column must be included. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
+| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
 | `normalize_real_columns` | `bool` | No | `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
 | `max_rows` | `int` | No | `null` | Limits processing to the first N rows. Useful for rapid debugging. |
 | `metadata_config_path` | `Optional[str]` | No | `null` | Use a preexisting metadata config for tokenizing discrete columns and, when enabled, standardizing real-valued columns. |
 | `mask_column` | `Optional[str]` | No | `null` | Row-level observation mask. First-time fitting excludes masked observations from temporal feature statistics and vocabularies. Use a separate column for `split_column`. |
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
-| `use_precomputed_maps`| `list[str]` | No | `null` | If not `null`, enforces the use of precomputed maps for the variables in the list. |
+| `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
 
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns
@@ -432,7 +432,7 @@ By default, Sequifier dynamically builds ID maps from the data found in the inpu
 
 To use a static vocabulary:
 1. Create a folder `configs/id_maps/` in your project root.
-2. Add JSON files named `{COLUMN_NAME}.json`.
+2. Add JSON files named `{COLUMN_NAME}.json` and list the desired columns in `use_precomputed_maps`.
 3. The format must be a dictionary mapping ordinary data values to integers **starting at 3**. Reserved labels may be included only with their fixed IDs.
 
 > **Reserved Indices:**
@@ -643,9 +643,7 @@ targets, including when a model requests a longer window.
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
 retain curriculum positions on supervised windows read from the same store.
-`column_data_types` accepts `Float32` for real policy features and integer
-dtypes for categorical IDs. Unspecified real columns are stored as `Float32`
-when fitting a new policy dataset. A supplied dtype must agree with the
+`column_data_types` accepts `Float16`, `Float32`, and `Float64` for real policy features and integer dtypes for categorical IDs. Real features retain their input precision by default. Integer-valued features declared real use `Float64`. A supplied dtype must agree with the
 original dtype when reusing frozen preprocessing metadata.
 `depth_layouts` accepts the same repeated child rows as supervised preprocessing.
 Policy sequence tables may also provide one list and depth mask per item.
@@ -725,7 +723,7 @@ metadata_config_path: data/events-indexed/metadata.json
 output_path: data/new-events-indexed
 ```
 
-Pass `static_data_path` and media locations when the raw layout requires them.
+Pass `static_data_path` for static columns used by the fitted contract and supply media locations for external images. A structured rollout can supply a preconditioning image in its recorded static table. Preparation reads the selected fields and writes a static table only when the prediction dataset uses it.
 Use `passthrough_columns` for auxiliary policy inputs such as a desired-return
 column that is absent from the training feature metadata.
 You can point `preprocessing_data_path` at a rollout manifest and reuse the same

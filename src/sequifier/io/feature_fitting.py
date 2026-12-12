@@ -1,13 +1,17 @@
 """Mergeable feature statistics for tabular data and episode views."""
 
+import json
 import warnings
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Union
 
+import numpy as np
 import polars as pl
 
+from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import (
@@ -31,6 +35,101 @@ from sequifier.io.preprocessing import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 from sequifier.typechecking import beartype
+
+
+@beartype
+def normalize_cardinality_config(
+    config: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Convert validated cardinality models into serializable dictionaries."""
+    return {
+        column: CardinalityLimitModel.model_validate(value).model_dump(
+            exclude_none=True
+        )
+        for column, value in (config or {}).items()
+    }
+
+
+@beartype
+def validate_cardinality_columns(
+    cardinality_config: Mapping[str, dict[str, Any]],
+    data_columns: list[str],
+    precomputed_id_maps: Mapping[str, dict[Union[str, int], int]],
+) -> None:
+    missing = set(cardinality_config) - set(data_columns)
+    if missing:
+        raise ValueError(
+            "cardinality_config references columns not present in the data: "
+            f"{sorted(missing)}"
+        )
+    if missing_maps := set(precomputed_id_maps) - set(data_columns):
+        raise ValueError(
+            f"Precomputed maps refer to unknown columns: {sorted(missing_maps)}"
+        )
+    overlap = set(cardinality_config) & set(precomputed_id_maps)
+    if overlap:
+        raise ValueError(
+            "cardinality_config cannot be combined with precomputed maps for the "
+            f"same columns: {sorted(overlap)}"
+        )
+
+
+@beartype
+def validate_declared_column_roles(
+    data_columns: list[str],
+    categorical_columns: list[str] | None,
+    real_columns: list[str] | None,
+) -> None:
+    """Ensure explicit semantic declarations refer to processed features."""
+    declared = set(categorical_columns or []) | set(real_columns or [])
+    unknown = declared - set(data_columns)
+    if unknown:
+        raise ValueError(
+            "categorical_columns and real_columns must refer to to-be-processed "
+            f"columns. Unknown: {sorted(unknown)}"
+        )
+
+
+def precomputed_map_paths(project_root, columns):
+    """Selected feature names are the complete set of map dependencies."""
+    directory = Path(project_root) / "configs" / "id_maps"
+    paths = {}
+    for name in columns or ():
+        if not name or Path(name).name != name or name in {".", ".."}:
+            raise ValueError(
+                f"Expected a feature name in use_precomputed_maps: {name!r}"
+            )
+        paths[name] = directory / f"{name}.json"
+    return paths
+
+
+def load_precomputed_id_maps(project_root, data_columns, required_maps=None):
+    maps = {}
+    for name, path in precomputed_map_paths(project_root, required_maps).items():
+        if data_columns is not None and name not in data_columns:
+            raise ValueError(
+                f"{path.name} does not correspond to any column in the data"
+            )
+        entries = json.loads(path.read_text())
+        mapping = {key: int(value) for key, value in entries.items()}
+        for key, expected in SPECIAL_TOKEN_IDS.ids_by_label.items():
+            if key in mapping and mapping[key] != expected:
+                raise ValueError(f"{key} in map {path.name} must map to {expected}")
+        user_values = [
+            value for key, value in mapping.items() if key not in SPECIAL_TOKEN_LABELS
+        ]
+        if not user_values:
+            raise ValueError(
+                f"map in {path.name} does not contain any non-reserved values"
+            )
+        if min(user_values) != SPECIAL_TOKEN_IDS.user_start:
+            raise ValueError(
+                f"minimum non-reserved value in map {path.name} must be {SPECIAL_TOKEN_IDS.user_start}"
+            )
+        if len(set(mapping.values())) != len(mapping):
+            raise ValueError(f"map in {path.name} contains duplicate IDs")
+        maps[name] = mapping
+    return maps
 
 
 @beartype
@@ -263,16 +362,11 @@ def configured_column_types(
     if not column_data_types:
         return None
 
-    missing_columns = [
-        column for column in data_columns if column not in column_data_types
-    ]
-    if missing_columns:
-        raise ValueError(
-            "column_data_types must include every to-be-processed column. "
-            f"Missing: {missing_columns}"
-        )
-
-    return {column: column_data_types[column] for column in data_columns}
+    return {
+        name: column_data_types[name]
+        for name in data_columns
+        if name in column_data_types
+    }
 
 
 @beartype
@@ -287,8 +381,7 @@ def cast_input_columns(
         return data
 
     casts = []
-    for column in data_columns:
-        target_type = configured[column]
+    for column, target_type in configured.items():
         source_dtype = data.schema[column]
 
         if is_float_dtype_name(target_type):
@@ -333,13 +426,13 @@ class FittedColumns:
 
     @classmethod
     def resolve(cls, columns, maps, stats, schema, *, types=None):
-        if types is None:
-            types = {
-                name: FittedFeatureTransform.inferred_dtype(
-                    name, schema[name], maps, stats
-                )
-                for name in columns
-            }
+        overrides = types or {}
+        types = {
+            name: overrides[name]
+            if name in overrides
+            else FittedFeatureTransform.inferred_dtype(name, schema[name], maps, stats)
+            for name in columns
+        }
         for name in columns:
             if (
                 name not in maps
@@ -455,7 +548,7 @@ class FittedColumns:
                 value = pl.when(mask).then(pl.lit(fill)).otherwise(value)
             expressions.append(value.cast(transform.output_dtype).alias(name))
         data = data.with_columns(expressions)
-        if retain_mask and mask is not None:
+        if retain_mask and mask_column is not None and mask is not None:
             return data.with_columns(mask.alias(mask_column))
         return data.drop(mask_column) if mask_column is not None else data
 
@@ -504,11 +597,11 @@ class FeatureDecoder:
             }
         elif name in self.encoded and name in self.statistics:
             self.presence = {
-                float(
+                np.asarray(
                     normalize_input_values(
                         value, self.statistics[name], metadata.column_data_types[name]
                     )
-                ): bool(value)
+                ).item(): bool(value)
                 for value in (0, 1)
             }
 

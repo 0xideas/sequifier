@@ -21,14 +21,14 @@ def committed_member(directory, name):
     return path
 
 
-def sequence_members(manifest):
+def sequence_members(manifest, *, include_static=True):
     if "commit" in manifest:
         return [manifest["commit"]]
     shards = manifest.get("shards")
     if not isinstance(shards, list) or not shards:
         raise ValueError("Source manifest requires a nonempty shards list")
     metadata = manifest.get("sequence_metadata")
-    entries = [metadata, *shards] if metadata is not None else shards
+    entries = [metadata, *shards] if include_static and metadata is not None else shards
     return [entry["path"] for entry in entries]
 
 
@@ -62,11 +62,11 @@ def read_sequence_manifest(path, dependencies=None):
     return path, manifest
 
 
-def sequence_files(public):
+def sequence_files(public, *, include_static=True):
     """Enumerate both manifests and the data selected by the immutable commit."""
     commit, manifest = read_sequence_manifest(public)
     yield public
     if public != commit:
         yield commit
-    for name in sequence_members(manifest):
+    for name in sequence_members(manifest, include_static=include_static):
         yield committed_member(commit.parent, name)

@@ -103,7 +103,10 @@ def bind_indexed_input_resources(
             **stored.select_media(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
-            "static_features_path": stored.static_features_path,
+            "static_features_path": stored.static_features_path
+            if metadata.static_columns
+            or (stored.indexed_inline_media and metadata.preconditioning_image)
+            else None,
         }
     )
 
@@ -180,10 +183,46 @@ class InferenceMetadataSource:
             model.path,
         )
 
-    def validate(self, metadata: DatasetMetadata, layout: InferenceMetadataLayout):
+    def validate(
+        self,
+        metadata: DatasetMetadata,
+        layout: InferenceMetadataLayout,
+        *,
+        prediction=False,
+    ):
         selection = self.interface.feature_selection
+        if prediction:
+            from sequifier.config.policy_inputs import observation_columns
+
+            # A prediction table may omit labels and inputs derived by the policy.
+            required = (
+                observation_columns(selection.inputs, self.interface.policy)
+                if self.interface.policy is not None
+                else selection.inputs
+            )
+            conditioning = self.interface.static_conditioning
+            if (
+                missing := set(
+                    required + (conditioning.columns if conditioning else [])
+                )
+                - metadata.column_data_types.keys()
+            ):
+                raise ValueError(f"Metadata lacks selected columns: {sorted(missing)}")
+            stored = metadata.column_data_types
+            selection = FeatureSelection(
+                [name for name in selection.inputs if name in stored],
+                [name for name in selection.targets if name in stored],
+                [name for name in selection.static if name in stored],
+                selection.images,
+                selection.use_prefix,
+            )
         columns = selection.columns
-        expected = self.interface.signature()
+        expected = self.interface.select_features(
+            columns,
+            selection.images,
+            selection.use_prefix,
+            model_inputs=selection.inputs + selection.targets,
+        ).signature()
         actual = selection.resolve(metadata).signature()
         expected.update(self.storage.raw_input_contract(columns))
         actual.update(metadata.raw_input_contract(columns))
@@ -215,7 +254,7 @@ def _model_input(config, source: InferenceMetadataSource):
     )
     if view is not None:
         source.validate(
-            load_dataset_metadata(str(view.inference_metadata_path)), layout
+            view.metadata(), layout, prediction=view.view["view"] == "predict"
         )
     return metadata, view, layout
 

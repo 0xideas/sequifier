@@ -29,7 +29,9 @@ from sequifier.io.feature_fitting import (
     FittedColumns,
     FittingRules,
     cast_input_columns,
+    validate_cardinality_columns,
     validate_cardinality_values,
+    validate_declared_column_roles,
 )
 from sequifier.io.pt_payload import (
     StoredTensorBatch,
@@ -761,12 +763,6 @@ def _render_depth_sequence(job):
 
 
 def preprocess_depth(owner, selected_columns):
-    from sequifier.preprocess import (
-        _validate_cardinality_columns,
-        _validate_declared_column_roles,
-        load_precomputed_id_maps,
-    )
-
     config = owner.config
     if config.max_rows is not None and config.max_rows <= 0:
         raise ValueError("Depth max_rows must be a positive logical item count")
@@ -782,7 +778,7 @@ def preprocess_depth(owner, selected_columns):
         *config.indexed_passthrough,
     }
     columns = [c for c in selected_columns or [] if c not in reserved_columns]
-    _validate_declared_column_roles(
+    validate_declared_column_roles(
         columns, config.categorical_columns, config.real_columns
     )
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
@@ -918,10 +914,10 @@ def preprocess_depth(owner, selected_columns):
 
     shallow = [c for c in columns if c not in layout.columns]
 
-    precomputed = load_precomputed_id_maps(
-        config.project_root, columns, config.use_precomputed_maps
-    )
+    precomputed = owner.temporal_maps
     sequence_counts = dict(sequence_counts)
+    if owner._static_source is not None:
+        owner._select_static_sequences(sequence_counts)
     assignments = (
         owner._sequence_assignments(sequence_counts)
         if config.split_method == "between_sequence"
@@ -943,7 +939,7 @@ def preprocess_depth(owner, selected_columns):
                 "Metadata normalization policy does not match preprocessing"
             )
         fitted = owner._frozen_temporal_features(data_columns=columns)
-    _validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
+    validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
     rules = FittingRules(
         precomputed,
         owner.cardinality_config,
@@ -966,7 +962,7 @@ def preprocess_depth(owner, selected_columns):
         shallow,
         configured_curriculum_columns,
         schema_types,
-        owner.column_data_types,
+        owner.config.column_data_types,
         rules,
         fit_end,
     )
@@ -996,7 +992,7 @@ def preprocess_depth(owner, selected_columns):
     if fitted is None:
         id_maps, stats = features.finish(rules)
         fitted = FittedColumns.resolve(
-            columns, id_maps, stats, schema_types, types=owner.column_data_types
+            columns, id_maps, stats, schema_types, types=owner.config.column_data_types
         )
         if set(columns) - set(fitted.col_types):
             raise ValueError("Column dtypes must cover selected features")
@@ -1007,7 +1003,7 @@ def preprocess_depth(owner, selected_columns):
         shallow=shallow,
         curriculum=configured_curriculum_columns,
         schema=schema_types,
-        configured_types=owner.column_data_types,
+        configured_types=owner.config.column_data_types,
         normalize=owner.normalize_real_columns,
         cardinality=owner.cardinality_config,
     )

@@ -426,8 +426,10 @@ the same original metadata, then use the prediction manifest.
 input: {path: data/new-events-indexed/predict.split.json}
 ```
 
-Both paths apply the same frozen maps, casting rules, and statistics. The
-prepared manifest carries a snapshot of the original metadata.
+Both paths apply the same fitted maps, casting rules and statistics. The
+prepared dataset records how it encoded the columns present in the new data.
+Inference checks those transforms against the selected model, which supplies
+the output vocabulary even when the new data omits the target column.
 Rollout manifests also work with `input.layout: raw`.
 Use `input.read_format: sequence` for a manifest without a `.json` suffix.
 Every sequence includes its final observation.
@@ -440,7 +442,8 @@ their original values. With a rollout manifest, policy inference uses the
 manifest's action column mapping to read the incoming action at the current position.
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
-static table. Use `operation: export_metadata` when you need a policy’s frozen
+table when the selected model uses static columns. A recorded rollout can supply these
+columns and an inline preconditioning image from its own static table. Use `operation: export_metadata` when you need a policy’s frozen
 metadata as a separate JSON file for standalone preprocessing.
 
 For a folder of raw files, set `input.read_format` to their source format.

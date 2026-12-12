@@ -54,17 +54,15 @@ class PolicyInferenceConfig(InferenceExecutionConfig):
     @model_validator(mode="after")
     def validate_execution(self):
         from sequifier.config.column_names import (
+            normalize_column_dtypes,
             validate_column_names,
-            validate_policy_column_types,
         )
 
         validate_column_names(self.action_columns, "action_columns actions")
         validate_column_names(self.action_columns.values(), "action_columns inputs")
         validate_column_names([self.desired_return_column], "desired_return_column")
         if type(self) is PolicyInferenceConfig:
-            self.column_data_types = validate_policy_column_types(
-                self.column_data_types
-            )
+            self.column_data_types = normalize_column_dtypes(self.column_data_types)
         if self.rollout is not None and self.output_probabilities:
             raise ValueError(
                 "rollout writes a trajectory including action log probabilities"

@@ -164,8 +164,29 @@ def _indexed_policy_frames(view, spec, config):
         raise ValueError(
             f"Policy model inputs are stored as raw auxiliary columns: {sorted(conflicts)}"
         )
-    static = pl.read_parquet(view.static_path) if view.static_path else None
-    media = inference_image_store(config, metadata, view)
+    from sequifier.io.indexed_sequences import PREFIX_IMAGE
+
+    static_columns = [
+        name
+        for name in spec.static_columns
+        if name != PREFIX_IMAGE or metadata.indexed_inline_media
+    ]
+    static = (
+        pl.read_parquet(view.static_path, columns=["sequenceId", *static_columns])
+        if static_columns and view.static_path
+        else None
+    )
+    selected_media = metadata.select_media(
+        [
+            name
+            for name in metadata.image_sources
+            if f"__image:{name}" in spec.observation_columns
+        ],
+        PREFIX_IMAGE in spec.static_columns,
+    )
+    media = inference_image_store(
+        config, metadata.model_copy(update=selected_media), view
+    )
     # Inline frames and masks are already present in the policy rows.
     if metadata.indexed_inline_media:
         media = None

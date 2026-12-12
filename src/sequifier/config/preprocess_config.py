@@ -29,12 +29,7 @@ from sequifier.config.sequence_import_config import (
 )
 from sequifier.config.splits import SequencePreprocessingSettings
 from sequifier.config.splits import WindowSplit as WindowSplit
-from sequifier.helpers import (
-    canonicalize_polars_dtype_name,
-    is_float_dtype_name,
-    is_integer_dtype_name,
-    try_catch_excess_keys,
-)
+from sequifier.helpers import try_catch_excess_keys
 from sequifier.typechecking import beartype
 
 
@@ -395,29 +390,15 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_column_types(
         cls, v: Optional[dict[str, str]], info: Any
     ) -> Optional[dict[str, str]]:
-        if not v:
-            return None
+        from sequifier.config.column_names import normalize_column_dtypes
 
-        normalized = {
-            column: (
-                dtype
-                if dtype.startswith(("Date", "Datetime"))
-                else canonicalize_polars_dtype_name(dtype)
-            )
-            for column, dtype in v.items()
-        }
-        selected_columns = info.data.get("selected_columns")
-        if selected_columns is not None:
-            missing_columns = [
-                column for column in selected_columns if column not in normalized
-            ]
-            if missing_columns:
-                raise ValueError(
-                    "column_data_types must include every selected column. "
-                    f"Missing: {missing_columns}"
-                )
-
-        return normalized
+        return normalize_column_dtypes(
+            v,
+            temporal_columns=(
+                info.data.get("split_column"),
+                info.data.get("time_alignment_column"),
+            ),
+        )
 
     @model_validator(mode="after")
     @beartype
@@ -425,19 +406,20 @@ class PreprocessorModel(SequencePreprocessingSettings):
         categorical = set(self.categorical_columns or [])
         real = set(self.real_columns or [])
         declared = categorical | real
-        cardinality_columns = set(self.cardinality_config)
-        real_limits = cardinality_columns & (real | set(self.static_real_columns))
-        if real_limits:
-            raise ValueError(
-                "cardinality_config may only reference categorical columns. "
-                f"Real columns: {sorted(real_limits)}"
-            )
-        temporal_limits = cardinality_columns - set(self.static_categorical_columns)
-        if categorical and temporal_limits - categorical:
-            raise ValueError(
-                "When categorical_columns is set, cardinality_config columns must "
-                f"be categorical. Invalid: {sorted(temporal_limits - categorical)}"
-            )
+        from sequifier.config.column_names import validate_feature_rules
+
+        validate_feature_rules(
+            self.categorical_columns,
+            self.real_columns,
+            self.static_categorical_columns,
+            self.static_real_columns,
+            self.column_data_types,
+            self.cardinality_config,
+            self.use_precomputed_maps,
+        )
+        temporal_limits = set(self.cardinality_config) - set(
+            self.static_categorical_columns
+        )
         if self.selected_columns is not None:
             unselected_cardinality = temporal_limits - set(self.selected_columns)
             if unselected_cardinality:
@@ -445,47 +427,12 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "cardinality_config columns must be selected columns. "
                     f"Not selected: {sorted(unselected_cardinality)}"
                 )
-        precomputed_overlap = cardinality_columns & set(self.use_precomputed_maps or [])
-        if precomputed_overlap:
-            raise ValueError(
-                "cardinality_config cannot be combined with precomputed maps "
-                "(use_precomputed_maps) for the same columns: "
-                f"{sorted(precomputed_overlap)}"
-            )
         if self.selected_columns is not None:
             unknown = declared - set(self.selected_columns)
             if unknown:
                 raise ValueError(
                     "categorical_columns and real_columns must be selected columns. "
                     f"Not selected: {sorted(unknown)}"
-                )
-
-        if self.column_data_types is not None:
-            missing_types = declared - set(self.column_data_types)
-            if missing_types:
-                raise ValueError(
-                    "column_data_types must include every explicitly classified "
-                    f"column. Missing: {sorted(missing_types)}"
-                )
-            categorical_with_non_integer_types = sorted(
-                column
-                for column in categorical
-                if not is_integer_dtype_name(self.column_data_types[column])
-            )
-            if categorical_with_non_integer_types:
-                raise ValueError(
-                    "Categorical columns require integer column_data_types. "
-                    f"Invalid: {categorical_with_non_integer_types}"
-                )
-            real_with_non_float_types = sorted(
-                column
-                for column in real
-                if not is_float_dtype_name(self.column_data_types[column])
-            )
-            if real_with_non_float_types:
-                raise ValueError(
-                    "Real columns require floating-point column_data_types. "
-                    f"Invalid: {real_with_non_float_types}"
                 )
 
         self.validate_split_method()

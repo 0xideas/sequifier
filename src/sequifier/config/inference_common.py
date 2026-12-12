@@ -138,36 +138,50 @@ class InferenceExecutionConfig(ConfigModel):
         )
 
     def input_paths(self) -> list[str]:
-        inputs = list(self.model_paths)
-        inputs.extend(
-            path
-            for path in (
-                self.data_path,
-                self.static_data_path,
-            )
-            if path
+        from sequifier.io.prepare_inference import (
+            is_sequence_input,
+            prediction_static_fields,
         )
+
+        inputs = list(self.model_paths)
+        data = (
+            Path(normalize_path(self.data_path, self.project_root))
+            if self.data_path
+            else None
+        )
+        if self.data_path:
+            inputs.append(self.data_path)
+        metadata = getattr(self, "dataset_metadata", None)
+        sequence = bool(
+            data
+            and self.input_layout == "raw"
+            and is_sequence_input(data, self.read_format)
+        )
+        selected_static = bool(
+            metadata and prediction_static_fields(self, metadata, recorded=sequence)
+        )
+        if self.static_data_path and selected_static:
+            inputs.append(self.static_data_path)
         normalized = [normalize_path(path, self.project_root) for path in inputs]
         indexed = getattr(self, "_indexed_view", None)
         if indexed is not None:
             normalized.extend(str(path) for path in indexed.dependencies())
-        if (
-            self.input_layout == "raw"
-            and self.data_path
-            and self._sequence_dependencies is None
-        ):
-            from sequifier.io.prepare_inference import is_sequence_input
+        if sequence:
+            from sequifier.trajectory.manifest import sequence_files
 
-            data_path = Path(self.project_root) / self.data_path
-            dependencies = ()
-            if is_sequence_input(data_path, self.read_format):
-                from sequifier.trajectory.manifest import sequence_files
-
-                dependencies = tuple(
-                    str(path) for path in sequence_files(data_path.absolute())
+            assert data is not None
+            members = self._sequence_dependencies
+            if members is None:
+                members = tuple(
+                    str(path)
+                    for path in sequence_files(
+                        data.absolute(),
+                        include_static=selected_static and not self.static_data_path,
+                    )
                 )
-            self._sequence_dependencies = dependencies
-        normalized.extend(self._sequence_dependencies or ())
+                if metadata is not None:
+                    self._sequence_dependencies = members
+            normalized.extend(members)
         return normalized
 
 
@@ -182,7 +196,7 @@ def inference_image_store(config, metadata, indexed=None):
     if indexed is not None and not (
         config.image_paths or config.preconditioning_image_paths
     ):
-        return indexed.image_store()
+        return indexed.image_store(sources, prefix)
     sources, prefix = bind_image_paths(
         sources, prefix, config.image_paths, config.preconditioning_image_paths
     )

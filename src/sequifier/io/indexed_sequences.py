@@ -305,7 +305,6 @@ class IndexedSequenceWriter:
         metadata,
         *,
         feature_columns,
-        original_metadata: bytes | None = None,
         provenance=None,
         output_layout="indexed",
     ):
@@ -346,11 +345,6 @@ class IndexedSequenceWriter:
             "sequences": self.sequences,
             "shards": self._write_views(values.indexed_views, output_layout),
         }
-        if "predict" in values.indexed_views and original_metadata is not None:
-            snapshot = self.root / "original-metadata.json"
-            snapshot.write_bytes(original_metadata)
-            self.files.append(snapshot)
-            manifest["original_metadata"] = snapshot.name
         manifest["members"] = sorted(
             {str(path.relative_to(self.root)) for path in self.files}
         )
@@ -390,8 +384,6 @@ class IndexedView:
         if not set(view["shards"]).issubset(dataset["shards"]):
             raise ValueError(f"{path}: split selects unknown item shards")
         declared = {path.name, dataset["metadata"], *dataset["shards"]}
-        if snapshot := dataset.get("original_metadata"):
-            declared.add(snapshot)
         if not declared.issubset(members):
             raise ValueError(f"{manifest}: incomplete indexed member list")
         return cls(path, manifest, view, dataset)
@@ -403,12 +395,6 @@ class IndexedView:
     @property
     def metadata_path(self):
         return self.root / self.dataset["metadata"]
-
-    @property
-    def inference_metadata_path(self):
-        return self.root / self.dataset.get(
-            "original_metadata", self.dataset["metadata"]
-        )
 
     @cached_property
     def item_shards(self):
@@ -540,7 +526,7 @@ class IndexedView:
                     f"{self.path}: {column} has IDs outside its vocabulary"
                 )
 
-        resources = {self.path, self.metadata_path, self.inference_metadata_path}
+        resources = {self.path, self.metadata_path}
         resources.update(Path(path) for path in metadata.split_paths)
         resources.update(shard.path for shard in self.item_shards.values())
         for source in metadata.image_sources.values():

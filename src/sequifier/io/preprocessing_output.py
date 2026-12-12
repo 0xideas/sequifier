@@ -158,9 +158,8 @@ class WindowOutput:
 class IndexedOutput:
     indexed: Literal[True] = True
 
-    def __init__(self, run, writer, *, original_metadata: bytes | None = None):
-        self.original_metadata = original_metadata
-        self.prediction = original_metadata is not None
+    def __init__(self, run, writer, *, prediction=False):
+        self.prediction = prediction
         self.run = run
         self.writer = writer
         self.metadata = {}
@@ -231,6 +230,5 @@ class IndexedOutput:
         self.writer.publish(
             self.metadata,
             feature_columns=self.feature_columns,
-            original_metadata=self.original_metadata,
             provenance=run.source_provenance(),
         )

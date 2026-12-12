@@ -51,17 +51,22 @@ def destination(config):
     return root / "data" / window_name(config)
 
 
-def sequence_inputs(source, project, binding):
+def sequence_inputs(source, project, binding, *, include_static=True):
     from sequifier.artifacts.dependencies import changed_groups, portable_groups
     from sequifier.trajectory.sources import resolve_source
 
     declaration = portable_settings(source.model_dump(mode="json"), project)
-    if binding.get("source") != declaration or any(
-        changed_groups(binding.get("groups", {}), project)
+    if (
+        binding.get("source") != declaration
+        or binding.get("include_static") != include_static
+        or any(changed_groups(binding.get("groups", {}), project))
     ):
-        dependencies = resolve_source(source, project.root).dependencies
+        dependencies = resolve_source(
+            source, project.root, include_static=include_static
+        ).dependencies
         binding.update(
             source=declaration,
+            include_static=include_static,
             groups=portable_groups(dependencies.selection(), project),
             files=sorted(
                 project.name(p)
@@ -73,13 +78,17 @@ def sequence_inputs(source, project, binding):
 
 def input_files(config, project, binding):
     from sequifier.io.images import media_files
-    from sequifier.io.prepare_inference import is_sequence_input
+    from sequifier.io.prepare_inference import (
+        is_sequence_input,
+        prediction_static_fields,
+    )
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
     root = Path(config.run.project_root)
     if isinstance(config, ExportMetadataConfig):
         return [root / config.model_path]
     files = []
+    uses_static = True
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
         files.extend(sequence_inputs(config.source, project, binding))
         if config.initialize_from:
@@ -88,7 +97,15 @@ def input_files(config, project, binding):
         source = Path(config.preprocessing_data_path)
         if isinstance(config, PrepareInferenceConfig):
             source = root / source
-        if is_sequence_input(source, config.read_format):
+        sequence = is_sequence_input(source, config.read_format)
+        if isinstance(config, PrepareInferenceConfig):
+            from sequifier.config.metadata import load_dataset_metadata
+
+            metadata = load_dataset_metadata(str(root / config.metadata_config_path))
+            uses_static = bool(
+                prediction_static_fields(config, metadata, recorded=sequence)
+            )
+        if sequence:
             from sequifier.config.policy_train_config import SequenceSourceConfig
 
             files.extend(
@@ -96,6 +113,9 @@ def input_files(config, project, binding):
                     SequenceSourceConfig(manifest_path=str(source.absolute())),
                     project,
                     binding,
+                    include_static=(not config.static_data_path and uses_static)
+                    if isinstance(config, PrepareInferenceConfig)
+                    else True,
                 )
             )
         elif isinstance(config, PreprocessorModel):
@@ -119,7 +139,7 @@ def input_files(config, project, binding):
         return files
     if config.metadata_config_path:
         files.append(root / config.metadata_config_path)
-    if config.static_data_path:
+    if uses_static and config.static_data_path:
         files.append(normalize_path(config.static_data_path, str(root)))
     if isinstance(config, PrepareInferenceConfig):
         locations = [
@@ -127,11 +147,9 @@ def input_files(config, project, binding):
             *(config.preconditioning_image_paths or {}).values(),
         ]
     else:
-        if (
-            isinstance(config, PreprocessorModel)
-            or config.use_precomputed_maps is not None
-        ):
-            files.extend((root / "configs/id_maps").glob("*.json"))
+        from sequifier.io.feature_fitting import precomputed_map_paths
+
+        files.extend(precomputed_map_paths(root, config.use_precomputed_maps).values())
         locations = [source.path for source in config.image_sources.values()]
         if prefix := config.preconditioning_image:
             locations.extend((prefix.paths or {}).values())

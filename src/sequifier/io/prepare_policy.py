@@ -18,7 +18,16 @@ from sequifier.config.image_config import image_columns
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
 from sequifier.config.splits import validate_disjoint_roles
 from sequifier.io.atomic import atomic_path, write_json_atomic
-from sequifier.io.feature_fitting import FeatureStatistics, FittedColumns, FittingRules
+from sequifier.io.feature_fitting import (
+    FeatureStatistics,
+    FittedColumns,
+    FittingRules,
+    load_precomputed_id_maps,
+    normalize_cardinality_config,
+    precomputed_map_paths,
+    validate_cardinality_columns,
+    validate_declared_column_roles,
+)
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
 from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.policy_preprocessing import (
@@ -63,10 +72,10 @@ def _preparation_inputs(config):
         resolved.dependencies.add(original)
     if config.initialize_from:
         resolved.dependencies.add(Path(config.project_root) / config.initialize_from)
-    if config.use_precomputed_maps is not None:
-        directory = Path(config.project_root) / "configs" / "id_maps"
-        for path in directory.glob("*.json"):
-            resolved.dependencies.add(path)
+    for path in precomputed_map_paths(
+        config.project_root, config.use_precomputed_maps
+    ).values():
+        resolved.dependencies.add(path)
     if config.image_sources or config.preconditioning_image:
         from sequifier.io.images import media_files
 
@@ -98,18 +107,11 @@ def build_policy_dataset(config):
 
 
 def _prepare_policy(config, writer, resolved, original):
-    from sequifier.preprocess import (
-        _normalize_cardinality_config,
-        _validate_cardinality_columns,
-        _validate_declared_column_roles,
-        load_precomputed_id_maps,
-    )
-
     frozen = load_dataset_metadata(str(original)) if original is not None else None
-    authored_cardinality = _normalize_cardinality_config(config.cardinality_config)
+    authored_cardinality = normalize_cardinality_config(config.cardinality_config)
     cardinality = authored_cardinality
     if frozen is not None:
-        persisted = _normalize_cardinality_config(frozen.cardinality_config)
+        persisted = normalize_cardinality_config(frozen.cardinality_config)
         if cardinality and cardinality != persisted:
             raise ValueError("cardinality_config must match metadata_config_path")
         cardinality = persisted
@@ -289,8 +291,10 @@ def _prepare_policy(config, writer, resolved, original):
     ]
     real: list[str] = [*(config.real_columns or ()), *config.static_real_columns]
     if types:
-        categorical.extend(name for name, dtype in types.items() if dtype != "Float32")
-        real.extend(name for name, dtype in types.items() if dtype == "Float32")
+        categorical.extend(
+            name for name, dtype in types.items() if not dtype.startswith("Float")
+        )
+        real.extend(name for name, dtype in types.items() if dtype.startswith("Float"))
     for name, source_action in (
         *((name, action) for action, name in action_columns.items()),
         *policy.previous_action_inputs.items(),
@@ -299,16 +303,12 @@ def _prepare_policy(config, writer, resolved, original):
         (categorical if action.type == "categorical" else real).append(name)
     categorical, real = list(dict.fromkeys(categorical)), list(dict.fromkeys(real))
     validate_disjoint_roles(categorical, real)
-    _validate_declared_column_roles(columns, categorical, real)
+    validate_declared_column_roles(columns, categorical, real)
 
-    precomputed = (
-        load_precomputed_id_maps(
-            config.project_root, features + static, config.use_precomputed_maps
-        )
-        if config.use_precomputed_maps is not None
-        else {}
+    precomputed = load_precomputed_id_maps(
+        config.project_root, features + static, config.use_precomputed_maps
     )
-    _validate_cardinality_columns(authored_cardinality, features + static, precomputed)
+    validate_cardinality_columns(authored_cardinality, features + static, precomputed)
     if frozen is not None and any(
         frozen.id_maps.get(name) != mapping for name, mapping in precomputed.items()
     ):
@@ -456,6 +456,7 @@ def _prepare_policy(config, writer, resolved, original):
         else config.normalize_on_all_data,
         cardinality_config=cardinality,
         raw_mask_column=mask_column if has_mask else None,
+        raw_curriculum_column=config.curriculum_column,
         static_columns=static,
         static_features_path="static.parquet" if static_payload else None,
         indexed_derived_features=derived,
@@ -674,10 +675,7 @@ def _finish_fit(fit, schema, statistics):
         _action_features(
             pl.from_arrow(schema.empty_table()), fit.policy, fit.layout.actions
         ).schema,
-        types={
-            name: fit.types.get(name, "Int64" if name in maps else "Float32")
-            for name in fit.columns
-        },
+        types=fit.types,
     )
     # Preserve numeric categorical keys through a JSON round trip.
     return {

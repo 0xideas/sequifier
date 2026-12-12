@@ -25,6 +25,23 @@ def is_sequence_input(path, read_format):
     )
 
 
+def prediction_static_fields(config, metadata, *, recorded=False):
+    """Select numeric or categorical static inputs and an inline rollout prefix."""
+    from sequifier.io.indexed_sequences import PREFIX_IMAGE
+
+    selected = getattr(config, "static_columns", None)
+    if selected is None:
+        selected = metadata.static_columns
+    columns = [name for name in selected if name != PREFIX_IMAGE]
+    if (
+        recorded
+        and metadata.preconditioning_image
+        and not (config.image_paths or config.preconditioning_image_paths)
+    ):
+        columns.append(PREFIX_IMAGE)
+    return columns
+
+
 def prepare_inference(config):
     from sequifier.planning.preprocessing import reconcile
 
@@ -37,12 +54,10 @@ def prepare_inference(config):
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
     metadata_path = root / config.metadata_config_path
-    original_contents = metadata_path.read_bytes()
-    metadata = load_dataset_metadata(str(metadata_path), contents=original_contents)
+    metadata = load_dataset_metadata(str(metadata_path))
     return _prepare_inference(
         config,
         metadata=metadata,
-        original_contents=original_contents,
         root=root,
         raw_path=root / config.preprocessing_data_path,
         destination=root / config.output_path,
@@ -59,7 +74,6 @@ def _prepare_inference(
     *,
     root,
     metadata,
-    original_contents,
     raw_path,
     destination,
     read_format,
@@ -81,6 +95,11 @@ def _prepare_inference(
         with supervised_manifest_input(
             raw_path,
             mask_column=mask_column,
+            static_fields=(
+                []
+                if config.static_data_path
+                else prediction_static_fields(config, metadata, recorded=True)
+            ),
         ) as table:
             return _prepare_inference(
                 config,
@@ -94,20 +113,23 @@ def _prepare_inference(
                 num_workers=num_workers,
                 sequence_table=table,
                 metadata=metadata,
-                original_contents=original_contents,
             )
     read_format = read_format or raw_path.suffix.lower().lstrip(".")
     if read_format not in {"csv", "parquet"}:
         raise ValueError("Fresh raw folders require read_format: csv or parquet")
-    static_path = (
-        str(root / config.static_data_path) if config.static_data_path else None
+    configured_static = (
+        root / config.static_data_path if config.static_data_path else None
     )
+    static_columns = prediction_static_fields(config, metadata)
+    static_fields = prediction_static_fields(
+        config, metadata, recorded=sequence_table is not None
+    )
+    static_path = configured_static if static_fields else None
     manifest = None
     if sequence_table is not None:
         raw_path, manifest, recorded_static = sequence_table
-        if static_path is None and recorded_static is not None:
-            static_path = str(recorded_static)
-    if getattr(config, "static_columns", None) and static_path is None:
+        static_path = static_path or recorded_static
+    if static_columns and static_path is None:
         raise ValueError(
             "Raw inference with static model inputs requires a static data table"
         )
@@ -117,7 +139,10 @@ def _prepare_inference(
         else _folder_input_files(
             str(raw_path),
             read_format,
-            (static_path, getattr(config, "_published_directory", None) or destination),
+            (
+                configured_static,
+                getattr(config, "_published_directory", None) or destination,
+            ),
         )
     )
     if not files:
@@ -202,13 +227,12 @@ def _prepare_inference(
             raw_path,
             static_path,
             destination,
-            original_contents,
             metadata,
             temporal_columns,
             passthrough,
             mask_column,
             inline_media,
-            static_columns=getattr(config, "static_columns", None),
+            static_columns=static_columns,
             sequence_provenance=sequence_provenance,
         )
         return IndexedView.load(destination / "predict.split.json")
@@ -240,7 +264,9 @@ def _prepare_inference(
                 },
                 "max_target_offset": metadata.max_target_offset,
                 "normalize_real_columns": metadata.normalize_real_columns,
-                "static_data_path": static_path,
+                "static_data_path": str(static_path)
+                if static_path and static_columns
+                else None,
                 "depth_layouts": input_layouts,
                 "image_sources": image_sources,
                 "preconditioning_image": prefix,
@@ -252,8 +278,9 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        Preprocessor(options).prepare_prediction(
-            writer, sequence_provenance, metadata, original_contents
+        metadata = metadata.model_copy(update={"static_columns": static_columns})
+        Preprocessor(options, input_files=files).prepare_prediction(
+            writer, sequence_provenance, metadata
         )
     return IndexedView.load(destination / "predict.split.json")
 
@@ -318,19 +345,19 @@ def _prepare_structured_rollout(
     source,
     static_path,
     destination,
-    original,
     metadata,
     columns,
     passthrough,
     mask_column,
     inline_media,
     *,
-    static_columns=None,
+    static_columns,
     sequence_provenance=None,
 ):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
+    from sequifier.io.sequence import select_static_rows
     from sequifier.trajectory.tables import IndexedTable, observation_mask, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
@@ -353,21 +380,19 @@ def _prepare_structured_rollout(
         required.add(mask_column)
     data = data.select("sequenceId", "itemPosition", *sorted(required))
     table = IndexedTable(data.sort("itemPosition"), "sequenceId")
-    static = scan_tables((Path(static_path),)).collect() if static_path else None
-    if static_columns is None:
-        static_columns = metadata.static_columns
-    if static_columns or metadata.preconditioning_image:
-        required_static = [
-            *static_columns,
-            *([PREFIX_IMAGE] if metadata.preconditioning_image else []),
-        ]
-        if static is None or set(required_static) - set(static.columns):
+    required_static = [
+        *static_columns,
+        *([PREFIX_IMAGE] if metadata.preconditioning_image else []),
+    ]
+    static = None
+    if required_static:
+        if static_path is None:
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
-        if static["sequenceId"].n_unique() != len(static) or not set(
-            table.ranges
-        ) <= set(static["sequenceId"]):
-            raise ValueError("Static rollout inputs require one row per sequence")
-        static = static.select("sequenceId", *required_static)
+        source = scan_tables((Path(static_path),))
+        if set(required_static) - set(source.collect_schema().names()):
+            raise ValueError(f"Rollout lacks static input columns: {required_static}")
+        static = source.select("sequenceId", *required_static).collect()
+        static = select_static_rows(static, table.ranges)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     with IndexedSequenceWriter(destination) as writer:
         if static is not None:
@@ -427,7 +452,6 @@ def _prepare_structured_rollout(
                 **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
-            original_metadata=original,
             provenance=sequence_provenance,
         )
 
@@ -457,7 +481,6 @@ def fresh_view_from_raw(
             raw_path=raw_path,
             destination=Path(temporary) / "dataset",
             metadata=config.dataset_metadata,
-            original_contents=config.dataset_metadata.model_dump_json().encode(),
             read_format=config.read_format
             if raw_path.is_dir() or config.read_format == "sequence"
             else None,

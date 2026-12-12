@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -31,7 +30,6 @@ from sequifier.config.metadata import (
     validate_persisted_metadata_versions,
 )
 from sequifier.config.preprocess_config import (
-    CardinalityLimitModel,
     PreprocessorModel,
     preprocessing_request,
     resolve_preprocessing_request,
@@ -59,8 +57,13 @@ from sequifier.io.feature_fitting import (
     FittingRules,
     cast_input_columns,
     configured_column_types,
+    load_precomputed_id_maps,
     mask_expression,
+    normalize_cardinality_config,
+    precomputed_map_paths,
+    validate_cardinality_columns,
     validate_cardinality_values,
+    validate_declared_column_roles,
 )
 from sequifier.io.images import media_files
 from sequifier.io.media_preparation import MediaBinding, prepare_media
@@ -83,12 +86,7 @@ from sequifier.io.window_placement import (
     SplitWindowPlan,
     cutoff_intervals,
 )
-from sequifier.special_tokens import (
-    SPECIAL_TOKEN_ID_VALUES,
-    SPECIAL_TOKEN_IDS,
-    SPECIAL_TOKEN_LABELS,
-    validate_special_token_ids,
-)
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
 
 INPUT_METADATA_COLUMNS = ("sequenceId", "itemPosition")
@@ -159,39 +157,6 @@ class BatchArrays:
         }
 
 
-@beartype
-def _normalize_cardinality_config(
-    config: Optional[Mapping[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    """Convert validated cardinality models into serializable dictionaries."""
-    return {
-        column: CardinalityLimitModel.model_validate(value).model_dump(
-            exclude_none=True
-        )
-        for column, value in (config or {}).items()
-    }
-
-
-@beartype
-def _validate_cardinality_columns(
-    cardinality_config: Mapping[str, dict[str, Any]],
-    data_columns: list[str],
-    precomputed_id_maps: Mapping[str, dict[Union[str, int], int]],
-) -> None:
-    missing = set(cardinality_config) - set(data_columns)
-    if missing:
-        raise ValueError(
-            "cardinality_config references columns not present in the data: "
-            f"{sorted(missing)}"
-        )
-    overlap = set(cardinality_config) & set(precomputed_id_maps)
-    if overlap:
-        raise ValueError(
-            "cardinality_config cannot be combined with precomputed maps for the "
-            f"same columns: {sorted(overlap)}"
-        )
-
-
 def _sequence_windows_nbytes(windows: SequenceWindows) -> int:
     arrays = [
         windows.subsequence_ids,
@@ -205,38 +170,6 @@ def _sequence_windows_nbytes(windows: SequenceWindows) -> int:
     if windows.sample_positions is not None:
         arrays.append(windows.sample_positions)
     return sum(array.nbytes for array in arrays)
-
-
-@beartype
-def _normalize_column_types(
-    column_data_types: Optional[dict[str, str]],
-) -> Optional[dict[str, str]]:
-    if not column_data_types:
-        return None
-    return {
-        column: (
-            dtype
-            if _is_temporal_dtype_name(dtype)
-            else canonicalize_polars_dtype_name(dtype)
-        )
-        for column, dtype in column_data_types.items()
-    }
-
-
-@beartype
-def _validate_declared_column_roles(
-    data_columns: list[str],
-    categorical_columns: Optional[list[str]],
-    real_columns: Optional[list[str]],
-) -> None:
-    """Ensure explicit semantic declarations refer to processed features."""
-    declared = set(categorical_columns or []) | set(real_columns or [])
-    unknown = declared - set(data_columns)
-    if unknown:
-        raise ValueError(
-            "categorical_columns and real_columns must refer to to-be-processed "
-            f"columns. Unknown: {sorted(unknown)}"
-        )
 
 
 def _is_temporal_dtype_name(dtype_name: str) -> bool:
@@ -525,7 +458,6 @@ class _FolderMetadataResult:
     rows: int
     data_columns: list[str]
     source_col_types: dict[str, str]
-    configured_col_types: Optional[dict[str, str]]
     has_sample_positions: bool
     sequence_summaries: dict[int, list[int]]
     cutoff_counts: Optional[list[int]]
@@ -592,14 +524,11 @@ def _fit_folder_metadata_file(job: _FolderMetadataJob) -> _FolderMetadataResult:
         file_summaries[int(sequence_id)] = [int(minimum), int(maximum), int(count), 1]
     cutoff_counts = job.plan.cutoff.counts(data) if job.plan.cutoff else None
     data_columns = _get_data_columns(data, job.mask_column)
-    _validate_declared_column_roles(data_columns, job.rules.categorical, job.rules.real)
+    validate_declared_column_roles(data_columns, job.rules.categorical, job.rules.real)
     configured_col_types = configured_column_types(job.column_data_types, data_columns)
     data = cast_input_columns(data, data_columns, configured_col_types)
     source_col_types = {col: str(data.schema[col]) for col in data_columns}
-    for col in job.rules.precomputed:
-        if col not in data_columns:
-            raise ValueError(f"Precomputed column {col} not found in {job.path}")
-    _validate_cardinality_columns(
+    validate_cardinality_columns(
         job.rules.cardinality, data_columns, job.rules.precomputed
     )
     validate_cardinality_values(data, job.rules.cardinality)
@@ -619,7 +548,6 @@ def _fit_folder_metadata_file(job: _FolderMetadataJob) -> _FolderMetadataResult:
         data.height,
         data_columns,
         source_col_types,
-        configured_col_types,
         bool(curriculum_storage_columns(data.columns)),
         file_summaries,
         cutoff_counts,
@@ -671,7 +599,8 @@ def _fit_data_for_split_zero(
 class Preprocessor:
     """Stateful preprocessing pipeline for single-file or folder inputs."""
 
-    def __init__(self, config: PreprocessorModel):
+    def __init__(self, config: PreprocessorModel, *, input_files=None):
+        self._input_files = input_files
         self.config = config
         self.data_name_root = Path(config.preprocessing_data_path).stem
         self.target_dir = f"{self.data_name_root}-temp"
@@ -696,7 +625,7 @@ class Preprocessor:
         validate_special_token_ids(frozen["special_token_ids"], source=str(path))
         return frozen
 
-    def prepare_prediction(self, writer, provenance, metadata, original_contents):
+    def prepare_prediction(self, writer, provenance, metadata):
         from sequifier.io.preprocessing_output import IndexedOutput
 
         frozen = metadata.model_dump()
@@ -715,9 +644,7 @@ class Preprocessor:
             temporal
         ).model_dump()
         self.sequence_table_provenance = provenance
-        self._process(
-            IndexedOutput(self, writer, original_metadata=original_contents), frozen
-        )
+        self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
         if (
@@ -810,6 +737,8 @@ class Preprocessor:
         self._run_table(self.config)
 
     def raw_table_files(self):
+        if self._input_files is not None:
+            return self._input_files
         config = self.config
         source = Path(config.preprocessing_data_path)
         if source.is_file():
@@ -848,7 +777,9 @@ class Preprocessor:
                     dependencies.add(path)
             if authored.metadata_config_path:
                 dependencies.add(root / authored.metadata_config_path)
-            for path in (root / "configs/id_maps").glob("*.json"):
+            for path in precomputed_map_paths(
+                root, authored.use_precomputed_maps
+            ).values():
                 dependencies.add(path)
             locations = [source.path for source in authored.image_sources.values()]
             if prefix := authored.preconditioning_image:
@@ -957,14 +888,13 @@ class Preprocessor:
         )
         if config.split_method == "within_sequence" and config.split_ratios is not None:
             self.window_plan.validate_training_share(config.split_ratios)
-        self.column_data_types = _normalize_column_types(config.column_data_types)
         frozen_metadata = self._frozen_metadata if self.output.indexed else None
         self.normalize_real_columns = config.normalize_real_columns
         if frozen_metadata is not None:
             frozen_types = frozen_metadata["column_data_types"]
             if any(
                 frozen_types.get(column) != dtype
-                for column, dtype in (self.column_data_types or {}).items()
+                for column, dtype in (self.config.column_data_types or {}).items()
             ):
                 raise ValueError(
                     "Indexed output types must match the original metadata"
@@ -1028,14 +958,30 @@ class Preprocessor:
 
         self._setup_split_paths(config.write_format, self.n_splits)
         self._static_source = self._load_static_source()
-        cardinality = _normalize_cardinality_config(config.cardinality_config)
+        cardinality = normalize_cardinality_config(config.cardinality_config)
         static_names = (
             set(self._static_source.columns) - {"sequenceId"}
             if self._static_source is not None
             else set()
         )
+        maps = load_precomputed_id_maps(
+            config.project_root, None, config.use_precomputed_maps
+        )
+        self.static_maps = {
+            name: mapping for name, mapping in maps.items() if name in static_names
+        }
+        self.temporal_maps = {
+            name: mapping for name, mapping in maps.items() if name not in static_names
+        }
         if self._frozen_metadata is not None:
-            persisted = _normalize_cardinality_config(
+            if any(
+                self._frozen_metadata["id_maps"].get(name) != mapping
+                for name, mapping in maps.items()
+            ):
+                raise ValueError(
+                    "use_precomputed_maps differs from the original preprocessing metadata"
+                )
+            persisted = normalize_cardinality_config(
                 self._frozen_metadata.get("cardinality_config")
             )
             if cardinality and cardinality != persisted:
@@ -1080,13 +1026,15 @@ class Preprocessor:
             cutoff=self.window_plan.cutoff,
             nullable_actions=actions,
         )
+        if self._static_source is not None:
+            self._select_static_sequences(data["sequenceId"].unique().to_list())
         self.has_sample_positions = bool(curriculum_storage_columns(data.columns))
         data_columns = _get_data_columns(data, config.mask_column)
-        _validate_declared_column_roles(
+        validate_declared_column_roles(
             data_columns, config.categorical_columns, config.real_columns
         )
         configured_col_types = configured_column_types(
-            self.column_data_types, data_columns
+            self.config.column_data_types, data_columns
         )
         data = cast_input_columns(data, data_columns, configured_col_types)
         sequence_split_assignments = None
@@ -1098,10 +1046,8 @@ class Preprocessor:
         if self._frozen_metadata is not None:
             fitted = self._frozen_temporal_features(data_columns=data_columns)
         else:
-            precomputed_id_maps = load_precomputed_id_maps(
-                config.project_root, data_columns, config.use_precomputed_maps
-            )
-            _validate_cardinality_columns(
+            precomputed_id_maps = self.temporal_maps
+            validate_cardinality_columns(
                 self.cardinality_config, data_columns, precomputed_id_maps
             )
             validate_cardinality_values(data, self.cardinality_config)
@@ -1202,7 +1148,7 @@ class Preprocessor:
         if self._frozen_metadata is not None:
             features = self._frozen_temporal_features()
             assert folder_sequence_summaries is not None
-            _validate_declared_column_roles(
+            validate_declared_column_roles(
                 features.data_columns, config.categorical_columns, config.real_columns
             )
             fit = _FolderFit(
@@ -1238,6 +1184,8 @@ class Preprocessor:
             assert fit.cutoff_counts is not None
             self.window_plan.validate_training_share(fit.cutoff_counts)
 
+        if self._static_source is not None:
+            self._select_static_sequences(fit.sequence_summaries)
         self._export_metadata(fit.features)
         if self.output.indexed is True or fit.spans_files:
             if fit.spans_files:
@@ -1291,31 +1239,20 @@ class Preprocessor:
         if self.config.static_data_path is None:
             return None
         path = self.config.static_data_path
-        static = (
-            pl.read_parquet(path)
+        scan = (
+            pl.scan_parquet(path)
             if path.lower().endswith(".parquet")
-            else pl.read_csv(path)
+            else pl.scan_csv(path)
         )
         if isinstance(self.output, IndexedOutput) and self.output.prediction:
             assert self._frozen_metadata is not None
-            columns = set(self._frozen_metadata["static_columns"])
-            static = static.select(
-                name
-                for name in static.columns
-                if name == "sequenceId" or name in columns
-            )
+            columns = self._frozen_metadata["static_columns"]
             if not columns:
                 return None
+            scan = scan.select("sequenceId", *columns)
+        static = scan.collect()
         if "sequenceId" not in static.columns:
             raise ValueError("Static data must contain sequenceId")
-        if not is_integer_dtype_name(str(static.schema["sequenceId"])):
-            raise ValueError("Static sequenceId values must use an integer dtype")
-        static = static.with_columns(pl.col("sequenceId").cast(pl.Int64, strict=True))
-        if (
-            static.get_column("sequenceId").null_count()
-            or static.get_column("sequenceId").n_unique() != static.height
-        ):
-            raise ValueError("Static data requires one non-null row per sequenceId")
         columns = [column for column in static.columns if column != "sequenceId"]
         if not columns:
             raise ValueError("Static data must contain at least one feature column")
@@ -1327,17 +1264,7 @@ class Preprocessor:
             raise ValueError(
                 f"Static column roles reference missing columns: {sorted(missing_columns)}"
             )
-        for column in columns:
-            values = static.get_column(column)
-            if values.null_count() or (
-                isinstance(values.dtype, (pl.Float16, pl.Float32, pl.Float64))
-                and not values.is_finite().all()
-            ):
-                raise ValueError(
-                    f"Static column {column!r} must contain finite, non-null values"
-                )
         source_files = self.raw_table_files()
-        sequence_ids: set[int] = set()
         for source in source_files:
             scan = (
                 pl.scan_parquet(source)
@@ -1364,30 +1291,33 @@ class Preprocessor:
                 raise ValueError(
                     f"Static columns also occur in sequence data: {sorted(overlap)}"
                 )
-            sequence_ids.update(
-                scan.select(pl.col("sequenceId").cast(pl.Int64, strict=True).unique())
-                .collect()
-                .get_column("sequenceId")
-                .to_list()
-            )
-        if None in sequence_ids:
-            raise ValueError("Sequence data contains a null sequenceId")
-        static_ids = set(static.get_column("sequenceId").to_list())
-        missing = sequence_ids - static_ids
-        extra = static_ids - sequence_ids
-        if missing or extra:
-            raise ValueError(
-                "Static and sequence data must have identical sequenceId sets; "
-                f"missing in static: {sorted(missing)[:10]}; "
-                f"extra in static: {sorted(extra)[:10]}"
-            )
-        return static.sort("sequenceId")
+        return static
+
+    def _select_static_sequences(self, sequence_ids):
+        from sequifier.io.sequence import select_static_rows
+
+        static = select_static_rows(self._static_source, sequence_ids).sort(
+            "sequenceId"
+        )
+        columns = [name for name in static.columns if name != "sequenceId"]
+        for column in columns:
+            values = static.get_column(column)
+            if values.null_count() or (
+                isinstance(values.dtype, (pl.Float16, pl.Float32, pl.Float64))
+                and not values.is_finite().all()
+            ):
+                raise ValueError(
+                    f"Static column {column!r} must contain finite, non-null values"
+                )
+        self._static_source = static
 
     def _finalize_static_source(self) -> None:
         """Fit static transforms once per sequence and persist one feature table."""
         assert self._static_source is not None
         static = self._static_source
         columns = [column for column in static.columns if column != "sequenceId"]
+        configured = configured_column_types(self.config.column_data_types, columns)
+        static = cast_input_columns(static, columns, configured)
         existing = self._frozen_metadata
         if existing is not None and set(columns) <= set(
             existing.get("static_columns", [])
@@ -1407,6 +1337,7 @@ class Preprocessor:
                 )
             )
             rules = FittingRules(
+                precomputed=self.static_maps,
                 cardinality=self.static_cardinality,
                 categorical=self.config.static_categorical_columns,
                 real=self.config.static_real_columns,
@@ -1414,7 +1345,9 @@ class Preprocessor:
             features = FeatureStatistics()
             features.observe(fitting, columns, rules)
             maps, stats = features.finish(rules)
-            fitted = FittedColumns.resolve(columns, maps, stats, static.schema)
+            fitted = FittedColumns.resolve(
+                columns, maps, stats, static.schema, types=configured
+            )
         static = fitted.transform(
             static, self.normalize_real_columns, self.static_cardinality
         )
@@ -1442,11 +1375,20 @@ class Preprocessor:
             real=self.config.real_columns,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
-        _validate_cardinality_columns(self.cardinality_config, data_columns, {})
-        configured = configured_column_types(self.column_data_types, data_columns)
-        if self.config.depth_layouts and configured and configured != fitted.col_types:
+        validate_cardinality_columns(self.cardinality_config, data_columns, {})
+        configured = configured_column_types(
+            self.config.column_data_types, data_columns
+        )
+        if self.config.depth_layouts and any(
+            fitted.col_types[name] != dtype
+            for name, dtype in (configured or {}).items()
+        ):
             raise ValueError("Configured output types differ from reused metadata")
-        return replace(fitted, col_types=configured) if configured else fitted
+        return (
+            replace(fitted, col_types=fitted.col_types | configured)
+            if configured
+            else fitted
+        )
 
     @beartype
     def _create_schema(
@@ -1491,11 +1433,9 @@ class Preprocessor:
     ) -> _FolderFit:
         """Fit folder metadata with ordered reduction of per-file summaries."""
         max_rows = self.config.max_rows
-        column_data_types = self.column_data_types
+        column_data_types = self.config.column_data_types
 
-        precomputed_id_maps = load_precomputed_id_maps(
-            self.config.project_root, None, self.config.use_precomputed_maps
-        )
+        precomputed_id_maps = self.temporal_maps
         rules = FittingRules(
             precomputed_id_maps,
             self.cardinality_config,
@@ -1549,7 +1489,7 @@ class Preprocessor:
             if col_types is None:
                 data_columns = result.data_columns
                 source_types.update(result.source_col_types)
-                col_types = result.configured_col_types or result.source_col_types
+                col_types = result.source_col_types
             else:
                 if set(result.data_columns) != set(col_types):
                     missing = set(col_types) - set(result.data_columns)
@@ -1561,14 +1501,16 @@ class Preprocessor:
                         f"Missing: {missing}\n"
                         f"Extra: {extra}"
                     )
-                if column_data_types is None:
-                    for col in result.data_columns:
-                        if result.source_col_types[col] != col_types[col]:
-                            raise ValueError(
-                                f"Type mismatch for column '{col}' in file '{path}'. "
-                                f"Expected {col_types[col]}, got "
-                                f"{result.source_col_types[col]}"
-                            )
+                for col in result.data_columns:
+                    if (
+                        col not in (column_data_types or {})
+                        and result.source_col_types[col] != col_types[col]
+                    ):
+                        raise ValueError(
+                            f"Type mismatch for column '{col}' in file '{path}'. "
+                            f"Expected {col_types[col]}, got "
+                            f"{result.source_col_types[col]}"
+                        )
             features.merge(result.features)
 
         logger.info(f"Data path: {self.config.preprocessing_data_path}")
@@ -1602,7 +1544,7 @@ class Preprocessor:
                 id_maps,
                 selected_columns_statistics,
                 source_types,
-                types=col_types if column_data_types is not None else None,
+                types=column_data_types,
             ),
             sequence_summaries=coordinate_summaries,
             cutoff_counts=cutoff_counts,
@@ -2041,77 +1983,6 @@ def _selected_columns_with_optional_mask(
         if mask_column is not None and mask_column not in schema_columns:
             raise ValueError(f"mask_column '{mask_column}' not found in {data_path}")
     return _deduplicate_columns(selected_columns + optional_columns)
-
-
-@beartype
-def load_precomputed_id_maps(
-    project_root: str,
-    data_columns: Optional[list[str]],
-    required_maps: Optional[list[str]] = None,
-) -> dict[str, dict[Union[str, int], int]]:
-    """Load and validate precomputed ID maps."""
-    custom_maps = {}
-    path = os.path.join(project_root, "configs", "id_maps")
-
-    if required_maps and not os.path.exists(path):
-        raise FileNotFoundError(
-            f"use_precomputed_maps specified {required_maps}, but 'configs/id_maps' folder does not exist."
-        )
-
-    if os.path.exists(path):
-        for file in os.listdir(path):
-            if file.endswith(".json"):
-                col_name = os.path.splitext(file)[0]
-                if data_columns is not None and col_name not in data_columns:
-                    raise ValueError(
-                        f"{file} does not correspond to any column in the data"
-                    )
-
-                with open(os.path.join(path, file), "r") as f:
-                    m = {k: int(v) for k, v in json.load(f).items()}
-
-                    if not len(m) > 0:
-                        raise ValueError(f"map in {file} does not contain any values")
-                    for (
-                        reserved_key,
-                        expected_value,
-                    ) in SPECIAL_TOKEN_IDS.ids_by_label.items():
-                        if reserved_key in m and m[reserved_key] != expected_value:
-                            raise ValueError(
-                                f"{reserved_key} in map {file} must map to {expected_value}"
-                            )
-
-                    user_values = [
-                        value
-                        for key, value in m.items()
-                        if key not in SPECIAL_TOKEN_LABELS
-                    ]
-                    if not user_values:
-                        raise ValueError(
-                            f"map in {file} does not contain any non-reserved values"
-                        )
-
-                    min_val = min(user_values)
-                    if min_val != SPECIAL_TOKEN_IDS.user_start:
-                        raise ValueError(
-                            f"minimum non-reserved value in map {file} is {min_val}, must be {SPECIAL_TOKEN_IDS.user_start}."
-                        )
-                    if any(value in SPECIAL_TOKEN_ID_VALUES for value in user_values):
-                        raise ValueError(
-                            f"non-reserved values in map {file} must not use reserved IDs {SPECIAL_TOKEN_ID_VALUES}"
-                        )
-                    if len(set(m.values())) != len(m.values()):
-                        raise ValueError(f"map in {file} contains duplicate IDs")
-                    custom_maps[col_name] = m
-    if required_maps:
-        missing_maps = [col for col in required_maps if col not in custom_maps]
-        if missing_maps:
-            raise ValueError(
-                f"Missing precomputed maps for required columns: {missing_maps}. "
-                f"Please ensure {missing_maps[0]}.json exists in configs/id_maps/"
-            )
-
-    return custom_maps
 
 
 @beartype

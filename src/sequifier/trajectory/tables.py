@@ -617,18 +617,18 @@ def table_episodes(
 
     static_table = None
     if static_path:
+        from sequifier.io.sequence import validate_static_coverage
+
+        static = scan_tables((Path(static_path),)).drop(excluded, strict=False)
         static_table = IndexedTable(
-            scan_tables((Path(static_path),)).drop(excluded, strict=False),
+            static.filter(pl.col("sequenceId").is_in(list(table.ranges))),
             "sequenceId",
             directory=directory / "static" if directory else None,
         )
-        if (
-            any(end - start != 1 for start, end in static_table.ranges.values())
-            or not table.ranges.keys() <= static_table.ranges.keys()
-        ):
-            raise ValueError(
-                "static data must cover every selected sequence ID without duplicates"
-            )
+        validate_static_coverage(
+            table.ranges,
+            {key: end - start for key, (start, end) in static_table.ranges.items()},
+        )
     decoder = (
         view.decoder
         if view is not None

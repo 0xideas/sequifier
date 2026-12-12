@@ -67,7 +67,7 @@ POLARS_NUMERIC_DTYPES = {
     "UInt8": pl.UInt8,
 }
 
-POLARS_NUMERIC_DTYPE_ALIASES = {name: name for name in POLARS_NUMERIC_DTYPES}
+POLARS_NUMERIC_DTYPE_ALIASES = {name.lower(): name for name in POLARS_NUMERIC_DTYPES}
 
 FLOAT_TYPE_ORDER = ("Float16", "Float32", "Float64")
 INTEGER_TYPE_ORDER = (
@@ -105,12 +105,12 @@ FLOAT_EXACT_INTEGER_LIMITS = {
 @beartype
 def canonicalize_polars_dtype_name(dtype_name: str) -> str:
     dtype_name = dtype_name.strip()
-    if dtype_name not in POLARS_NUMERIC_DTYPE_ALIASES:
+    if dtype_name.lower() not in POLARS_NUMERIC_DTYPE_ALIASES:
         raise ValueError(
             f"Unsupported column type '{dtype_name}'. "
             f"Supported types are: {sorted(POLARS_NUMERIC_DTYPES)}"
         )
-    return POLARS_NUMERIC_DTYPE_ALIASES[dtype_name]
+    return POLARS_NUMERIC_DTYPE_ALIASES[dtype_name.lower()]
 
 
 @beartype
