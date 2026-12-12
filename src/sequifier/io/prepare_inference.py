@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
-from sequifier.config.image_config import bind_image_paths
+from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.io.categorical import is_hash_bucket_label
@@ -17,6 +17,7 @@ from sequifier.io.indexed_sequences import (
     IndexedView,
     is_indexed_view,
 )
+from sequifier.io.media_preparation import MediaBinding
 
 
 def is_sequence_input(path, read_format):
@@ -119,12 +120,6 @@ def _prepare_inference(
     scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
     schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS, DOMAIN_STATIC
-
-    if any(
-        {DOMAIN_OBSERVATIONS, DOMAIN_STATIC}.intersection(schema) for schema in schemas
-    ):
-        raise ValueError("Fresh data uses reserved rollout seed column names")
     required_columns = set(required_columns)
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
@@ -161,6 +156,11 @@ def _prepare_inference(
         .startswith(("date", "datetime"))
     ]
     if manifest is not None:
+        if (
+            set(manifest["action_columns"].values()).intersection(temporal_columns)
+            and INCOMING_ACTION_PRESENT not in temporal_columns
+        ):
+            passthrough.add(INCOMING_ACTION_PRESENT)
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
         raise ValueError(
@@ -170,11 +170,7 @@ def _prepare_inference(
         raise ValueError("sequenceId must contain non-null integers")
     input_layouts = metadata.depth_layouts.relevant_layouts(temporal_columns)
     depth = bool(input_layouts)
-    media_columns = {
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
-    }
+    media_columns = image_columns(metadata.image_sources)
     inline_media = False
     if (
         sequence_table is not None
@@ -271,6 +267,8 @@ def encode_seed_context(payload, metadata, observations):
         for name in observations
         if name in metadata.column_data_types and name in rows.columns
     ]
+    if not active:
+        return payload
     encoded, fitted = _encode_recorded_features(rows, active, metadata)
     encoded = _mask_features(
         encoded,
@@ -293,23 +291,23 @@ def _encode_recorded_features(rows, columns, metadata):
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
-    encoded = rows.with_columns(
-        _encoded_observation(
-            rows,
+
+    def encode(name):
+        dtype = rows.schema[name]
+        transform = fitted.column_transform(
             name,
-            layouts,
-            fitted.column_transform(
-                name,
-                rows.schema[name].inner
-                if layouts.is_deep_column(name)
-                else rows.schema[name],
-                metadata.normalize_real_columns,
-                metadata.cardinality_config,
-            ),
+            dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
+            metadata.normalize_real_columns,
+            metadata.cardinality_config,
         )
-        for name in columns
-    )
-    return encoded, fitted
+        if dtype == pl.Null:
+            output = transform.output_dtype
+            return pl.lit(
+                None, dtype=pl.List(output) if layouts.is_deep_column(name) else output
+            ).alias(name)
+        return _encoded_observation(rows, name, layouts, transform)
+
+    return rows.with_columns(encode(name) for name in columns), fitted
 
 
 def _prepare_structured_rollout(
@@ -329,11 +327,6 @@ def _prepare_structured_rollout(
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
-    from sequifier.io.sequence import (
-        DOMAIN_OBSERVATIONS,
-        DOMAIN_STATIC,
-        with_domain_record,
-    )
     from sequifier.trajectory.tables import IndexedTable, observation_mask, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
@@ -341,12 +334,9 @@ def _prepare_structured_rollout(
             "Structured rollout preparation requires the recorded image inputs"
         )
     layouts = metadata.depth_layouts.relevant_layouts(columns)
-    extra = [depth_mask_metadata_key(name) for name in layouts.root]
-    extra.extend(
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
-    )
+    extra = image_columns(metadata.image_sources) | {
+        depth_mask_metadata_key(name) for name in layouts.root
+    }
     scan = pl.scan_parquet(source)
     mask = observation_mask(scan, mask_column)
     schema = scan.collect_schema()
@@ -373,9 +363,7 @@ def _prepare_structured_rollout(
             table.ranges
         ) <= set(static["sequenceId"]):
             raise ValueError("Static rollout inputs require one row per sequence")
-        static = with_domain_record(
-            static.select("sequenceId", *required_static), static_columns, DOMAIN_STATIC
-        )
+        static = static.select("sequenceId", *required_static)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     with IndexedSequenceWriter(destination) as writer:
         snapshot = writer.root / "original-metadata.json"
@@ -383,9 +371,7 @@ def _prepare_structured_rollout(
         if static is not None:
             writer.write_static(static)
         for sequence in table.ranges:
-            rows = with_domain_record(
-                table.load(sequence), columns, DOMAIN_OBSERVATIONS
-            )
+            rows = table.load(sequence)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
             actions = set(
                 (sequence_provenance or {}).get("action_columns", {}).values()
@@ -435,20 +421,8 @@ def _prepare_structured_rollout(
                 "static_features_path": "static.parquet"
                 if static is not None
                 else None,
-                "indexed_inline_media": inline_media,
                 "raw_mask_column": mask_column,
-                "image_sources": {
-                    name: config.compatibility_signature()
-                    for name, config in metadata.image_sources.items()
-                },
-                "preconditioning_image": prefix.model_copy(
-                    update={
-                        "paths": None,
-                        "view_names": sorted(prefix.views),
-                    }
-                )
-                if prefix
-                else None,
+                **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
             original_metadata=snapshot,
@@ -477,11 +451,7 @@ def resolve_inference_view(config, *, skip_metadata=False):
 
 def original_metadata_path(config, view):
     if view is not None:
-        return (
-            view.original_metadata_path
-            if view.view["view"] == "predict"
-            else view.metadata_path
-        )
+        return view.inference_metadata_path
     if config.metadata_config_path:
         return Path(config.project_root) / config.metadata_config_path
     return None

@@ -343,18 +343,11 @@ class TrainingSources:
             batches_per_selection=ref.batches_per_selection or accumulation_batches,
         )
 
-    def validate_policy_holdout(self, phase, sequences):
+    def validate_policy_holdout(self, phase, sources):
         for ref in phase.data_sources.evaluation:
             if ref.source in self.partitions:
                 continue  # Generated views are checked after partition selection.
-            part = self.parts[ref.source]
-            view = part.indexed
-            source = sequences[ref.source]
-            if view is None and source.split and part.metadata is not None:
-                index = part.metadata.named_split_index(source.split)
-                path = self.root / part.metadata.split_paths[index]
-                if is_indexed_view(path):
-                    view = self.indexed_view(path)
+            view = sources[ref.source].view
             if view is not None and view.is_fitting_split:
                 raise ValueError(
                     f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
@@ -495,6 +488,14 @@ def _inferred_metadata(config, name, binding, settings):
             static_columns=static,
             n_classes=counts,
             id_maps=maps,
+            categorical_label_types={
+                column: type(
+                    binding.actions[
+                        binding.previous_action_inputs.get(column, column)
+                    ].values[0]
+                ).__name__
+                for column in maps
+            },
             selected_columns_statistics={
                 column: statistics.get(column, {"mean": 0.0, "std": 1.0})
                 for column in columns
@@ -516,6 +517,11 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
         ("column_data_types", metadata.column_data_types, source.column_data_types),
         ("n_classes", metadata.n_classes, source.n_classes),
         ("id_maps", metadata.id_maps, source.id_maps),
+        (
+            "categorical_label_types",
+            metadata.categorical_label_types,
+            source.categorical_label_types,
+        ),
         (
             "selected_columns_statistics",
             metadata.selected_columns_statistics,
@@ -629,6 +635,7 @@ def _fit_input_metadata(
         values = metadata.model_dump()
         values["n_classes"].update(fitted.categorical_n_classes)
         values["id_maps"].update(fitted.id_maps)
+        values["categorical_label_types"].update(fitted.categorical_label_types)
         if (
             normalization is None
             and not metadata.depth_layouts
@@ -876,6 +883,7 @@ def resolve_training_run(
             config.run.execution.offline or OfflineExecution()
         ).episode_cache_size,
     )
+    episode_sources = prepared_inputs.resolve(policy_data).sources if sequences else {}
     for phase in phases:
         if phase.algorithm == "supervised":
             continue
@@ -883,7 +891,7 @@ def resolve_training_run(
         phase.model_interface = phase_interface(config, phase)
         _resolve_phase_sources(sources, phase, sequences, preferences)
         if phase.source_kind == "sequence":
-            sources.validate_policy_holdout(phase, sequences)
+            sources.validate_policy_holdout(phase, episode_sources)
         if isinstance(phase, OnlinePhaseConfig):
             for settings in (phase.collection, phase.evaluation):
                 name = settings.environment

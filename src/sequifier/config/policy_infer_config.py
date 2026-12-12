@@ -1,6 +1,6 @@
 """Inference options for policy interfaces in ordinary portable model artifacts."""
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import Field, PrivateAttr, model_validator
 
@@ -12,9 +12,6 @@ from sequifier.config.inference_common import (
 from sequifier.config.policy_config import PolicyConfigBase
 from sequifier.config.policy_plan import OnlineEnvironmentConfig
 from sequifier.config.rollout_config import RolloutSelection
-
-if TYPE_CHECKING:
-    from sequifier.trajectory.sources import ResolvedSequenceSource
 
 
 class PolicyRolloutConfig(RolloutSelection):
@@ -77,13 +74,10 @@ class ResolvedPolicyInferenceConfig(PolicyInferenceConfig):
     """Validated policy request with selected artifact/interface and assertions."""
 
     _model: ResolvedInferenceModel = PrivateAttr()
-    _prepared_source: "ResolvedSequenceSource | None" = PrivateAttr(default=None)
     _indexed_view: object | None = PrivateAttr(default=None)
 
     def input_paths(self):
         paths = super().input_paths()
         if self.training_config_path:
             paths.append(self.training_config_path)
-        if self._prepared_source is not None:
-            paths.extend(self._prepared_source.dependencies.identity)
         return paths

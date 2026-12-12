@@ -663,15 +663,13 @@ def bind_inference_inputs(config, *, preview_workspace=None):
             inputs.extend(model.external_files)
         if model := getattr(config, "_model", None):
             inputs.extend(model.external_files)
-        source = getattr(config, "_prepared_source", None)
-        checked = set(source.dependencies.validation_only) if source else set()
         metadata = getattr(config, "dataset_metadata", None)
         if indexed := getattr(config, "_indexed_view", None):
             metadata = indexed.metadata()
             if not work.repair:
                 work.record["view"] = work.project.name(indexed.path)
-            checked.update(str(p) for p in indexed.dependencies() if p != indexed.path)
-        inputs = [p for p in inputs if str(p) not in checked]
+            checked = {str(p) for p in indexed.dependencies() if p != indexed.path}
+            inputs = [p for p in inputs if str(p) not in checked]
         if metadata:
             media_root = (
                 str(indexed.root)

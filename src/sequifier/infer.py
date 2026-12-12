@@ -1208,12 +1208,13 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
         )
     )
     from sequifier.rollout.seeds import (
-        forecast_action_columns,
-        forecast_coordinate_seed,
-        forecast_window_seed,
+        forecast_source_seed,
+        indexed_history,
         seed_origin,
     )
 
+    view = config._indexed_view
+    action_columns = view.dataset.get("provenance", {}).get("action_columns", {})
     codec = FixedNumericPreprocessing(
         columns,
         metadata.selected_columns_statistics,
@@ -1222,37 +1223,34 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             column: torch.empty((), dtype=column_data_types[column]).numpy().dtype
             for column in columns
         },
-        incoming_columns=forecast_action_columns(config).values(),
+        incoming_columns=action_columns.values(),
     )
 
     if rollout.seed is not None:
-        seed = forecast_coordinate_seed(config, dataset)
-        origin = seed_origin(config, rollout.seed.sequenceId, rollout.seed.itemPosition)
+        sequence = rollout.seed.sequenceId
+        rows = indexed_history(view, rollout.seed, config.window_view.context_length)
+        origin = seed_origin(config, sequence, rollout.seed.itemPosition)
     else:
-        remaining = rollout.seed_window_index
-        selected = None
+        row = rollout.seed_window_index
         for data_id, data in enumerate(dataset):
             windowed = _windowed_inference_batch(config, data, column_data_types)
             count = windowed.sequence_ids.numel()
-            if remaining >= count:
-                remaining -= count
-                continue
-            selected = (data_id, windowed, remaining)
-            break
-        if selected is None:
+            if row < count:
+                break
+            row -= count
+        else:
             raise ValueError(
                 f"rollout seed_window_index {rollout.seed_window_index} is outside the prepared dataset windows"
             )
-        data_id, windowed, row = selected
         start = int(windowed.model_start_positions[row])
         sequence = int(windowed.sequence_ids[row])
         stop = start + config.window_view.context_length
         valid = int(windowed.metadata["attention_valid_mask"][row].sum())
-        seed = forecast_window_seed(config, sequence, stop - valid, stop)
+        rows = view.read(sequence, stop - valid, stop)
+        if rows["itemPosition"].to_list() != list(range(stop - valid, stop)):
+            raise ValueError("Source observations do not cover the rollout window")
         origin = {
-            **seed_origin(
-                config, sequence, start + config.window_view.context_length - 1
-            ),
+            **seed_origin(config, sequence, stop - 1),
             "data_id": data_id,
             "seed_window_index": rollout.seed_window_index,
             "sequence_id": sequence,
@@ -1260,6 +1258,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             "model_start_position": start,
             "window_start_offset": int(windowed.window_start_offsets[row]),
         }
+    seed = forecast_source_seed(config, sequence, rows, action_columns)
     schema = (
         ExecutionSchema.from_interface(
             inferer.inference_model.interface, config.window_view.context_length

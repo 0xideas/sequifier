@@ -22,18 +22,14 @@ from sequifier.io.feature_fitting import (
     FittingRules,
     cast_input_columns,
 )
-from sequifier.io.indexed_sequences import ROW_GROUP_SIZE, SplitIndexWriter
+from sequifier.io.indexed_sequences import ROW_GROUP_SIZE
 from sequifier.io.preprocess_pool import ordered_worker_results
-from sequifier.io.sequence import (
-    DOMAIN_OBSERVATIONS,
-    DOMAIN_STATIC,
-    seed_metadata,
-    with_domain_record,
-)
+from sequifier.io.sequence import seed_metadata
 from sequifier.io.window_placement import (
     SPLIT_VALUE_COLUMN,
     SplitWindowPlan,
     cutoff_intervals,
+    indexed_ranges,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
@@ -259,10 +255,6 @@ class EncodeEpisode:
                 ),
             )
             rows = rows.hstack(extra)
-        rows = with_domain_record(
-            rows, [*fit.features, *fit.layout.actions.values()], DOMAIN_OBSERVATIONS
-        )
-        rows = with_domain_record(rows, fit.static, DOMAIN_STATIC)
         rows = rows.with_columns(
             pl.col(name).fill_null(value)
             for name, value in fit.policy.initial_inputs.items()
@@ -282,37 +274,18 @@ class EncodeEpisode:
             rows, fit.features, self.fitted, fit.layouts, masked=pl.col(mask_column)
         )
         if self.static_payload:
-            static_row = rows.select(
-                "sequenceId",
-                *self.static_payload,
-                *([DOMAIN_STATIC] if fit.static else []),
-            ).head(1)
+            static_row = rows.select("sequenceId", *self.static_payload).head(1)
 
             with atomic_path(static_path) as temporary:
                 static_row.write_parquet(temporary)
-            rows = rows.drop(
-                self.static_payload + ([DOMAIN_STATIC] if fit.static else [])
-            )
+            rows = rows.drop(self.static_payload)
 
         first = int(rows["itemPosition"][0])
         values = {name: rows[name].to_numpy() for name in self.stored_curriculum}
-        views = {}
-        for split, placement in fit.plan.placements(
+        ranges = fit.plan.ranges(
             first, len(rows), assigned=audit.assigned, bounds=audit.bounds
-        ):
-            path = self.workspace / f"view-{sequence_id}-{split}.parquet"
-            with atomic_path(path) as temporary:
-                index = SplitIndexWriter(temporary)
-                try:
-                    index.add(
-                        sequence_id,
-                        placement,
-                        placement.curriculum(values, first, sequence_id),
-                    )
-                    index.flush()
-                finally:
-                    index.close()
-            views[str(split)] = [placement.low, placement.high]
+        )
+        views = indexed_ranges(ranges, sequence_id, values)
         with atomic_path(
             self.workspace / f"encoded-{sequence_id}.parquet"
         ) as temporary:
@@ -346,19 +319,14 @@ def _action_features(rows, policy, action_columns):
 def _mask_features(rows, features, fitted, layouts, *, masked):
     expressions = []
     for name in features:
-        column = name
         fill = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0
-        dtype = rows.schema[column]
-        value = (
-            pl.col(column).list.eval(pl.element() * 0 + fill)
-            if layouts.is_deep_column(name)
-            else pl.lit(fill)
-        )
+        layout = layouts.layout_for_column(name)
+        value = [fill] * layout.max_depth_length if layout else fill
         expressions.append(
-            pl.when(masked & pl.col(column).is_not_null())
-            .then(value.cast(dtype))
-            .otherwise(pl.col(column))
-            .alias(column)
+            pl.when(masked)
+            .then(pl.lit(value, dtype=rows.schema[name]))
+            .otherwise(pl.col(name))
+            .alias(name)
         )
     return rows.with_columns(expressions)
 

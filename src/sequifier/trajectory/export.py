@@ -70,7 +70,7 @@ def _write_import(config, destination, work):
         config.mask_column
         and not resolved_source.declaration.mask_column
         and not (resolved_source.manifest or {}).get("mask_column")
-        and resolved_source.kind == "table"
+        and resolved_source.view is None
     ):
         from dataclasses import replace
 

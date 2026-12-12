@@ -51,7 +51,6 @@ def window_destinations(config):
     name = window_name(config)
     yield data / f"{name}-temp"
     for suffix in (
-        "source-items.parquet",
         "static.parquet",
         "image-time-index.parquet",
         "video-indexes",
@@ -172,9 +171,8 @@ def window_outputs(config, metadata):
             yield manifest
             for shard in json.loads(manifest.read_bytes())["batch_files"]:
                 yield split / shard["path"]
-    for key in ("source_observations_path", "static_features_path"):
-        if path := values.get(key):
-            yield root / path
+    if path := values.get("static_features_path"):
+        yield root / path
     for source in values.get("image_sources", {}).values():
         if path := source.get("time_index_path"):
             yield root / path
@@ -357,7 +355,9 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
         else "output_path"
     )
     replacement = config.model_copy(update={field: str(stage)})
-    if isinstance(replacement, (PreprocessorModel, PrepareInferenceConfig)):
+    if isinstance(
+        replacement, (PreprocessorModel, PrepareInferenceConfig, PreparePolicyConfig)
+    ):
         replacement._published_directory = dest.resolve()
     execute(replacement)
     verify_inputs(config, pending["inputs"])
@@ -574,6 +574,15 @@ def reconcile(
         outputs = project.inventory(paths)
         if not outputs or not all(outputs.values()):
             raise ValueError(f"Preprocessing did not produce all outputs for {dest}")
+        if windows:
+            old_index = (
+                project.root
+                / "data"
+                / f"{window_name(config)}-image-time-index.parquet"
+            )
+            name = project.name(old_index)
+            if str(old_index) in owned and name not in outputs and name not in inputs:
+                old_index.unlink(missing_ok=True)
         metadata = dest / "metadata.json" if directory else dest
         if metadata.is_file():
             values = json.loads(metadata.read_bytes())

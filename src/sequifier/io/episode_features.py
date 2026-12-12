@@ -9,7 +9,7 @@ from sequifier.config.policy_inputs import PolicyFittingSpec
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittingRules,
-    create_id_map,
+    categorical_label_type,
     validate_cardinality_values,
     vocabulary_sizes,
 )
@@ -58,31 +58,35 @@ class EpisodeFeatures:
             raise ValueError("Feature fitting requires a pre-resolution episode view")
         id_maps = self.config.id_maps.copy()
         n_classes = self.config.categorical_n_classes.copy()
+        label_types = self.config.categorical_label_types.copy()
+        storage = self.config.raw_inputs
         for column in self.config.categorical_columns:
             if column in id_maps or column in n_classes:
                 continue
-            storage = self.config.raw_inputs
-            if storage and column in storage.cardinality_config:
-                limits = {column: storage.cardinality_config[column]}
-                rules = FittingRules(cardinality=limits, categorical=[column])
-                statistics = FeatureStatistics()
-                for episode, length in zip(self.episodes, self.lengths, strict=True):
-                    values = self.values(episode, length, column)
-                    if values:
-                        frame = pl.DataFrame({column: values})
-                        validate_cardinality_values(frame, limits)
-                        statistics.observe(frame, [column], rules)
-                maps, _ = statistics.finish(rules)
-                id_maps.update(maps)
-                n_classes.update(vocabulary_sizes(maps))
-                continue
-            vocabulary = set()
-            for episode, length in zip(self.episodes, self.lengths):
-                vocabulary.update(self.values(episode, length, column))
-            mapping = create_id_map(vocabulary, column)
-            id_maps[column] = mapping
-            n_classes[column] = max(mapping.values()) + 1
-        return replace(self.config, id_maps=id_maps, categorical_n_classes=n_classes)
+            limits = storage.cardinality_config if storage else {}
+            rules = FittingRules(
+                cardinality={column: limits[column]} if column in limits else {},
+                categorical=[column],
+            )
+            statistics = FeatureStatistics()
+            for episode, length in zip(self.episodes, self.lengths, strict=True):
+                values = self.values(episode, length, column)
+                if len(values):
+                    frame = pl.DataFrame({column: values})
+                    label_types[column] = categorical_label_type(frame.schema[column])
+                    validate_cardinality_values(frame, rules.cardinality)
+                    statistics.observe(frame, [column], rules)
+            maps, _ = statistics.finish(rules)
+            if column not in maps:
+                raise ValueError(f"cannot fit empty categorical column {column!r}")
+            id_maps.update(maps)
+            n_classes.update(vocabulary_sizes(maps))
+        return replace(
+            self.config,
+            id_maps=id_maps,
+            categorical_n_classes=n_classes,
+            categorical_label_types=label_types,
+        )
 
     def validate_features(self) -> None:
         if self._features_validated:

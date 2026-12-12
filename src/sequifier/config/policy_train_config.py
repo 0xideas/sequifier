@@ -67,19 +67,13 @@ class SequenceSourceConfig(PolicyConfigBase):
 
     @model_validator(mode="after")
     def validate_location(self):
-        metadata_split = (
-            self.metadata_config_path is not None and self.split is not None
-        )
-        if sum((bool(self.paths), self.manifest_path is not None, metadata_split)) != 1:
-            raise ValueError("trajectory source requires either paths or one manifest")
-        if (
-            self.split is not None
-            or self.encoding == "model"
-            or self.format == "prepared"
-        ) and self.metadata_config_path is None:
+        locations = (self.paths, self.manifest_path, self.split)
+        if sum(map(bool, locations)) != 1:
             raise ValueError(
-                "prepared/model-encoded sources and named splits require metadata_config_path"
+                "Select source paths, a sequence manifest or a named split"
             )
+        if self.split is not None and self.metadata_config_path is None:
+            raise ValueError("Named splits require metadata_config_path")
         return self
 
 

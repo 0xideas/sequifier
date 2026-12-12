@@ -144,6 +144,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     read_format: str = "csv"
     write_format: str = "parquet"
     indexed_output_path: str | None = Field(default=None, min_length=1)
+    embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
     allow_sequence_splitting: bool = False
@@ -204,6 +205,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
         validate_column_names(
             curriculum_columns(self.curriculum_column), "curriculum_column"
         )
+        if self.embed_media and self.indexed_output_path is None:
+            raise ValueError("embed_media requires indexed_output_path")
         if self.indexed_passthrough and self.indexed_output_path is None:
             raise ValueError("indexed_passthrough requires indexed_output_path")
         passthrough = set(self.indexed_passthrough)

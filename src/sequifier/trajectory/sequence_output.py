@@ -144,7 +144,7 @@ def write_parts(manifest, rows, *, layout, policy=None, collection_type=None):
             }
 
 
-def validate_arrivals(scan, actions, observations=()):
+def validate_arrivals(scan, actions, observations=(), *, mask_column=None):
     """Check a complete dataset, including sequences spanning multiple parts."""
     pos = pl.col("itemPosition")
     schema = scan.collect_schema()
@@ -159,7 +159,8 @@ def validate_arrivals(scan, actions, observations=()):
     boundaries = [name for name in ("terminated", "truncated") if name in schema]
     invalid = ((pos > 0) | pl.any_horizontal(present)) & ~complete
     if observations:
-        invalid |= pl.any_horizontal(pl.col(list(observations)).is_null())
+        missing = pl.any_horizontal(pl.col(list(observations)).is_null())
+        invalid |= (missing & ~pl.col(mask_column)) if mask_column else missing
     if outcomes:
         invalid |= (pos == 0) & pl.any_horizontal(pl.col(outcomes).is_not_null())
     bounds = (
@@ -237,7 +238,9 @@ def publish_sequences(
                             cast_episode_table(pa.Table.from_batches([batch]), schema)
                         )
         scan = pl.scan_parquet(staged)
-        bounds = validate_arrivals(scan, layout.actions.values(), observations)
+        bounds = validate_arrivals(
+            scan, layout.actions.values(), observations, mask_column=layout.mask_column
+        )
         fields = ["sequenceName", "groupId", *static]
         metadata_path = Path(work) / "sequences.parquet"
         metadata = scan.select("sequenceId", *fields).unique()
@@ -396,7 +399,12 @@ def supervised_manifest_input(
             dependencies.merge(resolved.dependencies)
         scan = scan_tables(resolved.paths)
         action_fields = list(manifest["action_columns"].values())
-        validate_arrivals(scan, action_fields, manifest["observation_columns"])
+        validate_arrivals(
+            scan,
+            action_fields,
+            manifest["observation_columns"],
+            mask_column=manifest["mask_column"],
+        )
         scan = scan.with_columns(
             pl.col(action_fields[0])
             .is_not_null()

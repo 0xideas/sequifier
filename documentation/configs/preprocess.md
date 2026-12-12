@@ -133,8 +133,8 @@ At each item, images since the previous item time (including images exactly at
 the current item time) are pooled. If more than `max_frames_per_item` arrived,
 the most recent images are kept. If none arrived, the latest prior image is
 repeated. The first media frame must be available at or before the first item.
-Preprocessing writes an item-time index beside the processed data; this file
-must remain available for training and inference.
+Timed views that reference external media share one item-time index. Keep it with
+the processed data for training and inference.
 
 ```yaml
 time_alignment_column: captureTime
@@ -151,15 +151,15 @@ features. It may be omitted from `selected_columns`.
 Preprocessing checks all sequence IDs, contiguous image indices, exact frame
 counts for untimed views, and decodability against the raw item grid. Untimed
 views may have different frame counts when their configured rates cover the
-same grid. Metadata records view names, alignment, transforms, and a file-list
-signature, but omits the original folder paths. Supply those paths again when
-training or inferring; original media is neither modified nor copied. Loading
-fails if the source file list, sizes, or modification times change after
-preprocessing. `resize_size` (default 256) and
-`crop_size` (default 224) can be set per source; images are resized by their
-shorter edge and then center cropped during loading.
-Preprocessing writes a versioned video index for each source video beside the
-processed data and records its path in metadata. Each index contains frame
+same grid. Indexed datasets record media paths relative to their published directory.
+Keep external media accessible at those paths. To publish a self-contained indexed
+dataset, set `embed_media: true`. This stores aligned frames and masks with each
+item and preconditioning images once per sequence in the static table.
+
+Each source can set `resize_size` (default 256) and `crop_size` (default 224).
+Sequifier resizes images by their shorter edge and then center crops them.
+For reference-backed views, preprocessing writes a versioned index for each
+source video beside the processed data and records its path in metadata. Each index contains frame
 timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
@@ -283,13 +283,16 @@ PT output.
 
 -----
 
-Prepared datasets retain the source observations used for environment resets and
-action feedback. Indexed views store them alongside encoded items. Materialized
-window datasets write one additional Parquet table, referenced by
-`source_observations_path` in the generated metadata, with one row per
-`sequenceId` and `itemPosition`. Keep that file with the dataset when moving
-it for rollout or offline policy learning. Static source values are stored in the
-per-sequence static table. These outputs are generated automatically.
+Materialized windows contain model inputs for supervised training, evaluation and
+prediction. To share a prepared dataset with policy workflows or environment
+rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
+and each static feature once per sequence. Each split records its item ranges.
+Readers derive window coordinates from those ranges and the window placement
+settings. They use the fitted metadata to recover input units at the precision of the stored
+dtype. Categorical IDs recover their fitted label and type, or the reserved token or
+hash bucket they represent. The observation mask marks discarded measurements, and
+depth masks identify occupied slots. Incoming actions retain their presence on masked
+rows. Declared passthrough fields keep their input values.
 
 ## Key Trade-offs and Decisions
 
@@ -563,8 +566,8 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 `operation: import_sequences` selects the explicit policy-data import operation.
 It accepts a `source`, a model-independent `policy_binding`, an `output_path`
 (dataset directory) and optional `episodes_per_shard` (episodes per intermediate checkpoint, default 64). Sources
-can be raw CSV/Parquet tables, existing scalar prepared histories with their
-metadata, or JSON rollout recordings. Import preserves domain values and missing
+can be raw CSV/Parquet item tables, indexed split manifests, or committed sequence
+datasets selected with `source.manifest_path`. Import preserves domain values and missing
 transition information; it does not fit vocabularies/statistics or create padded
 windows. Raw tables can also be used directly by policy training without this step.
 
@@ -590,9 +593,11 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 Set `indexed_output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
-store writes each item once and records window coordinates separately. The
-first split is `0.split.json`, the next is `1.split.json`, and so on. Keep the
-generated `metadata.json` as the original preprocessing metadata for that model.
+store packs complete sequences into shared Parquet shards. The dataset manifest
+locates each sequence by shard, starting row and length. The first split is
+`0.split.json`, the next is `1.split.json`, and so on. Keep the
+generated `metadata.json` as the preprocessing metadata for that model. A
+prepared prediction view also keeps the supplied original model metadata.
 For a store shared with policy phases, use `indexed_passthrough` to keep auxiliary
 columns such as `reward`, `terminated`, and `truncated` in
 their original representation. Training and evaluation phases can reference
@@ -630,8 +635,9 @@ original dtype when reusing frozen preprocessing metadata.
 `depth_layouts` accepts the same repeated child rows as supervised preprocessing.
 Policy sequence tables may also provide one list and depth mask per item.
 Image configuration uses `image_sources`, `preconditioning_image`, and
-`time_alignment_column`. Prepared policy stores write aligned media with the
-items and preconditioning images with the static values.
+`time_alignment_column`. Policy preparation preserves external media references by default.
+Set `embed_media: true` to embed all views, including prefix images. Media
+recorded inline by a simulator stays inline.
 Set `mask_column` to the raw observation mask, for example `hide`. Either that
 column or the mask declared in a sequence manifest can hide a row. Masked observations
 are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
@@ -691,8 +697,10 @@ a published dataset at the same path is reused with either setting of
 to discard partial work and start over. Import resumes
 after the last completed shard. Policy preparation reuses the saved episode
 schema, fitted feature metadata, and completed episodes. Supervised indexed
-preprocessing reuses completed item files and repeats feature fitting and window
-placement. Both indexed routes rebuild their split indexes before publication.
+preprocessing reuses completed item files and repeats feature fitting and split
+assignment. Both indexed routes pack the completed sequences at publication.
+Policy training computes episode eligibility for its selected policy when it
+first opens the corpus.
 
 Both indexed preprocessors record the inputs, settings, and resolved seed used for
 each new store. A repeated invocation checks them before reusing completed or

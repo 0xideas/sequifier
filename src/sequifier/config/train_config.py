@@ -1127,6 +1127,7 @@ _INLINE_METADATA_KEYS = {
     "static_features_path",
     "n_classes",
     "id_maps",
+    "categorical_label_types",
     "special_token_ids",
     "selected_columns_statistics",
     "normalize_real_columns",
@@ -1179,6 +1180,7 @@ def _inline_metadata(
             "preconditioning_image": values.get("preconditioning_image"),
             "n_classes": values.get("n_classes", {}),
             "id_maps": values.get("id_maps", {}),
+            "categorical_label_types": values.get("categorical_label_types", {}),
             "special_token_ids": values.get(
                 "special_token_ids", SPECIAL_TOKEN_IDS.ids_by_label
             ),

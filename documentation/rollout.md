@@ -28,7 +28,7 @@ rollout:
 artifact:
   paths: [models/forecast.pt]
 input:
-  metadata_config_path: configs/metadata_configs/events.json
+  metadata_config_path: data/events-indexed/metadata.json
   split: test
 ```
 
@@ -46,35 +46,40 @@ the supplied history without executing a transition; step receives copied curren
 observations, forecasts and static values. It returns external inputs, a finite reward
 and separate Python boolean `terminated`/`truncated` flags. Adapters must not autoreset.
 
-Adapters and trajectories use original units. Both seed selectors read the physical
-observations and static values retained by preprocessing. The predictor uses the
-frozen training codecs. An observation hidden by the preprocessing mask still
-initializes the environment with its recorded value. In the model window it
-receives the fitted feature's mask value. Padding, tracked by
-`attention_valid_mask`, has no corresponding observation. Unsupported shapes, overflow and non-finite transformed inputs fail.
+Adapters and trajectories use input units. Both seed selectors decode observations and
+static inputs from the selected indexed view. Fresh input uses the same projection with
+frozen training metadata. Normalized numbers are inverted at stored precision.
+Forecast reset receives the entire seed history and its attention mask. If a valid row
+contains a discarded observation, seed selection reports the sequence, position and
+field before reset. Left padding has no corresponding observation.
 
 ## Policy rollout
+
+The adapter receives the selected current observation and static inputs. A masked
+current measurement or a categorical token or hash bucket without a concrete label
+prevents reset. Earlier masked observations can remain in the model context. Depth
+masks restore empty slots, and action presence distinguishes absent feedback from
+a recorded zero even on a masked row.
 
 Policy rollout uses the [online policy adapter](policy-learning.md#online-adapters),
 matching `units` and seeded `reset_from_observation`. It selects
 a row with `seed_row_index` from the same input as policy prediction, including
-a named preprocessing split. The seed coordinate identifies the last observation available to the policy. It executes
+a named indexed split. The seed coordinate identifies the last observation available to the policy. It executes
 named policy actions. By default `seed_history: available` uses preceding observations from the selected sequence
 up to the artifact’s context length, with recorded action feedback and return budgets.
-For fresh raw input and prepared prediction views, the adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
+The adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
 reads the incoming action on each observation. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
 [inference options](configs/infer.md#policy-model-interfaces) and the
 [Python example](example_inputs/ppo_toy_control.py) which accepts a PPO config path.
 
 Both modes accept a physical seed coordinate in the selected input split. Use exactly
-one selector. Existing configs can continue using a zero-based `seed_window_index`
+one selector. Ordinal selection uses a zero-based `seed_window_index`
 for forecasts or `seed_row_index` for policies. Coordinate selection stays stable
-when the same items are repacked into different shards. In a prepared split, a
+when the same items are repacked into different shards. In an indexed split, a
 seed must be covered by a preprocessing window and belong to that split. If a
 sparse stride leaves a gap, history starts again at the first covered item after
-the gap. Aligned windows can retain context from before the split. These rules
-apply to both indexed and materialized inputs.
+the gap. Aligned windows can retain context from before the split.
 
 ```yaml
 rollout:

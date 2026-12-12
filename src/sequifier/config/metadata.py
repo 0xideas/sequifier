@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from pydantic import (
     ConfigDict,
@@ -27,6 +27,8 @@ from sequifier.helpers import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
+
+T = TypeVar("T")
 
 TensorPayloadKind = Literal["tabular", "depth"]
 
@@ -73,6 +75,9 @@ class FeatureTransforms(ConfigModel):
     """Fitted categorical and numeric transforms for model inputs."""
 
     column_data_types: dict[str, str] = Field(default_factory=dict)
+    categorical_label_types: dict[str, Literal["bool", "int", "float", "str"]] = Field(
+        default_factory=dict
+    )
     n_classes: dict[str, int] = Field(default_factory=dict)
     id_maps: dict[str, dict[str | int, int]] = Field(default_factory=dict)
     selected_columns_statistics: dict[str, dict[str, float]] = Field(
@@ -138,7 +143,7 @@ class FeatureMetadata(FeatureTransforms):
         *,
         model_inputs: Collection[str] | None = None,
     ) -> FeatureMetadata:
-        def selected(mapping, names=columns):
+        def selected(mapping: dict[str, T], names=columns) -> dict[str, T]:
             return {name: mapping[name] for name in names if name in mapping}
 
         categorical, real = (
@@ -153,6 +158,7 @@ class FeatureMetadata(FeatureTransforms):
                 for name, dtype in selected(self.column_data_types).items()
             },
             id_maps=selected(self.id_maps, categorical),
+            categorical_label_types=selected(self.categorical_label_types, categorical),
             n_classes=selected(self.n_classes, categorical),
             selected_columns_statistics=selected(
                 self.selected_columns_statistics, real
@@ -248,7 +254,6 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     split_index: int | None = Field(default=None, ge=0)
     static_columns: list[str] = Field(default_factory=list)
     static_features_path: str | None = None
-    source_observations_path: str | None = None
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
     indexed_derived_features: list[str] = Field(default_factory=list)

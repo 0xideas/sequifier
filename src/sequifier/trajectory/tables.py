@@ -3,35 +3,32 @@
 from __future__ import annotations
 
 import tempfile
-from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import polars as pl
 
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.io.images import ImageStore
-from sequifier.io.preprocessing import denormalize_values
+from sequifier.io.feature_fitting import FeatureDecoder
+from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
-    DOMAIN_OBSERVATIONS,
-    DOMAIN_STATIC,
     ContextObservation,
+    ProjectedEpisode,
     SequenceEpisode,
     TransitionColumns,
     episode_identity,
     ordered_sequence_rows,
-    source_fields,
 )
-from sequifier.io.values import domain_scalar, numeric_scalar
-from sequifier.trajectory.prepared import prepared_table
+from sequifier.io.values import domain_scalar, numeric_scalar, portable_value
 from sequifier.trajectory.row_layout import ACTION_METADATA
 
 if TYPE_CHECKING:
-    from sequifier.io.indexed_sequences import IndexedImageStore
+    from sequifier.io.images import ImageStore
     from sequifier.trajectory.sources import ResolvedSequenceSource
 
 GROUP_COLUMN = "groupId"
@@ -73,7 +70,7 @@ class IndexedTable:
     and sorting happen once; cache misses never filter the original source.
     """
 
-    def __init__(self, data, sequence_column, *, bounds=None, directory=None):
+    def __init__(self, data, sequence_column, *, directory=None):
         import pyarrow.parquet as pq
 
         self.directory = None
@@ -88,49 +85,34 @@ class IndexedTable:
             else [sequence_column]
         )
         data.sort(order).sink_parquet(self.path, row_group_size=8192)
-        table = pq.ParquetFile(self.path)
-        self.offsets = [0]
-        for i in range(table.num_row_groups):
-            self.offsets.append(self.offsets[-1] + table.metadata.row_group(i).num_rows)
+        self.rows = ParquetRows(self.path)
         self.ranges = {}
-        self.bounds = bounds
         offset = 0
-        for batch in table.iter_batches(columns=[sequence_column]):
-            for identity in batch.column(0).to_pylist():
-                if isinstance(identity, bool) or not isinstance(identity, int):
-                    raise ValueError("sequenceId must contain non-null integers")
-                if identity not in self.ranges:
-                    self.ranges[identity] = [offset, offset + 1]
-                else:
-                    self.ranges[identity][1] = offset + 1
-                offset += 1
-        table.close()
+        with pq.ParquetFile(self.path) as table:
+            for batch in table.iter_batches(columns=[sequence_column]):
+                for identity in batch.column(0).to_pylist():
+                    if isinstance(identity, bool) or not isinstance(identity, int):
+                        raise ValueError("sequenceId must contain non-null integers")
+                    if identity not in self.ranges:
+                        self.ranges[identity] = [offset, offset + 1]
+                    else:
+                        self.ranges[identity][1] = offset + 1
+                    offset += 1
 
     def load(self, identity):
-        import pyarrow.parquet as pq
-
-        start, end = self.ranges[identity]
-        first = bisect_right(self.offsets, start) - 1
-        last = bisect_right(self.offsets, end - 1) - 1
-        with pq.ParquetFile(self.path) as table:
-            rows = table.read_row_groups(list(range(first, last + 1)))
-        return cast(
-            pl.DataFrame,
-            pl.from_arrow(rows.slice(start - self.offsets[first], end - start)),
-        )
+        return self.rows.read(*self.ranges[identity])
 
 
 class IndexedEpisodeTable:
     """Read split-owned episodes directly from the committed sequence store."""
 
-    def __init__(self, view, context_length):
+    def __init__(self, view, context_length, *, exclude=()):
+        self.exclude = exclude
         self.context_length = context_length
         self.view = view
-        self.windows_by_width = {}
-        self.bounds = view.split_bounds()
         self.ranges = {
             identity: (low, high)
-            for identity, (low, high) in self.bounds.items()
+            for identity, (low, high) in view.split_bounds().items()
             if high > max(low, view.dataset["sequences"][str(identity)]["position"] + 1)
         }
         if not self.ranges:
@@ -139,18 +121,9 @@ class IndexedEpisodeTable:
             )
 
     def training_coordinates(self, identity, model_view):
-        from sequifier.io.indexed_sequences import WindowIndex
-
         width = self.view.layout(model_view).window_length
-        if width not in self.windows_by_width:
-            windows = {}
-            for chunk in WindowIndex(self.view, width).chunks():
-                for row in chunk:
-                    windows.setdefault(row["sequence"], []).append(
-                        (row["start"], row["pad"], width)
-                    )
-            self.windows_by_width[width] = windows
-        return self.windows_by_width[width].get(identity, ())
+        interval = self.view.window_range(identity, *self.ranges[identity], width)
+        return ((start, pad, width) for start, pad in interval.placement())
 
     def load(self, identity):
         start, end = self.ranges[identity]
@@ -159,7 +132,10 @@ class IndexedEpisodeTable:
         )
         record = self.view.dataset["sequences"][str(identity)]
         rows = self.view.read(
-            identity, max(record["position"], min(history, start - 1)), end
+            identity,
+            max(record["position"], min(history, start - 1)),
+            end,
+            exclude=self.exclude,
         )
         for field, column in (
             ("episode_id", SEQUENCE_NAME_COLUMN),
@@ -194,109 +170,6 @@ def observation_mask(frame, raw_column, *, recorded_column=None):
     return result
 
 
-def domain_action_columns(rows, action_columns, observations, static):
-    raw = rows.schema.get(DOMAIN_OBSERVATIONS)
-    if not isinstance(raw, pl.Struct):
-        return set()
-    return (set(action_columns) & set(rows.columns) & raw.to_schema().keys()) - {
-        *observations,
-        *static,
-    }
-
-
-def project_prepared_rows(
-    rows,
-    metadata,
-    observations,
-    static,
-    actions,
-    *,
-    physical_inputs,
-    action_mapping=None,
-):
-    """Recover raw action labels and optionally project raw observations."""
-    action_columns = action_mapping.values() if action_mapping else actions
-    rows = rows.with_columns(
-        pl.col(DOMAIN_OBSERVATIONS).struct.field(column).alias(column)
-        for column in domain_action_columns(rows, action_columns, observations, static)
-    )
-    if physical_inputs:
-        encoded = set(metadata.column_data_types)
-        rows = rows.with_columns(
-            *source_fields(
-                rows, DOMAIN_OBSERVATIONS, [c for c in observations if c in encoded]
-            ),
-            *source_fields(rows, DOMAIN_STATIC, [c for c in static if c in encoded]),
-        )
-    return rows
-
-
-def model_decoder(metadata, actions):
-    """Decode model-encoded scalars using one fixed set of inverse codecs."""
-    inverse_maps = (
-        {
-            column: {encoded: label for label, encoded in mapping.items()}
-            for column, mapping in metadata.id_maps.items()
-        }
-        if metadata is not None
-        else {}
-    )
-
-    def decode(value, column):
-        if (
-            column.startswith(("__image:", "__image_mask:"))
-            or column == "__preconditioning_image"
-        ):
-            return value
-        if isinstance(value, (list, tuple)):
-            return [decode(item, column) for item in value]
-        if isinstance(value, bool) or isinstance(value, dict):
-            return value
-        value = domain_scalar(value, column)
-        if metadata is not None:
-            if column in inverse_maps:
-                inverse = inverse_maps[column]
-                if (
-                    isinstance(value, str)
-                    or value != int(value)
-                    or int(value) not in inverse
-                ):
-                    from sequifier.special_tokens import SPECIAL_TOKEN_IDS
-
-                    if (
-                        isinstance(value, int)
-                        and value in SPECIAL_TOKEN_IDS.labels_by_id
-                    ):
-                        return SPECIAL_TOKEN_IDS.labels_by_id[value]
-                    raise ValueError(f"{column}: encoded ID has no domain label")
-                value = inverse[int(value)]
-                if column in actions and actions[column].type == "categorical":
-                    action_values = actions[column].values
-                    if isinstance(value, str) and not isinstance(action_values[0], str):
-                        try:
-                            value = numeric_scalar(float(value), column)
-                        except ValueError:
-                            pass
-                    matches = [
-                        action
-                        for action in action_values
-                        if action == value or str(action) == str(value)
-                    ]
-                    if len(matches) == 1:
-                        value = matches[0]
-            elif (
-                metadata.normalize_real_columns
-                and column in metadata.selected_columns_statistics
-            ):
-                value = denormalize_values(
-                    numeric_scalar(value, column),
-                    metadata.selected_columns_statistics[column],
-                )
-        return value
-
-    return decode
-
-
 @dataclass(frozen=True)
 class EpisodeRows:
     rows: pl.DataFrame
@@ -318,19 +191,18 @@ class TableEpisodeReference:
     sequence_id: int
     table: IndexedTable | IndexedEpisodeTable
     metadata: DatasetMetadata | None = None
-    prepared: bool = False
+    decoder: FeatureDecoder | None = None
     static_table: IndexedTable | None = None
-    image_store: ImageStore | IndexedImageStore | None = None
+    image_store: ImageStore | None = None
     action_mapping: dict | None = None
     mask_column: str | None = None
     recorded_mask_column: str | None = None
     seed: dict | None = None
-    windows: list[tuple[int, int, int]] | None = None
+    projected: bool = False
 
-    def training_coordinates(self, model_view):
-        if isinstance(self.table, IndexedEpisodeTable):
-            return self.table.training_coordinates(self.sequence_id, model_view)
-        return self.windows or ()
+    @property
+    def prepared(self):
+        return isinstance(self.table, IndexedEpisodeTable)
 
     def source_columns(self, positions, columns):
         """Read auxiliary fields at the same contiguous observation coordinates."""
@@ -344,21 +216,23 @@ class TableEpisodeReference:
     def load(self, rows=None, *, compact_media=False) -> SequenceEpisode:
         rows = self.read_rows() if rows is None else rows
         data = ordered_sequence_rows(rows.rows)
-        decode = model_decoder(
-            self.metadata if self.prepared or self.source.encoding == "model" else None,
-            self.policy.actions,
-        )
-
         owned_start = None
         seed = self.seed or {}
         if isinstance(self.table, IndexedEpisodeTable):
             view = self.table.view
             record = view.dataset["sequences"][str(self.sequence_id)]
-            seed = record.get("trajectory") or view.dataset.get("provenance", {}).get(
-                "sequence_seeds", {}
-            ).get(str(self.sequence_id), seed)
+            seed = record.get("trajectory") or seed
             if data["itemPosition"][0] != record["position"]:
                 seed = {}
+            low, high = self.table.ranges[self.sequence_id]
+            owned = data.filter(pl.col("itemPosition").is_between(low, high - 1))
+            if owned.is_empty():
+                raise ValueError("prepared episode contains no split-owned decisions")
+            owned_start = max(low - 1, data["itemPosition"][0])
+            if low > 0 and data["itemPosition"][0] >= low:
+                raise ValueError(
+                    "Split lacks the observation preceding its first target"
+                )
         context = ()
         if payload := seed.get("context"):
             if self.prepared and self.policy.input_encoding == "model":
@@ -368,72 +242,15 @@ class TableEpisodeReference:
                     payload, self.metadata, self.policy.observation_columns
                 )
             context = CONTEXT_RECORDS.validate_json(payload)
-        if self.prepared:
-            assert self.table.bounds is not None
-            low, high = self.table.bounds[self.sequence_id]
-            owned = data.filter(pl.col("itemPosition").is_between(low, high - 1))
-            if owned.is_empty():
-                raise ValueError("prepared episode contains no split-owned decisions")
-            owned_start = max(low - 1, data["itemPosition"][0])
-            if low > 0 and data["itemPosition"][0] >= low:
-                raise ValueError(
-                    "Split lacks the observation preceding its first target"
+            if self.image_store is not None:
+                context = self.image_store.complete_context(
+                    context, self.sequence_id, data["itemPosition"][0]
                 )
-            if not isinstance(self.table, IndexedEpisodeTable):
-                data = data.filter(pl.col("itemPosition") < high)
         static_data = rows.static
         if self.image_store is not None:
-            import torch
-
-            images, masks = self.image_store.gather(
-                torch.tensor([int(self.sequence_id)]),
-                torch.tensor([data["itemPosition"].to_list()]),
-                torch.ones((1, len(data)), dtype=torch.bool),
+            data, static_data = self.image_store.attach_to_rows(
+                self.sequence_id, data, static_data
             )
-            for name, value in {**images, **masks}.items():
-                if name == "__preconditioning_image":
-                    if static_data is None:
-                        data = data.with_columns(
-                            pl.Series(name, [value[0].tolist()] * len(data))
-                        )
-                    else:
-                        static_data = static_data.with_columns(
-                            pl.Series(name, [value[0].tolist()])
-                        )
-                else:
-                    data = data.with_columns(pl.Series(name, value[0].tolist()))
-        raw_columns = set(self.metadata.indexed_passthrough) if self.metadata else set()
-        if self.prepared:
-            physical = self.policy.input_encoding == "raw"
-            if static_data is not None:
-                data = data.join(static_data, on="sequenceId", validate="m:1")
-                static_data = None
-            data = project_prepared_rows(
-                data,
-                self.metadata,
-                self.policy.observation_columns,
-                self.policy.static_columns,
-                self.policy.actions,
-                physical_inputs=physical,
-                action_mapping=self.action_mapping,
-            )
-            action_columns = (
-                self.action_mapping.values()
-                if self.action_mapping
-                else self.policy.actions
-            )
-            raw_columns.update(
-                domain_action_columns(
-                    data,
-                    action_columns,
-                    self.policy.observation_columns,
-                    self.policy.static_columns,
-                )
-            )
-            if physical:
-                raw_columns.update(
-                    self.policy.observation_columns + self.policy.static_columns
-                )
         return table_episode(
             data,
             self.policy,
@@ -442,16 +259,20 @@ class TableEpisodeReference:
             owned_start=owned_start,
             episode_end=self.source.episode_end,
             episode_namespace=self.source.episode_namespace,
-            decode=decode,
-            raw_columns=raw_columns,
+            decoder=self.decoder,
             action_mapping=self.action_mapping,
             mask_column=self.mask_column
             or (self.metadata.raw_mask_column if self.metadata else None),
-            recorded_mask_column=self.recorded_mask_column,
+            recorded_mask_column=(
+                self.metadata.raw_mask_column
+                if self.prepared and self.metadata is not None
+                else self.recorded_mask_column
+            ),
             seed_context=context,
             ordered=True,
             allow_fragment=self.prepared,
             compact_media=compact_media,
+            projected=self.projected,
         )
 
 
@@ -493,8 +314,7 @@ def table_episode(
     static_data=None,
     episode_end="unknown",
     episode_namespace="",
-    decode=domain_scalar,
-    raw_columns=(),
+    decoder=None,
     action_mapping=None,
     mask_column=None,
     recorded_mask_column=None,
@@ -502,17 +322,11 @@ def table_episode(
     ordered=False,
     allow_fragment=False,
     compact_media=False,
+    projected=False,
 ) -> SequenceEpisode:
     """Read an episode using the policy's canonical feature names."""
     if not ordered:
         data = ordered_sequence_rows(data)
-    if decode is domain_scalar:
-
-        def identity_decode(value, column):
-            return value
-
-        decode = identity_decode
-
     if data.is_empty():
         raise ValueError("sequence source changed while loading")
 
@@ -543,13 +357,7 @@ def table_episode(
         .to_series()
         .to_list()
     )
-    present = data.select(pl.col(list(action_columns)).is_not_null())
-    complete = present.select(pl.all_horizontal(pl.all())).to_series()
-    if (
-        len(data) < 2
-        or not complete[1:].all()
-        or ((data["itemPosition"][0] > 0 or any(present.row(0))) and not complete[0])
-    ):
+    if len(data) < 2:
         raise ValueError(
             "Every arrival requires a complete action and a preceding observation"
         )
@@ -561,27 +369,48 @@ def table_episode(
         raise ValueError("Initial observation cannot carry a transition outcome")
 
     def action_at(row):
+        if decoder is not None:
+            action = decoder.incoming(row, action_fields, policy.actions)
+        else:
+            action = {name: row[column] for name, column in action_fields.items()}
+            if all(value is None for value in action.values()):
+                action = None
+        if action is None and row["itemPosition"] == 0:
+            return None
+        if action is None or any(value is None for value in action.values()):
+            raise ValueError(
+                f"Every arrival requires a complete action and a preceding observation: "
+                f"sequenceId={sequence_id}, itemPosition={row['itemPosition']}, fields={sorted(action_columns)}"
+            )
         return {
             **{
                 name: value
                 for name, value in (row.get(ACTION_METADATA) or {}).items()
                 if value is not None
             },
-            **{
-                name: row[column]
-                if column in raw_columns
-                else decode(row[column], column)
-                for name, column in action_fields.items()
-            },
+            **action,
         }
 
-    def values(column, decoder=decode):
-        return tuple(decoder(value, column) for value in data[column].to_list())
+    if (
+        decoder is not None
+        and REWARD_COLUMN in decoder.encoded
+        and REWARD_COLUMN in data.columns
+    ):
+        recorded = data.select("sequenceId", "itemPosition", REWARD_COLUMN)
+        data = data.with_columns(
+            pl.Series(
+                REWARD_COLUMN,
+                [
+                    decoder.value(row, REWARD_COLUMN)
+                    for row in recorded.iter_rows(named=True)
+                ],
+            )
+        )
 
-    def optional_values(column, decoder=decode):
+    def optional_values(column, convert):
         if column not in data.columns or data[column].null_count() == len(data):
             return None
-        return values(column, decoder)
+        return tuple(convert(value, column) for value in data[column])
 
     def constant(entries, label):
         entries = list(entries)
@@ -590,13 +419,18 @@ def table_episode(
         return entries[0]
 
     first_position = data["itemPosition"][0]
-    selected_actions = list(action_columns)
-    if ACTION_METADATA in data.columns:
-        selected_actions.append(ACTION_METADATA)
-    action_rows = data.select(selected_actions)
+    selected_actions = [
+        pl.lit(sequence_id).alias("sequenceId"),
+        "itemPosition",
+        *action_columns,
+    ]
+    selected_actions.extend(
+        name
+        for name in (ACTION_METADATA, INCOMING_ACTION_PRESENT)
+        if name in data.columns
+    )
     incoming = tuple(
-        action_at(row) if i or complete[0] else None
-        for i, row in enumerate(action_rows.iter_rows(named=True))
+        action_at(row) for row in data.select(selected_actions).iter_rows(named=True)
     )
     if static_data is not None:
         if len(static_data) != 1:
@@ -606,20 +440,34 @@ def table_episode(
     else:
         static_data = data
 
-    def feature_value(value, name):
-        return (
-            value
-            if policy.input_encoding == "model" or name in raw_columns
-            else decode(value, name)
-        )
-
+    input_decoder = decoder if policy.input_encoding == "raw" else None
     static = {
-        name: constant(
-            (feature_value(value, name) for value in static_data[name].to_list()),
-            f"static input {name}",
-        )
+        name: constant(static_data[name].to_list(), f"static input {name}")
         for name in static_inputs
     }
+    if input_decoder is not None:
+        static_row = {
+            **static,
+            "sequenceId": sequence_id,
+            "itemPosition": first_position,
+        }
+        static = {name: input_decoder.value(static_row, name) for name in static_inputs}
+
+    observation_values = {}
+    for name in observations:
+        if input_decoder is not None and name in input_decoder.encoded:
+            columns = ["sequenceId", "itemPosition", name]
+            if name in input_decoder.depth_masks:
+                columns.append(input_decoder.depth_masks[name])
+            rows = data.select(columns).iter_rows(named=True)
+            observation_values[name] = tuple(
+                input_decoder.value(row, name, masked=masked)
+                for row, masked in zip(rows, masks, strict=True)
+            )
+        elif compact_media and name.startswith(("__image:", "__image_mask:")):
+            observation_values[name] = dense_media_column(data[name])
+        else:
+            observation_values[name] = tuple(data[name].to_list())
     groups = optional_values(GROUP_COLUMN, domain_scalar)
     identity = (
         constant(data[SEQUENCE_NAME_COLUMN], "episode ID")
@@ -628,11 +476,6 @@ def table_episode(
         else None
     )
 
-    def reward_value(value, column):
-        return numeric_scalar(
-            value if column in raw_columns else decode(value, column), "reward"
-        )
-
     if any(
         name in data.columns and data[name].head(-1).any() for name in TRANSITION_FLAGS
     ):
@@ -640,18 +483,18 @@ def table_episode(
     context = seed_context
     if owned_start is not None and owned_start > first_position:
         offset = owned_start - first_position
-        prefix = data.head(offset)
         first = max(0, offset - policy.context_length + 1)
         frames = []
-        for i, row in enumerate(prefix.slice(first).iter_rows(named=True), first):
+        for i in range(first, offset):
             frames.append(
                 ContextObservation(
                     observation={
-                        name: feature_value(row[name], name) for name in observations
+                        name: portable_value(values[i])
+                        for name, values in observation_values.items()
                     },
                     masked=masks[i],
                     previous_action=incoming[i],
-                    reward=reward_value(data[REWARD_COLUMN][i + 1], REWARD_COLUMN)
+                    reward=numeric_scalar(data[REWARD_COLUMN][i + 1], REWARD_COLUMN)
                     if REWARD_COLUMN in data.columns
                     and data[REWARD_COLUMN][i + 1] is not None
                     else None,
@@ -666,14 +509,10 @@ def table_episode(
         first_position += offset
         data = data.slice(offset)
         masks = masks[offset:]
+        observation_values = {
+            name: values[offset:] for name, values in observation_values.items()
+        }
 
-    # Strict boolean and length checks belong to TransitionColumns/SequenceEpisode.
-    observation_values = {
-        name: dense_media_column(data[name])
-        if compact_media and name.startswith(("__image:", "__image_mask:"))
-        else values(name, feature_value)
-        for name in observations
-    }
     data = data.slice(1)
     transitions = {
         field: optional_values(field, lambda value, _: value)
@@ -685,7 +524,8 @@ def table_episode(
         if current is not None and not current[-1]:
             raise ValueError("episode_end conflicts with the recorded final boundary")
         transitions[declared] = (False,) * (len(data) - 1) + (True,)
-    return SequenceEpisode(
+    episode_type = ProjectedEpisode if projected else SequenceEpisode
+    return episode_type(
         sequence_id=int(sequence_id),
         episode_id=episode_namespace + episode_identity(sequence_id, identity),
         context=context,
@@ -702,7 +542,7 @@ def table_episode(
         else None,
         transitions=TransitionColumns(
             **transitions,
-            rewards=optional_values(REWARD_COLUMN, reward_value),
+            rewards=optional_values(REWARD_COLUMN, numeric_scalar),
         ),
     )
 
@@ -713,22 +553,15 @@ def table_episodes(
     *,
     directory=None,
     consistent=(),
+    stored_policy=None,
 ):
-    from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
-
-    paths = resolved.paths
+    view = resolved.view
     source = resolved.declaration
-    prepared = resolved.kind == "prepared"
-    view = (
-        IndexedView.load(paths[0])
-        if prepared and len(paths) == 1 and is_indexed_view(paths[0])
-        else None
-    )
     if set(source.columns.observations) - set(policy.observation_columns) or set(
         source.columns.static_inputs
     ) - set(policy.static_columns):
         raise ValueError("table columns must name declared policy features")
-    static_path, image_store = resolved.static_path, resolved.image_store
+    static_path, image_store = resolved.static_path, None
     manifest = resolved.manifest or {}
     provenance = (
         (view.dataset if view else manifest).get("provenance")
@@ -753,56 +586,39 @@ def table_episodes(
         } | source.action_columns
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
-    windows = {}
+    metadata = resolved.metadata
+    excluded = (
+        (set(policy.observation_columns) | set(policy.static_columns))
+        - (set(stored_policy.observation_columns) | set(stored_policy.static_columns))
+        if stored_policy
+        else set()
+    )
     if view is not None:
-        table, metadata = (
-            IndexedEpisodeTable(view, policy.context_length),
-            view.metadata(),
-        )
-        for label, configured, stored in (
-            ("metadata", resolved.metadata_path, view.metadata_path),
-            ("static data", static_path, view.static_path),
-        ):
-            if configured and (
-                not stored or Path(configured).resolve() != Path(stored).resolve()
-            ):
-                raise ValueError(f"Indexed sources resolve {label} from the view")
-        static_path = view.static_path
-        if not metadata.indexed_inline_media:
-            image_store = view.image_store()
+        table = IndexedEpisodeTable(view, policy.context_length, exclude=excluded)
+        assert metadata is not None
+        if stored_policy is None and not metadata.indexed_inline_media:
+            image_store = cast("ImageStore | None", view.image_store())
     else:
-        bounds = None
-        if prepared:
-            rows, bounds = prepared_table(resolved, windows=windows)
-            data = rows.lazy()
-        else:
-            data = scan_tables(paths, consistent=consistent)
-            if manifest.get("sequence_metadata"):
-                if static_path is None:
-                    raise ValueError("Sequence metadata requires a static table path")
-                identities = pl.scan_parquet(static_path).select(
-                    "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
-                )
-                data = data.join(identities, on="sequenceId", validate="m:1")
+        data = scan_tables(resolved.paths, consistent=consistent).drop(
+            excluded, strict=False
+        )
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
-            raise ValueError("policy tables require sequenceId and itemPosition")
-        table = IndexedTable(data, "sequenceId", bounds=bounds, directory=directory)
-        metadata = resolved.metadata
-        if (
-            prepared
-            and metadata
-            and (metadata.image_sources or metadata.preconditioning_image)
-        ):
-            image_store = ImageStore(
-                metadata.image_sources,
-                metadata.preconditioning_image,
-                str(resolved.project_root),
+            raise ValueError(
+                "Policy tables require sequenceId and itemPosition. "
+                "For prepared data, select an indexed split manifest."
             )
+        if manifest.get("sequence_metadata"):
+            assert static_path is not None
+            identities = pl.scan_parquet(static_path).select(
+                "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
+            )
+            data = data.join(identities, on="sequenceId", validate="m:1")
+        table = IndexedTable(data, "sequenceId", directory=directory)
 
     static_table = None
     if static_path:
         static_table = IndexedTable(
-            scan_tables((Path(static_path),)),
+            scan_tables((Path(static_path),)).drop(excluded, strict=False),
             "sequenceId",
             directory=directory / "static" if directory else None,
         )
@@ -813,21 +629,26 @@ def table_episodes(
             raise ValueError(
                 "static data must cover every selected sequence ID without duplicates"
             )
+    decoder = (
+        view.decoder
+        if view is not None
+        else (FeatureDecoder(metadata) if source.encoding == "model" else None)
+    )
     return [
         TableEpisodeReference(
             source,
-            policy,
+            stored_policy or policy,
             identity,
             table,
             metadata=metadata,
-            prepared=prepared,
+            decoder=decoder,
             static_table=static_table,
             image_store=image_store,
             action_mapping=action_mapping,
             mask_column=mask_column,
             recorded_mask_column=recorded_mask_column,
             seed=sequence_seeds.get(str(identity)),
-            windows=windows.get(identity),
+            projected=stored_policy is not None,
         )
         for identity in table.ranges
     ]

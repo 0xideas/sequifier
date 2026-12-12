@@ -160,10 +160,10 @@ class PreparedTrainingInputs:
         dependencies.include_files(inputs.dependencies, preferences.values())
         return sources, preferences, dependencies
 
-    def source(self, declaration, root, *, metadata=None):
+    def source(self, declaration, root):
         key = json.dumps((str(root), declaration.model_dump(mode="json")))
         if key not in self._sources:
-            self._sources[key] = resolve_source(declaration, root, metadata=metadata)
+            self._sources[key] = resolve_source(declaration, root)
         return self._sources[key]
 
     def resolve(self, config):
