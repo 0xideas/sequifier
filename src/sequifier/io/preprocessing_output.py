@@ -42,16 +42,10 @@ class WindowOutput:
         self.time_index_name = f"data/{run.data_name_root}-image-time-index.parquet"
         self.video_index_dir = f"data/{run.data_name_root}-video-indexes"
 
-    def time_index_path(self):
-        return Path(self.run.config.project_root) / self.time_index_name
-
     @property
     def cleanup_checkpoint(self):
         scratch = Path(self.run.config.project_root) / "data" / self.run.target_dir
         return scratch / "windows-complete.json"
-
-    def bind_media(self, manifest):
-        """Materialized media references already use project-relative paths."""
 
     def training_sequence_ids(self):
         run = self.run
@@ -184,46 +178,19 @@ class WindowOutput:
 
 class IndexedOutput:
     indexed: Literal[True] = True
-    time_index_name = "item-times.parquet"
 
     def __init__(self, run, writer, *, prediction=False):
         self.prediction = prediction
         self.run = run
         self.writer = writer
         self.metadata = {}
-        self.video_index_dir = str(writer.root / "video-indexes")
+        index_dir = writer.workspace if run.config.embed_media else writer.root
+        self.time_index_name = index_dir / "item-times.parquet"
+        self.video_index_dir = index_dir / "video-indexes"
         run.target_dir = str(writer.root / "scratch")
 
     def training_sequence_ids(self):
         return self.writer.split_sequence_ids(0)
-
-    def time_index_path(self):
-        path = self.writer.root / self.time_index_name
-        self.writer.files.append(path)
-        return path
-
-    def bind_media(self, manifest):
-        run = self.run
-        import os
-
-        destination = run.config._published_directory or self.writer.destination
-
-        def media_path(path):
-            return os.path.relpath(Path(run.config.project_root) / path, destination)
-
-        for name, source in manifest["image_sources"].items():
-            source["path"] = media_path(run.config.image_sources[name].path)
-            paths = source.get("video_index_paths", {})
-            for sequence, path in paths.items():
-                index_path = Path(path)
-                self.writer.files.append(index_path)
-                paths[sequence] = str(index_path.relative_to(self.writer.root))
-        if prefix := manifest.get("preconditioning_image"):
-            assert run.config.preconditioning_image is not None
-            prefix["paths"] = {
-                name: media_path(path)
-                for name, path in run.config.preconditioning_image.paths.items()
-            }
 
     def write_static(self, static, fields):
         self.writer.write_static(static)
@@ -291,6 +258,8 @@ class IndexedOutput:
             if run.config.metadata_config_path
             else None
         )
+        if run.media:
+            self.metadata.update(run.media.publish(self.writer, run.config))
         self.writer.publish(
             self.metadata,
             feature_columns=self.feature_columns,

@@ -18,6 +18,7 @@ from sequifier.io.feature_fitting import FeatureDecoder
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
     ContextObservation,
+    ProjectedEpisode,
     SequenceEpisode,
     TransitionColumns,
     episode_identity,
@@ -28,7 +29,6 @@ from sequifier.trajectory.row_layout import ACTION_METADATA
 
 if TYPE_CHECKING:
     from sequifier.io.images import ImageStore
-    from sequifier.io.indexed_sequences import IndexedImageStore
     from sequifier.trajectory.sources import ResolvedSequenceSource
 
 GROUP_COLUMN = "groupId"
@@ -119,7 +119,8 @@ class IndexedTable:
 class IndexedEpisodeTable:
     """Read split-owned episodes directly from the committed sequence store."""
 
-    def __init__(self, view, context_length):
+    def __init__(self, view, context_length, *, exclude=()):
+        self.exclude = exclude
         self.context_length = context_length
         self.view = view
         self.windows_by_width = {}
@@ -154,7 +155,10 @@ class IndexedEpisodeTable:
         )
         record = self.view.dataset["sequences"][str(identity)]
         rows = self.view.read(
-            identity, max(record["position"], min(history, start - 1)), end
+            identity,
+            max(record["position"], min(history, start - 1)),
+            end,
+            exclude=self.exclude,
         )
         for field, column in (
             ("episode_id", SEQUENCE_NAME_COLUMN),
@@ -212,11 +216,12 @@ class TableEpisodeReference:
     metadata: DatasetMetadata | None = None
     decoder: FeatureDecoder | None = None
     static_table: IndexedTable | None = None
-    image_store: ImageStore | IndexedImageStore | None = None
+    image_store: ImageStore | None = None
     action_mapping: dict | None = None
     mask_column: str | None = None
     recorded_mask_column: str | None = None
     seed: dict | None = None
+    projected: bool = False
 
     @property
     def prepared(self):
@@ -260,27 +265,15 @@ class TableEpisodeReference:
                     payload, self.metadata, self.policy.observation_columns
                 )
             context = CONTEXT_RECORDS.validate_json(payload)
+            if self.image_store is not None:
+                context = self.image_store.complete_context(
+                    context, self.sequence_id, data["itemPosition"][0]
+                )
         static_data = rows.static
         if self.image_store is not None:
-            import torch
-
-            images, masks = self.image_store.gather(
-                torch.tensor([int(self.sequence_id)]),
-                torch.tensor([data["itemPosition"].to_list()]),
-                torch.ones((1, len(data)), dtype=torch.bool),
+            data, static_data = self.image_store.attach_to_rows(
+                self.sequence_id, data, static_data
             )
-            for name, value in {**images, **masks}.items():
-                if name == "__preconditioning_image":
-                    if static_data is None:
-                        data = data.with_columns(
-                            pl.Series(name, [value[0].tolist()] * len(data))
-                        )
-                    else:
-                        static_data = static_data.with_columns(
-                            pl.Series(name, [value[0].tolist()])
-                        )
-                else:
-                    data = data.with_columns(pl.Series(name, value[0].tolist()))
         return table_episode(
             data,
             self.policy,
@@ -302,6 +295,7 @@ class TableEpisodeReference:
             ordered=True,
             allow_fragment=self.prepared,
             compact_media=compact_media,
+            projected=self.projected,
         )
 
 
@@ -351,6 +345,7 @@ def table_episode(
     ordered=False,
     allow_fragment=False,
     compact_media=False,
+    projected=False,
 ) -> SequenceEpisode:
     """Read an episode using the policy's canonical feature names."""
     if not ordered:
@@ -552,7 +547,8 @@ def table_episode(
         if current is not None and not current[-1]:
             raise ValueError("episode_end conflicts with the recorded final boundary")
         transitions[declared] = (False,) * (len(data) - 1) + (True,)
-    return SequenceEpisode(
+    episode_type = ProjectedEpisode if projected else SequenceEpisode
+    return episode_type(
         sequence_id=int(sequence_id),
         episode_id=episode_namespace + episode_identity(sequence_id, identity),
         context=context,
@@ -580,6 +576,7 @@ def table_episodes(
     *,
     directory=None,
     consistent=(),
+    stored_policy=None,
 ):
     view = resolved.view
     source = resolved.declaration
@@ -587,7 +584,7 @@ def table_episodes(
         source.columns.static_inputs
     ) - set(policy.static_columns):
         raise ValueError("table columns must name declared policy features")
-    static_path, image_store = resolved.static_path, resolved.image_store
+    static_path, image_store = resolved.static_path, None
     manifest = resolved.manifest or {}
     provenance = (
         (view.dataset if view else manifest).get("provenance")
@@ -613,13 +610,21 @@ def table_episodes(
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
     metadata = resolved.metadata
+    excluded = (
+        (set(policy.observation_columns) | set(policy.static_columns))
+        - (set(stored_policy.observation_columns) | set(stored_policy.static_columns))
+        if stored_policy
+        else set()
+    )
     if view is not None:
-        table = IndexedEpisodeTable(view, policy.context_length)
+        table = IndexedEpisodeTable(view, policy.context_length, exclude=excluded)
         assert metadata is not None
-        if not metadata.indexed_inline_media:
-            image_store = view.image_store()
+        if stored_policy is None and not metadata.indexed_inline_media:
+            image_store = cast("ImageStore | None", view.image_store())
     else:
-        data = scan_tables(resolved.paths, consistent=consistent)
+        data = scan_tables(resolved.paths, consistent=consistent).drop(
+            excluded, strict=False
+        )
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
             raise ValueError(
                 "Policy tables require sequenceId and itemPosition. "
@@ -636,7 +641,7 @@ def table_episodes(
     static_table = None
     if static_path:
         static_table = IndexedTable(
-            scan_tables((Path(static_path),)),
+            scan_tables((Path(static_path),)).drop(excluded, strict=False),
             "sequenceId",
             directory=directory / "static" if directory else None,
         )
@@ -655,7 +660,7 @@ def table_episodes(
     return [
         TableEpisodeReference(
             source,
-            policy,
+            stored_policy or policy,
             identity,
             table,
             metadata=metadata,
@@ -666,6 +671,7 @@ def table_episodes(
             mask_column=mask_column,
             recorded_mask_column=recorded_mask_column,
             seed=sequence_seeds.get(str(identity)),
+            projected=stored_policy is not None,
         )
         for identity in table.ranges
     ]

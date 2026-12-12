@@ -11,7 +11,6 @@ from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.contract_versions import ContractVersions, require_contract_version
 
 if TYPE_CHECKING:
-    from sequifier.io.images import ImageStore
     from sequifier.io.indexed_sequences import IndexedView
 
 
@@ -78,7 +77,6 @@ class ResolvedSequenceSource:
     static_path: Path | None
     dependencies: DependencyManifest
     manifest: dict | None = None
-    image_store: "ImageStore | None" = None
 
     def provenance(self):
         """Confirm the published dataset still describes the inputs we read."""

@@ -1,7 +1,6 @@
 """Validate original image media and read aligned frames without rewriting it."""
 
 import json
-import os
 import re
 import tempfile
 from bisect import bisect_right
@@ -14,11 +13,15 @@ from typing import Any, BinaryIO
 import polars as pl
 import torch
 
-from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
+from sequifier.config.image_config import (
+    ImageSourceConfig,
+    PreconditioningImageConfig,
+    image_columns,
+)
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.helpers import normalize_path
 from sequifier.io.sequence import validate_sequence_ids
-from sequifier.planning.artifacts import ProjectFiles, comparison
+from sequifier.planning.artifacts import comparison
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
@@ -282,150 +285,6 @@ def _source_frame_times(
     if any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("Image frame times must increase")
     return times
-
-
-def validate_sources(
-    sources: dict[str, ImageSourceConfig],
-    preconditioning: PreconditioningImageConfig | None,
-    sequence_lengths: dict[int, int],
-    project_root: str,
-    item_times: dict[int, list[int]] | None = None,
-    time_mode: str | None = None,
-    time_index_path: str | None = None,
-    video_index_dir: str | None = None,
-) -> dict[str, Any]:
-    """Return a small source manifest after checking every original image/frame."""
-    from PIL import Image
-
-    if not sequence_lengths:
-        raise ValueError("Image sources require at least one sequence")
-    manifest: dict[str, Any] = {"image_sources": {}, "preconditioning_image": None}
-    video_index_paths: dict[str, dict[int, str]] = {}
-    for view_index, (name, source) in enumerate(sources.items()):
-        if source.path is None:
-            raise ValueError(f"Image view {name!r} needs a source path")
-        index, timing, filename_mode = _index(
-            source.path, project_root, kind=source.type
-        )
-        timed = filename_mode != "none"
-        representation = filename_mode.rsplit(":", 1)[-1] if timed else None
-        if timed and (
-            item_times is None or time_mode is None or time_index_path is None
-        ):
-            raise ValueError(f"Image view {name!r} requires time_alignment_column")
-        if timed and representation != time_mode:
-            raise ValueError(
-                f"Image view {name!r} uses {representation} time but "
-                f"time_alignment_column uses {time_mode} time"
-            )
-        if timed and source.max_frames_per_item is None:
-            raise ValueError(f"Timed image view {name!r} requires max_frames_per_item")
-        if set(index) != set(sequence_lengths):
-            raise ValueError(
-                f"Image view {name!r} sequence IDs differ from tabular data: "
-                f"missing={sorted(set(sequence_lengths) - set(index))[:10]}, "
-                f"extra={sorted(set(index) - set(sequence_lengths))[:10]}"
-            )
-        for sequence_id, length in sequence_lengths.items():
-            files = index[sequence_id]
-            expected = source.alignment.expected_frames(length)
-            record: dict[str, Any] | None = None
-            if source.type == "images":
-                required = len(files) if timed else expected
-                if set(files) != set(range(required)):
-                    raise ValueError(
-                        f"Image view {name!r}, sequence {sequence_id}: expected "
-                        f"frame indices 0..{required - 1}, found {sorted(files)}"
-                    )
-                for file in files.values():
-                    try:
-                        with Image.open(file) as image:
-                            image.verify()
-                    except Exception as error:
-                        raise ValueError(
-                            f"Cannot decode image {file}: {error}"
-                        ) from error
-            else:
-                if set(files) != {0}:
-                    raise ValueError(
-                        f"Video view {name!r}, sequence {sequence_id} needs one video"
-                    )
-                if video_index_dir is None:
-                    raise ValueError("Video sources need a generated index directory")
-                record = _scan_video(files[0])
-                if not timed and (actual := len(record["pts"])) != expected:
-                    raise ValueError(
-                        f"Video view {name!r}, sequence {sequence_id}: "
-                        f"expected {expected} decoded frames, found {actual}"
-                    )
-            if timed:
-                times = _source_frame_times(
-                    source,
-                    files,
-                    timing[sequence_id],
-                    filename_mode,
-                    record["frame_times_ms"] if record is not None else None,
-                )
-                if not times:
-                    raise ValueError(
-                        f"Image view {name!r}, sequence {sequence_id} has no frames"
-                    )
-                assert item_times is not None
-                if (
-                    sequence_id not in item_times
-                    or len(item_times[sequence_id]) != length
-                ):
-                    raise ValueError(f"Missing item times for sequence {sequence_id}")
-                if times[0] > item_times[sequence_id][0]:
-                    raise ValueError(
-                        f"Image view {name!r}, sequence {sequence_id} starts after its first item"
-                    )
-            if record is not None:
-                assert video_index_dir is not None
-                directory = Path(normalize_path(video_index_dir, project_root))
-                directory.mkdir(parents=True, exist_ok=True)
-                relative = f"{video_index_dir}/view-{view_index}-{sequence_id}.json"
-                destination = Path(normalize_path(relative, project_root))
-                temporary = destination.with_suffix(".json.tmp")
-                with temporary.open("w") as file:
-                    json.dump(record, file, separators=(",", ":"))
-                os.replace(temporary, destination)
-                video_index_paths.setdefault(name, {})[sequence_id] = relative
-        manifest["image_sources"][name] = {
-            **source.model_dump(mode="json", exclude={"path"}),
-            "path": ProjectFiles(project_root).name(source.path),
-            "timing_mode": representation,
-            "time_index_path": time_index_path if timed else None,
-            "video_index_paths": video_index_paths.get(name, {}),
-        }
-    if preconditioning is not None:
-        if preconditioning.paths is None:
-            raise ValueError("Preconditioning images need a source path")
-        for name, path in preconditioning.views.items():
-            index, _, _ = _index(
-                path, project_root, kind="images", preconditioning=True
-            )
-            if set(index) != set(sequence_lengths):
-                raise ValueError(
-                    f"Preconditioning view {name!r} requires one image per sequence"
-                )
-            for frames in index.values():
-                try:
-                    with Image.open(frames[0]) as image:
-                        image.verify()
-                except Exception as error:
-                    raise ValueError(
-                        f"Cannot decode preconditioning image {frames[0]}: {error}"
-                    ) from error
-        manifest["preconditioning_image"] = {
-            **preconditioning.model_dump(mode="json", exclude={"paths"}),
-            "view_names": sorted(preconditioning.views),
-            "paths": {
-                name: ProjectFiles(project_root).name(path)
-                for name, path in preconditioning.views.items()
-            },
-        }
-    return manifest
 
 
 class ImageStore:
@@ -730,7 +589,11 @@ class ImageStore:
                             backward=True,
                         )
                         for decoded in container.decode(video=0):
-                            number = index.by_pts.get(decoded.pts)
+                            number = (
+                                index.by_pts.get(decoded.pts)
+                                if decoded.pts is not None
+                                else None
+                            )
                             if number in pending:
                                 self._cache_frame(
                                     path, number, source, decoded.to_image()
@@ -781,6 +644,74 @@ class ImageStore:
         positions: torch.Tensor,
         valid: torch.Tensor,
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        inputs, masks = self._gather_frames(sequence_ids, positions, valid)
+        if self.preconditioning is not None:
+            inputs["__preconditioning_image"] = self.gather_prefix(sequence_ids)
+        return inputs, masks
+
+    def gather_prefix(self, sequence_ids):
+        assert self.prefix_indices is not None and self.preconditioning is not None
+        crop = self.preconditioning.crop_size
+        prefix = torch.empty(
+            len(sequence_ids),
+            len(self.prefix_indices),
+            3,
+            crop,
+            crop,
+            dtype=torch.uint8,
+        )
+        for row, sequence in enumerate(sequence_ids):
+            for view, index in enumerate(self.prefix_indices.values()):
+                prefix[row, view] = self._decode(
+                    index[int(sequence)][0], 0, self.preconditioning
+                )
+        return prefix
+
+    def sequence_frames(self, sequence, positions):
+        """Gather temporal columns for a single sequence at original item positions."""
+        positions = torch.tensor([list(positions)], dtype=torch.long)
+        inputs, masks = self._gather_frames(
+            torch.tensor([sequence]),
+            positions,
+            torch.ones_like(positions, dtype=torch.bool),
+        )
+        return {key: value[0] for key, value in (inputs | masks).items()}
+
+    def attach_to_rows(self, sequence, rows, static=None):
+        """Attach aligned media to the observation and static tables of one episode."""
+        frames = self.sequence_frames(sequence, rows["itemPosition"])
+        rows = rows.with_columns(pl.Series(k, v.numpy()) for k, v in frames.items())
+        if self.preconditioning:
+            prefix = pl.Series(
+                "__preconditioning_image", self.gather_prefix([sequence]).numpy()
+            )
+            if static is None:
+                rows = rows.with_columns(pl.lit(prefix).first().alias(prefix.name))
+            else:
+                static = static.with_columns(prefix)
+        return rows, static
+
+    def complete_context(self, context, sequence, first_position):
+        """Restore reference-backed history preceding the first stored observation."""
+        required = image_columns(self.sources)
+        start = first_position - len(context)
+        missing = [
+            i
+            for i, step in enumerate(context)
+            if start + i >= 0 and required - step.observation.keys()
+        ]
+        if not missing:
+            return context
+        frames = self.sequence_frames(sequence, [start + i for i in missing])
+        result = list(context)
+        for offset, i in enumerate(missing):
+            values = {name: tensor[offset].tolist() for name, tensor in frames.items()}
+            result[i] = context[i].model_copy(
+                update={"observation": values | context[i].observation}
+            )
+        return tuple(result)
+
+    def _gather_frames(self, sequence_ids, positions, valid):
         inputs: dict[str, torch.Tensor] = {}
         masks: dict[str, torch.Tensor] = {}
         batch, time = positions.shape
@@ -850,15 +781,4 @@ class ImageStore:
                 mask[row, step, slot] = True
             inputs[f"__image:{name}"] = images
             masks[f"__image_mask:{name}"] = mask
-        if self.prefix_indices is not None and self.preconditioning is not None:
-            crop = self.preconditioning.crop_size
-            prefix = torch.zeros(
-                batch, len(self.prefix_indices), 3, crop, crop, dtype=torch.uint8
-            )
-            for row in range(batch):
-                for view, index in enumerate(self.prefix_indices.values()):
-                    prefix[row, view] = self._decode(
-                        index[int(sequence_ids[row])][0], 0, self.preconditioning
-                    )
-            inputs["__preconditioning_image"] = prefix
         return inputs, masks

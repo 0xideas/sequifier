@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 import torch
 
 from sequifier.config.depth_layout import depth_mask_metadata_key
+from sequifier.config.image_config import image_columns
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
@@ -713,7 +714,9 @@ class IndexedView:
                     "curriculum": [],
                 }
 
-    def read(self, sequence, start=None, end=None, columns=None) -> pl.DataFrame:
+    def read(
+        self, sequence, start=None, end=None, columns=None, *, exclude=()
+    ) -> pl.DataFrame:
         record = self.dataset["sequences"][str(sequence)]
         first = record["position"]
         low = 0 if start is None else max(0, start - first)
@@ -725,6 +728,9 @@ class IndexedView:
             first_group = bisect_right(offsets, low) - 1
             stop_group = bisect_right(offsets, high - 1)
             groups = range(first_group, stop_group)
+            if exclude:
+                names = file.schema_arrow.names if columns is None else columns
+                columns = [name for name in names if name not in exclude]
             table = file.read_row_groups(list(groups), columns=columns)
             frame = pl.DataFrame(table.slice(low - offsets[first_group], high - low))
             if "sequenceId" in frame.columns:
@@ -929,8 +935,7 @@ def _stored_feature_columns(metadata):
         depth_mask_metadata_key(name) for name in metadata.depth_layouts.root
     )
     if metadata.indexed_inline_media:
-        for name in metadata.image_sources:
-            columns.update((f"__image:{name}", f"__image_mask:{name}"))
+        columns.update(image_columns(metadata.image_sources))
     return columns | {"sequenceId", "itemPosition"}
 
 

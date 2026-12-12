@@ -63,7 +63,8 @@ from sequifier.io.feature_fitting import (
     mask_expression,
     validate_cardinality_values,
 )
-from sequifier.io.images import _time_ms, item_time_mode, media_files, validate_sources
+from sequifier.io.images import media_files
+from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.preprocess_pool import (
     create_preprocess_pool as _create_preprocess_pool,
 )
@@ -933,7 +934,6 @@ class Preprocessor:
 
         config = self.config
         self.output = output
-        self.image_time_rows: list[tuple[int, int, int]] = []
         self._frozen_metadata = frozen
         self.n_splits = len(config.window_lengths)
         self.storage_layout = StoredWindowLayout(
@@ -963,7 +963,10 @@ class Preprocessor:
         self.num_workers = config.num_workers or multiprocessing.cpu_count()
         self.has_sample_positions = False
         self.output_features: FittedColumns
-        self.image_manifest = self._validate_image_sources()
+        self.media = self._prepare_media()
+        self.image_manifest = {"time_alignment_column": config.time_alignment_column}
+        if self.media and not self.output.indexed:
+            self.image_manifest.update(self.media.metadata())
         self._setup_directories()
 
         self._read_sequence_identities()
@@ -1262,135 +1265,21 @@ class Preprocessor:
             auxiliary, on=coordinates, how="left", validate="1:1", maintain_order="left"
         )
 
-    def _validate_image_sources(self) -> dict[str, Any]:
+    def _prepare_media(self) -> MediaBinding | None:
         if not self.config.image_sources and self.config.preconditioning_image is None:
-            return {"time_alignment_column": self.config.time_alignment_column}
-        if self.config.depth_layouts:
-            files = self.raw_table_files()
-            positions_by_sequence: dict[int, set[int]] = {}
-            rows_read = 0
-            for file in files:
-                remaining = (
-                    None
-                    if self.config.max_rows is None
-                    else self.config.max_rows - rows_read
-                )
-                if remaining is not None and remaining <= 0:
-                    break
-                coordinates = read_data(
-                    file, self.config.read_format, columns=list(INPUT_METADATA_COLUMNS)
-                )
-                if remaining is not None:
-                    coordinates = coordinates.slice(0, remaining)
-                rows_read += coordinates.height
-                for sequence_id, item in coordinates.iter_rows():
-                    if (
-                        isinstance(sequence_id, bool)
-                        or isinstance(item, bool)
-                        or not isinstance(sequence_id, int)
-                        or not isinstance(item, int)
-                    ):
-                        raise ValueError("Image sequence coordinates must be integers")
-                    positions_by_sequence.setdefault(sequence_id, set()).add(item)
-            summaries = {
-                sequence_id: [min(items), max(items), len(items), 1]
-                for sequence_id, items in positions_by_sequence.items()
-            }
-            _validate_folder_summaries(summaries)
-        elif os.path.isfile(self.config.preprocessing_data_path):
-            _, summaries, _ = _audit_folder_file(
-                (
-                    self.config.preprocessing_data_path,
-                    self.config.read_format,
-                    self.config.max_rows,
-                    None,
-                )
-            )
-        else:
-            files = self.raw_table_files()
-            _, summaries, _ = _audit_folder_sequence_summaries(
-                files, self.config.read_format, self.config.max_rows, num_workers=1
-            )
-        if any(summary[0] != 0 for summary in summaries.values()):
-            raise ValueError("Image sequences require itemPosition to start at zero")
-        item_times = None
-        time_mode = None
-        time_index_path = None
-        if self.config.time_alignment_column is not None:
-            files = self.raw_table_files()
-            rows_read = 0
-            values_by_sequence: dict[int, dict[int, int]] = {}
-            for file in files:
-                remaining = (
-                    None
-                    if self.config.max_rows is None
-                    else self.config.max_rows - rows_read
-                )
-                if remaining is not None and remaining <= 0:
-                    break
-                data = read_data(
-                    file,
-                    self.config.read_format,
-                    columns=[
-                        "sequenceId",
-                        "itemPosition",
-                        self.config.time_alignment_column,
-                    ],
-                )
-                if remaining is not None:
-                    data = data.slice(0, remaining)
-                rows_read += data.height
-                for sequence_id, position, value in data.iter_rows():
-                    representation = item_time_mode(value)
-                    if time_mode is not None and time_mode != representation:
-                        raise ValueError(
-                            "time_alignment_column must use one time representation"
-                        )
-                    time_mode = representation
-                    stamp = _time_ms(value, absolute=representation == "absolute")
-                    positions = values_by_sequence.setdefault(int(sequence_id), {})
-                    if int(position) in positions:
-                        if (
-                            self.config.depth_layouts
-                            and positions[int(position)] == stamp
-                        ):
-                            continue
-                        raise ValueError("Duplicate item time coordinate")
-                    positions[int(position)] = stamp
-            item_times = {}
-            for sequence_id, length in (
-                (sid, summary[2]) for sid, summary in summaries.items()
-            ):
-                positions = values_by_sequence.get(sequence_id, {})
-                if set(positions) != set(range(length)):
-                    raise ValueError(
-                        f"Incomplete time alignment for sequence {sequence_id}"
-                    )
-                times = [positions[item] for item in range(length)]
-                if time_mode == "relative" and times[0] != 0:
-                    raise ValueError("Relative item time must start at 000000000")
-                if any(b <= a for a, b in zip(times, times[1:])):
-                    raise ValueError(
-                        f"Item times must increase for sequence {sequence_id}"
-                    )
-                item_times[sequence_id] = times
-                self.image_time_rows.extend(
-                    (sequence_id, item, stamp) for item, stamp in enumerate(times)
-                )
-            time_index_path = self.output.time_index_name
-        manifest = validate_sources(
+            return None
+        return prepare_media(
             self.config.image_sources,
             self.config.preconditioning_image,
-            {sequence_id: summary[2] for sequence_id, summary in summaries.items()},
+            self.raw_table_files(),
             self.config.project_root,
-            item_times=item_times,
-            time_mode=time_mode,
-            time_index_path=time_index_path,
+            time_column=self.config.time_alignment_column,
+            time_index_path=self.output.time_index_name,
             video_index_dir=self.output.video_index_dir,
+            max_rows=self.config.max_rows,
+            repeated=bool(self.config.depth_layouts),
+            read_format=self.config.read_format,
         )
-        self.output.bind_media(manifest)
-        manifest["time_alignment_column"] = self.config.time_alignment_column
-        return manifest
 
     def _load_static_source(self) -> Optional[pl.DataFrame]:
         """Validate the one-to-one source table before writing any windows."""
@@ -1932,12 +1821,6 @@ class Preprocessor:
     @beartype
     def _export_metadata(self, fitted: FittedColumns) -> None:
         """Write metadata config JSON for training/inference."""
-        if self.image_time_rows:
-            pl.DataFrame(
-                self.image_time_rows,
-                schema=["sequenceId", "itemPosition", "timeMs"],
-                orient="row",
-            ).write_parquet(self.output.time_index_path())
         self.output_features = fitted
         data_driven_config = {
             **fitted.metadata(),

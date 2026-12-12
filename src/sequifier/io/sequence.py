@@ -235,6 +235,12 @@ class SequenceEpisode(BaseModel):
         return None
 
 
+class ProjectedEpisode(SequenceEpisode):
+    """Physical table columns can be empty for an image-only observation schema."""
+
+    observations: dict[str, MediaColumn | tuple[JsonValue, ...]]
+
+
 # Sequence metadata carries the history supplied when collection starts.
 CONTEXT_RECORDS = TypeAdapter(tuple[ContextObservation, ...])
 

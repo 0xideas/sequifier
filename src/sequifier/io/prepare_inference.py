@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
-from sequifier.config.image_config import bind_image_paths
+from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.io.categorical import is_hash_bucket_label
@@ -17,6 +17,7 @@ from sequifier.io.indexed_sequences import (
     IndexedView,
     is_indexed_view,
 )
+from sequifier.io.media_preparation import MediaBinding
 
 
 def is_sequence_input(path, read_format):
@@ -169,11 +170,7 @@ def _prepare_inference(
         raise ValueError("sequenceId must contain non-null integers")
     input_layouts = metadata.depth_layouts.relevant_layouts(temporal_columns)
     depth = bool(input_layouts)
-    media_columns = {
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
-    }
+    media_columns = image_columns(metadata.image_sources)
     inline_media = False
     if (
         sequence_table is not None
@@ -270,6 +267,8 @@ def encode_seed_context(payload, metadata, observations):
         for name in observations
         if name in metadata.column_data_types and name in rows.columns
     ]
+    if not active:
+        return payload
     encoded, fitted = _encode_recorded_features(rows, active, metadata)
     encoded = _mask_features(
         encoded,
@@ -335,12 +334,9 @@ def _prepare_structured_rollout(
             "Structured rollout preparation requires the recorded image inputs"
         )
     layouts = metadata.depth_layouts.relevant_layouts(columns)
-    extra = [depth_mask_metadata_key(name) for name in layouts.root]
-    extra.extend(
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
-    )
+    extra = image_columns(metadata.image_sources) | {
+        depth_mask_metadata_key(name) for name in layouts.root
+    }
     scan = pl.scan_parquet(source)
     mask = observation_mask(scan, mask_column)
     schema = scan.collect_schema()
@@ -425,20 +421,8 @@ def _prepare_structured_rollout(
                 "static_features_path": "static.parquet"
                 if static is not None
                 else None,
-                "indexed_inline_media": inline_media,
                 "raw_mask_column": mask_column,
-                "image_sources": {
-                    name: config.compatibility_signature()
-                    for name, config in metadata.image_sources.items()
-                },
-                "preconditioning_image": prefix.model_copy(
-                    update={
-                        "paths": None,
-                        "view_names": sorted(prefix.views),
-                    }
-                )
-                if prefix
-                else None,
+                **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
             original_metadata=snapshot,

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Generic, Literal, TypeVar
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, PrivateAttr, field_validator, model_validator
 
 from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import (
@@ -189,7 +189,10 @@ class PreparePolicyConfig(
         min_length=1,
         validation_alias=AliasChoices("indexed_output_path", "output_path"),
     )
+    _published_directory: Path | None = PrivateAttr(default=None)
+
     operation: Literal["prepare_policy"]
+    embed_media: bool = False
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     selected_columns: list[str] | None = None
     static_data_path: str | None = None

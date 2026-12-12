@@ -140,14 +140,19 @@ def _indexed_policy_frames(view, spec, config):
     provenance = view.dataset.get("provenance", {})
     action_mapping = config.action_columns or provenance.get("action_columns") or None
 
-    def sequence_seed(key):
+    def sequence_seed(key, first_position):
         record = view.dataset["sequences"][key]
         seed = record.get("trajectory") or provenance.get("sequence_seeds", {}).get(key)
-        if not seed:
+        if not seed or record["position"] != first_position:
             return None
         context = seed.get("context")
         from sequifier.io.prepare_inference import encode_seed_context
 
+        if context and media is not None:
+            frames = media.complete_context(
+                CONTEXT_RECORDS.validate_json(context), int(key), first_position
+            )
+            context = CONTEXT_RECORDS.dump_json(frames).decode()
         if context and config.rollout is None:
             context = encode_seed_context(context, metadata, spec.observation_columns)
         return {**seed, "context": context}
@@ -181,7 +186,9 @@ def _indexed_policy_frames(view, spec, config):
             config,
             decoder=view.decoder,
             action_mapping=action_mapping,
-            trajectory=sequence_seed(str(coordinate.sequenceId)),
+            trajectory=sequence_seed(
+                str(coordinate.sequenceId), rows["itemPosition"][0]
+            ),
         )
         return
     for key in sorted(view.dataset["sequences"], key=int):
@@ -198,7 +205,9 @@ def _indexed_policy_frames(view, spec, config):
                 config,
                 decoder=view.decoder,
                 action_mapping=action_mapping,
-                trajectory=sequence_seed(key),
+                trajectory=sequence_seed(
+                    key, view.dataset["sequences"][key]["position"]
+                ),
             )
             continue
         if sequence not in bounds:
@@ -226,7 +235,7 @@ def _indexed_policy_frames(view, spec, config):
                 config,
                 decoder=view.decoder,
                 action_mapping=action_mapping,
-                trajectory=sequence_seed(key),
+                trajectory=sequence_seed(key, rows["itemPosition"][0]),
             )
 
 
@@ -250,18 +259,7 @@ def _prepared_frame(
         )
     validate_sequence_ids(rows)
     if media is not None:
-        images, masks = media.gather(
-            torch.tensor([sequence]),
-            torch.tensor([rows["itemPosition"].to_list()]),
-            torch.ones((1, len(rows)), dtype=torch.bool),
-        )
-        for name, value in {**images, **masks}.items():
-            values = (
-                [value[0].tolist()] * len(rows)
-                if name == "__preconditioning_image"
-                else value[0].tolist()
-            )
-            rows = rows.with_columns(pl.Series(name, values))
+        rows, _ = media.attach_to_rows(sequence, rows)
     from sequifier.trajectory.tables import observation_mask
 
     mask_column = metadata.raw_mask_column
@@ -276,8 +274,7 @@ def _prepared_frame(
             if name not in {*spec.observation_columns, *spec.static_columns}
         }
     )
-    seed = trajectory if rows["itemPosition"][0] == 0 else None
-    seed = seed or {}
+    seed = trajectory or {}
     previous = None
     if start is not None and rows["itemPosition"][0] < start:
         previous = rows.filter(pl.col("itemPosition") < start)
