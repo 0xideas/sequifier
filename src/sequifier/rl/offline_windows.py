@@ -12,7 +12,7 @@ from sequifier.io.batch import SequifierInputs
 from sequifier.io.policy_dataset import EpisodeWindowSampler
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
-from sequifier.io.window_placement import WindowPlacement
+from sequifier.io.window_placement import WindowRange
 from sequifier.trajectory.tables import IndexedEpisodeTable, TableEpisodeReference
 
 
@@ -67,14 +67,14 @@ class ImitationWindows:
                 offset = max(1, source.metadata.max_target_offset)
             else:
                 width = context + 1
-                placement = WindowPlacement.for_split(
+                placement = WindowRange(
                     origin - prefix,
                     origin,
                     origin + length + 1,
                     width,
                     width,
                     arrivals=True,
-                )
+                ).placement()
                 coordinates = ((start, pad, width) for start, pad in placement)
                 offset = 1
             windows = []

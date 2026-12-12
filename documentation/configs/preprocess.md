@@ -286,8 +286,9 @@ PT output.
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment
 rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
-and each static feature once per sequence. Each split records its window coordinates.
-Readers use the fitted metadata to recover input units at the precision of the stored
+and each static feature once per sequence. Each split records its item ranges.
+Readers derive window coordinates from those ranges and the window placement
+settings. They use the fitted metadata to recover input units at the precision of the stored
 dtype. Categorical IDs recover their fitted label and type, or the reserved token or
 hash bucket they represent. The observation mask marks discarded measurements, and
 depth masks identify occupied slots. Incoming actions retain their presence on masked
@@ -592,9 +593,11 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 Set `indexed_output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
-store writes each item once and records window coordinates separately. The
-first split is `0.split.json`, the next is `1.split.json`, and so on. Keep the
-generated `metadata.json` as the original preprocessing metadata for that model.
+store packs complete sequences into shared Parquet shards. The dataset manifest
+locates each sequence by shard, starting row and length. The first split is
+`0.split.json`, the next is `1.split.json`, and so on. Keep the
+generated `metadata.json` as the preprocessing metadata for that model. A
+prepared prediction view also keeps the supplied original model metadata.
 For a store shared with policy phases, use `indexed_passthrough` to keep auxiliary
 columns such as `reward`, `terminated`, and `truncated` in
 their original representation. Training and evaluation phases can reference
@@ -694,8 +697,10 @@ a published dataset at the same path is reused with either setting of
 to discard partial work and start over. Import resumes
 after the last completed shard. Policy preparation reuses the saved episode
 schema, fitted feature metadata, and completed episodes. Supervised indexed
-preprocessing reuses completed item files and repeats feature fitting and window
-placement. Both indexed routes rebuild their split indexes before publication.
+preprocessing reuses completed item files and repeats feature fitting and split
+assignment. Both indexed routes pack the completed sequences at publication.
+Policy training computes episode eligibility for its selected policy when it
+first opens the corpus.
 
 Both indexed preprocessors record the inputs, settings, and resolved seed used for
 each new store. A repeated invocation checks them before reusing completed or

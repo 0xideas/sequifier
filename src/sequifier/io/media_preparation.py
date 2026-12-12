@@ -109,8 +109,8 @@ class MediaBinding:
         )
         if self.sources:
             for sequence, record in writer.sequences.items():
-                path = writer.root / record["path"]
-                record["offsets"] = _write_batches(
+                path = writer.item_path(sequence)
+                _write_batches(
                     path,
                     _embedded_frames(
                         path, sequence, store, _media_batch_size(frame_bytes)
@@ -172,15 +172,12 @@ def _embedded_frames(path, sequence, store, batch_size):
 
 
 def _write_batches(path, frames):
-    offsets = [0]
     with atomic_path(path, track=False) as temporary:
         tables = (rows.to_arrow() for rows in frames)
         first = next(tables)
         with pq.ParquetWriter(temporary, first.schema) as output:
             for table in chain((first,), tables):
                 output.write_table(table, row_group_size=len(table))
-                offsets.append(offsets[-1] + len(table))
-    return offsets
 
 
 def _coordinates(paths, time_column, max_rows, repeated, read_format):

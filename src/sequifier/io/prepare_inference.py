@@ -451,11 +451,7 @@ def resolve_inference_view(config, *, skip_metadata=False):
 
 def original_metadata_path(config, view):
     if view is not None:
-        return (
-            view.original_metadata_path
-            if view.view["view"] == "predict"
-            else view.metadata_path
-        )
+        return view.inference_metadata_path
     if config.metadata_config_path:
         return Path(config.project_root) / config.metadata_config_path
     return None

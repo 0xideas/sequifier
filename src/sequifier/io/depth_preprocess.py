@@ -646,7 +646,8 @@ def _render_depth_windows(
         for sid, first, count, assigned in sequences:
             encoded = {}
             order = deque()
-            for split, placement in plan.placements(first, count, assigned=assigned):
+            for split, interval in plan.ranges(first, count, assigned=assigned):
+                placement = interval.placement()
                 for subsequence, (start, pad) in enumerate(placement):
                     filename = shard_path(split, counts[split] // batches_per_file)
                     expected.add(filename)

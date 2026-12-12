@@ -22,13 +22,14 @@ from sequifier.io.feature_fitting import (
     FittingRules,
     cast_input_columns,
 )
-from sequifier.io.indexed_sequences import ROW_GROUP_SIZE, SplitIndexWriter
+from sequifier.io.indexed_sequences import ROW_GROUP_SIZE
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.sequence import seed_metadata
 from sequifier.io.window_placement import (
     SPLIT_VALUE_COLUMN,
     SplitWindowPlan,
     cutoff_intervals,
+    indexed_ranges,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
@@ -281,23 +282,10 @@ class EncodeEpisode:
 
         first = int(rows["itemPosition"][0])
         values = {name: rows[name].to_numpy() for name in self.stored_curriculum}
-        views = {}
-        for split, placement in fit.plan.placements(
+        ranges = fit.plan.ranges(
             first, len(rows), assigned=audit.assigned, bounds=audit.bounds
-        ):
-            path = self.workspace / f"view-{sequence_id}-{split}.parquet"
-            with atomic_path(path) as temporary:
-                index = SplitIndexWriter(temporary)
-                try:
-                    index.add(
-                        sequence_id,
-                        placement,
-                        placement.curriculum(values, first, sequence_id),
-                    )
-                    index.flush()
-                finally:
-                    index.close()
-            views[str(split)] = [placement.low, placement.high]
+        )
+        views = indexed_ranges(ranges, sequence_id, values)
         with atomic_path(
             self.workspace / f"encoded-{sequence_id}.parquet"
         ) as temporary:

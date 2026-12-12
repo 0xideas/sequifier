@@ -11,11 +11,11 @@ import polars as pl
 
 from sequifier.io.atomic import write_json_atomic
 from sequifier.io.pt_payload import load_pt_payload
+from sequifier.io.window_placement import indexed_ranges
 from sequifier.preprocess import (
     SPLIT_VALUE_COLUMN,
     WindowWritePlan,
     _batch_to_arrays,
-    _place_sequence_windows_for_splits,
     _process_batches_single_file,
     merge_window_outputs,
 )
@@ -227,18 +227,11 @@ class IndexedOutput:
         arrays = _batch_to_arrays(data, [])
         self.metadata["indexed_curriculum_columns"] = list(arrays.curriculum_values)
         for start, stop in zip(arrays.run_starts.tolist(), arrays.run_stops.tolist()):
-            views = (
-                {}
-                if self.prediction
-                else _place_sequence_windows_for_splits(
-                    arrays,
-                    start,
-                    stop,
-                    run.window_plan,
-                    assignments,
-                )
-            )
             seq = int(arrays.sequence_ids[start])
+            views = {}
+            if not self.prediction:
+                ranges = arrays.ranges(start, stop, run.window_plan, assignments)
+                views = indexed_ranges(ranges, seq, arrays.curriculum(start, stop))
             episode, group = run.sequence_identities.get(seq, (str(seq), None))
             self.writer.add(
                 data.slice(start, stop - start).drop(SPLIT_VALUE_COLUMN, strict=False),
@@ -255,7 +248,7 @@ class IndexedOutput:
         shutil.rmtree(Path(run.config.project_root) / "data" / run.target_dir)
         original = (
             Path(run.config.project_root) / run.config.metadata_config_path
-            if run.config.metadata_config_path
+            if self.prediction and run.config.metadata_config_path
             else None
         )
         if run.media:

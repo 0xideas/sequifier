@@ -82,7 +82,6 @@ from sequifier.io.window_placement import (
     SPLIT_VALUE_COLUMN,
     CutoffSplit,
     SplitWindowPlan,
-    WindowPlacement,
     cutoff_intervals,
 )
 from sequifier.special_tokens import (
@@ -141,6 +140,24 @@ class BatchArrays:
     split_values: Optional[np.ndarray]
     run_starts: np.ndarray
     run_stops: np.ndarray
+
+    def ranges(self, start, stop, plan, assignments):
+        sequence = int(self.sequence_ids[start])
+        assigned = assignments[sequence] if assignments is not None else None
+        bounds = None
+        if plan.cutoff:
+            if self.split_values is None:
+                raise ValueError("value_cutoff splitting requires split values")
+            bounds = cutoff_intervals(
+                self.split_values[start:stop], plan.cutoff.thresholds
+            )
+        first = int(self.item_positions[start])
+        return plan.ranges(first, stop - start, assigned=assigned, bounds=bounds)
+
+    def curriculum(self, start, stop):
+        return {
+            name: values[start:stop] for name, values in self.curriculum_values.items()
+        }
 
 
 @beartype
@@ -2835,36 +2852,6 @@ def _schema_for_split(schema: Any, width: int) -> Any:
     }
 
 
-def _place_sequence_windows_for_splits(
-    batch_arrays: BatchArrays,
-    run_start: int,
-    run_stop: int,
-    plan: SplitWindowPlan,
-    assignments: dict[int, int] | None,
-) -> dict[int, tuple[WindowPlacement, np.ndarray | None]]:
-    sequence_id = int(batch_arrays.sequence_ids[run_start])
-    length = run_stop - run_start
-    assigned = assignments[sequence_id] if assignments is not None else None
-    bounds = None
-    if plan.cutoff:
-        if batch_arrays.split_values is None:
-            raise ValueError("value_cutoff splitting requires split values")
-        bounds = cutoff_intervals(
-            batch_arrays.split_values[run_start:run_stop], plan.cutoff.thresholds
-        )
-    first = int(batch_arrays.item_positions[run_start])
-    curriculum = {
-        name: values[run_start:run_stop]
-        for name, values in batch_arrays.curriculum_values.items()
-    }
-    return {
-        split: (placement, placement.curriculum(curriculum, first, sequence_id))
-        for split, placement in plan.placements(
-            first, length, assigned=assigned, bounds=bounds
-        )
-    }
-
-
 @beartype
 def preprocess_batch(
     plan: WindowWritePlan, process_id: int, batch: pl.DataFrame
@@ -2886,15 +2873,22 @@ def preprocess_batch(
     def extract_for_run(
         run_start: int, run_stop: int
     ) -> dict[int, Optional[SequenceWindows]]:
-        placements = _place_sequence_windows_for_splits(
-            batch_arrays, run_start, run_stop, plan.windows, plan.assignments
-        )
-        return {
-            split: _dense_windows(
+        sequence = int(batch_arrays.sequence_ids[run_start])
+        curriculum = batch_arrays.curriculum(run_start, run_stop)
+        windows = {}
+        for split, interval in batch_arrays.ranges(
+            run_start, run_stop, plan.windows, plan.assignments
+        ):
+            placement = interval.placement()
+            samples = (
+                placement.curriculum(curriculum, interval.first, sequence)
+                if curriculum
+                else None
+            )
+            windows[split] = _dense_windows(
                 batch_arrays, run_start, run_stop, placement, samples, plan.columns
             )
-            for split, (placement, samples) in placements.items()
-        }
+        return windows
 
     writers = (
         _MergedLongOutputWriters(

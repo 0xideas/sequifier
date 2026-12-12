@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -15,6 +14,7 @@ from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.io.feature_fitting import FeatureDecoder
+from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
     ContextObservation,
@@ -85,35 +85,22 @@ class IndexedTable:
             else [sequence_column]
         )
         data.sort(order).sink_parquet(self.path, row_group_size=8192)
-        table = pq.ParquetFile(self.path)
-        self.offsets = [0]
-        for i in range(table.num_row_groups):
-            self.offsets.append(self.offsets[-1] + table.metadata.row_group(i).num_rows)
+        self.rows = ParquetRows(self.path)
         self.ranges = {}
         offset = 0
-        for batch in table.iter_batches(columns=[sequence_column]):
-            for identity in batch.column(0).to_pylist():
-                if isinstance(identity, bool) or not isinstance(identity, int):
-                    raise ValueError("sequenceId must contain non-null integers")
-                if identity not in self.ranges:
-                    self.ranges[identity] = [offset, offset + 1]
-                else:
-                    self.ranges[identity][1] = offset + 1
-                offset += 1
-        table.close()
+        with pq.ParquetFile(self.path) as table:
+            for batch in table.iter_batches(columns=[sequence_column]):
+                for identity in batch.column(0).to_pylist():
+                    if isinstance(identity, bool) or not isinstance(identity, int):
+                        raise ValueError("sequenceId must contain non-null integers")
+                    if identity not in self.ranges:
+                        self.ranges[identity] = [offset, offset + 1]
+                    else:
+                        self.ranges[identity][1] = offset + 1
+                    offset += 1
 
     def load(self, identity):
-        import pyarrow.parquet as pq
-
-        start, end = self.ranges[identity]
-        first = bisect_right(self.offsets, start) - 1
-        last = bisect_right(self.offsets, end - 1) - 1
-        with pq.ParquetFile(self.path) as table:
-            rows = table.read_row_groups(list(range(first, last + 1)))
-        return cast(
-            pl.DataFrame,
-            pl.from_arrow(rows.slice(start - self.offsets[first], end - start)),
-        )
+        return self.rows.read(*self.ranges[identity])
 
 
 class IndexedEpisodeTable:
@@ -123,7 +110,6 @@ class IndexedEpisodeTable:
         self.exclude = exclude
         self.context_length = context_length
         self.view = view
-        self.windows_by_width = {}
         self.ranges = {
             identity: (low, high)
             for identity, (low, high) in view.split_bounds().items()
@@ -135,18 +121,9 @@ class IndexedEpisodeTable:
             )
 
     def training_coordinates(self, identity, model_view):
-        from sequifier.io.indexed_sequences import WindowIndex
-
         width = self.view.layout(model_view).window_length
-        if width not in self.windows_by_width:
-            windows = {}
-            for chunk in WindowIndex(self.view, width).chunks():
-                for row in chunk:
-                    windows.setdefault(row["sequence"], []).append(
-                        (row["start"], row["pad"], width)
-                    )
-            self.windows_by_width[width] = windows
-        return self.windows_by_width[width].get(identity, ())
+        interval = self.view.window_range(identity, *self.ranges[identity], width)
+        return ((start, pad, width) for start, pad in interval.placement())
 
     def load(self, identity):
         start, end = self.ranges[identity]
