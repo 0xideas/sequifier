@@ -534,17 +534,6 @@ class DepthItemEncoder:
     def layout(self):
         return self.layouts[self.layout_name]
 
-    def physical_item(self, item):
-        domain = {column: item.rows[0][column] for column in self.shallow}
-        for column in self.layout.columns:
-            dense = [None] * self.layout.max_depth_length
-            for row in item.rows:
-                dense[row[self.layout.position_column] - self.layout.position_base] = (
-                    row[column]
-                )
-            domain[column] = dense
-        return domain
-
     def encode(self, item):
         rows, curriculum = _validated_item_rows(
             item, self.features.data_columns, self.shallow, self.layout, self.curriculum
@@ -716,7 +705,6 @@ def _read_sequence_run(path, start, stop):
 def _encoded_sequence(encoder, passthrough, items):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.sample_order import curriculum_storage_column
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS
 
     records = []
     for item in items:
@@ -730,7 +718,6 @@ def _encoded_sequence(encoder, passthrough, items):
                 for column, value in values.items()
             },
         }
-        record[DOMAIN_OBSERVATIONS] = encoder.physical_item(item)
         for column in passthrough:
             value = item.rows[0][column]
             if any(row[column] != value for row in item.rows[1:]):

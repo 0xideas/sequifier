@@ -4,7 +4,7 @@ from pathlib import Path
 
 import polars as pl
 
-from sequifier.io.sequence import DOMAIN_OBSERVATIONS, DOMAIN_STATIC, source_fields
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.trajectory.schema import SeedHistory
 
 
@@ -59,58 +59,72 @@ def indexed_history(view, seed, width):
 
 
 def forecast_source_seed(config, sequence, rows, action_columns):
-    width = config.window_view.context_length
+    from sequifier.trajectory.tables import observation_mask
+
+    view = config._indexed_view
+    decoder = view.decoder
+    metadata = view.metadata()
+    static_inputs = {}
     if config.static_columns:
         static = (
-            pl.scan_parquet(config._indexed_view.static_path)
+            pl.scan_parquet(view.static_path)
             .filter(pl.col("sequenceId") == sequence)
+            .select("sequenceId", *config.static_columns)
             .collect()
         )
         if len(static) != 1:
             raise ValueError(
-                "Missing or ambiguous source static values for rollout seed"
+                f"Missing or ambiguous static values for sequenceId={sequence}"
             )
-        values = static.select(
-            source_fields(static, DOMAIN_STATIC, config.static_columns)
-        ).row(0, named=True)
-    else:
-        values = {}
-    observations = rows.select(
-        source_fields(rows, DOMAIN_OBSERVATIONS, config.input_columns)
-    ).to_dicts()
-    from sequifier.trajectory.tables import observation_mask
+        row = {**static.row(0, named=True), "itemPosition": rows["itemPosition"][-1]}
+        static_inputs = {
+            name: decoder.value(row, name, concrete=True)
+            for name in config.static_columns
+        }
 
-    metadata = config._indexed_view.metadata()
     masks = (
         rows.select(observation_mask(rows, metadata.raw_mask_column))
         .to_series()
         .to_list()
     )
-    for name in set(config.input_columns).intersection(action_columns.values()):
-        for row in observations:
-            if row[name] is None:
-                row[name] = (
-                    metadata.selected_columns_statistics[name]["mean"]
-                    if metadata.normalize_real_columns
-                    else 0.0
-                )
-    targets = config.target_columns
     mapping = {**{field: field for field in action_columns.values()}, **action_columns}
-    actions = None
-    if targets and set(targets) <= mapping.keys():
-        domain = rows.schema[DOMAIN_OBSERVATIONS].to_schema()
-        fields = [
-            pl.col(DOMAIN_OBSERVATIONS).struct.field(mapping[name]).alias(name)
-            if mapping[name] in domain
-            else pl.col(mapping[name]).alias(name)
-            for name in targets
-            if mapping[name] in domain or mapping[name] in rows.columns
-        ]
-        if len(fields) == len(targets):
-            actions = [
-                row if all(v is not None for v in row.values()) else None
-                for row in rows.select(fields).to_dicts()
-            ]
+    targets = config.target_columns
+    has_actions = targets and all(
+        name in mapping and mapping[name] in rows.columns for name in targets
+    )
+    fields = {name: mapping[name] for name in targets} if has_actions else {}
+    actions = [] if fields else None
+    feedback = set(action_columns.values())
+    observations = []
+    columns = {"sequenceId", "itemPosition", *config.input_columns, *fields.values()}
+    if INCOMING_ACTION_PRESENT in rows.columns:
+        columns.add(INCOMING_ACTION_PRESENT)
+    for row, masked in zip(
+        rows.select(sorted(columns)).iter_rows(named=True), masks, strict=True
+    ):
+        if actions is not None:
+            actions.append(decoder.incoming(row, fields))
+        observation = {}
+        for name in config.input_columns:
+            if name in feedback and row[name] is None:
+                # A nullable passthrough action has no stored model input at reset.
+                value = decoder.statistics.get(name, {}).get("mean", 0.0)
+            elif name == INCOMING_ACTION_PRESENT:
+                value = float(decoder.action_present(row, feedback))
+            else:
+                value = decoder.value(
+                    row,
+                    name,
+                    masked=masked and name not in feedback,
+                    concrete=True,
+                )
+            observation[name] = value
+        observations.append(observation)
     return SeedHistory.from_rows(
-        observations, config.input_columns, width, values, masks, actions
+        observations,
+        config.input_columns,
+        config.window_view.context_length,
+        static_inputs,
+        masks,
+        actions,
     )

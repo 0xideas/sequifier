@@ -60,6 +60,7 @@ from sequifier.io.feature_fitting import (
     FittingRules,
     cast_input_columns,
     configured_column_types,
+    mask_expression,
     validate_cardinality_values,
 )
 from sequifier.io.images import _time_ms, item_time_mode, media_files, validate_sources
@@ -76,7 +77,6 @@ from sequifier.io.sample_order import (
     curriculum_storage_columns,
     source_curriculum_column,
 )
-from sequifier.io.sequence import DOMAIN_OBSERVATIONS, DOMAIN_STATIC, with_domain_record
 from sequifier.io.window_placement import (
     SPLIT_VALUE_COLUMN,
     CutoffSplit,
@@ -753,6 +753,7 @@ class Preprocessor:
                                     name
                                     for name in (
                                         *manifest["action_columns"].values(),
+                                        INCOMING_ACTION_PRESENT,
                                         *ARRIVAL_AUXILIARY_COLUMNS,
                                         "sequenceName",
                                         "groupId",
@@ -1060,11 +1061,6 @@ class Preprocessor:
             self._process_folder(selected_columns)
         self.output.finish()
 
-    def _with_indexed_observations(self, data, columns):
-        if self.output.indexed:
-            return with_domain_record(data, columns, DOMAIN_OBSERVATIONS)
-        return data
-
     def _process_file(self, selected_columns):
         config = self.config
         actions = set(self.sequence_table_provenance.get("action_columns", {}).values())
@@ -1086,7 +1082,6 @@ class Preprocessor:
         configured_col_types = configured_column_types(
             self.column_data_types, data_columns
         )
-        data = self._with_indexed_observations(data, data_columns)
         data = cast_input_columns(data, data_columns, configured_col_types)
         sequence_split_assignments = None
         if config.split_method == "between_sequence":
@@ -1154,6 +1149,7 @@ class Preprocessor:
             self.cardinality_config,
             config.mask_column,
             incoming_actions=actions,
+            retain_mask=self.output.indexed,
         )
 
         data = self._add_indexed_passthrough(data, config.preprocessing_data_path)
@@ -1515,8 +1511,6 @@ class Preprocessor:
             features.observe(fitting, columns, rules)
             maps, stats = features.finish(rules)
             fitted = FittedColumns.resolve(columns, maps, stats, static.schema)
-        if self.output.indexed:
-            static = with_domain_record(static, columns, DOMAIN_STATIC)
         static = fitted.transform(
             static, self.normalize_real_columns, self.static_cardinality
         )
@@ -1605,6 +1599,7 @@ class Preprocessor:
             self.config.real_columns,
         )
         features = FeatureStatistics()
+        source_types = {}
         col_types: Optional[dict[str, str]] = None
         data_columns: Optional[list[str]] = None
         sample_position_presence: Optional[bool] = None
@@ -1649,6 +1644,7 @@ class Preprocessor:
                 )
             if col_types is None:
                 data_columns = result.data_columns
+                source_types.update(result.source_col_types)
                 col_types = result.configured_col_types or result.source_col_types
             else:
                 if set(result.data_columns) != set(col_types):
@@ -1701,7 +1697,7 @@ class Preprocessor:
                 data_columns,
                 id_maps,
                 selected_columns_statistics,
-                col_types,
+                source_types,
                 types=col_types if column_data_types is not None else None,
             ),
             sequence_summaries=coordinate_summaries,
@@ -1771,13 +1767,13 @@ class Preprocessor:
                 False,
                 self.window_plan.cutoff,
             )
-            data = self._with_indexed_observations(data, fit.features.data_columns)
             data = fit.features.transform(
                 data,
                 self.normalize_real_columns,
                 self.cardinality_config,
                 self.config.mask_column,
                 input_types=fit.features.col_types,
+                retain_mask=self.output.indexed,
             )
             data = self._add_indexed_passthrough(data, path)
             data = data.with_columns(
@@ -2341,17 +2337,22 @@ def _load_and_preprocess_data(
     if mask_column is not None and mask_column not in data.columns:
         raise ValueError(f"mask_column '{mask_column}' not found in {data_path}")
 
-    null_check = data.with_columns(
-        pl.when(pl.col("itemPosition") == 0)
-        .then(False)
-        .otherwise(pl.col(name).is_null())
-        .alias(name)
-        for name in (nullable_actions or set()) & set(data.columns)
+    actions = nullable_actions or set()
+    observations = set(_get_data_columns(data, mask_column)) - actions
+    hidden = (
+        mask_expression(data[mask_column], data.schema[mask_column], mask_column)
+        if mask_column
+        else pl.lit(False)
     )
-    if null_check.null_count().sum_horizontal().item() or any(
-        null_check[name].any()
-        for name in (nullable_actions or set()) & set(data.columns)
-    ):
+    invalid = []
+    for name in data.columns:
+        missing = pl.col(name).is_null()
+        if name in actions:
+            missing &= pl.col("itemPosition") != 0
+        elif name in observations and actions:
+            missing &= ~hidden
+        invalid.append(missing)
+    if data.select(pl.any_horizontal(invalid).any()).item():
         raise ValueError(f"NaN or null values not accepted: {data.null_count()}")
 
     if selected_columns:

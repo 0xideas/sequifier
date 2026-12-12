@@ -488,6 +488,14 @@ def _inferred_metadata(config, name, binding, settings):
             static_columns=static,
             n_classes=counts,
             id_maps=maps,
+            categorical_label_types={
+                column: type(
+                    binding.actions[
+                        binding.previous_action_inputs.get(column, column)
+                    ].values[0]
+                ).__name__
+                for column in maps
+            },
             selected_columns_statistics={
                 column: statistics.get(column, {"mean": 0.0, "std": 1.0})
                 for column in columns
@@ -509,6 +517,11 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
         ("column_data_types", metadata.column_data_types, source.column_data_types),
         ("n_classes", metadata.n_classes, source.n_classes),
         ("id_maps", metadata.id_maps, source.id_maps),
+        (
+            "categorical_label_types",
+            metadata.categorical_label_types,
+            source.categorical_label_types,
+        ),
         (
             "selected_columns_statistics",
             metadata.selected_columns_statistics,
@@ -622,6 +635,7 @@ def _fit_input_metadata(
         values = metadata.model_dump()
         values["n_classes"].update(fitted.categorical_n_classes)
         values["id_maps"].update(fitted.id_maps)
+        values["categorical_label_types"].update(fitted.categorical_label_types)
         if (
             normalization is None
             and not metadata.depth_layouts

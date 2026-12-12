@@ -36,11 +36,7 @@ from sequifier.io.policy_preprocessing import (
 )
 from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
-from sequifier.io.sequence import (
-    DOMAIN_OBSERVATIONS,
-    DOMAIN_STATIC,
-    register_sequence_name,
-)
+from sequifier.io.sequence import register_sequence_name
 from sequifier.io.window_placement import SplitWindowPlan
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
@@ -409,8 +405,6 @@ def _prepare_policy(config, writer, resolved, original):
             *derived,
             *schema.names,
             policy.raw_mask_column,
-            DOMAIN_STATIC,
-            DOMAIN_OBSERVATIONS,
         }
         if collisions := reserved.intersection(auxiliary):
             raise ValueError(
@@ -795,7 +789,9 @@ def _finish_fit(fit, schema, statistics):
         fit.columns,
         maps,
         stats,
-        schema,
+        _action_features(
+            pl.from_arrow(schema.empty_table()), fit.policy, fit.layout.actions
+        ).schema,
         types={
             name: fit.types.get(name, "Int64" if name in maps else "Float32")
             for name in fit.columns

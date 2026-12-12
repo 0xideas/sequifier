@@ -304,6 +304,7 @@ class IndexedSequenceWriter:
         for field in (
             "column_data_types",
             "id_maps",
+            "categorical_label_types",
             "n_classes",
             "cardinality_config",
             "selected_columns_statistics",
@@ -476,6 +477,12 @@ class IndexedView:
     def _metadata(self):
         return load_dataset_metadata(str(self.metadata_path))
 
+    @cached_property
+    def decoder(self):
+        from sequifier.io.feature_fitting import FeatureDecoder
+
+        return FeatureDecoder(self._metadata)
+
     def metadata(self):
         return self._metadata.model_copy(deep=True)
 
@@ -597,7 +604,8 @@ class IndexedView:
                     dtype = dtype.inner
                 declared = metadata.column_data_types.get(column, "").lower()
                 if (
-                    (column in masks and dtype != pl.Boolean)
+                    (column == metadata.raw_mask_column and dtype != pl.Boolean)
+                    or (column in masks and dtype != pl.Boolean)
                     or (
                         ("int" in declared or column in coordinates)
                         and not dtype.is_integer()
@@ -915,6 +923,8 @@ def _stored_feature_columns(metadata):
     columns = set(metadata.column_data_types) - set(metadata.static_columns)
     columns.difference_update(metadata.indexed_derived_features)
     columns.update(metadata.indexed_passthrough)
+    if metadata.raw_mask_column:
+        columns.add(metadata.raw_mask_column)
     columns.update(
         depth_mask_metadata_key(name) for name in metadata.depth_layouts.root
     )

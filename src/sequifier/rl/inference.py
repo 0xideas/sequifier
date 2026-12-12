@@ -31,7 +31,6 @@ from sequifier.rl.history import PolicyFrame, history_inputs
 from sequifier.rl.runtime import collect_policy_rollout
 from sequifier.rollout.history import numeric_scalar
 from sequifier.trajectory.schema import SeedHistory
-from sequifier.trajectory.tables import project_prepared_rows
 
 
 def load_inference_policy(model, device):
@@ -154,9 +153,8 @@ def _indexed_policy_frames(view, spec, config):
         return {**seed, "context": context}
 
     raw_columns = set(metadata.indexed_passthrough)
-    if conflicts := raw_columns.intersection(
-        spec.observation_columns + spec.static_columns
-    ):
+    conflicts = raw_columns.intersection(spec.observation_columns + spec.static_columns)
+    if config.rollout is None and conflicts:
         raise ValueError(
             f"Policy model inputs are stored as raw auxiliary columns: {sorted(conflicts)}"
         )
@@ -181,6 +179,7 @@ def _indexed_policy_frames(view, spec, config):
             metadata,
             spec,
             config,
+            decoder=view.decoder,
             action_mapping=action_mapping,
             trajectory=sequence_seed(str(coordinate.sequenceId)),
         )
@@ -197,6 +196,7 @@ def _indexed_policy_frames(view, spec, config):
                 metadata,
                 spec,
                 config,
+                decoder=view.decoder,
                 action_mapping=action_mapping,
                 trajectory=sequence_seed(key),
             )
@@ -224,6 +224,7 @@ def _indexed_policy_frames(view, spec, config):
                 metadata,
                 spec,
                 config,
+                decoder=view.decoder,
                 action_mapping=action_mapping,
                 trajectory=sequence_seed(key),
             )
@@ -239,6 +240,7 @@ def _prepared_frame(
     spec,
     config,
     *,
+    decoder,
     action_mapping=None,
     trajectory=None,
 ):
@@ -260,22 +262,11 @@ def _prepared_frame(
                 else value[0].tolist()
             )
             rows = rows.with_columns(pl.Series(name, values))
-    rows = project_prepared_rows(
-        rows,
-        metadata,
-        spec.observation_columns,
-        spec.static_columns,
-        spec.actions,
-        physical_inputs=config.rollout is not None,
-        action_mapping=action_mapping,
-    )
     from sequifier.trajectory.tables import observation_mask
 
     mask_column = metadata.raw_mask_column
-    if mask_column in rows.columns:
+    if mask_column:
         rows = rows.with_columns(observation_mask(rows, mask_column).alias(mask_column))
-    else:
-        mask_column = None
     actions = (
         action_mapping
         or config.action_columns
@@ -294,7 +285,7 @@ def _prepared_frame(
     return (
         rows,
         previous,
-        (actions, mask_column, seed.get("context")),
+        (actions, mask_column, seed.get("context"), decoder),
     )
 
 
@@ -486,10 +477,9 @@ def policy_windows(frames, spec, config, row_key):
         yield row_index, history_inputs(spec, history, window=view), identity
 
 
-def _stored_context_frames(payload, row, spec, config, sequence, position):
+def _stored_context_frames(payload, row, static, spec, config, sequence, position):
     context = CONTEXT_RECORDS.validate_json(payload)
     budget = desired_return(config, spec, row)
-    static = tuple((name, row[name]) for name in spec.static_columns)
     frames = []
     for i, step in enumerate(reversed(context[-spec.context_length :]), 1):
         if budget is not None:
@@ -500,7 +490,7 @@ def _stored_context_frames(payload, row, spec, config, sequence, position):
                 encode_action(step.previous_action, spec)
                 if step.previous_action is not None
                 else None,
-                static,
+                tuple(static.items()),
                 str(sequence),
                 position - i,
                 budget,
@@ -515,7 +505,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
     previous_sequence = None
     index = 0
     for data, context, info in frames:
-        action_columns, mask_column, seed_context = info
+        action_columns, mask_column, seed_context, decoder = info
         indexed = data.with_row_index(row_key, offset=offset)
         offset += len(data)
         if context is not None:
@@ -546,28 +536,38 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                     or INCOMING_ACTION_PRESENT in row
                     or any(name in row for name in action_columns.values())
                 ):
-                    recorded = {
-                        name: row.get(column) for name, column in action_columns.items()
-                    }
-                    if set(recorded) != set(spec.actions):
+                    if set(action_columns) != set(spec.actions):
                         raise ValueError(
                             "Incoming action mapping must cover every policy action"
                         )
-                    if all(value is not None for value in recorded.values()):
+                    recorded = decoder.incoming(row, action_columns, spec.actions)
+                    if recorded is not None:
                         previous_action = encode_action(recorded, spec)
-                    elif position or any(
-                        value is not None for value in recorded.values()
-                    ):
+                    elif position:
                         raise ValueError(
-                            f"Incomplete incoming action at position {position}"
+                            f"Incomplete incoming action at position {position} in sequence {sequence}"
                         )
-                observation = {name: row[name] for name in spec.observation_columns}
+                masked = bool(row.get(mask_column, False))
+                if config.rollout is not None:
+                    current = seed_index is not None and row[row_key] == seed_index
+                    observation = {
+                        name: decoder.value(row, name, masked=masked, concrete=current)
+                        for name in spec.observation_columns
+                    }
+                    static = {
+                        name: decoder.value(row, name, concrete=current)
+                        for name in spec.static_columns
+                    }
+                else:
+                    observation = {name: row[name] for name in spec.observation_columns}
+                    static = {name: row[name] for name in spec.static_columns}
                 sequence = row["sequenceId"]
                 if (
                     position == 0
                     and seed_context
                     and (
-                        seed_index is None or config.rollout.seed_history == "available"
+                        config.rollout is None
+                        or config.rollout.seed_history == "available"
                     )
                 ):
                     if history:
@@ -576,18 +576,18 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                         )
                     history.extend(
                         _stored_context_frames(
-                            seed_context, row, spec, config, sequence, position
+                            seed_context, row, static, spec, config, sequence, position
                         )
                     )
                 history.append(
                     PolicyFrame(
                         tuple(observation.items()),
                         previous_action,
-                        tuple((name, row[name]) for name in spec.static_columns),
+                        tuple(static.items()),
                         str(sequence),
                         position,
                         desired_return(config, spec, row),
-                        bool(row.get(mask_column, False)),
+                        masked,
                     )
                 )
                 if row[row_key] is None:

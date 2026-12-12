@@ -26,26 +26,6 @@ from pydantic import (
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.io.values import DomainValue, domain_scalar
 
-# Physical fields are kept separate from model features at the same coordinate.
-DOMAIN_OBSERVATIONS = "__sequifier_domain_observations"
-DOMAIN_STATIC = "__sequifier_domain_static"
-
-
-def with_domain_record(frame, columns, name):
-    if name in frame.columns:
-        raise ValueError(f"{name} is reserved for rollout seed values")
-    return frame.with_columns(pl.struct(columns).alias(name)) if columns else frame
-
-
-def source_fields(rows, record, columns):
-    """Select physical fields without changing the model feature columns."""
-    if not columns:
-        return []
-    dtype = rows.schema.get(record)
-    if not isinstance(dtype, pl.Struct) or set(columns) - set(dtype.to_schema()):
-        raise ValueError(f"Prepared data lacks source fields in {record}: {columns}")
-    return [pl.col(record).struct.field(name).alias(name) for name in columns]
-
 
 def episode_identity(sequence_id, label=None):
     """Use a recorded domain label or the sequence coordinate as its external ID."""
@@ -169,7 +149,12 @@ class SequenceEpisode(BaseModel):
                 len(values) != rows
                 or (
                     not isinstance(values, np.ndarray)
-                    and any(value is None for value in values)
+                    and any(
+                        value is None and not masked
+                        for value, masked in zip(
+                            values, self.observation_masks, strict=True
+                        )
+                    )
                 )
                 for values in self.observations.values()
             )

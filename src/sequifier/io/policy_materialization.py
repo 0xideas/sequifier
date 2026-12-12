@@ -46,8 +46,8 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None):
             and str(value) in mapping
         ):
             return mapping[str(value)]
-        if value in SPECIAL_TOKEN_IDS.ids_by_label:
-            return SPECIAL_TOKEN_IDS.ids_by_label[value]
+    if value in SPECIAL_TOKEN_IDS.ids_by_label:
+        return SPECIAL_TOKEN_IDS.ids_by_label[value]
     if value is None or isinstance(value, str):
         dtype = pl.String
     elif isinstance(value, (bool, np.bool_)):

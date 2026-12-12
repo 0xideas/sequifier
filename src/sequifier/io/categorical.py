@@ -17,6 +17,24 @@ def is_hash_bucket_label(value):
     )
 
 
+def inverse_id_map(mapping, label_type, hashing=None):
+    """Restore the fitted label types lost when JSON stringifies map keys."""
+    convert = {
+        "bool": lambda value: bool(int(value)),
+        "int": int,
+        "float": float,
+        "str": str,
+    }.get(label_type)
+    return {
+        code: convert(label)
+        if convert
+        and label not in SPECIAL_TOKEN_LABELS
+        and not (hashing and is_hash_bucket_label(label))
+        else label
+        for label, code in mapping.items()
+    }
+
+
 def validate_category_values(column: pl.Series, *, hashing: bool) -> None:
     if column.dtype not in (pl.String, pl.Categorical):
         return

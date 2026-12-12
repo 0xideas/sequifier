@@ -119,12 +119,6 @@ def _prepare_inference(
     scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
     schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS, DOMAIN_STATIC
-
-    if any(
-        {DOMAIN_OBSERVATIONS, DOMAIN_STATIC}.intersection(schema) for schema in schemas
-    ):
-        raise ValueError("Fresh data uses reserved rollout seed column names")
     required_columns = set(required_columns)
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
@@ -161,6 +155,11 @@ def _prepare_inference(
         .startswith(("date", "datetime"))
     ]
     if manifest is not None:
+        if (
+            set(manifest["action_columns"].values()).intersection(temporal_columns)
+            and INCOMING_ACTION_PRESENT not in temporal_columns
+        ):
+            passthrough.add(INCOMING_ACTION_PRESENT)
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
         raise ValueError(
@@ -293,23 +292,23 @@ def _encode_recorded_features(rows, columns, metadata):
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
-    encoded = rows.with_columns(
-        _encoded_observation(
-            rows,
+
+    def encode(name):
+        dtype = rows.schema[name]
+        transform = fitted.column_transform(
             name,
-            layouts,
-            fitted.column_transform(
-                name,
-                rows.schema[name].inner
-                if layouts.is_deep_column(name)
-                else rows.schema[name],
-                metadata.normalize_real_columns,
-                metadata.cardinality_config,
-            ),
+            dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
+            metadata.normalize_real_columns,
+            metadata.cardinality_config,
         )
-        for name in columns
-    )
-    return encoded, fitted
+        if dtype == pl.Null:
+            output = transform.output_dtype
+            return pl.lit(
+                None, dtype=pl.List(output) if layouts.is_deep_column(name) else output
+            ).alias(name)
+        return _encoded_observation(rows, name, layouts, transform)
+
+    return rows.with_columns(encode(name) for name in columns), fitted
 
 
 def _prepare_structured_rollout(
@@ -329,11 +328,6 @@ def _prepare_structured_rollout(
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
-    from sequifier.io.sequence import (
-        DOMAIN_OBSERVATIONS,
-        DOMAIN_STATIC,
-        with_domain_record,
-    )
     from sequifier.trajectory.tables import IndexedTable, observation_mask, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
@@ -373,9 +367,7 @@ def _prepare_structured_rollout(
             table.ranges
         ) <= set(static["sequenceId"]):
             raise ValueError("Static rollout inputs require one row per sequence")
-        static = with_domain_record(
-            static.select("sequenceId", *required_static), static_columns, DOMAIN_STATIC
-        )
+        static = static.select("sequenceId", *required_static)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     with IndexedSequenceWriter(destination) as writer:
         snapshot = writer.root / "original-metadata.json"
@@ -383,9 +375,7 @@ def _prepare_structured_rollout(
         if static is not None:
             writer.write_static(static)
         for sequence in table.ranges:
-            rows = with_domain_record(
-                table.load(sequence), columns, DOMAIN_OBSERVATIONS
-            )
+            rows = table.load(sequence)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
             actions = set(
                 (sequence_provenance or {}).get("action_columns", {}).values()

@@ -2,6 +2,7 @@
 
 from sequifier.config.policy_config import PolicyBinding, ResolvedPolicyBinding
 from sequifier.config.policy_inputs import observation_columns
+from sequifier.io.categorical import inverse_id_map
 from sequifier.model.execution_schema import ExecutionSchema
 
 
@@ -30,7 +31,14 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         if field.type != interface.target_column_types[name]:
             raise ValueError(f"{name}: action type differs from the model")
         if field.type == "categorical" and not field.values:
-            inverse = {v: k for k, v in interface.id_maps.get(name, {}).items()}
+            storage = execution.interface_storage.get(interface_name)
+            inverse = inverse_id_map(
+                interface.id_maps.get(name, {}),
+                interface.categorical_label_types.get(name),
+                storage.cardinality_config.get(name, {}).get("hashing")
+                if storage
+                else None,
+            )
             decoder_ids = interface.target_decoder_ids[name]
             labels = [inverse[i] for i in decoder_ids if i in inverse]
             # A partial string codec has no domain label for its unused slots.

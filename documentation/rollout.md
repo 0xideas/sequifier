@@ -46,16 +46,20 @@ the supplied history without executing a transition; step receives copied curren
 observations, forecasts and static values. It returns external inputs, a finite reward
 and separate Python boolean `terminated`/`truncated` flags. Adapters must not autoreset.
 
-Adapters and trajectories use original units. Both seed selectors read physical observations and static
-values from an indexed view. Use `indexed_output_path` during preprocessing to
-retain split membership, or use `input.layout: raw` with the original metadata
-to seed from fresh observations. The predictor uses the
-frozen training codecs. An observation hidden by the preprocessing mask still
-initializes the environment with its recorded value. In the model window it
-receives the fitted feature's mask value. Padding, tracked by
-`attention_valid_mask`, has no corresponding observation. Unsupported shapes, overflow and non-finite transformed inputs fail.
+Adapters and trajectories use input units. Both seed selectors decode observations and
+static inputs from the selected indexed view. Fresh input uses the same projection with
+frozen training metadata. Normalized numbers are inverted at stored precision.
+Forecast reset receives the entire seed history and its attention mask. If a valid row
+contains a discarded observation, seed selection reports the sequence, position and
+field before reset. Left padding has no corresponding observation.
 
 ## Policy rollout
+
+The adapter receives the selected current observation and static inputs. A masked
+current measurement or a categorical token or hash bucket without a concrete label
+prevents reset. Earlier masked observations can remain in the model context. Depth
+masks restore empty slots, and action presence distinguishes absent feedback from
+a recorded zero even on a masked row.
 
 Policy rollout uses the [online policy adapter](policy-learning.md#online-adapters),
 matching `units` and seeded `reset_from_observation`. It selects

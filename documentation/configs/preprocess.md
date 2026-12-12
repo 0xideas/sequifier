@@ -285,9 +285,13 @@ PT output.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment
-rollouts, set `indexed_output_path`. The indexed store keeps physical observations
-alongside encoded items, static values per sequence, and the window coordinates
-for each split.
+rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
+and each static feature once per sequence. Each split records its window coordinates.
+Readers use the fitted metadata to recover input units at the precision of the stored
+dtype. Categorical IDs recover their fitted label and type, or the reserved token or
+hash bucket they represent. The observation mask marks discarded measurements, and
+depth masks identify occupied slots. Incoming actions retain their presence on masked
+rows. Declared passthrough fields keep their input values.
 
 ## Key Trade-offs and Decisions
 
