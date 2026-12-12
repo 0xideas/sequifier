@@ -133,6 +133,12 @@ DatasetPart = Annotated[
 ]
 
 
+def resolved_source_type(source: DatasetPart) -> str:
+    if isinstance(source, RolloutPhaseSource):
+        return "prepared" if source.preprocessing_config_path else "sequence"
+    return source.type
+
+
 class EvaluationMonitorSpecModel(SourceReference):
     metric: Literal["loss"] = "loss"
     direction: Literal["min", "max"] = "min"
@@ -1479,14 +1485,8 @@ class DatasetTrainingSpecModel(ConfigModel):
     @property
     def uses_metadata_views(self):
         return not self.views and all(
-            self.prepared_source(source) for source in self.sources.values()
-        )
-
-    @staticmethod
-    def prepared_source(source):
-        return source.type == "prepared" or (
-            isinstance(source, RolloutPhaseSource)
-            and source.preprocessing_config_path is not None
+            resolved_source_type(source) == "prepared"
+            for source in self.sources.values()
         )
 
     @model_validator(mode="after")
@@ -1494,13 +1494,7 @@ class DatasetTrainingSpecModel(ConfigModel):
         for name in self.sources:
             _identifier(name, "Dataset source")
         if self.partition:
-            kinds = {
-                "sequence"
-                if isinstance(source, RolloutPhaseSource)
-                and not source.preprocessing_config_path
-                else source.type
-                for source in self.sources.values()
-            }
+            kinds = {resolved_source_type(source) for source in self.sources.values()}
             if kinds not in ({"sequence"}, {"preferences"}):
                 raise ValueError(
                     "A generated partition requires raw sequences or preference manifests"
@@ -1523,9 +1517,8 @@ class DatasetTrainingSpecModel(ConfigModel):
                     raise ValueError(
                         f"{name}: select train or validation from the partition"
                     )
-                if not self.partition and self.prepared_source(source) != (
-                    view.split is not None
-                ):
+                prepared = resolved_source_type(source) == "prepared"
+                if not self.partition and prepared != (view.split is not None):
                     raise ValueError(
                         f"{name}: a prepared source requires a metadata split; a whole source takes no split"
                     )

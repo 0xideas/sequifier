@@ -150,11 +150,21 @@ datasets:
         preprocessing_config_path: configs/preprocess-simulations.yaml
 ```
 
-The preprocessing config supplies the feature roles and named splits. The runner
-supplies the committed manifest and indexed output location. An omitted preprocessing
-seed uses the standalone preprocessing default. An explicit integer fixes the split
-assignment in both routes. In a training plan, an explicit `random` uses the resolved
-run seed so recovery can reproduce the split. Explicit views can select existing
+The preprocessing config supplies the feature roles and named splits. The first
+consumer prepares an indexed dataset under the producer's
+`prepared/<rollout-commit>/<recipe-digest>/` directory. Later groups, datasets,
+and parts that use the same commit and effective recipe reuse that dataset and
+its receipt, including after a restart. Supervised and policy phases can select
+compatible splits from the same publication.
+
+The recipe digest covers the resolved settings, seed, and filesystem versions
+of external inputs such as frozen metadata, ID maps, and media. Equivalent
+config files share the publication. Changing the split order, seed, or an
+external input version selects a separate directory.
+
+An omitted seed uses the standalone preprocessing default. An explicit integer
+fixes the split assignment in both routes. In a training plan, `random` uses
+the resolved run seed so recovery can reproduce the split. Explicit views can select existing
 parts before collection and the produced part after collection. A generated
 partition uses all its source parts to assign membership. For direct policy
 consumption, omit `preprocessing_config_path` and select the whole source or use

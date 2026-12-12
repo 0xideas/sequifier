@@ -215,10 +215,6 @@ class PreparePolicyConfig(
     mask_column: str | None = Field(default=None, min_length=1)
     indexed_passthrough: list[str] = Field(default_factory=list)
 
-    @staticmethod
-    def execution_exclusion():
-        return {"run": {"execution": {"data_loading": {"num_workers": True}}}}
-
     @field_validator("column_data_types")
     @classmethod
     def validate_dtypes(cls, values, info):

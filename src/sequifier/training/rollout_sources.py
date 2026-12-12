@@ -1,16 +1,17 @@
 """Resolve a phase's sequence inputs after its producer has committed."""
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from sequifier.artifacts.dependencies import DependencyManifest
-from sequifier.config.composition import load_composed_yaml_config
+from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.config.train_config import (
     DatasetPartSpecModel,
     RolloutPhaseSource,
     SequencePartSpecModel,
+    resolved_source_type,
 )
-from sequifier.io.output_paths import collection_directory
 from sequifier.runtime.plan import continuation_groups
 from sequifier.training.distributed_strategy import on_writer
 
@@ -48,7 +49,7 @@ def first_consumer(config):
                         )
                     if (
                         phase.algorithm == "supervised"
-                        and not source.preprocessing_config_path
+                        and resolved_source_type(source) != "prepared"
                     ):
                         raise ValueError(
                             f"{name} requires preprocessing_config_path for supervised learning"
@@ -71,19 +72,20 @@ class PendingGroup:
             for i, group in continuation_groups(phases, group_supervised=True)
         ]
 
-    def compile(self, parent, completed, incoming, prepared, strategy=None):
+    def compile(self, parent, completed, incoming, prepared, strategy):
         from sequifier.config.training_resolution import (
             _active_datasets,
             resolve_training_run,
         )
+        from sequifier.planning.preprocessing import prepare_rollout
         from sequifier.training.phase_runners import compile_phase_group
 
         authored = parent._rollout_plan.model_copy(deep=True)
         root = Path(parent.project_root)
         authored.datasets = _active_datasets(authored, self.phases, root, prepared)
         dependencies = DependencyManifest(root)
-        for dataset_index, dataset in enumerate(authored.datasets.values()):
-            for part_index, (part, source) in enumerate(dataset.sources.items()):
+        for dataset in authored.datasets.values():
+            for part, source in dataset.sources.items():
                 if not isinstance(source, RolloutPhaseSource):
                     continue
                 try:
@@ -92,38 +94,27 @@ class PendingGroup:
                     raise ValueError(
                         f"Uncommitted rollout producer {source.phase!r}"
                     ) from None
-                provenance = commit.result["provenance"]
-                path = Path(provenance["committed_sequence_manifest"])
-                from sequifier.config.policy_train_config import SequenceSourceConfig
-                from sequifier.trajectory.sources import resolve_source
-
-                data = resolve_source(
-                    SequenceSourceConfig(manifest_path=str(path)), root
-                )
-                source_dependencies = data.dependencies
+                path = commit.result["provenance"]["committed_sequence_manifest"]
+                data = prepared.source(SequenceSourceConfig(manifest_path=path), root)
+                dependencies.merge(data.dependencies)
                 if source.preprocessing_config_path:
-                    config_path = root / source.preprocessing_config_path
-                    metadata = _prepare_on_writer(
+                    metadata, inputs = on_writer(
                         strategy,
-                        path,
-                        config_path,
-                        root,
-                        parent.seed,
-                        source_dependencies,
-                        collection_directory(parent, source.phase)
-                        / "prepared"
-                        / path.parent.name
-                        / f"group-{self.index}-dataset-{dataset_index}-part-{part_index}",
+                        partial(
+                            prepare_rollout,
+                            data,
+                            root / source.preprocessing_config_path,
+                            parent.seed,
+                        ),
                     )
-                    spec = DatasetPartSpecModel(
+                    dependencies.include(inputs)
+                    dataset.sources[part] = DatasetPartSpecModel(
                         type="prepared", metadata_config_path=str(metadata)
                     )
                 else:
-                    spec = SequencePartSpecModel(
-                        type="sequence", manifest_path=str(path)
+                    dataset.sources[part] = SequencePartSpecModel(
+                        type="sequence", manifest_path=path
                     )
-                dependencies.merge(source_dependencies)
-                dataset.sources[part] = spec
         authored.plan = [phase.name for phase in self.phases]
         authored.run.reproducibility.seed = parent.seed
         authored.initialize_from = incoming
@@ -140,57 +131,3 @@ class PendingGroup:
             resolved, resolved.training_plan, self.index, prepared
         )
         return group, dependencies
-
-
-def _prepare_on_writer(
-    strategy, manifest, config_path, root, seed, dependencies, output
-):
-    def prepare():
-        dependencies.add(config_path)
-        metadata = prepare_source(
-            manifest, config_path, root, seed, dependencies, output
-        )
-        return metadata, dependencies.identity
-
-    metadata, recorded = prepare() if strategy is None else on_writer(strategy, prepare)
-    dependencies.include(recorded)
-    return metadata
-
-
-def prepare_source(manifest, config_path, root, seed, dependencies, output):
-    from sequifier.config.preprocess_config import PreprocessorModel
-    from sequifier.config.sequence_import_config import (
-        PreparePolicyConfig,
-        select_policy_input,
-    )
-    from sequifier.io.prepare_policy import prepare_policy
-    from sequifier.preprocess import Preprocessor
-
-    input_paths = []
-    values = load_composed_yaml_config(str(config_path), input_paths=input_paths)
-    for path in input_paths:
-        dependencies.add(path)
-    run = values.setdefault("run", {})
-    run["project_root"] = str(root)
-    reproducibility = run.setdefault("reproducibility", {})
-    if reproducibility.get("seed") == "random":
-        reproducibility["seed"] = seed
-    for name in ("metadata_config_path", "initialize_from", "static_data_path"):
-        if values.get(name):
-            dependencies.add(root / values[name])
-    if values.get("source"):
-        for field in ("metadata_config_path", "static_data_path"):
-            if values["source"].get(field):
-                dependencies.add(root / values["source"][field])
-    # Each consumer/configuration owns a prepared view under the pinned publication.
-    values["indexed_output_path"] = str(output)
-    if values.get("operation") == "prepare_policy":
-        select_policy_input(values, manifest, source_format="sequifier.sequence-data")
-        prepare_policy(PreparePolicyConfig.model_validate(values))
-    else:
-        values.update(
-            preprocessing_data_path=str(manifest),
-            read_format="sequence",
-        )
-        Preprocessor(PreprocessorModel.model_validate(values)).run()
-    return output / "metadata.json"

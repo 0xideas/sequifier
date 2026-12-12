@@ -1,5 +1,6 @@
 """Plan preprocessing at the publication boundary shared by each storage layout."""
 
+import hashlib
 import json
 import shutil
 from contextlib import nullcontext
@@ -9,6 +10,7 @@ from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
     PrepareInferenceConfig,
     PreprocessorModel,
+    rollout_preprocessing_config,
 )
 from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
@@ -198,10 +200,24 @@ def directory_members(path):
 
 
 def settings_for(config, project, authored=None):
-    excluded = (
-        config.execution_exclusion() if isinstance(config, PreparePolicyConfig) else {}
+    sequence_index = (
+        isinstance(config, PreprocessorModel)
+        and config.indexed_output_path is not None
+        and config.read_format == "sequence"
     )
-    effective = config.model_dump(mode="json", exclude={"reprocess": True, **excluded})
+    effective = config.model_dump(mode="json", exclude={"reprocess"})
+    if sequence_index:
+        # A committed manifest is rendered as one table into indexed storage.
+        for field in (
+            "write_format",
+            "merge_output",
+            "batches_per_file",
+            "allow_sequence_splitting",
+            "process_by_file",
+        ):
+            del effective[field]
+    if isinstance(config, PreparePolicyConfig) or sequence_index:
+        effective["window_stride"] = config.resolved_window_stride
     if authored is None:
         authored = config.model_dump(mode="json", exclude_unset=True)
     seed = getattr(config.run, "reproducibility", None)
@@ -214,7 +230,11 @@ def settings_for(config, project, authored=None):
             "random"
         )
     runtime = []
-    if isinstance(config, PreprocessorModel) and not config.num_workers:
+    if isinstance(config, PreparePolicyConfig) or (
+        sequence_index and not config.depth_layouts
+    ):
+        del effective["run"]["execution"]["data_loading"]["num_workers"]
+    elif isinstance(config, PreprocessorModel) and not config.num_workers:
         from multiprocessing import cpu_count
 
         effective["run"]["execution"]["data_loading"]["num_workers"] = cpu_count()
@@ -223,7 +243,7 @@ def settings_for(config, project, authored=None):
         portable_settings(authored, project),
         declaration_order(
             portable_settings(effective, project),
-            {"splits", "actions", "image_sources"},
+            {"splits", "actions", "feedback", "image_sources", "depth_layouts"},
         ),
         runtime=runtime,
     )
@@ -342,6 +362,40 @@ def verify_inputs(config, inputs):
         raise ValueError("Preprocessing inputs changed during execution")
 
 
+def prepare_rollout(source, config_path, seed):
+    """Publish one indexed dataset for this commit and effective preparation recipe."""
+    from sequifier.preprocess import _execute_preprocessing
+
+    project = source.dependencies.project
+    manifest = project.path(source.declaration.manifest_path)
+    # The producer pins its manifest at <collection>/commits/<commit>/manifest.json.
+    directory = manifest.parents[2] / "prepared" / manifest.parent.name
+    config_files = []
+    config = rollout_preprocessing_config(
+        config_path, manifest, directory, project.root, seed, config_files
+    )
+    config_versions = project.require(config_files)
+    inputs = source_inventory(config, {})
+    pinned = {project.name(path) for path in source.dependencies.identity}
+    external = {name: stamp for name, stamp in inputs.items() if name not in pinned}
+    settings = settings_for(config, project)["effective"]
+    del settings["indexed_output_path"]
+    recipe = json.dumps([settings, external], sort_keys=True, separators=(",", ":"))
+    output = directory / hashlib.sha256(recipe.encode()).hexdigest()
+    config = config.model_copy(update={"indexed_output_path": str(output)})
+    reconcile(
+        config,
+        _execute_preprocessing,
+        preview=False,
+        config_files=config_files,
+        expected_inputs=inputs,
+    )
+    dependencies = {
+        str(project.path(p)): stamp for p, stamp in (inputs | config_versions).items()
+    }
+    return output / "metadata.json", dependencies
+
+
 def replace_publication(config, execute, dest, stage, record_path, pending):
     """Build alongside an existing dataset and retain it if its replacement fails."""
     backup = stage.parent / f"{dest.name}.previous"
@@ -399,6 +453,7 @@ def reconcile(
     config_path=None,
     config_files=(),
     lineage=None,
+    expected_inputs=None,
 ):
     dest = destination(config).absolute()
     require_public_destination(dest)
@@ -447,6 +502,10 @@ def reconcile(
         reproducibility = getattr(config.run, "reproducibility", None)
         binding = dict(saved["selection"]) if saved else {}
         inputs = source_inventory(config, binding)
+        if expected_inputs is not None and inputs != expected_inputs:
+            raise ValueError(
+                "Preprocessing inputs changed while selecting the publication"
+            )
         decision = preprocessing_decision(
             config, dest, saved, settings, inputs, windows, project
         )
