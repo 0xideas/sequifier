@@ -575,8 +575,7 @@ def _monitor_identity(candidate, phase, monitor):
         if phase.algorithm == "supervised":
             references = [monitor]
         else:
-            references = phase.evaluation.sources or phase.sources
-            identity["implicit_validation"] = phase.evaluation.sources is None
+            references = phase.evaluation.sources
         sources = {}
         for ref in references:
             dataset = candidate.datasets[ref.dataset]

@@ -230,7 +230,9 @@ class PhaseSession:
         self._count_stopping = True
         self.last_checkpoint_time = time.monotonic()
         self.last_snapshot_time = self.last_checkpoint_time
-        self.monitor = context.phase.evaluation.monitor
+        self.monitor = (
+            context.phase.evaluation.monitor if context.phase.evaluation else None
+        )
         selection = self.state["selection"] if self.state else {}
         self.best = (
             HandoffCandidate(**selection["best"])
@@ -335,7 +337,8 @@ class PhaseSession:
         return norms
 
     def evaluate_initial(self, evaluate, *args, **kwargs):
-        if self.context.phase.evaluation.before_phase and not self.initial_evaluated:
+        evaluation = self.context.phase.evaluation
+        if evaluation and evaluation.before_phase and not self.initial_evaluated:
             self._count_stopping = False
             with evaluation_rng(self.strategy.device):
                 evaluate(*args, initial=True, **kwargs)
@@ -358,13 +361,15 @@ class PhaseSession:
         retain = timed or cadence_due(
             self.transaction, phase.checkpoint_interval_iterations, final=final
         )
-        scheduled_evaluation = cadence_due(
+        evaluation = phase.evaluation
+        scheduled_evaluation = evaluation is not None and cadence_due(
             self.transaction, phase.evaluation_interval_iterations, final=final
         )
         self._count_stopping = scheduled_evaluation
         return TransactionSchedule(
             timestamp=now,
-            evaluate=scheduled_evaluation or (retain and phase.evaluation.on_snapshot),
+            evaluate=scheduled_evaluation
+            or (retain and evaluation is not None and evaluation.on_snapshot),
             checkpoint=retain
             or latest
             or self.transaction in phase.checkpoints.keep.iterations,
@@ -372,6 +377,7 @@ class PhaseSession:
         )
 
     def observe(self, metric, *, elapsed_seconds, **record):
+        assert self.monitor is not None
         if self.context.metrics is not None:
             values = {**record, self.monitor.metric: metric}
             self.context.metrics.record(
@@ -403,6 +409,7 @@ class PhaseSession:
 
     def evaluate_sources(self, size, evaluator, **progress):
         """Score each held-out item once. Selection always uses the pooled population."""
+        assert self.monitor is not None
         refs = self.context.phase.data_sources.evaluation
         sizes = self.context.data.validation_sizes or (size,)
         if sum(sizes) != size:
@@ -471,9 +478,9 @@ class PhaseSession:
             self.update_seconds += elapsed
         metrics = training() if callable(training) else training
         if online:
-            metrics.update(
-                transaction=self.transaction, evaluation_seconds=evaluation_seconds
-            )
+            metrics["transaction"] = self.transaction
+            if self.context.phase.evaluation is not None:
+                metrics["evaluation_seconds"] = evaluation_seconds
         if self.context.metrics is not None:
             if rollout_diagnostics:
                 self.context.metrics.record_diagnostic(

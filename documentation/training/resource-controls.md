@@ -65,8 +65,9 @@ supervised loaders.
 
 `run.execution.precision.layer_autocast` defaults to `false`. Enable it to
 use BF16 for supervised forwards and policy scoring on supported devices.
-Supervised-only plans can select FP16 autocast with an FP16 linear dtype.
-`layer_type_dtypes` governs parameter storage. MPS autocast requires macOS 14
+Supervised phases can select FP16 autocast with an FP16 linear dtype.
+`layer_type_dtypes` governs supervised parameter storage. Policy phases in a
+mixed plan load the handed-off weights at their standard parameter precision. MPS autocast requires macOS 14
 or newer and uses BF16. Backward runs outside autocast.
 
 FP16 autocast with FP32 optimizer parameters enables gradient scaling. Explicit

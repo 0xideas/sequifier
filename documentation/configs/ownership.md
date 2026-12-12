@@ -31,7 +31,8 @@ training, evaluation and metadata fitting.
   generate `train` and `validation` views. Sequifier partitions the entire
   dataset using the run seed and keeps connected episodes, groups and duplicate
   content together. Restricting a view to particular parts preserves partition
-  membership. Offline phases select both training and evaluation views explicitly.
+  membership. Offline phases select training views and, when evaluation is enabled,
+  the views to score.
 
 This dataset combines both feeds for training and evaluates on recent customers.
 
@@ -70,14 +71,15 @@ Evaluation owns its episode seeds, monitor and cadence.
 
 ## Run settings
 
-`run.execution.device`, `run.execution.distribution`, and
-`run.execution.precision` apply throughout training. Distribution selects
+`run.execution.device` and `run.execution.distribution` apply throughout training. Distribution selects
 `local`, `ddp` or `fsdp`. FSDP also requires `cpu_offload`.
 Supervised phases consume `run.execution.supervised` for compilation, data
 loading and concatenation limits. See the [training precision reference](train.md#training-precision).
-Policy phases select `none` (the default), `inner`, or `outer` with
+Both runners default to eager execution. Policy phases select `none`, `inner`, or `outer` with
 `run.execution.policy.compilation.torch_compile`.
-Offline policy phases consume `run.execution.offline.episode_cache_size`.
+In a mixed plan, explicit layer storage dtypes, custom training integrations and
+semantic optimizer groups apply to supervised phases. Offline policy phases
+consume `run.execution.offline.episode_cache_size`.
 Batch and iteration logging have separate intervals. A random run seed resolves
 once and is recorded for recovery. See [training resource controls](../training/resource-controls.md).
 

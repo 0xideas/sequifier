@@ -63,7 +63,7 @@ class PhaseSources:
         if kind == "none":
             return cls(kind)
         training = tuple(phase.sources)
-        evaluation = tuple(phase.evaluation.sources or ()) if phase.evaluation else ()
+        evaluation = tuple(phase.evaluation.sources) if phase.evaluation else ()
         return cls(kind, training, evaluation)
 
     def __iter__(self):

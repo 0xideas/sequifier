@@ -20,8 +20,8 @@ See the [ownership reference](configs/ownership.md).
 | `policy_imitation` | `budget.epochs`, `sources` | `actor` |
 | `iql` | `budget.iterations`, transition `sources` | `actor`, `value`, `critic` |
 | `dpo` | `budget.iterations`, preference `sources` | `actor` |
-| `ppo` | `budget.env_steps`, `collection.env_steps_per_iteration`, `collection.environment`, `evaluation` | `actor`, `value` |
-| `grpo` | `budget.groups`, `collection.max_steps`, `collection.environment`, `evaluation` | `actor` |
+| `ppo` | `budget.env_steps`, `collection.env_steps_per_iteration`, `collection.environment` | `actor`, `value` |
+| `grpo` | `budget.groups`, `collection.max_steps`, `collection.environment` | `actor` |
 
 Each role defaults to Adam, learning rate `0.0003`, gradient clip `1.0`, and
 `ConstantLR` with factor `1.0`, total iterations `1`. Optimizers accept constructor
@@ -52,8 +52,10 @@ decisions; none of those objectives acquire extra terms from overlapping windows
 Set `checkpoints.cadence: {iterations: N}` on a phase to retain a snapshot every
 `N` committed iterations. The default is 10 for imitation learning, DPO, PPO and GRPO,
 and 100 for IQL. Phase completion retains a snapshot even when the final
-iteration falls between cadence points. Evaluation has its own cadence and
-still runs on the final update.
+iteration falls between cadence points. Omit `evaluation` for a phase that only
+trains and hands off its last weights. When enabled, evaluation runs at its own
+cadence and on the final update. Best selection and early stopping require an
+evaluation monitor.
 
 Best handoff keeps the earliest finite best on ties. Consecutive policy phases
 carry that candidate forward when they share an actor representation and an
@@ -140,8 +142,8 @@ averaging, and weights actor NLL by
 `min(exp(inverse_temperature * (min(target_Q1,target_Q2)-V)), max_advantage_weight)`.
 Defaults: `batch_size: 64`, `gamma: 0.99`, `expectile: 0.7`,
 `inverse_temperature: 3`, `max_advantage_weight: 100`, `target_update_rate: 0.005`,
-evaluation/checkpoint intervals `100`. Held-out action NLL selects the actor;
-critic diagnostics are separate. Critics are fresh per phase and are not exported.
+and a checkpoint interval of 100 iterations. With evaluation enabled, held-out
+action NLL ranks actor weights. Critics are fresh per phase and are not exported.
 
 ## DPO preferences
 
@@ -174,7 +176,7 @@ Every label in a categorical action's `values` must have the same scalar type.
 An explicit sequence source `units` mapping must match the policy binding, including
 an explicitly empty mapping. Rollout data carries the producing policy's units.
 
-Declare each training adapter in `environments.<name>` with `factory`, `config` and `units`. PPO and GRPO select an adapter by name in `collection.environment` and `evaluation.environment`. A standalone inference rollout supplies the adapter declaration in `rollout.environment`.
+Declare each training adapter in `environments.<name>` with `factory`, `config` and `units`. PPO and GRPO select the training adapter in `collection.environment`. To score separate evaluation episodes, declare their adapter in `evaluation.environment`. A standalone inference rollout supplies the adapter declaration in `rollout.environment`.
 Factories receive `config` as keyword arguments. Adapter-reported units must match
 the configuration. Custom adapters subclass `OnlineEnvironmentAdapterBase` from
 `sequifier.rl_api` and supply a nonempty `implementation_id` on the adapter.

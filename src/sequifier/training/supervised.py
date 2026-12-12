@@ -17,6 +17,7 @@ def execute_supervised(
     *,
     integration_specs=(),
     integration_instances=(),
+    integrations=None,
     semantic_optimizer_grouping=False,
     log_model_name=None,
     **build_options,
@@ -34,13 +35,14 @@ def execute_supervised(
         rank_specific=execution.distributed,
     )
     configure_determinism(config.seed, config.run.reproducibility.enforce_determinism)
-    integrations = IntegrationManager(
-        specs=integration_specs,
-        instances=integration_instances,
-        rank=execution.rank,
-        world_size=execution.world_size,
-        distributed=execution.distributed,
-    )
+    if integrations is None:
+        integrations = IntegrationManager(
+            specs=integration_specs,
+            instances=integration_instances,
+            rank=execution.rank,
+            world_size=execution.world_size,
+            distributed=execution.distributed,
+        )
     integrations.validate_execution(
         torch_compile=settings.compilation.torch_compile,
         data_parallelism=settings.distribution.strategy,

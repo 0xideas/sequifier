@@ -42,6 +42,9 @@ class PolicyMetrics:
             0,
             study_name=config.study_name,
             class_share_columns=config.class_share_columns,
+            validation_enabled=any(
+                phase.evaluation is not None for phase in config.phases
+            ),
         )
         self.run_id = identity.run_id
         self.session_id = identity.session_id

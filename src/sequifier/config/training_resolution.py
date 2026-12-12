@@ -1,7 +1,7 @@
 """Resolve the common authored plan into model, dataset and task contracts."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sequifier.config.metadata import (
@@ -434,7 +434,7 @@ def _resolve_phase_sources(parts, phase, sequences, preferences):
         return expanded
 
     phase.sources = expand(refs.training)
-    if phase.evaluation.sources is not None:
+    if phase.evaluation is not None:
         phase.evaluation.sources = expand(refs.evaluation)
 
 
@@ -645,7 +645,10 @@ def initialization_model_config(path: Path):
 
 
 def resolve_execution_settings(
-    config: SequifierConfig, load_model_config=initialization_model_config
+    config: SequifierConfig,
+    load_model_config=initialization_model_config,
+    *,
+    phase_handoff=False,
 ):
     """Resolve the model and execution defaults before opening any datasets."""
     from sequifier.artifacts.model_config import model_execution_from_model_config
@@ -690,13 +693,15 @@ def resolve_execution_settings(
             values[field] = actual
         source_dtypes = source.options.layer_type_dtypes
         if (
-            "layer_type_dtypes" in precision.model_fields_set
+            not phase_handoff
+            and "layer_type_dtypes" in precision.model_fields_set
             and dtypes != source_dtypes
         ):
             raise ValueError(
                 "run.execution.precision.layer_type_dtypes differs from initialize_from"
             )
-        dtypes = source_dtypes
+        if not phase_handoff or "layer_type_dtypes" not in precision.model_fields_set:
+            dtypes = source_dtypes
         if "max_concat_tensors" not in supervised_execution.model_fields_set:
             max_concat = source.options.max_concat_tensors
     assert model is not None
@@ -717,12 +722,6 @@ def resolve_execution_settings(
     )
     if execution.distribution_settings.strategy == "fsdp" and dtypes is not None:
         raise ValueError("FSDP does not support manual layer pre-casting")
-    if (
-        precision.layer_autocast
-        and (dtypes or {}).get("linear") == "float16"
-        and any(phase.algorithm != "supervised" for phase in config.ordered_phases)
-    ):
-        raise ValueError("Policy phases require BF16 when layer_autocast is enabled")
     validate_training_contract(config.run, model, config.ordered_phases, training)
     return model, training, source
 
@@ -732,6 +731,7 @@ def resolve_training_run(
     *,
     metadata_by_part: dict[str, DatasetMetadata] | None = None,
     loaded_metadata: dict[str, DatasetMetadata] | None = None,
+    phase_handoff=False,
 ) -> ResolvedSequifierConfig:
     """Compile the authored run into the records consumed by both runners."""
     from sequifier.model.execution import ModelExecution
@@ -758,7 +758,10 @@ def resolve_training_run(
                 }
             )
         resolved = resolve_training_run(
-            prefix, metadata_by_part=metadata_by_part, loaded_metadata=loaded_metadata
+            prefix,
+            metadata_by_part=metadata_by_part,
+            loaded_metadata=loaded_metadata,
+            phase_handoff=phase_handoff,
         )
         resolved._rollout_plan = authored.model_copy(deep=True)
         resolved.run_mode = "coordinated"
@@ -806,7 +809,9 @@ def resolve_training_run(
         config.run.project_root = str(root)
     if config.initialize_from:
         config.initialize_from = str((root / config.initialize_from).absolute())
-    config.model, training, source = resolve_execution_settings(config)
+    config.model, training, source = resolve_execution_settings(
+        config, phase_handoff=phase_handoff
+    )
     history_only = config.actor_initialization == "history_only"
     for dataset_name, dataset in config.datasets.items():
         if dataset.model_interface is None:
@@ -884,6 +889,8 @@ def resolve_training_run(
             sources.validate_policy_holdout(phase, episode_sources)
         if isinstance(phase, OnlinePhaseConfig):
             for settings in (phase.collection, phase.evaluation):
+                if settings is None:
+                    continue
                 name = settings.environment
                 if isinstance(name, str):
                     settings.environment = config.environments[name]
@@ -1113,6 +1120,20 @@ def policy_run_config(
     from sequifier.config.components import ResumeConfig
     from sequifier.rl.run_config import ResolvedPolicyRun
 
+    if config.execution.options.layer_type_dtypes:
+        # Manual parameter casting belongs to supervised execution. A policy
+        # group rebuilds the same model with standard parameter precision.
+        options = config.execution.options.model_copy(
+            update={"layer_type_dtypes": None}
+        )
+        settings = config.run.execution
+        precision = settings.precision.model_copy(update={"layer_type_dtypes": None})
+        run = config.run.model_copy(
+            update={"execution": settings.model_copy(update={"precision": precision})}
+        )
+        config = config.model_copy(
+            update={"execution": replace(config.execution, options=options), "run": run}
+        )
     names = {phase.model_interface for phase in phases}
     if len(names) != 1:
         raise ValueError("a native policy lifecycle requires one interface")

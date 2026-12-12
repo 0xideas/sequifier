@@ -319,7 +319,9 @@ class RunBuilder:
             from sequifier.artifacts.model_config import validate_execution_attachment
 
             validate_execution_attachment(
-                artifact.model_config.values, ModelExecution.from_config(config)
+                artifact.model_config.values,
+                ModelExecution.from_config(config),
+                phase_handoff=phase_offset > 0,
             )
             from sequifier.artifacts.model_config import load_attached_model_weights
 

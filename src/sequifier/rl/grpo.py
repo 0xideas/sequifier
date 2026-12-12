@@ -217,13 +217,12 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             )
             logger.debug(
                 "GRPO iteration {}: {} steps, collection {:.2f}s ({:.1f} steps/s), "
-                "update {:.2f}s, evaluation {:.2f}s",
+                "update {:.2f}s",
                 session.transaction,
                 executed,
                 collection_seconds,
                 executed / collection_seconds,
                 update_seconds,
-                record["evaluation_seconds"],
             )
     finally:
         try:

@@ -109,9 +109,14 @@ def _initialize_history_actor(config):
         )
     finally:
         restore_rng_state(actor.device, random)
-    validate_history_transfer(execution, actor.execution_config, name)
+    phase_handoff = config.parent.run_mode == "coordinated"
+    validate_history_transfer(
+        execution, actor.execution_config, name, phase_handoff=phase_handoff
+    )
     validate_independent_networks(source, actor.network)
-    components = copy_history_weights(source, actor.network, name)
+    components = copy_history_weights(
+        source, actor.network, name, phase_handoff=phase_handoff
+    )
     validate_policy_weights(actor)
     actor.transfer_report = {
         "mode": "history_only",
@@ -134,7 +139,9 @@ def _initialize_actor(config):
 
         artifact = read_execution_artifact(config.initialize_from)
         validate_execution_attachment(
-            artifact.model_config.values, config.parent.execution
+            artifact.model_config.values,
+            config.parent.execution,
+            phase_handoff=config.parent.run_mode == "coordinated",
         )
         actor = build_actor(config, artifact=artifact)
         actor.transfer_report = attachment_report(actor, artifact.model_state_dict)
@@ -481,7 +488,11 @@ def execute_policy(
             reference=reference_identity,
         )
         incoming_best = HandoffCandidate()
-        if current_state is None and phase.model_selection.scope == "compatible_phases":
+        if (
+            current_state is None
+            and evaluation is not None
+            and phase.model_selection.scope == "compatible_phases"
+        ):
             previous = recovery.completed[-1] if recovery.completed else previous_commit
             incoming_best = load_candidate(
                 previous, evaluation, config.project_root, identity.run_id

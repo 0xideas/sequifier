@@ -88,10 +88,12 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
         raise ValueError("DPO sampler position disagrees with optimizer transaction")
 
     def evaluate(**record):
+        validation = data.validation
+        assert validation is not None
         session.evaluate_sources(
-            len(data.validation),
+            len(validation),
             lambda indices: dpo_accounting(
-                actor, reference, data.validation, phase, indices
+                actor, reference, validation, phase, indices
             ),
             **record,
         )

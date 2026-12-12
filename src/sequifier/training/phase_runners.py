@@ -52,6 +52,8 @@ class SupervisedPhaseGroup:
         environment,
         *,
         previous_commit=None,
+        integrations=None,
+        semantic_optimizer_grouping=False,
     ):
         from sequifier.training.supervised import execute_supervised
 
@@ -70,6 +72,8 @@ class SupervisedPhaseGroup:
             publication=publication,
             backbone_revision=revision,
             dependencies=self.dependencies,
+            integrations=integrations,
+            semantic_optimizer_grouping=semantic_optimizer_grouping,
         )
 
 

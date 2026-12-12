@@ -19,7 +19,7 @@ from sequifier.typechecking import beartype
 
 
 def validate_execution_attachment(
-    source: dict, current_execution: ModelExecution
+    source: dict, current_execution: ModelExecution, *, phase_handoff=False
 ) -> None:
     """Require existing prediction semantics when reusing complete model weights."""
     from pydantic_core import to_jsonable_python
@@ -31,7 +31,10 @@ def validate_execution_attachment(
     current = model_execution_config(current_execution)
     if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
         raise ValueError("model attachment cannot change backbone architecture")
-    if source["layer_type_dtypes"] != current["layer_type_dtypes"]:
+    if (
+        not phase_handoff
+        and source["layer_type_dtypes"] != current["layer_type_dtypes"]
+    ):
         raise ValueError("model attachment cannot silently change parameter precision")
     if source["context_length"] != current["context_length"]:
         raise ValueError("model attachment cannot change context length")

@@ -154,15 +154,10 @@ class PhaseControls(ConfigModel):
                 is None
             ):
                 raise ValueError(f"{self.algorithm} {label}.cadence requires {clock}")
-        if self.evaluation is None and (self.stopping or self.handoff == "best"):
-            raise ValueError("stopping and best handoff require evaluation.monitor")
-        if (
-            self.stopping
-            and self.evaluation is not None
-            and self.evaluation.monitor is None
-            and len(self.evaluation.sources or []) != 1
+        if (self.stopping or self.handoff == "best") and (
+            self.evaluation is None or self.evaluation.monitor is None
         ):
-            raise ValueError("stopping requires evaluation.monitor")
+            raise ValueError("stopping and best handoff require evaluation.monitor")
         if self.algorithm != "supervised":
             if self.checkpoints.snapshot_interval_batches is not None:
                 raise ValueError(

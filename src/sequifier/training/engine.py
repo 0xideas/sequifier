@@ -822,10 +822,14 @@ class TrainingEngine:
             raise
 
         if not run.checkpoints.publication.standalone:
-            return RunResult(
+            reason = (
                 "early_stopping"
                 if state.stopping_state.get("triggered")
-                else completion_reason,
+                else completion_reason
+            )
+            run.integrations.emit(RunCompleted(access=access, completion_reason=reason))
+            return RunResult(
+                reason,
                 (),
                 {},
             )

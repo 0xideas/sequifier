@@ -15,10 +15,8 @@ def validate_runner_settings(
         raise ValueError("run.execution.policy requires a policy phase")
     if not supervised and execution.supervised is not None:
         raise ValueError("run.execution.supervised requires a supervised phase")
-    if policy and execution.precision.layer_type_dtypes:
-        raise ValueError(
-            "Plans with policy phases do not support manual layer pre-casting"
-        )
+    if not supervised and execution.precision.layer_type_dtypes:
+        raise ValueError("Manual layer pre-casting requires a supervised phase")
     if not supervised and run.logging.log_interval_batches is not None:
         raise ValueError("Batch logging requires a supervised phase")
     if not policy and run.logging.log_interval_iterations is not None:
@@ -26,6 +24,7 @@ def validate_runner_settings(
     export = run.export
     if (
         policy
+        and not supervised
         and export.prediction
         and export.prediction.onnx
         and export.prediction.onnx.with_dropout

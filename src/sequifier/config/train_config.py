@@ -1603,15 +1603,19 @@ class SequifierConfig(ConfigModel):
             raise ValueError("run.execution.offline requires an offline policy phase")
         for name in self.environments:
             _identifier(name, "Environment")
+        terminal = active[-1]
+        if "best" in self.run.export.selections and (
+            terminal.evaluation is None or terminal.evaluation.monitor is None
+        ):
+            raise ValueError(
+                f"{terminal.name}: best export requires evaluation.monitor"
+            )
         for phase in self.phases.values():
             if isinstance(phase, (PPOPhaseConfig, GRPOPhaseConfig)):
-                evaluation = phase.evaluation
-                if evaluation is None:
-                    raise ValueError(f"phases.{phase.name}: evaluation is required")
-                for environment in (
-                    phase.collection.environment,
-                    evaluation.environment,
-                ):
+                environments = [phase.collection.environment]
+                if phase.evaluation:
+                    environments.append(phase.evaluation.environment)
+                for environment in environments:
                     if (
                         not isinstance(environment, str)
                         or environment not in self.environments
@@ -1619,13 +1623,6 @@ class SequifierConfig(ConfigModel):
                         raise ValueError(
                             f"phases.{phase.name}: select a named environment"
                         )
-            elif (
-                phase.algorithm in {"policy_imitation", "iql", "dpo"}
-                and not phase.data_sources.evaluation
-            ):
-                raise ValueError(
-                    f"phases.{phase.name}: select explicit evaluation source views"
-                )
         if self.actor_initialization == "history_only" and (
             not self.initialize_from
             or self.model is None

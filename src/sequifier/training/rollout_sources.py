@@ -119,7 +119,10 @@ class PendingGroup:
         authored.run.reproducibility.seed = parent.seed
         authored.initialize_from = incoming
         authored.actor_initialization = "attach"
-        resolved = resolve_training_run(authored)
+        authored.run.execution.precision.layer_type_dtypes = (
+            parent.execution.options.layer_type_dtypes
+        )
+        resolved = resolve_training_run(authored, phase_handoff=True)
         from sequifier.config.naming import supervised_phase_seed
 
         for offset, phase in enumerate(resolved.training_plan):

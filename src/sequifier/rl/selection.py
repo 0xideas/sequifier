@@ -19,7 +19,9 @@ def policy_evaluation_identity(
     validation,
     adapter,
     reference: dict | None,
-) -> dict:
+) -> dict | None:
+    if phase.evaluation is None:
+        return None
     evaluation = phase.evaluation.model_dump(
         mode="json", exclude={"cadence", "before_phase", "on_snapshot", "sources"}
     )
@@ -41,7 +43,7 @@ def policy_evaluation_identity(
         contract.update(
             algorithm=phase.algorithm,
             validation=validation,
-            sources=[ref.source for ref in (phase.evaluation.sources or phase.sources)],
+            sources=[ref.source for ref in phase.evaluation.sources],
         )
         if isinstance(phase, PolicyImitationPhaseConfig):
             contract["loss"] = phase.loss.model_dump(mode="json")

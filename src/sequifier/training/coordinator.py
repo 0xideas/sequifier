@@ -83,11 +83,16 @@ def run_training(
 
     if not isinstance(config, ResolvedSequifierConfig):
         raise TypeError("Training requires a canonical resolved config.")
-    if config.run_mode != "supervised" and (
+    phases = (
+        config._rollout_plan.ordered_phases
+        if config._rollout_plan
+        else config.training_plan
+    )
+    if (
         integration_specs or integration_instances or semantic_optimizer_grouping
-    ):
+    ) and not any(phase.algorithm == "supervised" for phase in phases):
         raise ValueError(
-            "policy phases do not support custom integrations or parameter grouping"
+            "Custom integrations and semantic optimizer grouping require a supervised phase"
         )
     from sequifier.training.launch import launch_training
 
@@ -103,7 +108,14 @@ def run_policy_plan(config) -> LearningRunResult | PolicyRunResult | None:
     return run_training(config)
 
 
-def execute_policy_plan(config, environment):
+def execute_policy_plan(
+    config,
+    environment,
+    *,
+    integration_specs=(),
+    integration_instances=(),
+    semantic_optimizer_grouping=False,
+):
     """Use native policy recovery when the plan shares an actor representation."""
     from sequifier.config.training_resolution import policy_run_config
     from sequifier.rl.learner import execute_policy
@@ -114,7 +126,32 @@ def execute_policy_plan(config, environment):
         if config.run_mode == "policy":
             native = policy_run_config(config, config.training_plan)
             return execute_policy(native, prepared, environment=environment)
-        return _run_learning_plan(config, prepared, environment)
+        from sequifier.integration import IntegrationManager
+
+        integrations = (
+            IntegrationManager(
+                specs=integration_specs,
+                instances=integration_instances,
+                rank=environment.rank,
+                world_size=environment.world_size,
+                distributed=environment.distributed,
+            )
+            if integration_specs or integration_instances
+            else None
+        )
+        return _run_learning_plan(
+            config,
+            prepared,
+            environment,
+            integrations=integrations,
+            semantic_optimizer_grouping=semantic_optimizer_grouping,
+        )
+
+
+def _group_termination(result):
+    if result["completion_reason"] == "integration_requested_stop":
+        return result["completion_reason"]
+    return "early_stopping" if result["stop_scope"] == "end_plan" else None
 
 
 def _prepare_plan(config, groups, revision, state, completed):
@@ -124,7 +161,7 @@ def _prepare_plan(config, groups, revision, state, completed):
         manifest, config, revision["revision_id"] if revision else None
     )
     committed = len(completed)
-    stopped = bool(completed and completed[-1].result["stop_scope"] == "end_plan")
+    stopped = bool(completed and _group_termination(completed[-1].result))
     last_data_phase = -1
     active = state["active"]
     for group in groups:
@@ -194,13 +231,20 @@ def validate_learning_resume(config, state, settings, budgets):
     completed = state["completed"]
     active = (
         None
-        if completed and completed[-1]["result"]["stop_scope"] == "end_plan"
+        if completed and _group_termination(completed[-1]["result"])
         else len(completed)
     )
     validate_budget_changes(state["phase_budgets"], budgets, active)
 
 
-def _run_learning_plan(config, prepared, environment):
+def _run_learning_plan(
+    config,
+    prepared,
+    environment,
+    *,
+    integrations=None,
+    semantic_optimizer_grouping=False,
+):
     from sequifier.training.distributed_strategy import on_writer, strategy_for
 
     strategy = strategy_for(environment, config.run.execution.distribution_settings)
@@ -226,6 +270,8 @@ def _run_learning_plan(config, prepared, environment):
 
         envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         state = recovery_payload(envelope, "learning")
+        if integrations is not None and "supervised_integrations" in state:
+            integrations.load_state_dict(state["supervised_integrations"])
     state["run_id"] = strategy.broadcast(state["run_id"])
     active = state["active"]
     # Policy groups retain this parent, including resolved supervised scheduler budgets.
@@ -411,15 +457,18 @@ def _run_learning_plan(config, prepared, environment):
                 completed.append(commit)
                 selected_model = payload["model"]
             if len(completed) == index + len(group.phases) or (
-                commit is not None and commit.result["stop_scope"] == "end_plan"
+                commit is not None and _group_termination(commit.result)
             ):
                 state["active"] = None
+                if isinstance(group, SupervisedPhaseGroup) and integrations is not None:
+                    state["supervised_integrations"] = payload["recovery"][
+                        "integration_state"
+                    ]["values"]
             else:
                 active["phase_index"] = len(completed)
             exports = None
             if commit is not None and (
-                len(completed) == len(phases)
-                or commit.result["stop_scope"] == "end_plan"
+                len(completed) == len(phases) or _group_termination(commit.result)
             ):
                 identities, artifact_for = checkpoint_exports(payload)
                 exports = retained_exports(
@@ -438,6 +487,14 @@ def _run_learning_plan(config, prepared, environment):
             completed[:index],
             0,
         )
+        supervised_options = (
+            {
+                "integrations": integrations,
+                "semantic_optimizer_grouping": semantic_optimizer_grouping,
+            }
+            if isinstance(group, SupervisedPhaseGroup)
+            else {}
+        )
         group.run(
             artifact_before(index),
             identity,
@@ -452,6 +509,7 @@ def _run_learning_plan(config, prepared, environment):
             revision or {},
             environment,
             previous_commit=completed[index - 1] if index else None,
+            **supervised_options,
         )
         native_records, current = strategy.broadcast(
             (completed.records(), state["active"])
@@ -461,10 +519,11 @@ def _run_learning_plan(config, prepared, environment):
                 completed.append(PhaseCommit.load(record))
             state["active"] = current
         group.release()
-        stop = completed[-1].result["stop_scope"]
-        if stop != "end_plan" and len(completed) != index + len(group.phases):
+        result = completed[-1].result
+        termination = _group_termination(result)
+        if termination is None and len(completed) != index + len(group.phases):
             raise ValueError("native phase group returned before committing its phases")
-        return PhaseOutcome(None, stop)
+        return PhaseOutcome(None, result["stop_scope"], termination)
 
     def finish_group(transition, outcome):
         if transition.phase.index <= last_data_phase < len(completed):
@@ -475,7 +534,7 @@ def _run_learning_plan(config, prepared, environment):
         (offset for offset, group in enumerate(groups) if group.index == next_index),
         len(groups),
     )
-    stopped = bool(completed and completed[-1].result["stop_scope"] == "end_plan")
+    stopped = bool(completed and _group_termination(completed[-1].result))
     if start == len(groups) and next_index != len(phases) and not stopped:
         raise ValueError("learning run checkpoint is between inconsistent phase groups")
     if resuming and state["active"] is None and (start == len(groups) or stopped):
@@ -491,7 +550,9 @@ def _run_learning_plan(config, prepared, environment):
         run_group,
         finish_group,
         start=start,
-        stopped=stopped and state["active"] is None,
+        terminal_reason=_group_termination(completed[-1].result)
+        if stopped and state["active"] is None
+        else None,
     )
 
     def publish_final():

@@ -130,9 +130,11 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         raise ValueError("IQL optimizer clocks disagree with committed updates")
 
     def evaluate(**record):
+        validation = data[1]
+        assert validation is not None
         session.evaluate_sources(
-            len(data[1]),
-            lambda indices: iql_accounting(session, data[1], indices, objective),
+            len(validation),
+            lambda indices: iql_accounting(session, validation, indices, objective),
             **record,
         )
 

@@ -53,17 +53,11 @@ CompileMode = Literal["outer", "inner", "none"]
 
 
 class CompilationSettings(Settings):
-    torch_compile: CompileMode = "outer"
-
-
-class PolicyCompilationSettings(Settings):
     torch_compile: CompileMode = "none"
 
 
 class PolicyExecution(Settings):
-    compilation: PolicyCompilationSettings = Field(
-        default_factory=PolicyCompilationSettings
-    )
+    compilation: CompilationSettings = Field(default_factory=CompilationSettings)
 
 
 class DataLoadingSettings(Settings):
@@ -126,7 +120,7 @@ class ExecutionSettings(Settings):
 
     @property
     def policy_compile_mode(self) -> CompileMode:
-        return self.policy.compilation.torch_compile if self.policy else "none"
+        return (self.policy or PolicyExecution()).compilation.torch_compile
 
     @property
     def supervised_settings(self) -> SupervisedExecution:

@@ -11,7 +11,7 @@ from sequifier.io.partitioning import split_components
 @dataclass(frozen=True)
 class PreferenceData:
     training: "PreferenceDataset"
-    validation: "PreferenceDataset"
+    validation: "PreferenceDataset | None"
 
     validation_sizes: tuple[int, ...] = ()
 
@@ -26,7 +26,9 @@ class PreferenceData:
                 "selection": [
                     pair.model_dump(mode="json") for pair in validation.pairs
                 ],
-            },
+            }
+            if validation is not None
+            else None,
         ]
 
     def fitting_dataset(self):
@@ -34,9 +36,10 @@ class PreferenceData:
 
     def validate(self, interface):
         for partition in (self.training, self.validation):
-            fitting = partition.fitting_dataset()
-            fitting.validate_features()
-            fitting.validate_normalization(interface)
+            if partition is not None:
+                fitting = partition.fitting_dataset()
+                fitting.validate_features()
+                fitting.validate_normalization(interface)
 
 
 class PreferenceDataset:
@@ -110,10 +113,11 @@ class PreferenceDataset:
 
 
 def prepare_preferences(run, phase, catalog, cache, membership):
+    evaluation = phase.data_sources.evaluation
     key = (
         "preferences",
         tuple(ref.source for ref in phase.sources),
-        tuple(ref.source for ref in phase.evaluation.sources),
+        tuple(ref.source for ref in evaluation),
     )
     if key in cache:
         return cache[key]
@@ -164,11 +168,11 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     pairs = [pair for ref in phase.sources for pair in select(ref)]
     validation = []
     validation_sizes = []
-    for ref in phase.evaluation.sources:
+    for ref in evaluation:
         pairs_for_source = select(ref)
         validation.extend(pairs_for_source)
         validation_sizes.append(len(pairs_for_source))
-    if not pairs or not validation:
+    if not pairs or (evaluation and not validation):
         raise ValueError("Preference views must be nonempty")
     for pair in (*pairs, *validation):
         for span in (pair.chosen, pair.rejected):
@@ -176,7 +180,9 @@ def prepare_preferences(run, phase, catalog, cache, membership):
                 corpora[span.source] = catalog.dataset([span.source])
     result = PreferenceData(
         PreferenceDataset(pairs, corpora, config),
-        PreferenceDataset(validation, corpora, config, held_out=True),
+        PreferenceDataset(validation, corpora, config, held_out=True)
+        if evaluation
+        else None,
         tuple(validation_sizes),
     )
     cache[key] = result
