@@ -20,20 +20,18 @@ from sequifier.trajectory.sequence_output import (
 
 
 def _collection_type(algorithm, output):
+    if not output.include_scores:
+        return None
     fields = {"policy_version": pa.int64(), "scaled_reward": pa.float64()}
     if algorithm == "ppo":
         fields["collection_end"] = pa.bool_()
         scores = (
-            (
-                "old_log_probability",
-                "old_value",
-                "entropy",
-                "successor_value",
-                "advantage",
-                "value_target",
-            )
-            if output.include_scores
-            else ()
+            "old_log_probability",
+            "old_value",
+            "entropy",
+            "successor_value",
+            "advantage",
+            "value_target",
         )
     else:
         fields.update(
@@ -126,7 +124,8 @@ class CollectedSequences:
 
     def initial(self, frame, group):
         row = self.row(frame, frame.previous_action, None, None, None, group)
-        row["__collection"] = None
+        if self.output.include_scores:
+            row["__collection"] = None
         return row
 
     def _write(self, rows):
@@ -224,21 +223,23 @@ class CollectedSequences:
                     step.truncated,
                     None,
                 )
+                if not self.output.include_scores:
+                    yield row
+                    continue
                 details = {
                     "policy_version": buffer.policy_version,
                     "scaled_reward": step.reward,
                     "collection_end": i == len(buffer.decisions) - 1
                     or i in buffer.collection_ends,
                 }
-                if self.output.include_scores:
-                    details.update(
-                        old_log_probability=step.old_log_probability,
-                        old_value=step.old_value,
-                        entropy=step.entropy,
-                        successor_value=step.successor_value,
-                        advantage=buffer.advantages[i],
-                        value_target=buffer.targets[i],
-                    )
+                details.update(
+                    old_log_probability=step.old_log_probability,
+                    old_value=step.old_value,
+                    entropy=step.entropy,
+                    successor_value=step.successor_value,
+                    advantage=buffer.advantages[i],
+                    value_target=buffer.targets[i],
+                )
                 row["__collection"] = details
                 yield row
 
@@ -259,6 +260,9 @@ class CollectedSequences:
                         last and trajectory.truncated,
                         group,
                     )
+                    if not self.output.include_scores:
+                        yield row
+                        continue
                     row["__collection"] = {
                         "policy_version": trajectory.generation,
                         "reference_identity": (

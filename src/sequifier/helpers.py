@@ -23,9 +23,7 @@ from sequifier.objectives import (
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
-_LOGGER_CONFIGURATION: (
-    tuple[int, str, str, int, str | None, tuple[str, ...], bool] | None
-) = None
+_LOGGER_CONFIGURATION: tuple[int, str, str, int, str | None, bool] | None = None
 
 PANDAS_TO_TORCH_TYPES = {
     "Float64": torch.float64,
@@ -762,11 +760,10 @@ def configure_logger(
     model_name: str,
     rank: Optional[int] = 0,
     *,
-    dataset_names: tuple[str, ...] = (),
     rank_specific: bool = False,
     study_name: str | None = None,
 ):
-    """Configure canonical model/dataset operational log files."""
+    """Configure one operational log per model and rank."""
     global _LOGGER_CONFIGURATION
     normalized_rank = 0 if rank is None else rank
     configuration = (
@@ -775,19 +772,12 @@ def configure_logger(
         model_name,
         normalized_rank,
         study_name,
-        dataset_names,
         rank_specific,
     )
-    names = (None, *dataset_names) if len(dataset_names) > 1 else (None,)
     directory = model_log_directory(project_root, model_name, study_name)
     rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
-    paths = {}
-    for name in names:
-        dataset_suffix = f"-{name}" if name is not None else ""
-        paths[name] = directory / f"{model_name}{dataset_suffix}{rank_suffix}.log"
-    if _LOGGER_CONFIGURATION == configuration and all(
-        p.is_file() for p in paths.values()
-    ):
+    path = directory / f"{model_name}{rank_suffix}.log"
+    if _LOGGER_CONFIGURATION == configuration and path.is_file():
         return logger
 
     logger.remove()
@@ -799,21 +789,17 @@ def configure_logger(
             level="INFO",
         )
 
-    for dataset_name, path in paths.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        logger.add(
-            str(path),
-            # Preflight also runs for completed checkpoints. Keep its diagnostics
-            # on the console without appending to a finished training log.
-            filter=lambda record, dataset=dataset_name: (
-                not record["extra"].get("training_preflight", False)
-                and (len(names) == 1 or record["extra"].get("dataset") == dataset)
-            ),
-            level="DEBUG",
-            format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {message}",
-            enqueue=True,
-            mode="a",
-        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logger.add(
+        str(path),
+        filter=lambda record: not record["extra"].get("training_preflight", False),
+        level="DEBUG",
+        format=lambda record: "{time:YYYY-MM-DD HH:mm:ss} | {level} | "
+        + ("[{extra[dataset]}] " if record["extra"].get("dataset") else "")
+        + "{message}\n{exception}",
+        enqueue=True,
+        mode="a",
+    )
     _LOGGER_CONFIGURATION = configuration
     return logger
 

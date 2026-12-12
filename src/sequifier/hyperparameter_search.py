@@ -82,7 +82,7 @@ class TrialObservation:
 
 
 class TrialEvaluations:
-    """Follow the objective phase in its native model or dataset validation table."""
+    """Follow the objective phase in its run validation table."""
 
     def __init__(self, run_config, root):
         self.phase = run_config.ordered_phases[-1]
@@ -93,13 +93,6 @@ class TrialEvaluations:
         self.study_name = run_config.run.study_name
         self.log_directory = model_log_directory(root, name, self.study_name)
         self.paths = [self.log_directory / f"{name}-validation-full.csv"]
-        if self.supervised and self.monitor:
-            # Coordinated groups write dataset-specific files when multiple
-            # datasets share the group. Both layouts record the dataset and part.
-            self.paths.append(
-                self.log_directory
-                / f"{name}-{self.monitor.dataset}-validation-full.csv"
-            )
         self.seen: set[str] = set()
         self.completed_epochs = 0
         self.positions: dict[Path, tuple[int, bytes]] = {}

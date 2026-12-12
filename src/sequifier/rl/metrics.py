@@ -42,15 +42,16 @@ class PolicyMetrics:
             0,
             study_name=config.study_name,
             class_share_columns=config.class_share_columns,
-            validation_enabled=any(
-                phase.evaluation is not None for phase in config.phases
-            ),
+            metric_tables=config.parent.run.logging.metric_tables,
         )
+        self.diagnostics = config.parent.run.logging.rollout_diagnostics
         self.run_id = identity.run_id
         self.session_id = identity.session_id
         self.window: dict = {}
 
     def record_diagnostic(self, session, event, payload):
+        if not self.diagnostics:
+            return
         phase = session.context.phase
         self.writer.write_rollout_diagnostic(
             run_id=self.run_id,

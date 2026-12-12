@@ -25,37 +25,5 @@ def model_log_directory(
     return artifact_directory(project_root, "logs", study_name, model_name)
 
 
-@beartype
-def rank_log_prefix(
-    project_root: str | Path,
-    model_name: str,
-    rank: int,
-    dataset_name: str | None = None,
-    dataset_count: int = 1,
-    study_name: str | None = None,
-) -> Path:
-    """Return the common filename prefix for one model rank's log files."""
-    dataset = f"-{dataset_name}" if dataset_count > 1 and dataset_name else ""
-    return model_log_directory(project_root, model_name, study_name) / (
-        f"{model_name}{dataset}-rank{rank}"
-    )
-
-
-@beartype
-def dataset_artifact_prefix(
-    project_root: str | Path,
-    model_name: str,
-    *,
-    dataset_name: str | None = None,
-    dataset_count: int = 1,
-    study_name: str | None = None,
-) -> Path:
-    """Return a dataset suffix only when more than one dataset is configured."""
-
-    if dataset_count > 1 and dataset_name is None:
-        raise ValueError("dataset_name is required for a multi-dataset artifact")
-    suffix = f"-{dataset_name}" if dataset_count > 1 else ""
-    return (
-        model_log_directory(project_root, model_name, study_name)
-        / f"{model_name}{suffix}"
-    )
+def model_metric_prefix(project_root, model_name, study_name=None):
+    return model_log_directory(project_root, model_name, study_name) / model_name

@@ -279,7 +279,6 @@ class TrainingEngine:
         completion_reason = (
             "integration_requested_stop" if stop_requested else NORMAL_COMPLETION
         )
-        pending_metric_positions = {}
         metric_windows: dict[str, dict[str, Any]] = {}
         last_latest = time.monotonic()
         last_snapshot = time.monotonic()
@@ -320,7 +319,6 @@ class TrainingEngine:
                 stop_requested = stop_requested or state.integration_stopped
                 boundary = capture_runtime_boundary(run)
                 boundary_identity = last_identity
-                pending_metric_positions.clear()
             except BaseException:
                 update_failed = True
                 raise
@@ -335,13 +333,6 @@ class TrainingEngine:
             total, targets = run.loss.finalize_accounting(
                 window["sums"], window["count"], dataset, allow_empty=True
             )
-            # These batches can still roll back if accumulation is interrupted.
-            if pending is not None and dataset_name not in pending_metric_positions:
-                writer = run.metrics.writers.get(dataset_name)
-                if writer is not None:
-                    pending_metric_positions[dataset_name] = (
-                        writer.checkpoint_positions()
-                    )
             run.metrics.record_training(
                 TrainingMetrics(
                     dataset=dataset_name,
@@ -813,8 +804,6 @@ class TrainingEngine:
                 pending = None
             else:
                 flush()
-            for name, positions in pending_metric_positions.items():
-                run.metrics.writers[name].restore_positions(state.run_id, positions)
             restore_runtime_boundary(run, boundary)
             run.optimization.zero_grad()
             if run.distributed.world_size == 1:

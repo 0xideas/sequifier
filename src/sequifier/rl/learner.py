@@ -362,8 +362,6 @@ def execute_policy(
     from sequifier.rl.metrics import PolicyMetrics
 
     metrics = PolicyMetrics(config, identity) if writer else None
-    if resuming and metrics is not None:
-        metrics.writer.restore_positions(identity.run_id, recovery.metric_positions)
     references = PolicyReferences(config, recovery, resuming=resuming)
     if resuming:
         if len(recovery.random_by_rank) != strategy.world_size:
@@ -387,7 +385,6 @@ def execute_policy(
 
         def publish():
             assert metrics is not None
-            recovery.metric_positions = metrics.writer.checkpoint_positions()
             model = None
             if commit is not None:
                 model = policy_model_artifact(

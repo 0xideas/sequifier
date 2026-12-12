@@ -734,6 +734,12 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
     def _validate_trial_objective(self, candidate):
         phase = candidate.ordered_phases[-1]
         if (
+            self.prune_trials or self.evaluation_script_path is None
+        ) and "full" not in candidate.run.logging.metric_tables:
+            raise ValueError(
+                "Search with a training monitor requires full metric tables"
+            )
+        if (
             self.prune_trials
             and self.pruning_warmup_iterations
             and phase.algorithm == "supervised"

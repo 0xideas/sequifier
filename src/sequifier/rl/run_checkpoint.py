@@ -86,7 +86,6 @@ class RunCheckpoint:
     incoming_actor: dict
     random_by_rank: list[dict]
     completed: CommittedPhases
-    metric_positions: dict = field(default_factory=dict)
     reference_contract: dict = field(default_factory=dict)
     phase_state: dict | None = None
     continuation: OptimizerContinuation | None = None

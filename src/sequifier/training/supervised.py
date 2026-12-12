@@ -24,14 +24,12 @@ def execute_supervised(
 ):
     """Build and finalize one native runtime in the supplied worker environment."""
     config = group.config if isinstance(group, PreparedSupervisedGroup) else group
-    dataset_names = tuple(config.dataset_training)
     settings = config.run.execution.supervised_settings
     logger = configure_logger(
         config.project_root,
         log_model_name or config.model_name,
         execution.rank,
         study_name=config.study_name,
-        dataset_names=dataset_names,
         rank_specific=execution.distributed,
     )
     configure_determinism(config.seed, config.run.reproducibility.enforce_determinism)

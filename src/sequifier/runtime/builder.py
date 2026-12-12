@@ -482,8 +482,7 @@ class RunBuilder:
         self._construct_loaders(run)
         if loaded is not None:
             restorer.restore_runtime(loaded, run)
-            for name, writer in run.metrics.writers.items():
-                writer.restore_positions(state.run_id, state.metric_positions[name])
+
         self._warm_up(run)
         if loaded is not None:
             restorer.restore_randomness(loaded, run)

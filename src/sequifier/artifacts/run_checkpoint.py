@@ -211,16 +211,6 @@ def load_run_checkpoint(path: str | Path, project_root) -> RunCheckpoint:
 
 def write_checkpoint(payload, latest, config, *, pin=None):
     """Pin a complete generation before advancing the rolling recovery point."""
-    if pin is not None and pin != latest:
-        from sequifier.training.metrics import (
-            model_metric_tables,
-            retain_metric_history,
-        )
-
-        tables = model_metric_tables(
-            config.project_root, latest.parent.name, config.study_name
-        )
-        payload = retain_metric_history(payload, tables)
     payload = checkpoint_paths(payload, config.project_root, loading=False)
     with atomic_path(latest, durable=True) as generation:
         torch.save(payload, generation)

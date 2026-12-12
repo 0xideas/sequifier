@@ -76,7 +76,6 @@ def validate_checkpoint_envelope(payload):
             "completed",
             "data_identity",
             "run_id",
-            "metric_positions",
         },
         "learning": {
             "active",
@@ -84,7 +83,6 @@ def validate_checkpoint_envelope(payload):
             "completed",
             "dependencies",
             "deferred_dependencies",
-            "metric_positions",
             "resume_settings",
             "phase_budgets",
             "run_id",

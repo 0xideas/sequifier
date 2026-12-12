@@ -205,10 +205,6 @@ class CheckpointService:
         from sequifier.training.distributed_strategy import on_writer
 
         def publish():
-            run.state.metric_positions = {
-                name: writer.checkpoint_positions()
-                for name, writer in run.metrics.writers.items()
-            }
             checkpoint = RunCheckpoint(
                 model=build_model_artifact(
                     run.network,

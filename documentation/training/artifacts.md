@@ -51,7 +51,7 @@ checkpoints:
 
 Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase's batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use `checkpoints.keep.iterations`, for example `[25, 100]`, to keep completed policy transactions. Early stopping can end a phase before a requested position.
 
-Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Named checkpoints also embed the run’s committed metric rows so an earlier rewind can restore its history. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history and its associated rollout data. An explicit `sequifier purge` removes owned outputs, including retained checkpoints.
+Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history and its associated rollout data. An explicit `sequifier purge` removes owned outputs, including retained checkpoints.
 
 The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.
 
@@ -123,15 +123,15 @@ of the manifest and logs.
 
 ## Logging and scalar metrics
 
-Every native runner logs training start, progress and completion to stderr and
-files under `logs/<model_name>`. For multi-dataset supervised training, dataset
-files receive their own loading and metric messages. Run-wide messages go to
-the model log. Policy phases also log their
-name and algorithm when they start.
-Structured scalar observations use the supervised writer's `*-training.csv`,
-`*-training-full.csv`, `*-validation.csv` and `*-validation-full.csv` tables.
-Condensed and full tables identify the phase, algorithm, iteration and run-wide
-`global_step`. Full tables also include session IDs and UTC timestamps. Rolling recovery truncates uncommitted rows using the saved run ID and byte offsets. Named recovery points restore the saved rows for that run. Named scalar
+All phases share one text log per rank. Dataset messages carry a dataset tag.
+Rank zero appends measurements to model-level tables as they arrive. The default
+`run.logging.metric_tables: [full]` writes `*-training-full.csv` and
+`*-validation-full.csv` on first use. Add `condensed` to request
+`*-training.csv` and `*-validation.csv`, or use `[]` to disable scalar tables.
+Search with built-in scoring or pruning and training visualization need full tables.
+Each row identifies its session, run, dataset, part, phase, algorithm and step
+where applicable. Resuming starts a new session. Steps can recur across sessions.
+Full tables also include UTC timestamps. Named scalar
 observations use `metric`, `target`, `value` and `is_primary`; aggregate observations use `target: __total__` and action-field observations name their target. Policy rows name the dataset and view in `dataset` and
 `part` when the observation can be attributed to each. Online observations leave
 both empty. Multi-source offline evaluations write each source to the full table and the pooled monitor to both tables. Per-source rows have an evaluation kind prefixed with `source_`. The phase summary records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
@@ -196,19 +196,18 @@ The default is an empty mapping. Omitted interfaces and empty field lists
 disable share collection. The writer creates `*-validation-class-shares.csv`
 on the first selected distribution. Categorical accuracy is measured independently.
 
-Online policy runs write `*-rollout-diagnostics.csv` when an event occurs. Each
+With `run.logging.rollout_diagnostics: true`, online policy runs write `*-rollout-diagnostics.csv` when an event occurs. Each
 row identifies the run, session, phase, algorithm, iteration and global step.
 The `event` column distinguishes collection, evaluation and continuation.
 Its JSON `payload` holds completed PPO episodes, GRPO trajectory lengths,
 cutoffs and group start tokens, evaluation episodes and selection settings, or
 restart details. These events follow the rollout lifecycle even when scalar
-training observations span several iterations. Recovery uses the same committed
-file positions and named-checkpoint retention as the scalar tables.
+training observations span several iterations.
 
 Policy rows use `iteration` and `iterations_total`
 for progress. Their batch fields are empty. Supervised training rows use
 `seconds_per_batch`, `batch`, `batches_total` and `window_batches`.
-Resume requires the current header for each metric table and uses the committed byte offset. Validation `elapsed_seconds` measures the
+Validation `elapsed_seconds` measures the
 evaluation itself. Condensed policy tables contain the primary training metric or evaluation monitor and any total baseline loss. Full tables include secondary metrics, numeric
 status flags and non-actor optimizer learning rates. An unavailable evaluation
 monitor is identified in the operational log. Policy iteration clocks count committed updates, even when an iteration
@@ -246,7 +245,7 @@ Every categorical probability part follows its prediction part’s row order.
 The inference batch size controls model execution independently of file boundaries.
 
 Forecast and policy rollout use the shared validated trajectory record.
-Training-time PPO and GRPO publish a sequence manifest with a single Parquet
-decision table. The `__collection` struct holds algorithm-specific diagnostics.
+Training-time PPO and GRPO publish a sequence manifest with Parquet
+decision parts. When you enable `collection.output.include_scores`, the `__collection` struct holds algorithm-specific diagnostics.
 The manifest, supervised preprocessing and policy import share the same row
 coordinates.

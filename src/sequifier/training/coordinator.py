@@ -46,11 +46,7 @@ from sequifier.runtime.plan import (
     new_run_id,
     run_phases,
 )
-from sequifier.training.metrics import (
-    model_metric_tables,
-    progress_after,
-    restore_metric_positions,
-)
+from sequifier.training.metrics import progress_after
 from sequifier.training.phase_runners import (
     PolicyPhaseGroup,
     SupervisedPhaseGroup,
@@ -371,18 +367,6 @@ def _run_learning_plan(
 
     if envelope is not None:
         require_phase_boundary(envelope, boundary(state["native_checkpoint"]))
-        if writer:
-            restore_metric_positions(
-                model_metric_tables(
-                    config.project_root,
-                    config.model_name,
-                    config.study_name,
-                    recorded=state["metric_positions"],
-                ),
-                identity.run_id,
-                state["metric_positions"],
-            )
-
     selected_model = envelope["model"] if envelope else None
 
     def save_boundary(*, native=None, pin=None, candidate_weights=None, exports=None):
@@ -395,12 +379,6 @@ def _run_learning_plan(
                 **state,
                 "native_checkpoint": native,
                 "completed": completed.records(),
-                "metric_positions": {
-                    path.name: path.stat().st_size
-                    for path, _ in model_metric_tables(
-                        config.project_root, config.model_name, config.study_name
-                    )
-                },
             },
             selected_model,
             boundary=boundary(native),

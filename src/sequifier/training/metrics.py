@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
-import os
-import sys
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
-from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +14,7 @@ import numpy as np
 from loguru import logger
 from torch import Tensor
 
-from sequifier.io.atomic import atomic_path
-from sequifier.logging_paths import dataset_artifact_prefix, model_log_directory
+from sequifier.logging_paths import model_metric_prefix
 from sequifier.typechecking import beartype
 
 TOTAL_TARGET = "__total__"
@@ -58,6 +54,9 @@ TRAINING_FIELDS = FULL_COMMON_FIELDS + [
 ]
 
 CONDENSED_PROGRESS = [
+    "session_id",
+    "dataset",
+    "part",
     "run_id",
     "phase",
     "algorithm",
@@ -201,145 +200,6 @@ METRIC_SCHEMAS = {
 }
 
 
-def model_metric_tables(project_root, model_name, study_name=None, *, recorded=()):
-    directory = model_log_directory(project_root, model_name, study_name)
-    names = {path.name for path in directory.glob("*.csv")} | set(recorded)
-    for name in sorted(names):
-        if Path(name).name != name:
-            raise ValueError(f"Invalid metric table name: {name}")
-        for suffix, fields in METRIC_SCHEMAS.items():
-            if name.endswith(suffix):
-                yield directory / name, fields
-                break
-
-
-def _metric_rows(stream, fields, *, offset=0):
-    reader = csv.DictReader(stream)
-    if reader.fieldnames != fields:
-        raise ValueError("Unexpected metric table header in checkpoint recovery")
-    if offset:
-        stream.seek(offset)
-    if fields != ROLLOUT_DIAGNOSTIC_FIELDS:
-        yield from reader
-        return
-    # Simulator tokens and episode lists can exceed the parser's default limit.
-    previous = csv.field_size_limit(sys.maxsize)
-    try:
-        yield from reader
-    finally:
-        csv.field_size_limit(previous)
-
-
-def retain_metric_history(envelope, tables):
-    """Freeze this run's committed rows before a later rewind can truncate them."""
-    run_id = envelope["phase_boundary"]["run_id"]
-    history = {}
-    for path, fields in tables:
-        buffer = StringIO(newline="")
-        writer = csv.DictWriter(buffer, fieldnames=fields)
-        writer.writeheader()
-        with path.open(encoding="utf-8", newline="") as source:
-            writer.writerows(
-                row for row in _metric_rows(source, fields) if row["run_id"] == run_id
-            )
-        history[path.name] = buffer.getvalue().encode()
-
-    def freeze(checkpoint):
-        recovery = dict(checkpoint["recovery"])
-
-        def rows(positions):
-            return {
-                name: history[name] if offset else b""
-                for name, offset in positions.items()
-            }
-
-        if checkpoint["recovery_type"] == "supervised":
-            state = dict(recovery["run_state"])
-            state["metric_positions"] = {
-                dataset: rows(positions)
-                for dataset, positions in state["metric_positions"].items()
-            }
-            recovery["run_state"] = state
-        else:
-            recovery["metric_positions"] = rows(recovery["metric_positions"])
-            if native := recovery.get("native_checkpoint"):
-                recovery["native_checkpoint"] = freeze(native)
-        return {**checkpoint, "recovery": recovery}
-
-    return freeze(envelope)
-
-
-def _restore_retained_rows(path, fields, run_id, saved):
-    with (
-        atomic_path(path, durable=True) as temporary,
-        temporary.open("w", encoding="utf-8", newline="") as target,
-    ):
-        writer = csv.DictWriter(target, fieldnames=fields)
-        writer.writeheader()
-        if path.is_file() and path.stat().st_size:
-            with path.open(encoding="utf-8", newline="") as source:
-                writer.writerows(
-                    row
-                    for row in _metric_rows(source, fields)
-                    if row["run_id"] != run_id
-                )
-        if saved:
-            writer.writerows(_metric_rows(StringIO(saved.decode(), newline=""), fields))
-
-
-def restore_metric_positions(tables, run_id, positions):
-    tables = list(tables)
-    sizes = {path.name: path.stat().st_size for path, _ in tables if path.is_file()}
-    for name, offset in positions.items():
-        if isinstance(offset, bytes):
-            continue
-        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-            raise ValueError(f"Invalid metric checkpoint position for {name}")
-        if sizes.get(name, 0) < offset:
-            raise ValueError(f"Metric table shorter than checkpoint position: {name}")
-    for path, fields in tables:
-        # A table first created after a mixed-run boundary has no committed rows.
-        offset = positions.get(path.name, 0)
-        if (
-            not offset
-            and path.is_file()
-            and fields in (CLASS_SHARE_FIELDS, ROLLOUT_DIAGNOSTIC_FIELDS)
-        ):
-            # Restore the absence of an opt-in table while preserving other runs.
-            with path.open(encoding="utf-8", newline="") as stream:
-                shared = sizes[path.name] > 0 and any(
-                    row["run_id"] != run_id for row in _metric_rows(stream, fields)
-                )
-            if not shared:
-                path.unlink()
-                continue
-        if isinstance(offset, bytes):
-            if offset or path.is_file():
-                _restore_retained_rows(path, fields, run_id, offset)
-            continue
-        if sizes.get(path.name, 0) == offset:
-            continue
-        with atomic_path(path, durable=True) as temporary:
-            with path.open("rb") as source, temporary.open("wb") as target:
-                # Copy only the prefix committed with the checkpoint.
-                left = offset
-                while left:
-                    chunk = source.read(min(left, 1024 * 1024))
-                    if not chunk:
-                        raise ValueError(
-                            f"Metric table shortened during recovery: {path}"
-                        )
-                    target.write(chunk)
-                    left -= len(chunk)
-            with temporary.open("a", encoding="utf-8", newline="") as target:
-                writer = csv.DictWriter(target, fieldnames=fields)
-                if offset == 0:
-                    writer.writeheader()
-                with path.open(encoding="utf-8", newline="") as source:
-                    rows = _metric_rows(source, fields, offset=offset)
-                    writer.writerows(row for row in rows if row["run_id"] != run_id)
-
-
 class _CsvAppender:
     """Validate and append complete row groups to one CSV file."""
 
@@ -347,8 +207,7 @@ class _CsvAppender:
     def __init__(self, path: Path, fields: list[str]) -> None:
         self.path = path
         self.fields = fields
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._ensure_header()
+        self.started = False
 
     @beartype
     def _ensure_header(self) -> None:
@@ -365,19 +224,19 @@ class _CsvAppender:
 
         with self.path.open("a", encoding="utf-8", newline="") as file:
             csv.DictWriter(file, fieldnames=self.fields).writeheader()
-            file.flush()
 
     @beartype
-    def append(self, rows: Iterable[Mapping[str, Any]], *, durable: bool) -> None:
+    def append(self, rows: Iterable[Mapping[str, Any]]) -> None:
         row_group = [dict(row) for row in rows]
         if not row_group:
             return
+        if not self.started:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._ensure_header()
+            self.started = True
         with self.path.open("a", encoding="utf-8", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=self.fields, extrasaction="raise")
             writer.writerows(row_group)
-            file.flush()
-            if durable:
-                os.fsync(file.fileno())
 
 
 class StructuredMetricWriters:
@@ -392,32 +251,18 @@ class StructuredMetricWriters:
         *,
         class_share_columns: Iterable[str] = (),
         study_name: str | None = None,
-        dataset_name: str | None = None,
-        dataset_count: int = 1,
-        validation_enabled: bool = True,
+        metric_tables: Iterable[str] = ("full",),
     ) -> None:
-        prefix = dataset_artifact_prefix(
-            project_root,
-            model_name,
-            dataset_name=dataset_name,
-            dataset_count=dataset_count,
-            study_name=study_name,
-        )
+        prefix = model_metric_prefix(project_root, model_name, study_name)
+        self.metric_tables = frozenset(metric_tables)
         self.model_name = model_name
         self.phase = ""
         self.algorithm = "supervised"
         self.iteration = 0
-        self.dataset_name = dataset_name
         self.rank = rank
         self.class_share_columns = frozenset(class_share_columns)
-        self.validation_enabled = validation_enabled
         self._paths = {suffix: Path(f"{prefix}{suffix}") for suffix in METRIC_SCHEMAS}
         self._writers: dict[str, _CsvAppender] = {}
-        self._writer("-training.csv")
-        self._writer("-training-full.csv")
-        if validation_enabled:
-            self._writer("-validation.csv")
-            self._writer("-validation-full.csv")
 
     def _writer(self, suffix: str) -> _CsvAppender:
         if suffix not in self._writers:
@@ -425,26 +270,6 @@ class StructuredMetricWriters:
                 self._paths[suffix], METRIC_SCHEMAS[suffix]
             )
         return self._writers[suffix]
-
-    def checkpoint_positions(self):
-        return {
-            path.name: path.stat().st_size if path.is_file() else 0
-            for path in self._paths.values()
-        }
-
-    def restore_positions(self, run_id, positions):
-        """Remove this run's uncommitted suffix, preserving other runs' rows."""
-        if positions.keys() != {path.name for path in self._paths.values()}:
-            raise ValueError("Checkpoint metric positions differ from the run's tables")
-        tables = [
-            (path, METRIC_SCHEMAS[suffix]) for suffix, path in self._paths.items()
-        ]
-        restore_metric_positions(tables, run_id, positions)
-        self._writers = {
-            suffix: writer
-            for suffix, writer in self._writers.items()
-            if writer.path.is_file()
-        }
 
     @beartype
     def _common(
@@ -467,7 +292,7 @@ class StructuredMetricWriters:
             "session_id": session_id,
             "timestamp_utc": _timestamp_utc(),
             "model": self.model_name,
-            "dataset": dataset or self.dataset_name or "",
+            "dataset": dataset or "",
             "part": part or "",
             "rank": self.rank,
             "epoch": epoch,
@@ -578,7 +403,7 @@ class StructuredMetricWriters:
                     dict(context, status="no_valid_predictions", count=0, total_count=0)
                 ]
             )
-        self._writer("-validation-class-shares.csv").append(rows, durable=True)
+        self._writer("-validation-class-shares.csv").append(rows)
 
     def _write_metrics(
         self,
@@ -594,8 +419,6 @@ class StructuredMetricWriters:
     ):
         """Project one set of measurements into its full and condensed tables."""
         validation = "evaluation_id" in metadata
-        if validation and not self.validation_enabled:
-            raise ValueError("Metric tables are disabled for this dataset")
         stage = "validation" if validation else "training"
         if validation:
             self._write_class_shares(
@@ -625,8 +448,9 @@ class StructuredMetricWriters:
             )
             for name, target, value in measurements
         ]
-        self._writer(f"-{stage}-full.csv").append(rows, durable=validation)
-        if not source_detail:
+        if "full" in self.metric_tables:
+            self._writer(f"-{stage}-full.csv").append(rows)
+        if "condensed" in self.metric_tables and not source_detail:
             fields = (
                 VALIDATION_CONDENSED_FIELDS if validation else TRAINING_CONDENSED_FIELDS
             )
@@ -637,7 +461,6 @@ class StructuredMetricWriters:
                     if row["target"] == TOTAL_TARGET
                     and row["metric"] in (primary, "baseline_loss")
                 ],
-                durable=validation,
             )
 
     def write_rollout_diagnostic(self, *, payload, **position):
@@ -645,7 +468,7 @@ class StructuredMetricWriters:
             position,
             payload=json.dumps(payload, allow_nan=False, separators=(",", ":")),
         )
-        self._writer("-rollout-diagnostics.csv").append([row], durable=True)
+        self._writer("-rollout-diagnostics.csv").append([row])
 
     def write_observation(
         self,

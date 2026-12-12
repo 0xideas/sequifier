@@ -147,6 +147,10 @@ class RecoverySettings(Settings):
 
 
 class LoggingSettings(Settings):
+    metric_tables: list[Literal["full", "condensed"]] = Field(
+        default_factory=lambda: ["full"]
+    )
+    rollout_diagnostics: bool = False
     class_share_log_columns: dict[str, list[str]] = Field(default_factory=dict)
     log_interval_batches: int | None = Field(default=None, gt=0)
     log_interval_iterations: int | None = Field(default=None, gt=0)

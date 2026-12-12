@@ -244,7 +244,7 @@ Defaults: `optimization_epochs: 4`, `batch_size: 64`, `accumulation_batches: 1`,
 Optional `value_clip_delta` clips V changes; `old_policy_target_kl` stops old-policy drift.
 `allow_partial_rollout: true` executes the remaining budget exactly; false requires
 divisibility. Set `collection.output: {}` to publish the decision table.
-Set `collection.output.include_scores: true` to include PPO scores in its
+Set `collection.output.include_scores: true` to include PPO or GRPO scores in the
 `__collection` column.
 
 GRPO seals complete same-start groups before updating an actor-only model.

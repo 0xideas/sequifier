@@ -244,14 +244,14 @@ class OnlineEnvironmentConfig(ConfigModel):
         return value
 
 
+class CollectionOutput(SequenceOutputColumns):
+    include_scores: bool = False
+
+
 class OnlineCollection(ConfigModel):
-    output: SequenceOutputColumns | None = None
+    output: CollectionOutput | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     max_buffer_bytes: int = Field(default=536870912, gt=0)
-
-
-class PPOSequenceOutput(SequenceOutputColumns):
-    include_scores: bool = False
 
 
 class ParallelCollection(ConfigModel):
@@ -262,7 +262,6 @@ class ParallelCollection(ConfigModel):
 
 
 class PPOCollection(OnlineCollection):
-    output: PPOSequenceOutput | None = None
     env_steps_per_iteration: int = Field(gt=0)
     allow_partial_rollout: bool = True
     parallel: ParallelCollection | None = None
