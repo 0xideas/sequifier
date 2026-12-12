@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from sequifier.config.components import BackboneComponentConfig
-from sequifier.config.metadata import validate_tensor_payload_contract
+from sequifier.config.metadata import RawInputMetadata, validate_tensor_payload_contract
 from sequifier.config.model_interface import (
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
@@ -75,6 +75,10 @@ def validate_execution_attachment(
 
 
 def validate_interface_storage_versions(values: dict, depth_layouts=None) -> None:
+    if missing := {"storage_layout", *RawInputMetadata.model_fields} - values.keys():
+        raise ValueError(
+            f"Model interface is missing preprocessing fields: {sorted(missing)}"
+        )
     StoredWindowLayout(**values["storage_layout"])
     validate_tensor_payload_contract(
         values.get("tensor_payload_kind"),
@@ -86,11 +90,8 @@ def validate_interface_storage_versions(values: dict, depth_layouts=None) -> Non
 
 def split_interface_storage(
     values: dict,
-) -> tuple[dict, ResolvedInterfaceStorage | None]:
-    """Extract the optional storage description from an execution interface."""
-    if not ResolvedInterfaceStorage.model_fields.keys() & values.keys():
-        return values, None
-    validate_interface_storage_versions(values)
+) -> tuple[dict, ResolvedInterfaceStorage]:
+    """Extract the preprocessing storage contract from a validated interface."""
     model_values = dict(values)
     storage = {
         name: model_values.pop(name)
@@ -101,8 +102,7 @@ def split_interface_storage(
 
 
 def validate_interface_versions(interface: dict) -> None:
-    if ResolvedInterfaceStorage.model_fields.keys() & interface.keys():
-        validate_interface_storage_versions(interface)
+    validate_interface_storage_versions(interface)
     from sequifier.model.execution_schema import ExecutionSchema
 
     ExecutionSchema.from_dict(interface["execution_schema"])
@@ -151,9 +151,8 @@ def model_execution_from_model_config(
         interface = interface_values[name]
         validate_interface_versions(interface)
         interface, storage = split_interface_storage(interface)
-        if storage is not None:
-            storage.validate_view(window_view)
-            interface_storage[name] = storage
+        storage.validate_view(window_view)
+        interface_storage[name] = storage
         fields = dict(interface)
         actual_schema = ExecutionSchema.from_dict(fields.pop("execution_schema"))
         resolved = ResolvedModelInterface.model_validate(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from pydantic import (
@@ -110,6 +111,13 @@ class FeatureMetadata(FeatureTransforms):
 
     def signature(self):
         values = self.feature_values()
+        # JSON dataset snapshots spell numeric labels as strings.
+        values["id_maps"] = {
+            name: {str(label): code for label, code in mapping.items()}
+            if self.categorical_label_types.get(name) in {"bool", "int", "float"}
+            else mapping
+            for name, mapping in self.id_maps.items()
+        }
         values["depth_layouts"] = self.depth_layouts.compatibility_signature(
             self.column_data_types
         )
@@ -409,17 +417,16 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
 
 
 @beartype
-def load_dataset_metadata(path: str) -> DatasetMetadata:
+def load_dataset_metadata(
+    path: str, *, contents: bytes | None = None
+) -> DatasetMetadata:
     """Load and validate one preprocessing metadata JSON file."""
 
-    with open(path, "r") as file:
-        values: Any = json.load(file)
+    values = json.loads(Path(path).read_bytes() if contents is None else contents)
     if not isinstance(values, dict):
         raise ValueError(f"Metadata config '{path}' must contain a JSON object.")
     validate_persisted_metadata_versions(values)
     if values.get("indexed_views"):
-        from pathlib import Path
-
         root = Path(path).absolute().parent
         values["split_paths"] = [str(root / name) for name in values["split_paths"]]
         if values.get("static_features_path"):

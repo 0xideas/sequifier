@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import torch
 
-from sequifier.artifacts.model_export import model_execution_config
+from sequifier.artifacts.model_export import model_execution_config, onnx_model_config
 from sequifier.export.embedding import EmbeddingModelExporter
 from sequifier.export.onnx import OnnxModelExporter
 from sequifier.export.pytorch import PyTorchModelExporter
@@ -131,9 +131,7 @@ class ExportService:
                 name = dataset.model_interface
                 interface = execution.interface(name)
                 metadata = {
-                    MODEL_CONFIG_KEY: json.dumps(
-                        {**contract, "interfaces": {name: contract["interfaces"][name]}}
-                    ),
+                    MODEL_CONFIG_KEY: onnx_model_config(contract, name),
                     ONNX_CATEGORICAL_TARGET_CODECS_KEY: json.dumps(
                         interface.target_decoder_ids
                     ),

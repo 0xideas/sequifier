@@ -4,12 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from sequifier.config.metadata import (
-    DatasetMetadata,
-    dataset_tensor_kind,
-    dataset_tensor_version,
-    load_dataset_metadata,
-)
+from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.naming import resolve_run_seed
 from sequifier.config.ownership import OfflineExecution, SupervisedExecution
 from sequifier.config.policy_plan import OnlinePhaseConfig
@@ -540,26 +535,17 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
             values.pop(column, None)
             if column in original:
                 values[column] = original[column]
-    tensor_kind = (
-        storage.tensor_payload_kind
-        if storage
-        else dataset_tensor_kind(source.depth_layouts)
-    )
     return metadata.model_copy(
         update={
-            **(storage.raw_input_contract(inputs) if storage else {}),
+            **storage.raw_input_contract(inputs),
             "static_columns": static.columns if static else [],
-            "static_features_path": storage.static_features_path if storage else None,
+            "static_features_path": storage.static_features_path,
             "image_sources": source.image_sources,
             "preconditioning_image": source.preconditioning_image,
             "special_token_ids": source.special_token_ids,
             "depth_layouts": source.depth_layouts,
-            "tensor_payload_kind": tensor_kind,
-            "tensor_payload_version": (
-                storage.tensor_payload_version
-                if storage
-                else dataset_tensor_version(tensor_kind)
-            ),
+            "tensor_payload_kind": storage.tensor_payload_kind,
+            "tensor_payload_version": storage.tensor_payload_version,
             "normalize_real_columns": source.normalize_real_columns,
         }
     )
@@ -959,7 +945,7 @@ def resolve_training_run(
         binding = config.policy_bindings.get(name)
         if source is not None and not history_only:
             interface = source.interface(name)
-            selected_storage = source.interface_storage.get(name)
+            selected_storage = source.interface_storage[name]
             if value is not None:
                 features = _part_features(value, spec, require_static_table=False)
                 _assert_compatible(interface.signature(), features.signature(), name)
@@ -967,13 +953,12 @@ def resolve_training_run(
                     interface.target_columns, features.column_data_types
                 )
                 _assert_compatible(interface.target_column_types, target_types, name)
-                if selected_storage is not None:
-                    columns = interface.column_data_types
-                    _assert_compatible(
-                        selected_storage.raw_input_contract(columns),
-                        value.raw_input_contract(columns),
-                        name,
-                    )
+                columns = interface.column_data_types
+                _assert_compatible(
+                    selected_storage.raw_input_contract(columns),
+                    value.raw_input_contract(columns),
+                    name,
+                )
         else:
             if name == history_interface and value is None:
                 assert source is not None
@@ -984,7 +969,7 @@ def resolve_training_run(
                     name,
                     binding,
                     source.interface(name),
-                    source.interface_storage.get(name),
+                    source.interface_storage[name],
                     training,
                 )
             if value is None:
@@ -1011,15 +996,14 @@ def resolve_training_run(
             # Fitting or an explicit declaration must agree with the encoded supervised data.
             features = _part_features(dataset_metadata, spec)
             _assert_compatible(interface.signature(), features.signature(), name)
-        if selected_storage is not None:
-            storage[name] = selected_storage.model_copy(
-                update=portable_settings(
-                    selected_storage.model_dump(
-                        include={"split_paths", "static_features_path"}
-                    ),
-                    project,
-                )
+        storage[name] = selected_storage.model_copy(
+            update=portable_settings(
+                selected_storage.model_dump(
+                    include={"split_paths", "static_features_path"}
+                ),
+                project,
             )
+        )
         if interface.image_sources:
             interface = interface.model_copy(
                 update={

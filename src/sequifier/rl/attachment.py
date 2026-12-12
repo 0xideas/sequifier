@@ -20,6 +20,7 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
     ):
         raise ValueError("decision_position lies outside the source decoder output")
     values = {name: getattr(binding, name) for name in PolicyBinding.model_fields}
+    storage = execution.interface_storage[interface_name]
     actions = dict(binding.actions)
     for name, field in actions.items():
         if name not in interface.target_columns:
@@ -31,13 +32,10 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         if field.type != interface.target_column_types[name]:
             raise ValueError(f"{name}: action type differs from the model")
         if field.type == "categorical" and not field.values:
-            storage = execution.interface_storage.get(interface_name)
             inverse = inverse_id_map(
                 interface.id_maps.get(name, {}),
                 interface.categorical_label_types.get(name),
-                storage.cardinality_config.get(name, {}).get("hashing")
-                if storage
-                else None,
+                storage.cardinality_config.get(name, {}).get("hashing"),
             )
             decoder_ids = interface.target_decoder_ids[name]
             labels = [inverse[i] for i in decoder_ids if i in inverse]
@@ -67,7 +65,7 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         )
     values.update(
         transforms=interface,
-        raw_inputs=execution.interface_storage.get(interface_name),
+        raw_inputs=storage,
         observation_columns=observation_columns(temporal, binding),
         static_columns=static,
         actions=actions,

@@ -74,8 +74,7 @@ size and device type. A rollout from a single seed executes sequentially.
 > [ONNX Runtime CUDA compatibility guide](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html).
 
 PT is the default training export. Supervised and policy runs can also export ONNX graphs.
-Exports embed their execution contract. Select a training route when providing
-model configuration through a training config:
+Both formats embed the selected interface’s execution contract and fitted preprocessing metadata. Select an existing dataset view with an optional training route.
 
 ```yaml
 task: forecast
@@ -87,16 +86,14 @@ artifact:
   paths:
   - models/event-model-best-5.onnx
 input:
-  path: data/events-test.parquet
   training_route:
     config_path: configs/train.yaml
     dataset: events
+    view: test
 ```
 
-The route supplies columns, types, objective, window sizes, and preprocessing
-metadata. Set `input.training_route.view` to read a named view, or supply `input.path` for fresh rows. Current ONNX exports
-also embed this contract and metadata, so the route is optional. Older exports
-need a training route or the full contract and metadata supplied explicitly.
+The training route selects the input data. To use an input file directly, set
+`input.path` and omit the route.
 
 All routes accept `output.path` for one selected model. Each prediction or embedding file appends
 `-part-NNN` to its stem, starting at `-part-000` even for a single part.
@@ -109,11 +106,11 @@ Prediction identity and probability-file layouts are described in
 | --- | --- | --- |
 | Best fit | Portable, deployment-oriented inference. | Python/PyTorch workflows and easier configuration. |
 | Runtime | ONNX Runtime on CPU or CUDA (with a CUDA-enabled ONNX Runtime installation). | PyTorch on CPU, CUDA, or MPS. |
-| Configuration | Current exports embed their contract and metadata; older exports need a training route or explicit values. | Embeds its contract and metadata. |
+| Configuration | Embeds the contract and fitted metadata for the exported interface. | Embeds the contract and fitted metadata for each interface. |
 | Behavior | Runs the exported graph; dropout requires a dropout-preserving export. | Retains PyTorch behavior and supports self-describing, multi-interface bundles. |
 
 Benchmark the target workload rather than assuming either runtime is faster.
-Choose PT when portability matters less than a compact, self-contained config:
+A forecast from a PT artifact can use the following configuration.
 
 ```yaml
 task: forecast
@@ -137,18 +134,16 @@ to `1`.
 Sequifier resolves inference configuration in this order:
 
 1. Compose `additional_config_paths`, then apply CLI overrides.
-2. Fill omitted model-contract fields from a selected training route and/or a
-   self-describing PT artifact.
-3. Load metadata from an explicit metadata path, selected dataset part, or PT
-   artifact, in that order.
-4. Apply defaults and validate the complete configuration.
+2. Load the selected interface and its fitted preprocessing metadata from each model.
+3. Resolve the input path or dataset view and validate its recorded metadata when available.
+4. Check authored assertions and agreement across models.
 
 Explicit values are assertions, not silent overrides. If an authored column,
 type, objective, context, prediction length, interface, or metadata value
 disagrees with its training config or portable artifact, inference stops and names the
 conflicting field and source. Multiple model paths must share one contract.
 
-Relative model, data, and metadata paths resolve under `project_root`.
+Relative model and data paths resolve under `project_root`.
 `additional_config_paths` also resolve there; fragments cannot include further
 fragments or define the same field twice.
 
@@ -163,9 +158,9 @@ fragments or define the same field twice.
 | `run.execution.device` | `cpu` | ONNX: `cpu` or `cuda`; PT also supports `mps`. ONNX CUDA requires an installed runtime exposing `CUDAExecutionProvider`. |
 | `run.project_root` | `.` | Base for project paths; normally `.`. |
 | `run.inference_name` | null | Optional suffix for generated inference output directories. |
-| `input.path` | Named test or sole split | Input file or folder. Usually required with artifact-only inference because artifacts do not store split paths. |
-| `input.split` | Named test or sole split | Read a named split from `input.metadata_config_path`. |
-| `input.metadata_config_path` | `null` | Explicit preprocessing metadata. |
+| `input.path` | Model-recorded test or sole split, if available | Path to an input file, folder, or indexed manifest. Required for raw input. |
+| `input.split` | Test or sole split, if available | Select a named split recorded in the model. Omit the path and training route. |
+| `input.layout` | `auto` | Set `raw` to apply the model's preprocessing to fresh input, or `indexed` to require an indexed manifest. |
 | `input.image_paths` | `null` | View-to-folder mapping for every selected temporal view. Required when the model consumes temporal images. |
 | `input.preconditioning_image_paths` | `null` | View-to-folder mapping for all preconditioning views. Required when the model uses preconditioning images. |
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
@@ -177,8 +172,7 @@ fragments or define the same field twice.
 
 ### Model contract
 
-The following fields are optional when supplied by a PT artifact or training
-route, and otherwise required as applicable: `assertions.input_columns`, `assertions.target_columns`,
+Both model formats supply the following fields. You can assert their values with `assertions.input_columns`, `assertions.target_columns`,
 `assertions.column_data_types`, `assertions.target_column_types`, `assertions.training_objective`,
 `assertions.context_length`, `assertions.target_offset`, and `assertions.prediction_length`.
 
@@ -189,8 +183,7 @@ targets. Other numeric columns from the same dataset remain usable normally.
 
 `input.window_stride` optionally evaluates several model windows inside each
 stored preprocessing row. `null` uses the legacy right-aligned view.
-`assertions.prediction_alignment_steps` defaults to `1` and must match the value in
-dataset metadata. For aligned splits, it sets the number of consecutive
+For stored inputs, `assertions.prediction_alignment_steps` can verify the alignment recorded for the dataset. For aligned splits, it sets the number of consecutive
 prediction groups evaluated per stored window. Aligned inference requires
 `input.window_stride: null` and a stored width of at least `context_length +
 target_offset + (prediction_alignment_steps - 1) × prediction_length`.
@@ -242,14 +235,11 @@ its stored windows rather than this first-window reduction.
 
 ## CLI overrides
 
-`--data-path`, `--input-columns`, `--metadata-config-path`, `--model-paths`,
+`--data-path`, `--input-columns`, `--model-paths`,
 `--seed`, `--dataset`, `--view`, `--model-interface`, `--task`,
 `--enforce-determinism`, and `--action-selection` override YAML values.
 `--seed random` resolves a fresh integer seed once; the resolved configuration records it.
-`--enforce-determinism true|false` explicitly overrides the YAML boolean. `--skip-metadata` skips external
-metadata loading; the optional `input.inline_metadata` mapping, a selected training route, or a self-describing
-PT artifact must then provide the required metadata. `--skip-metadata` is
-available for forecast and embedding requests.
+`--enforce-determinism true|false` explicitly overrides the YAML boolean.
 
 ## Outputs
 
@@ -281,8 +271,7 @@ or more numbered parts.
 
 New ONNX artifacts embed the selected interface, vocabulary/normalization
 metadata, layouts, input name mapping, output descriptors, and fixed capacities.
-They can resolve inference without the training YAML. Older flat ONNX files keep
-the existing training-config/explicit-metadata fallback.
+They can resolve inference without the training YAML. Inference requires a Sequifier model contract in the graph.
 
 The `depth_transformer` ingestion branch is part of the saved model contract;
 inference does not configure it again. Inference supplies the matching named
@@ -377,7 +366,7 @@ Optional assertions `assertions.input_columns`, `assertions.static_columns`,
 match the selected policy contract. For policy prediction, the action target offset is always 1. Unknown/cross-route options fail even at default values.
 Policy rejects external per-column sampling, dropout, category decoding,
 autoregression and `generation_steps`. Policy accepts `input.training_route` to select an
-indexed dataset view. For an in-memory training partition, select `input.layout: raw` and supply the inference table and its original preprocessing metadata.
+indexed dataset view. For an in-memory training partition, select `input.layout: raw` and supply the inference table.
 Forecast rejects policy-only output/return/action/history options; embeddings also
 reject generative sampling, decoding, probabilities, autoregression and rollout.
 
@@ -406,12 +395,10 @@ policy prediction, and both rollout routes also accept a preprocessing split by 
 
 ```yaml
 input:
-  metadata_config_path: data/events-indexed/metadata.json
   split: validation
 ```
 
-With a named split, the metadata selects the physical input. An indexed view
-supplies its own fitted metadata for artifact validation. A policy prediction on
+With a named split, the model supplies the path. Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
 a named split uses each covered target with an available predecessor. A policy
 decision from row 7 emits `decisionItemPosition=7`, `targetItemPosition=8`
 and `itemPosition=8`, matching a one-step forecast. Join predictions to recorded
@@ -424,13 +411,12 @@ physical column names differ from the policy action names. Feedback at a decisio
 uses the incoming action recorded alongside the observation at that position.
 
 To infer directly from fresh data in the original preprocessing input layout,
-use the training metadata config and select the raw input layout.
+select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, normalization statistics, and mask and time-alignment settings.
 
 ```yaml
 input:
   path: data/new-events.parquet
   layout: raw
-  metadata_config_path: data/events-indexed/metadata.json
 ```
 
 Alternatively run `sequifier preprocess` with `operation: prepare_inference` and
@@ -442,7 +428,7 @@ input: {path: data/new-events-indexed/predict.split.json}
 
 Both paths apply the same frozen maps, casting rules, and statistics. The
 prepared manifest carries a snapshot of the original metadata.
-Rollout manifests also work with `input.layout: raw` and the original metadata.
+Rollout manifests also work with `input.layout: raw`.
 Use `input.read_format: sequence` for a manifest without a `.json` suffix.
 Every sequence includes its final observation.
 
@@ -451,12 +437,11 @@ lookup and numeric normalization. An unseen category in an ordinary vocabulary
 maps to `[other]` (ID 1). When preparing a policy view explicitly, list recorded
 action columns used for lagged feedback in `passthrough_columns` to preserve
 their original values. With a rollout manifest, policy inference uses the
-manifest's action column mapping to read the incoming action at the current position. Forecast prediction also accepts materialized windows. For fresh rows, use `input.layout: raw`, integer
-`sequenceId` and `itemPosition`, and the original metadata. For raw policy inference, you can omit
-`input.metadata_config_path` when the selected interface contains the frozen
-preprocessing contract. Supply the original metadata if the actor has hash bucket
-labels without their hashing settings. Use `operation: export_metadata` when
-you need the model's frozen metadata as a separate JSON file.
+manifest's action column mapping to read the incoming action at the current position.
+Forecast prediction also accepts materialized windows. Fresh rows require integer
+`sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
+static table. Use `operation: export_metadata` when you need a policy’s frozen
+metadata as a separate JSON file for standalone preprocessing.
 
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set

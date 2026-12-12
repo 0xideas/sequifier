@@ -12,7 +12,6 @@ artifact:
   - models/policy.pt
 input:
   layout: raw
-  metadata_config_path: configs/metadata_configs/policy.json
   path: data/policy-observations.csv
   read_format: csv
 output:

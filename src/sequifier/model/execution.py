@@ -22,17 +22,21 @@ class ModelExecution:
     backbone: BackboneComponentConfig
     interfaces: dict[str, ResolvedModelInterface]
     options: ModelExecutionOptions
+    interface_storage: dict[str, ResolvedInterfaceStorage]
     embedding_layer_names: list[str] = field(
         default_factory=lambda: ["backbone.final_norm"]
     )
-
-    interface_storage: dict[str, ResolvedInterfaceStorage] = field(default_factory=dict)
 
     def __post_init__(self):
         if not self.interfaces or any(
             name != route.name for name, route in self.interfaces.items()
         ):
             raise ValueError("Model execution requires interfaces keyed by their names")
+
+        if self.interfaces.keys() != self.interface_storage.keys():
+            raise ValueError(
+                "Each model interface requires fitted preprocessing metadata"
+            )
 
     @property
     def model(self) -> ModelSpecModel:

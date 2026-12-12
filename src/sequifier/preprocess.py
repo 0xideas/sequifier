@@ -698,12 +698,11 @@ class Preprocessor:
         validate_special_token_ids(frozen["special_token_ids"], source=str(path))
         return frozen
 
-    def prepare_prediction(self, writer, provenance):
-        from sequifier.config.depth_layout import DepthLayoutRegistryModel
+    def prepare_prediction(self, writer, provenance, metadata, original_contents):
         from sequifier.io.preprocessing_output import IndexedOutput
 
-        frozen = self._read_frozen_metadata()
-        assert frozen is not None and self.config.selected_columns is not None
+        frozen = metadata.model_dump()
+        assert self.config.selected_columns is not None
         temporal = set(self.config.selected_columns) - {
             self.config.time_alignment_column
         }
@@ -714,10 +713,13 @@ class Preprocessor:
                 for name, value in frozen.get(key, {}).items()
                 if name in columns
             }
-        layouts = DepthLayoutRegistryModel.model_validate(frozen["depth_layouts"])
-        frozen["depth_layouts"] = layouts.relevant_layouts(temporal).model_dump()
+        frozen["depth_layouts"] = metadata.depth_layouts.relevant_layouts(
+            temporal
+        ).model_dump()
         self.sequence_table_provenance = provenance
-        self._process(IndexedOutput(self, writer, prediction=True), frozen)
+        self._process(
+            IndexedOutput(self, writer, original_metadata=original_contents), frozen
+        )
 
     def _build(self) -> None:
         if (
@@ -1043,7 +1045,9 @@ class Preprocessor:
                 self._frozen_metadata.get("cardinality_config")
             )
             if cardinality and cardinality != persisted:
-                raise ValueError("cardinality_config must match metadata_config_path")
+                raise ValueError(
+                    "cardinality_config must match the fitted preprocessing metadata"
+                )
             cardinality = persisted
         self.static_cardinality = {
             name: rule for name, rule in cardinality.items() if name in static_names
@@ -1184,12 +1188,12 @@ class Preprocessor:
         folder_sequence_summaries = None
         folder_cutoff_counts = None
         combine_audit_and_fit = (
-            config.metadata_config_path is None
+            self._frozen_metadata is None
             and not config.normalize_on_all_data
             and config.split_method == "within_sequence"
         )
         if not combine_audit_and_fit and (
-            config.metadata_config_path
+            self._frozen_metadata is not None
             or not config.normalize_on_all_data
             or self.sequence_identities
         ):
@@ -1201,7 +1205,7 @@ class Preprocessor:
                 files_to_process,
                 config.read_format,
                 config.max_rows,
-                self.window_plan.cutoff if config.metadata_config_path else None,
+                self.window_plan.cutoff if self._frozen_metadata is not None else None,
                 self.num_workers,
             )
         sequence_split_assignments = (
@@ -1300,6 +1304,8 @@ class Preprocessor:
 
     def _load_static_source(self) -> Optional[pl.DataFrame]:
         """Validate the one-to-one source table before writing any windows."""
+        from sequifier.io.preprocessing_output import IndexedOutput
+
         if self.config.static_data_path is None:
             return None
         path = self.config.static_data_path
@@ -1308,6 +1314,16 @@ class Preprocessor:
             if path.lower().endswith(".parquet")
             else pl.read_csv(path)
         )
+        if isinstance(self.output, IndexedOutput) and self.output.prediction:
+            assert self._frozen_metadata is not None
+            columns = set(self._frozen_metadata["static_columns"])
+            static = static.select(
+                name
+                for name in static.columns
+                if name == "sequenceId" or name in columns
+            )
+            if not columns:
+                return None
         if "sequenceId" not in static.columns:
             raise ValueError("Static data must contain sequenceId")
         if not is_integer_dtype_name(str(static.schema["sequenceId"])):

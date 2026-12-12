@@ -403,22 +403,33 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
                 )
 
     def preprocessing_metadata(
-        self, storage: ResolvedInterfaceStorage | None
+        self, storage: ResolvedInterfaceStorage, *, raw: bool = False
     ) -> DatasetMetadata:
-        if storage is None:
-            raise ValueError(f"{self.name}: stored-window metadata is required")
+        """Recover the fitted transforms and the layout for the selected input."""
         layout = storage.storage_layout
+        values = {
+            **self.feature_values(),
+            "static_columns": self.feature_selection.static,
+            "window_length": layout.window_length,
+            "max_target_offset": layout.max_target_offset,
+        }
+        if raw:
+            values.update(storage.raw_input_contract(self.feature_selection.columns))
+            values["image_sources"] = {
+                name: source.compatibility_signature()
+                for name, source in self.image_sources.items()
+            }
+            if prefix := self.preconditioning_image:
+                values["preconditioning_image"] = prefix.model_copy(
+                    update={"paths": None, "view_names": sorted(prefix.views)}
+                )
+            return DatasetMetadata.model_validate(values)
+
+        values.update(storage.model_dump(exclude={"storage_layout"}))
+        if storage.window_lengths:
+            values["window_length"] = storage.window_lengths[0]
         return DatasetMetadata.model_validate(
-            {
-                **self.feature_values(),
-                **storage.model_dump(exclude={"storage_layout"}),
-                "static_columns": self.feature_selection.static,
-                "window_length": storage.window_lengths[0]
-                if storage.window_lengths
-                else layout.window_length,
-                "max_target_offset": layout.max_target_offset,
-            },
-            context={"projected_depth_layouts": True},
+            values, context={"projected_depth_layouts": True}
         )
 
     @model_validator(mode="after")

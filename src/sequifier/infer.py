@@ -171,12 +171,10 @@ def infer(
         args.config_path if args.config_path is not None else "configs/infer.yaml"
     )
 
-    skip_metadata = args_config.get("skip_metadata", False)
     with ExitStack() as stack:
         config = load_inferer_config(
             config_path,
             args_config,
-            skip_metadata,
             workspace_stack=stack,
             preview=preview,
             replace=getattr(args, "replace", False),

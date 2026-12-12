@@ -340,6 +340,13 @@ class FittedColumns:
                 )
                 for name in columns
             }
+        for name in columns:
+            if (
+                name not in maps
+                and name not in stats
+                and not types[name].startswith(("Date", "Time", "Duration"))
+            ):
+                raise ValueError(f"No unmasked examples found for column {name!r}.")
         label_types = {name: categorical_label_type(schema[name]) for name in maps}
         return cls(columns, maps, stats, vocabulary_sizes(maps), types, label_types)
 
@@ -389,13 +396,10 @@ class FittedColumns:
                 self.id_maps[name], raw_dtype, cardinality.get(name)
             )
             return FittedFeatureTransform(dtype, codec, None)
-        if name in self.statistics:
-            return FittedFeatureTransform(
-                dtype, None, self.statistics[name] if normalize else None
-            )
-        if not dtype.startswith(("Date", "Time", "Duration")):
-            raise ValueError(f"No unmasked examples found for column {name!r}.")
-        return FittedFeatureTransform(dtype, None, None)
+        # A frozen model may consume numeric values directly, without a fitted transform.
+        return FittedFeatureTransform(
+            dtype, None, self.statistics.get(name) if normalize else None
+        )
 
     def metadata(self, *, for_resume=False):
         return {

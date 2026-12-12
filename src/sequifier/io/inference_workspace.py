@@ -302,24 +302,10 @@ _active: ContextVar[InferenceWorkspace | None] = ContextVar(
 )
 
 
-def _settings(request, authored, project, skip_metadata):
+def _settings(request, authored, project):
     effective = request.effective_request()
     if authored.get("run", {}).get("reproducibility", {}).get("seed") == "random":
         effective["run"]["reproducibility"]["seed"] = "random"
-    inputs = effective["input"]
-    inline = inputs.get("inline_metadata") is not None
-    if inline and not skip_metadata:
-        raise ValueError("input.inline_metadata requires --skip-metadata")
-    if skip_metadata and (
-        request.task == "policy" or inputs.get("layout") in {"raw", "indexed"}
-    ):
-        raise ValueError("This inference route requires its metadata")
-    if inline:
-        effective["metadata_source"] = "inline"
-    elif inputs.get("metadata_config_path") or inputs.get("training_route"):
-        effective["metadata_source"] = "embedded" if skip_metadata else "configured"
-    else:
-        effective["metadata_source"] = "inferred"
     return settings_snapshot(
         portable_settings(authored, project), portable_settings(effective, project)
     )
@@ -334,7 +320,8 @@ def _plan_inference(request, primary, directory, settings, project, record):
         raise FileExistsError(f"Inference output has no owning receipt: {primary}")
     if record:
         previous_outputs = [project.path(p) for p in record.get("owned", ())]
-        baseline = record
+
+        recorded_seed = record["seed"]
 
         def replay(authored):
             from sequifier.config.inference_request import REQUESTS
@@ -346,14 +333,12 @@ def _plan_inference(request, primary, directory, settings, project, record):
             if values["run"].get("reproducibility", {}).get("seed") == "random":
                 values["run"]["reproducibility"] = {
                     **values["run"]["reproducibility"],
-                    "seed": baseline["seed"],
+                    "seed": recorded_seed,
                 }
             return _settings(
                 REQUESTS.validate_python(values),
                 authored,
                 project,
-                baseline["settings"]["effective"]["metadata_source"]
-                in {"inline", "embedded"},
             )["effective"]
 
         reason, warnings = compare_settings(record["settings"], settings, replay)
@@ -451,7 +436,6 @@ def inference_workspace(
     request,
     *,
     authored,
-    skip_metadata,
     preview=False,
     config_path=None,
     config_files=(),
@@ -464,7 +448,6 @@ def inference_workspace(
         *request.artifact.paths,
         request.input.path,
         request.input.static_data_path,
-        request.input.metadata_config_path,
     ]
     validate_inference_destination(
         primary,
@@ -473,7 +456,7 @@ def inference_workspace(
     )
     directory = _control(primary)
     project = ProjectFiles(request.run.project_root)
-    settings = _settings(request, authored, project, skip_metadata)
+    settings = _settings(request, authored, project)
     receipt = directory / "run.json"
     record = current_receipt(project.root, receipt, "infer", recover=not preview)
     finished = _finished_outputs(request, project, record) if config_path else []
@@ -504,7 +487,7 @@ def inference_workspace(
         else:
             from sequifier.config.infer_config import _resolve_inference_request
 
-            config = _resolve_inference_request(request, skip_metadata, config_path)
+            config = _resolve_inference_request(request, config_path)
             inputs = bind_inference_inputs(config, preview_workspace=work)
         decision = lineage.check(inputs, decision)
         lineage.show(

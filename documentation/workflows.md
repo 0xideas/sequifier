@@ -111,7 +111,7 @@ Once you have your data in the input format described above, you can train a tra
    sequifier preprocess
    ```
 
-5. **Reference the generated metadata.** Preprocessing outputs metadata at `configs/metadata_configs/[INPUT BASENAME].json`. Reference that file from `datasets.<dataset>.sources.<source>.metadata_config_path` in `train.yaml`. Inference uses `input.metadata_config_path` or the selected artifact metadata.
+5. **Reference the generated metadata.** Preprocessing outputs metadata at `configs/metadata_configs/[INPUT BASENAME].json`. Reference that file from `datasets.<dataset>.sources.<source>.metadata_config_path` in `train.yaml`. Inference reads the fitted metadata from the selected model interface.
 
 6. **Configure and train the model.** Adapt `train.yaml` with your transformer hyperparameters, then run:
 

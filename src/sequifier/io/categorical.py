@@ -17,16 +17,6 @@ def is_hash_bucket_label(value):
     )
 
 
-def missing_hash_settings(id_maps, cardinality):
-    """Bucket labels alone do not identify the fitted hashing rule or seed."""
-    return [
-        column
-        for column, mapping in id_maps.items()
-        if not cardinality.get(column, {}).get("hashing")
-        and any(is_hash_bucket_label(label) for label in mapping)
-    ]
-
-
 def inverse_id_map(mapping, label_type, hashing=None):
     """Restore the fitted label types lost when JSON stringifies map keys."""
     convert = {

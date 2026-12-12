@@ -33,7 +33,6 @@ class InferenceExecutionConfig(ConfigModel):
     read_format: str = "parquet"
     write_format: str = "csv"
     output_path: str | None = None
-    metadata_config_path: str | None = None
     split: str | None = None
     input_layout: Literal["auto", "raw", "indexed"] = "auto"
     static_data_path: str | None = None
@@ -144,7 +143,6 @@ class InferenceExecutionConfig(ConfigModel):
             path
             for path in (
                 self.data_path,
-                self.metadata_config_path,
                 self.static_data_path,
             )
             if path
@@ -216,8 +214,8 @@ def resolve_inference_model(values, *, interface_name, task):
 @dataclass(frozen=True)
 class ResolvedInferenceModel:
     path: str
-    execution: ModelExecution | None
-    interface_name: str | None
+    execution: ModelExecution
+    interface_name: str
     artifact: ModelArtifact | None = None
     onnx_schema: ExecutionSchema | None = None
     external_files: tuple[str, ...] = ()
@@ -256,11 +254,16 @@ class ResolvedInferenceModel:
                 json.loads(properties.get(EXECUTION_SCHEMA_KEY, "null"))
             )
             validate_graph_contract(graph, schema)
-            values = (
-                json.loads(properties[MODEL_CONFIG_KEY])
-                if MODEL_CONFIG_KEY in properties
-                else None
-            )
+            if MODEL_CONFIG_KEY not in properties:
+                raise ValueError(
+                    f"{path}: ONNX graph is missing the Sequifier model configuration"
+                )
+            values = json.loads(properties[MODEL_CONFIG_KEY])
+            for interface in values["interfaces"].values():
+                interface["id_maps"] = {
+                    column: dict(entries)
+                    for column, entries in interface["id_maps"].items()
+                }
             if task == "policy":
                 from sequifier.contract_versions import (
                     ContractVersions,
@@ -274,18 +277,9 @@ class ResolvedInferenceModel:
                 if interface_name is not None and policy["interface"] != interface_name:
                     raise ValueError("Requested interface differs from the ONNX policy")
                 interface_name = policy["interface"]
-                if values is None:
-                    raise ValueError("ONNX policy requires a model contract")
-                interface = values["interfaces"][interface_name]
-                interface["id_maps"] = {
-                    column: dict(entries)
-                    for column, entries in interface["id_maps"].items()
-                }
         else:
             raise ValueError(f"Unsupported inference model format: {path}")
-        execution = None
-        if values is not None:
-            execution, interface_name = resolve_inference_model(
-                values, interface_name=interface_name, task=task
-            )
+        execution, interface_name = resolve_inference_model(
+            values, interface_name=interface_name, task=task
+        )
         return cls(path, execution, interface_name, artifact, schema, external_files)

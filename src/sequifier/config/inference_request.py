@@ -33,7 +33,6 @@ class InferenceInput(ConfigModel):
     path: str | None = None
     split: str | None = None
     layout: Literal["auto", "raw", "indexed"] = "auto"
-    metadata_config_path: str | None = None
     static_data_path: str | None = None
     mask_column: str | None = None
     image_paths: MediaPath = None
@@ -51,27 +50,18 @@ class InferenceInput(ConfigModel):
         if self.read_format == "sequence" and self.layout != "raw":
             raise ValueError("Sequence manifest input requires input.layout: raw")
         if self.split is not None and (
-            self.path or self.layout == "raw" or not self.has_split_metadata()
+            self.path or self.layout == "raw" or self.training_route is not None
         ):
             raise ValueError(
-                "input.split selects a named split from the supplied preprocessing metadata"
+                "input.split selects a model-recorded split and requires omitting input.path and input.training_route"
             )
         return self
 
-    def has_split_metadata(self):
-        return self.training_route is None and bool(self.metadata_config_path)
-
 
 class PredictionInput(InferenceInput):
-    inline_metadata: dict | None = None
     static_features_path: str | None = None
     window_stride: int | None = Field(default=None, gt=0)
     fresh_prediction_positions: Literal["right_edge", "observed"] | None = None
-
-    def has_split_metadata(self):
-        return self.training_route is None and (
-            bool(self.metadata_config_path) or self.inline_metadata is not None
-        )
 
 
 class PolicyInput(InferenceInput):
@@ -262,7 +252,6 @@ def normalize_request_inputs(values):
     if isinstance(inputs, dict):
         for key in (
             "path",
-            "metadata_config_path",
             "static_data_path",
             "static_features_path",
         ):
@@ -283,7 +272,6 @@ def inference_overrides(values):
         "model_interface": ("artifact", "interface"),
         "data_path": ("input", "path"),
         "input_layout": ("input", "layout"),
-        "metadata_config_path": ("input", "metadata_config_path"),
         "dataset": ("input", "training_route", "dataset"),
         "view": ("input", "training_route", "view"),
         "input_columns": ("assertions", "input_columns"),

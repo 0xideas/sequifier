@@ -6,6 +6,7 @@ import math
 import torch
 from torch import nn
 
+from sequifier.artifacts.model_export import onnx_model_config
 from sequifier.contract_versions import ContractVersions
 from sequifier.export.onnx import OnnxModelExporter
 from sequifier.io.batch import SequifierInputs
@@ -142,19 +143,11 @@ def export_policy_graphs(config, artifact, paths):
             actor = load_policy(artifact, interface_name=name)
         inputs, schema = policy_graph_schema(actor.interface, actor.config)
         contract = artifact.model_config.values
-        interface_contract = dict(contract["interfaces"][name])
-        # JSON object keys would conflate integer labels and their string spellings.
-        interface_contract["id_maps"] = {
-            column: list(labels.items())
-            for column, labels in interface_contract["id_maps"].items()
-        }
         metadata = {
             POLICY_GRAPH_KEY: json.dumps(
                 {"interface": name, "version": ContractVersions.POLICY_ONNX}
             ),
-            MODEL_CONFIG_KEY: json.dumps(
-                {**contract, "interfaces": {name: interface_contract}}
-            ),
+            MODEL_CONFIG_KEY: onnx_model_config(contract, name),
         }
         graph = PolicyGraph(actor, inputs)
         OnnxModelExporter().export_graph(

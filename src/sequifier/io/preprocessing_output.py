@@ -179,8 +179,9 @@ class WindowOutput:
 class IndexedOutput:
     indexed: Literal[True] = True
 
-    def __init__(self, run, writer, *, prediction=False):
-        self.prediction = prediction
+    def __init__(self, run, writer, *, original_metadata: bytes | None = None):
+        self.original_metadata = original_metadata
+        self.prediction = original_metadata is not None
         self.run = run
         self.writer = writer
         self.metadata = {}
@@ -212,7 +213,7 @@ class IndexedOutput:
             indexed_passthrough=run.config.indexed_passthrough,
             fit_split_indices=(
                 []
-                if run.config.metadata_config_path
+                if run._frozen_metadata is not None
                 else (
                     list(range(run.n_splits))
                     if run.config.normalize_on_all_data
@@ -246,16 +247,11 @@ class IndexedOutput:
         if run._static_source is not None:
             run._finalize_static_source()
         shutil.rmtree(Path(run.config.project_root) / "data" / run.target_dir)
-        original = (
-            Path(run.config.project_root) / run.config.metadata_config_path
-            if self.prediction and run.config.metadata_config_path
-            else None
-        )
         if run.media:
             self.metadata.update(run.media.publish(self.writer, run.config))
         self.writer.publish(
             self.metadata,
             feature_columns=self.feature_columns,
-            original_metadata=original,
+            original_metadata=self.original_metadata,
             provenance=run.source_provenance(),
         )

@@ -458,7 +458,7 @@ After running `preprocess`, the following are generated:
 1.  **Data Files:** Located in `data/`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
 2.  **Metadata Config:** Located in `configs/metadata_configs/[NAME].json`.
       * **Crucial:** This file contains the integer mappings for categorical variables (`id_maps`), statistics for real variables (`selected_columns_statistics`), and whether those variables were normalized (`normalize_real_columns`).
-      * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. In inference, use `input.metadata_config_path` to locate external metadata and its split paths.
+      * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. Training embeds the fitted preprocessing metadata and available split paths in each exported model.
 
 ## Named depth layouts
 
@@ -743,10 +743,10 @@ You can point `preprocessing_data_path` at a rollout manifest and reuse the same
 frozen metadata. Use `read_format: sequence` for a manifest without a `.json`
 suffix. Preparation includes all observation rows, including the final successor.
 
-For a policy artifact created before explicit preprocessing was available,
-`operation: export_metadata` takes `model_path`, optional `model_interface`,
-and `output_path`. It exports the artifact's frozen feature transforms to a
-metadata JSON that can be used with both fresh-data inference routes.
+To prepare reusable datasets from a policy’s fitted transforms, use
+`operation: export_metadata` with `model_path`, optional `model_interface`,
+and `output_path`. Pass the exported JSON to `operation: prepare_inference`.
+Direct raw inference reads these transforms from the model.
 
 ## Rollout inputs
 

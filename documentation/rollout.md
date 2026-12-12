@@ -28,7 +28,6 @@ rollout:
 artifact:
   paths: [models/forecast.pt]
 input:
-  metadata_config_path: data/events-indexed/metadata.json
   split: test
 ```
 

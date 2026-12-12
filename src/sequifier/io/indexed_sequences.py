@@ -305,7 +305,7 @@ class IndexedSequenceWriter:
         metadata,
         *,
         feature_columns,
-        original_metadata=None,
+        original_metadata: bytes | None = None,
         provenance=None,
         output_layout="indexed",
     ):
@@ -348,8 +348,7 @@ class IndexedSequenceWriter:
         }
         if "predict" in values.indexed_views and original_metadata is not None:
             snapshot = self.root / "original-metadata.json"
-            if Path(original_metadata).resolve() != snapshot.resolve():
-                snapshot.write_bytes(Path(original_metadata).read_bytes())
+            snapshot.write_bytes(original_metadata)
             self.files.append(snapshot)
             manifest["original_metadata"] = snapshot.name
         manifest["members"] = sorted(

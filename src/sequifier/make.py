@@ -16,7 +16,6 @@ splits:
 infer_config_string = """task: forecast
 artifact: {paths: [models/forecast.pt]}
 input:
-  metadata_config_path: configs/metadata_configs/events.json
   split: test
 """
 

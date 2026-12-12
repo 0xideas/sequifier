@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from sequifier.model.execution import ModelExecution
@@ -7,7 +8,7 @@ from sequifier.typechecking import beartype
 
 @beartype
 def model_execution_config(config: Any) -> dict[str, Any]:
-    """Serialize the execution contract and its optional inference storage metadata."""
+    """Serialize the execution contract and its fitted preprocessing metadata."""
 
     execution = ModelExecution.from_config(config)
     spec = execution.options
@@ -23,12 +24,13 @@ def model_execution_config(config: Any) -> dict[str, Any]:
                 "preconditioning_image": {"paths"},
             },
         )
+        if prefix := interface.preconditioning_image:
+            values["preconditioning_image"]["view_names"] = sorted(prefix.views)
         values["execution_schema"] = ExecutionSchema.from_interface(
             interface, spec.context_length
         ).to_dict()
         values["depth_layouts"] = interface.depth_layouts.model_dump(mode="json")
-        if (storage := execution.interface_storage.get(name)) is not None:
-            values.update(storage.model_dump(mode="python"))
+        values.update(execution.interface_storage[name].model_dump(mode="python"))
         interfaces[name] = values
         if interface.policy is not None:
             values["policy"] = interface.policy.model_dump(mode="json")
@@ -46,3 +48,15 @@ def model_execution_config(config: Any) -> dict[str, Any]:
         "layer_type_dtypes": spec.layer_type_dtypes,
         "interfaces": interfaces,
     }
+
+
+def onnx_model_config(contract, name):
+    """Serialize a single interface without converting categorical labels to strings."""
+    interface = contract["interfaces"][name]
+    maps = {
+        column: list(mapping.items())
+        for column, mapping in interface["id_maps"].items()
+    }
+    return json.dumps(
+        {**contract, "interfaces": {name: {**interface, "id_maps": maps}}}
+    )

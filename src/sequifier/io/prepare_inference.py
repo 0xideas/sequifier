@@ -11,7 +11,6 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
-from sequifier.io.categorical import missing_hash_settings
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
@@ -37,8 +36,13 @@ def prepare_inference(config):
 
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
+    metadata_path = root / config.metadata_config_path
+    original_contents = metadata_path.read_bytes()
+    metadata = load_dataset_metadata(str(metadata_path), contents=original_contents)
     return _prepare_inference(
         config,
+        metadata=metadata,
+        original_contents=original_contents,
         root=root,
         raw_path=root / config.preprocessing_data_path,
         destination=root / config.output_path,
@@ -54,6 +58,8 @@ def _prepare_inference(
     config,
     *,
     root,
+    metadata,
+    original_contents,
     raw_path,
     destination,
     read_format,
@@ -65,17 +71,6 @@ def _prepare_inference(
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
-    if config.metadata_config_path:
-        metadata_path = root / config.metadata_config_path
-        original_contents = metadata_path.read_bytes()
-        metadata = load_dataset_metadata(str(metadata_path))
-        if metadata_path.read_bytes() != original_contents:
-            raise ValueError(
-                "The original preprocessing metadata changed during preparation"
-            )
-    else:
-        metadata = config.dataset_metadata
-        original_contents = metadata.model_dump_json().encode()
     persisted_mask = metadata.raw_mask_column
     if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
         raise ValueError("mask_column differs from the original preprocessing metadata")
@@ -98,6 +93,8 @@ def _prepare_inference(
                 optional_passthrough=optional_passthrough,
                 num_workers=num_workers,
                 sequence_table=table,
+                metadata=metadata,
+                original_contents=original_contents,
             )
     read_format = read_format or raw_path.suffix.lower().lstrip(".")
     if read_format not in {"csv", "parquet"}:
@@ -110,6 +107,10 @@ def _prepare_inference(
         raw_path, manifest, recorded_static = sequence_table
         if static_path is None and recorded_static is not None:
             static_path = str(recorded_static)
+    if getattr(config, "static_columns", None) and static_path is None:
+        raise ValueError(
+            "Raw inference with static model inputs requires a static data table"
+        )
     files = (
         [str(raw_path)]
         if raw_path.is_file()
@@ -218,8 +219,6 @@ def _prepare_inference(
         config.preconditioning_image_paths,
     )
     with IndexedSequenceWriter(destination) as writer:
-        snapshot = writer.root / "original-metadata.json"
-        snapshot.write_bytes(original_contents)
         options = PreprocessorModel.model_validate(
             {
                 "run": {
@@ -232,7 +231,6 @@ def _prepare_inference(
                     },
                 },
                 "preprocessing_data_path": str(raw_path),
-                "metadata_config_path": str(snapshot),
                 "read_format": read_format,
                 "write_format": "pt" if depth else "parquet",
                 "merge_output": not depth,
@@ -254,7 +252,9 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        Preprocessor(options).prepare_prediction(writer, sequence_provenance)
+        Preprocessor(options).prepare_prediction(
+            writer, sequence_provenance, metadata, original_contents
+        )
     return IndexedView.load(destination / "predict.split.json")
 
 
@@ -370,8 +370,6 @@ def _prepare_structured_rollout(
         static = static.select("sequenceId", *required_static)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     with IndexedSequenceWriter(destination) as writer:
-        snapshot = writer.root / "original-metadata.json"
-        snapshot.write_bytes(original)
         if static is not None:
             writer.write_static(static)
         for sequence in table.ranges:
@@ -429,38 +427,21 @@ def _prepare_structured_rollout(
                 **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
-            original_metadata=snapshot,
+            original_metadata=original,
             provenance=sequence_provenance,
         )
 
 
-def resolve_inference_view(config, *, skip_metadata=False):
+def resolve_inference_view(config):
     path = Path(config.project_root) / config.data_path if config.data_path else None
     view = IndexedView.load(path) if is_indexed_view(path) else None
-    if config.input_layout == "raw":
-        if view is not None or path is None:
-            raise ValueError("Raw inference requires a fresh raw data_path")
-        if skip_metadata or (
-            config.task != "policy" and not config.metadata_config_path
-        ):
-            raise ValueError("Raw inference requires the original metadata_config_path")
+    if config.input_layout == "raw" and (view is not None or path is None):
+        raise ValueError("Raw inference requires a fresh input.path")
     if config.input_layout == "indexed" and path is not None and view is None:
         raise ValueError("Indexed inference requires an indexed split manifest")
     if view is not None:
-        if skip_metadata:
-            raise ValueError(
-                "Indexed inference requires original preprocessing metadata"
-            )
         view.validate_resources()
     return view
-
-
-def original_metadata_path(config, view):
-    if view is not None:
-        return view.inference_metadata_path
-    if config.metadata_config_path:
-        return Path(config.project_root) / config.metadata_config_path
-    return None
 
 
 @contextmanager
@@ -475,6 +456,8 @@ def fresh_view_from_raw(
             root=root,
             raw_path=raw_path,
             destination=Path(temporary) / "dataset",
+            metadata=config.dataset_metadata,
+            original_contents=config.dataset_metadata.model_dump_json().encode(),
             read_format=config.read_format
             if raw_path.is_dir() or config.read_format == "sequence"
             else None,
@@ -500,36 +483,13 @@ def write_policy_metadata(config):
     model = ResolvedInferenceModel.load(
         str(path), interface_name=config.model_interface, task="policy"
     )
-    metadata = embedded_policy_metadata(model)
+    interface = model.execution.interface(model.interface_name)
+    if interface.policy is None:
+        raise ValueError("Expected a policy-bound model interface")
+    metadata = interface.preprocessing_metadata(
+        model.execution.interface_storage[model.interface_name], raw=True
+    )
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:
         json.dump(metadata.model_dump(mode="json"), stream, indent=2)
-
-
-def embedded_policy_metadata(model):
-    """Recover the frozen raw-input contract shared by export and policy inference."""
-    execution, name = model.execution, model.interface_name
-    assert execution is not None and name is not None
-    interface = execution.interface(name)
-    if interface.policy is None:
-        raise ValueError("Expected a policy-bound model interface")
-    storage = execution.interface_storage.get(name)
-    if storage is None:
-        raise ValueError(
-            "Original preprocessing metadata is required for a policy without embedded storage settings"
-        )
-    metadata = interface.preprocessing_metadata(storage)
-    if missing_hash_settings(metadata.id_maps, metadata.cardinality_config):
-        raise ValueError(
-            "Original preprocessing metadata is required for this actor's categorical hashing"
-        )
-    return metadata.model_copy(
-        update={
-            "split_names": [],
-            "split_paths": [],
-            "prediction_aligned_splits": [],
-            "split_index": None,
-            "window_lengths": None,
-        }
-    )
