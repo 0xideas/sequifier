@@ -65,6 +65,9 @@ def _parquet_size(path: Path, string_width: int) -> tuple[int, int]:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
+    if path.is_dir():
+        parts = [_parquet_size(part, string_width) for part in path.glob("*.parquet")]
+        return sum(size for size, _ in parts), sum(rows for _, rows in parts)
     metadata = pq.ParquetFile(path).metadata
     schema = pq.read_schema(path)
     row_width = 0

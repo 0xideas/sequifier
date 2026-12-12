@@ -47,7 +47,7 @@ def prepare_inference(config):
 
     reconcile(config, build_inference_dataset, preview=False)
     return IndexedView.load(
-        Path(config.run.project_root) / config.output_path / "predict.split.json"
+        Path(config.run.project_root) / config.output_path / "dataset.json#predict"
     )
 
 
@@ -235,7 +235,7 @@ def _prepare_inference(
             static_columns=static_columns,
             sequence_provenance=sequence_provenance,
         )
-        return IndexedView.load(destination / "predict.split.json")
+        return IndexedView.load(destination / "dataset.json#predict")
     image_sources, prefix = bind_image_paths(
         metadata.image_sources,
         metadata.preconditioning_image,
@@ -282,7 +282,7 @@ def _prepare_inference(
         Preprocessor(options, input_files=files).prepare_prediction(
             writer, sequence_provenance, metadata
         )
-    return IndexedView.load(destination / "predict.split.json")
+    return IndexedView.load(destination / "dataset.json#predict")
 
 
 def encode_seed_context(payload, metadata, observations):
@@ -396,7 +396,7 @@ def _prepare_structured_rollout(
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     with IndexedSequenceWriter(destination) as writer:
         if static is not None:
-            writer.write_static(static)
+            writer.add_static(static)
         for sequence in table.ranges:
             rows = table.load(sequence)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
@@ -430,9 +430,6 @@ def _prepare_structured_rollout(
         writer.publish(
             {
                 **dict(metadata),
-                "split_paths": ["predict.split.json"],
-                "split_names": ["predict"],
-                "indexed_views": ["predict"],
                 "prediction_aligned_splits": [],
                 "fit_split_indices": [],
                 "window_lengths": None,
@@ -443,6 +440,7 @@ def _prepare_structured_rollout(
                 "indexed_curriculum_columns": [],
                 "indexed_passthrough": sorted(passthrough),
                 "indexed_derived_features": [],
+                "indexed_column_aliases": {},
                 "depth_layouts": layouts,
                 "static_columns": static_columns,
                 "static_features_path": "static.parquet"
@@ -453,6 +451,7 @@ def _prepare_structured_rollout(
             },
             feature_columns=columns,
             provenance=sequence_provenance,
+            prediction=True,
         )
 
 

@@ -22,6 +22,7 @@ from sequifier.config.metadata import (
     FeatureSelection,
     dataset_tensor_kind,
     dataset_tensor_version,
+    indexed_reference,
     load_dataset_metadata,
 )
 from sequifier.config.model_interface import (
@@ -1198,7 +1199,7 @@ class ResolvedInferenceConfig(
         if v is None:
             return v
         v2 = normalize_path(v, info.data["run"].project_root)
-        if not os.path.exists(v2):
+        if not indexed_reference(v2)[0].exists():
             raise ValueError(f"{v2} does not exist")
         return v
 

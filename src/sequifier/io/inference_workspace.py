@@ -89,7 +89,7 @@ def observed_inputs(project, record):
         from sequifier.io.indexed_sequences import IndexedView
 
         selected = IndexedView.load(project.path(view))
-        paths.extend(selected.root / name for name in selected.selected_members())
+        paths.extend(selected.dependencies())
     for directory, selection in record.get("folders", {}).items():
         path = project.path(directory)
         if not path.is_dir():
@@ -467,8 +467,8 @@ def bind_inference_inputs(config, *, preview_workspace=None):
         if indexed := getattr(config, "_indexed_view", None):
             metadata = indexed.metadata()
             work.record["view"] = work.project.name(indexed.path)
-            checked = {str(p) for p in indexed.dependencies() if p != indexed.path}
-            inputs = [p for p in inputs if str(p) not in checked]
+            bound = {str(p) for p in [indexed.path, *indexed.dependencies()]}
+            inputs = [p for p in inputs if str(p) not in bound]
         if metadata:
             media_root = (
                 str(indexed.root)

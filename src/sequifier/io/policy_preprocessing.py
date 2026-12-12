@@ -2,7 +2,6 @@
 
 import multiprocessing
 from dataclasses import dataclass
-from pathlib import Path
 
 import polars as pl
 import pyarrow as pa
@@ -14,7 +13,6 @@ from sequifier.config.depth_layout import (
     depth_mask_metadata_key,
 )
 from sequifier.config.policy_config import ResolvedPolicyBinding
-from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.episode_corpus import EpisodeMetadata, episode_metadata
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
@@ -22,7 +20,6 @@ from sequifier.io.feature_fitting import (
     FittingRules,
     cast_input_columns,
 )
-from sequifier.io.indexed_sequences import ROW_GROUP_SIZE
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.sequence import seed_metadata
 from sequifier.io.window_placement import (
@@ -35,6 +32,7 @@ from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table
+from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS
 
 # Each spawned process owns one pass and one set of read-only source references.
 _worker = None
@@ -81,11 +79,8 @@ class EpisodeAudit:
     record: EpisodeMetadata
     usable: int | None
     bounds: list | None
+    retained_fields: set[str]
     assigned: int | None = None
-
-    @classmethod
-    def from_json(cls, values):
-        return cls(**{**values, "record": EpisodeMetadata(**values["record"])})
 
 
 @dataclass
@@ -143,9 +138,12 @@ class PolicyFit:
                     values = _valid_depth_values(
                         column, frame[mask_key].to_list(), depth_layout
                     )
-                    feature = pl.Series(
-                        name, values, dtype=column.dtype.inner
-                    ).to_frame()
+                    dtype = column.dtype
+                    if not isinstance(dtype, (pl.List, pl.Array)):
+                        raise ValueError(
+                            f"{name}: depth values require a list or array"
+                        )
+                    feature = pl.Series(name, values, dtype=dtype.inner).to_frame()
                 elif frame[name].dtype.is_nested():
                     raise ValueError(
                         f"{name}: structured features require depth_layouts or metadata_config_path"
@@ -203,14 +201,29 @@ class AuditEpisode:
             if usable is not None
             else None
         )
-        audit = EpisodeAudit(ordinal, record, usable, bounds)
         table = self.fit.table(source, episode)
+        retained = {
+            field
+            for field in (REWARD_COLUMN, *TRANSITION_FLAGS)
+            if table[field].null_count < len(table)
+        }
+        if any(episode.observation_masks):
+            retained.add(self.fit.layout.mask_column)
+        audit = EpisodeAudit(ordinal, record, usable, bounds, retained)
         summary = (
             self.fit.observe(table, audit)
             if self.combined and usable is not None
             else None
         )
         return audit, table.schema, summary
+
+
+@dataclass
+class EncodedEpisode:
+    rows: pl.DataFrame
+    static: pl.DataFrame | None
+    views: dict
+    trajectory: dict | None
 
 
 @dataclass
@@ -223,7 +236,7 @@ class EncodeEpisode:
     curriculum: tuple[str, ...]
     stored_curriculum: list
     static_payload: list
-    workspace: Path
+    omitted: set[str]
 
     def __call__(self, source, audit):
         fit = self.fit
@@ -236,7 +249,6 @@ class EncodeEpisode:
             fit.policy,
             fit.layout.actions,
         )
-        static_path = self.workspace / f"static-{sequence_id}.parquet"
         extra_columns = list(dict.fromkeys([*self.auxiliary, *self.curriculum]))
         if extra_columns:
             extra = raw.columns_at(episode.positions, extra_columns)
@@ -273,12 +285,12 @@ class EncodeEpisode:
         rows = _mask_features(
             rows, fit.features, self.fitted, fit.layouts, masked=pl.col(mask_column)
         )
-        if self.static_payload:
-            static_row = rows.select("sequenceId", *self.static_payload).head(1)
-
-            with atomic_path(static_path) as temporary:
-                static_row.write_parquet(temporary)
-            rows = rows.drop(self.static_payload)
+        static_row = (
+            rows.select("sequenceId", *self.static_payload).head(1)
+            if self.static_payload
+            else None
+        )
+        rows = rows.drop(*self.static_payload, *self.omitted)
 
         first = int(rows["itemPosition"][0])
         values = {name: rows[name].to_numpy() for name in self.stored_curriculum}
@@ -286,21 +298,12 @@ class EncodeEpisode:
             first, len(rows), assigned=audit.assigned, bounds=audit.bounds
         )
         views = indexed_ranges(ranges, sequence_id, values)
-        with atomic_path(
-            self.workspace / f"encoded-{sequence_id}.parquet"
-        ) as temporary:
-            rows.write_parquet(temporary, row_group_size=ROW_GROUP_SIZE)
-        write_json_atomic(
-            self.workspace / f"encoded-{sequence_id}.json",
-            {
-                "first": first,
-                "length": len(rows),
-                "mask": bool(rows[mask_column].any()),
-                "seed": seed_metadata(episode.context),
-                "views": views,
-            },
+        return EncodedEpisode(
+            rows,
+            static_row,
+            views,
+            seed_metadata(episode.context) if episode.context else None,
         )
-        return sequence_id
 
 
 def _action_features(rows, policy, action_columns):
@@ -314,6 +317,33 @@ def _action_features(rows, policy, action_columns):
         for name, action in policy.previous_action_inputs.items()
         if name != action_columns[action]
     )
+
+
+def matching_action_aliases(fit, fitted, transforms, cardinality, schema):
+    """Share an incoming action column when both encodings agree, including at reset."""
+    initial = fit.policy.initial_inputs
+
+    def reset_value(name):
+        fallback = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0.0
+        if name not in initial:
+            return fallback
+        column = pl.Series(name, [None], dtype=schema[name]).fill_null(initial[name])
+        return (
+            column.to_frame().select(transforms[name].stored_expression(column)).item()
+        )
+
+    aliases = {}
+    for alias in fit.feedback:
+        action = fit.layout.actions[fit.policy.previous_action_inputs[alias]]
+        if (
+            fitted.col_types[alias] == fitted.col_types[action]
+            and fitted.id_maps.get(alias) == fitted.id_maps.get(action)
+            and transforms[alias].statistics == transforms[action].statistics
+            and cardinality.get(alias) == cardinality.get(action)
+            and reset_value(alias) == reset_value(action)
+        ):
+            aliases[alias] = action
+    return aliases
 
 
 def _mask_features(rows, features, fitted, layouts, *, masked):

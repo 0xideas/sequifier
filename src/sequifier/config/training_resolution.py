@@ -4,7 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
+from sequifier.config.metadata import (
+    DatasetMetadata,
+    indexed_reference,
+    load_dataset_metadata,
+)
 from sequifier.config.naming import resolve_run_seed
 from sequifier.config.ownership import OfflineExecution, SupervisedExecution
 from sequifier.config.policy_plan import OnlinePhaseConfig
@@ -260,7 +264,7 @@ class TrainingSources:
         if index >= len(part.metadata.split_paths):
             return None
         path = normalize_path(part.metadata.split_paths[index], self.project_root)
-        if not Path(path).exists():
+        if not indexed_reference(path)[0].exists():
             if required:
                 raise ValueError(f"Dataset view {ref}: path {path!r} does not exist")
             return None

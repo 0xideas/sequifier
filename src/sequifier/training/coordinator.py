@@ -216,7 +216,6 @@ def _run_learning_plan(config, prepared, environment):
     state = {
         "dependencies": {},
         "deferred_dependencies": {},
-        "deferred_validation_only": {},
         "input_selection": {},
         "completed": [],
         "active": None,
@@ -296,17 +295,11 @@ def _run_learning_plan(config, prepared, environment):
     current_selection = manifest.selection()
     for kind in GROUPS:
         selection.setdefault(kind, {}).update(current_selection.get(kind, {}))
-    selection["validation_only"] = sorted(manifest.validation_only)
     from sequifier.planning.artifacts import ProjectFiles, differences
 
     project = ProjectFiles(config.project_root)
-    for group_index, recorded in state["deferred_dependencies"].items():
-        ignored = set(state["deferred_validation_only"][group_index])
-        expected = {
-            project.name(path): stamp
-            for path, stamp in recorded.items()
-            if path not in ignored
-        }
+    for recorded in state["deferred_dependencies"].values():
+        expected = {project.name(path): stamp for path, stamp in recorded.items()}
         if changed := differences(expected, project.inventory(expected)):
             raise ValueError(f"Deferred training inputs changed: {changed}")
     validate_training_destinations(config, checkpoint, manifest.protected_paths)
@@ -400,9 +393,6 @@ def _run_learning_plan(config, prepared, environment):
             inputs.merge(deps)
             expected = state["deferred_dependencies"].setdefault(
                 str(group.index), inputs.identity
-            )
-            state["deferred_validation_only"][str(group.index)] = sorted(
-                inputs.validation_only
             )
             group_selection = inputs.selection()
             for kind in GROUPS:
@@ -507,14 +497,6 @@ def _run_learning_plan(config, prepared, environment):
             .get("actor_initialization", {"path": config.initialize_from})
         )
         prepared.close()
-        published_selection = dict(selection)
-        validation_only = set(manifest.validation_only)
-        consumed = manifest.identity.keys() - validation_only
-        for key, files in state["deferred_dependencies"].items():
-            checked = set(state["deferred_validation_only"].get(key, ()))
-            validation_only.update(checked)
-            consumed.update(files.keys() - checked)
-        published_selection["validation_only"] = sorted(validation_only - consumed)
         manifest_report = run_report(
             config.outputs,
             checkpoint,
@@ -523,7 +505,7 @@ def _run_learning_plan(config, prepared, environment):
             resume=resume,
             additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            input_selection=published_selection,
+            input_selection=selection,
             source_provenance={
                 **manifest.identity,
                 **{

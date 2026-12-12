@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -265,6 +266,7 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
     indexed_derived_features: list[str] = Field(default_factory=list)
+    indexed_column_aliases: dict[str, str] = Field(default_factory=dict)
     indexed_passthrough: list[str] = Field(default_factory=list)
     fit_split_indices: list[int] = Field(default_factory=list)
     normalize_on_all_data: bool = False
@@ -366,10 +368,13 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 "indexed_views",
                 "indexed_inline_media",
                 "indexed_derived_features",
+                "indexed_column_aliases",
                 "indexed_passthrough",
                 "fit_split_indices",
             ):
                 values.pop(field, None)
+        if not self.indexed_column_aliases:
+            values.pop("indexed_column_aliases", None)
         return values
 
     def feature_contract(self, columns, image_names, use_prefix, *, raw_inputs=False):
@@ -416,15 +421,58 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
         )
 
 
+INDEXED_DATASET_FORMAT = "sequifier.indexed-sequences"
+
+
+def indexed_reference(path):
+    """Separate an indexed JSON manifest from its optional named view."""
+    path = Path(path)
+    name, separator, split = path.name.partition("#")
+    if separator and name.endswith(".json"):
+        if not split:
+            raise ValueError(f"{path}: expected a named indexed split after '#'")
+        return path.with_name(name), split
+    return path, None
+
+
+def indexed_split_fields(splits, path):
+    names = list(splits)
+    return {
+        "split_names": names,
+        "split_paths": [f"{path.name}#{name}" for name in names],
+        "indexed_views": ["predict"]
+        if splits == {"predict": None}
+        else list(map(str, range(len(names)))),
+    }
+
+
+def indexed_metadata(manifest, path):
+    require_contract_version(
+        INDEXED_DATASET_FORMAT,
+        manifest.get("version"),
+        ContractVersions.INDEXED_SEQUENCES,
+    )
+    values = deepcopy(manifest["metadata"])
+    values.update(indexed_split_fields(manifest["splits"], path))
+    return values
+
+
 @beartype
 def load_dataset_metadata(
     path: str, *, contents: bytes | None = None
 ) -> DatasetMetadata:
     """Load and validate one preprocessing metadata JSON file."""
 
-    values = json.loads(Path(path).read_bytes() if contents is None else contents)
+    manifest, _ = indexed_reference(path)
+    values = json.loads(manifest.read_bytes() if contents is None else contents)
     if not isinstance(values, dict):
         raise ValueError(f"Metadata config '{path}' must contain a JSON object.")
+    if values.get("format") == INDEXED_DATASET_FORMAT:
+        values = indexed_metadata(values, manifest)
+    return resolve_dataset_metadata(values, manifest)
+
+
+def resolve_dataset_metadata(values, path):
     validate_persisted_metadata_versions(values)
     if values.get("indexed_views"):
         root = Path(path).absolute().parent

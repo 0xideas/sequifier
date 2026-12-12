@@ -342,6 +342,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @classmethod
     @beartype
     def validate_format2(cls, v: bool, info: Any):
+        if info.data.get("indexed_output_path"):
+            return v
         write_format = info.data.get("write_format")
 
         if write_format == "pt" and v is True:
@@ -370,7 +372,11 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @model_validator(mode="after")
     def validate_output_format(self):
         # Field validators do not run for an omitted, defaulted merge_output.
-        if self.write_format == "pt" and self.merge_output:
+        if (
+            not self.indexed_output_path
+            and self.write_format == "pt"
+            and self.merge_output
+        ):
             raise ValueError(
                 "With write_format 'pt', merge_output must be set to False"
             )
@@ -468,10 +474,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 raise ValueError(
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
-            if (
-                self.write_format != "pt"
-                or self.merge_output
-                or self.mask_column is not None
+            if self.mask_column is not None or (
+                not self.indexed_output_path
+                and (self.write_format != "pt" or self.merge_output)
             ):
                 raise ValueError(
                     "Depth preprocessing requires write_format: pt, merge_output: false, and no mask_column"

@@ -319,17 +319,16 @@ def checkpoint_matches(project, path, saved):
 
 
 def changed_dependencies(dependencies, saved, project):
-    ignored = set(saved.get("validation_only", ()))
     optional = set(saved.get("embedded_references", ()))
     current = project.inventory(dependencies)
     if missing := [
-        p for p, stamp in current.items() if not stamp and p not in optional | ignored
+        p for p, stamp in current.items() if not stamp and p not in optional
     ]:
         raise FileNotFoundError(f"Missing training input: {brief(missing)}")
     changed = [
         p
         for p in input_changes(project, dependencies, current)
-        if p not in ignored and (current[p] or p not in optional)
+        if current[p] or p not in optional
     ]
     from sequifier.artifacts.dependencies import changed_groups
 
@@ -389,11 +388,8 @@ def publication_observations(config, report, selection):
         *(p for files in external.values() for p in files),
     ]
     if not previous:
-        checked = selection.get("validation_only", ())
         report["inputs"] = {
-            project.name(path): stamp
-            for path, stamp in report["inputs"].items()
-            if path not in checked
+            project.name(path): stamp for path, stamp in report["inputs"].items()
         }
     if previous:
         selected = previous["selected_checkpoint"]
@@ -640,7 +636,7 @@ def _preview_input_paths(config):
         )
         if revision:
             add_backbone_revision(manifest, config, revision["revision_id"])
-    paths = manifest.identity.keys() - manifest.validation_only
+    paths = set(manifest.identity)
     if config.run.recovery.resume.checkpoint_path:
         paths.add(str(checkpoint_path(config, for_read=True)))
     return paths
@@ -780,10 +776,6 @@ def training_plan(config, *, inspect_finished=False):
                 project.name(p) for p in selection.get("embedded_references", ())
             ],
         }
-    if envelope:
-        selection["validation_only"] = [
-            project.name(p) for p in selection.get("validation_only", ())
-        ]
     change, warnings = compare_request(identity, config._command_identity, project)
     from sequifier.planning.artifacts import comparison
 

@@ -84,7 +84,6 @@ def validate_checkpoint_envelope(payload):
             "completed",
             "dependencies",
             "deferred_dependencies",
-            "deferred_validation_only",
             "metric_positions",
             "resume_settings",
             "phase_budgets",

@@ -37,7 +37,9 @@ def select_policy_input(values, path, *, source_format=None):
         if isinstance(run, CommandRunSettings)
         else run.get("project_root", ".")
     )
-    location = Path(root) / path
+    from sequifier.config.metadata import INDEXED_DATASET_FORMAT, indexed_reference
+
+    location, _ = indexed_reference(Path(root) / path)
     if location.is_dir() and values.get("operation") == "prepare_policy":
         from sequifier.preprocess import _folder_input_files
 
@@ -85,7 +87,7 @@ def select_policy_input(values, path, *, source_format=None):
             source.pop(key, None)
     else:
         source["paths"] = [str(path)]
-        if source_format == "sequifier.sequence-view":
+        if source_format == INDEXED_DATASET_FORMAT:
             source["format"] = "prepared"
 
 
@@ -184,7 +186,6 @@ class PreparePolicyConfig(
     _published_directory: Path | None = PrivateAttr(default=None)
 
     operation: Literal["prepare_policy"]
-    output_layout: Literal["indexed", "merged", "sharded"] = "indexed"
     embed_media: bool = False
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     selected_columns: list[str] | None = None

@@ -34,6 +34,7 @@ def source_episodes(
     directory=None,
     consistent=(),
     stored_policy=None,
+    depth=None,
 ):
     resolved: ResolvedSequenceSource = (
         resolve_source(source) if isinstance(source, SequenceSourceConfig) else source
@@ -48,4 +49,5 @@ def source_episodes(
         directory=directory,
         consistent=consistent,
         stored_policy=stored_policy,
+        depth=depth,
     )

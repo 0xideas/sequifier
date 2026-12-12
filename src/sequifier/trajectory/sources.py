@@ -122,7 +122,7 @@ def resolve_source(
         or source.format == "prepared"
         or (source.format == "auto" and len(paths) == 1 and is_indexed_view(paths[0]))
     ):
-        if len(paths) != 1 or paths[0].suffix.lower() != ".json":
+        if len(paths) != 1 or not is_indexed_view(paths[0]):
             raise ValueError(
                 "Prepared policy sources require one indexed split manifest"
             )

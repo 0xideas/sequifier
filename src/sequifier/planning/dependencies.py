@@ -5,6 +5,7 @@ import shlex
 from collections import defaultdict, deque
 from pathlib import Path
 
+from sequifier.config.metadata import indexed_reference
 from sequifier.planning.artifacts import brief, matches
 from sequifier.planning.catalog import recorded_computations
 
@@ -26,8 +27,12 @@ class DependencyIndex:
     def display(self, path):
         return os.path.relpath(path, self.root)
 
+    def artifact_path(self, name):
+        manifest, _ = indexed_reference(self.root / name)
+        return Path(os.path.abspath(manifest))
+
     def input_producer(self, name, current, previous=None):
-        path = Path(os.path.abspath(self.root / name))
+        path = self.artifact_path(name)
         candidates = self.producers.get(path, ())
         if not candidates:
             return None
@@ -64,7 +69,7 @@ class DependencyIndex:
 
     def lineage(self, query, publication=None):
         """Show the upstream versions for one published file, including shared ancestors."""
-        path = Path(os.path.abspath(self.root / query))
+        path = self.artifact_path(query)
         producers = [self.runs[i] for i, _ in self.producers.get(path, ())]
         if publication is not None:
             producers = [run for run in producers if run.publication == publication]
@@ -113,7 +118,7 @@ class DependencyIndex:
         return inputs, outputs
 
     def show(self, query, publication=None):
-        path = Path(os.path.abspath(self.root / query))
+        path = self.artifact_path(query)
         matched = [p for p in self.consumers if p.is_relative_to(path)]
         versions = None
         if publication is not None:

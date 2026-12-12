@@ -1,10 +1,8 @@
 """Prepare training views from canonical policy demonstrations."""
 
-import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 import polars as pl
 import pyarrow as pa
@@ -17,7 +15,6 @@ from sequifier.config.depth_layout import (
 from sequifier.config.image_config import image_columns
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
 from sequifier.config.splits import validate_disjoint_roles
-from sequifier.io.atomic import atomic_path, write_json_atomic
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -33,18 +30,23 @@ from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
-    EpisodeAudit,
     PolicyFit,
     _action_features,
     episode_results,
+    matching_action_aliases,
 )
-from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
 from sequifier.io.sequence import register_sequence_name
 from sequifier.io.window_placement import SplitWindowPlan
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
-from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS, scan_tables
+from sequifier.trajectory.tables import (
+    GROUP_COLUMN,
+    REWARD_COLUMN,
+    SEQUENCE_NAME_COLUMN,
+    TRANSITION_FLAGS,
+    scan_tables,
+)
 
 
 def _preparation_inputs(config):
@@ -100,10 +102,9 @@ def prepare_policy(config):
 
 def build_policy_dataset(config):
     destination = (Path(config.project_root) / config.output_path).absolute()
-    with preprocessing_workspace(destination) as work:
-        resolved, original = _preparation_inputs(config)
-        with IndexedSequenceWriter(destination, workspace=work) as writer:
-            _prepare_policy(config, writer, resolved, original)
+    resolved, original = _preparation_inputs(config)
+    with IndexedSequenceWriter(destination) as writer:
+        _prepare_policy(config, writer, resolved, original)
 
 
 def _prepare_policy(config, writer, resolved, original):
@@ -194,10 +195,11 @@ def _prepare_policy(config, writer, resolved, original):
             ),
         )
     external = _external_media(config, resolved, writer, media, time_column, layouts)
-    if layouts and resolved.view is None:
-        resolved = _prepare_depth_source(
-            resolved, layouts, writer.workspace, policy, config
-        )
+    depth = (
+        _depth_projection(resolved, layouts, policy, config)
+        if layouts and resolved.view is None
+        else None
+    )
     raw_inputs = frozen or policy.raw_inputs or resolved.metadata
     if config.mask_column:
         if raw_inputs and raw_inputs.raw_mask_column not in (None, config.mask_column):
@@ -349,6 +351,7 @@ def _prepare_policy(config, writer, resolved, original):
             directory=Path(directory),
             consistent=(set(features + static) - types.keys()),
             stored_policy=stored_policy if external else None,
+            depth=depth,
         )
         if not sources:
             raise ValueError("Policy preparation requires eligible episodes")
@@ -368,9 +371,7 @@ def _prepare_policy(config, writer, resolved, original):
             config.normalize_on_all_data,
             source_types,
         )
-        audits, schema, fitted_values = _audit_and_fit(
-            config, writer.workspace, sources, fit
-        )
+        audits, schema, fitted_values = _audit_and_fit(config, sources, fit)
         metadata = dict(frozen) if frozen is not None else {}
         for field, values in fitted_values.items():
             metadata[field] = {**metadata.get(field, {}), **values}
@@ -417,7 +418,23 @@ def _prepare_policy(config, writer, resolved, original):
             transforms[name] = fitted.column_transform(
                 name, dtype, normalize, cardinality
             )
+        aliases = matching_action_aliases(
+            fit, fitted, transforms, cardinality, raw_schema
+        )
         static_payload = stored_policy.static_columns
+        mask_column = layout.mask_column
+        retained = set(config.indexed_passthrough).union(
+            *(audit.retained_fields for audit in audits)
+        )
+        if policy.raw_mask_column or resolved.declaration.mask_column:
+            retained.add(mask_column)
+        omitted = {
+            SEQUENCE_NAME_COLUMN,
+            GROUP_COLUMN,
+            REWARD_COLUMN,
+            *TRANSITION_FLAGS,
+            mask_column,
+        } - retained
         encoder = EncodeEpisode(
             fit,
             schema,
@@ -427,19 +444,16 @@ def _prepare_policy(config, writer, resolved, original):
             curriculum,
             stored_curriculum,
             static_payload,
-            writer.workspace,
+            omitted.union(aliases),
         )
-        has_mask = _encode_and_register(config, writer, sources, audits, encoder)
-    mask_column = layout.mask_column
-    has_mask = has_mask or bool(
-        policy.raw_mask_column or resolved.declaration.mask_column
-    )
+        if external:
+            writer.bind_media(external, config)
+        _encode_and_register(config, writer, sources, audits, encoder)
+    has_mask = mask_column in retained
     for name in derived:
         fitted.col_types.setdefault(name, "Float32")
         fitted.statistics.setdefault(name, {"mean": 0.0, "std": 1.0})
     metadata = dict(
-        split_paths=[f"{i}.split.json" for i in range(split_count)],
-        indexed_views=list(map(str, range(split_count))),
         **config.split_metadata(),
         fit_split_indices=(
             list(range(split_count)) if config.normalize_on_all_data else [0]
@@ -460,6 +474,7 @@ def _prepare_policy(config, writer, resolved, original):
         static_columns=static,
         static_features_path="static.parquet" if static_payload else None,
         indexed_derived_features=derived,
+        indexed_column_aliases=aliases,
         indexed_passthrough=config.indexed_passthrough,
         indexed_curriculum_columns=stored_curriculum,
     )
@@ -469,7 +484,6 @@ def _prepare_policy(config, writer, resolved, original):
         metadata.update(media.metadata(inline=True))
     writer.publish(
         metadata,
-        output_layout=config.output_layout,
         feature_columns=columns + derived,
         provenance={
             **resolved.provenance(),
@@ -528,9 +542,8 @@ def _external_media(config, resolved, writer, media, time_column, layouts):
     return None
 
 
-def _prepare_depth_source(resolved, layouts, workspace, policy, config):
-    from sequifier.io.depth_preprocess import collapse_depth_table
-    from sequifier.trajectory.tables import GROUP_COLUMN, SEQUENCE_NAME_COLUMN
+def _depth_projection(resolved, layouts, policy, config):
+    from sequifier.io.depth_preprocess import DepthProjection
 
     data = scan_tables(resolved.paths)
     schema = data.collect_schema()
@@ -540,7 +553,7 @@ def _prepare_depth_source(resolved, layouts, workspace, policy, config):
         if layout.position_column in schema
     ]
     if not raw:
-        return resolved
+        return None
     if len(raw) != 1 or len(layouts.root) != 1:
         raise ValueError("Raw policy preparation accepts one repeated-row depth layout")
     name, layout = raw[0]
@@ -567,26 +580,16 @@ def _prepare_depth_source(resolved, layouts, workspace, policy, config):
     columns = coordinates + [
         field for field in schema if field in required and field not in coordinates
     ]
-    ordered = workspace / "raw-depth.parquet"
-    destination = workspace / "decision-depth.parquet"
-    with atomic_path(ordered) as temporary:
-        data.select(columns).sort(coordinates).sink_parquet(temporary)
-    with atomic_path(destination) as temporary:
-        collapse_depth_table(ordered, temporary, name, layout)
-    return replace(resolved, paths=(destination,))
+    return DepthProjection(name, layout, columns)
 
 
 def _source_types(reference, features, static):
     """Domain-valued raw tables retain their physical types even in all-null episodes."""
-    import pyarrow.parquet as pq
-
     if reference.prepared or reference.source.encoding == "model":
         return {}
-    schema = pq.read_schema(reference.table.path)
+    schema = reference.table.arrow_schema
     static_schema = (
-        pq.read_schema(reference.static_table.path)
-        if reference.static_table
-        else schema
+        reference.static_table.arrow_schema if reference.static_table else schema
     )
     return {
         name: source.field(name).type
@@ -617,53 +620,26 @@ def _assign_splits(config, fit, audits):
     plan.validate_training_share(counts)
 
 
-def _audit_and_fit(config, workspace, sources, fit):
-    schema_path = workspace / "episode-schema.arrow"
-    audit_path = workspace / "episode-audit.json"
-    fit_path = workspace / "feature-fit.json"
+def _audit_and_fit(config, sources, fit):
     workers = config.run.execution.data_loading.num_workers
     combined = bool(fit.columns) and (
         fit.all_data or config.split_method == "within_sequence"
     )
-    saved: dict[str, Any]
-    if audit_path.is_file():
-        saved = json.loads(audit_path.read_text())
-        audits = [EpisodeAudit.from_json(entry) for entry in saved["episodes"]]
-        schema = pa.ipc.read_schema(pa.BufferReader(schema_path.read_bytes()))
-    else:
-        audits, schema, statistics = _audit_episodes(
-            config, sources, fit, workers, combined
-        )
-        with atomic_path(schema_path) as temporary:
-            temporary.write_bytes(schema.serialize().to_pybytes())
-        saved = {"episodes": [asdict(audit) for audit in audits]}
-        if combined:
-            saved["fit"] = _finish_fit(fit, schema, statistics)
-        write_json_atomic(audit_path, saved)
-
-    if combined:
-        values = saved["fit"]
-    elif not fit.columns:
-        values = {}
-    elif fit_path.is_file():
-        values = json.loads(fit_path.read_text())
-    else:
+    audits, schema, statistics = _audit_episodes(
+        config, sources, fit, workers, combined
+    )
+    if not fit.columns:
+        return audits, schema, {}
+    if not combined:
         jobs = [
             (audit.ordinal, audit)
             for audit in audits
             if audit.assigned in (None, 0)
             and (not audit.bounds or audit.bounds[0][1] > 0)
         ]
-        statistics = FeatureStatistics()
         for summary in episode_results(fit, sources, jobs, workers):
             statistics.merge(summary)
-        values = _finish_fit(fit, schema, statistics)
-        write_json_atomic(fit_path, values)
-    if values:
-        values["id_maps"] = {
-            name: dict(pairs) for name, pairs in values["id_maps"].items()
-        }
-    return audits, schema, values
+    return audits, schema, _finish_fit(fit, schema, statistics)
 
 
 def _finish_fit(fit, schema, statistics):
@@ -677,11 +653,7 @@ def _finish_fit(fit, schema, statistics):
         ).schema,
         types=fit.types,
     )
-    # Preserve numeric categorical keys through a JSON round trip.
-    return {
-        **fitted.metadata(for_resume=True),
-        "id_maps": {name: list(mapping.items()) for name, mapping in maps.items()},
-    }
+    return fitted.metadata()
 
 
 def _audit_episodes(config, sources, fit, workers, combined):
@@ -713,35 +685,17 @@ def _audit_episodes(config, sources, fit, workers, combined):
 
 
 def _encode_and_register(config, writer, sources, audits, encoder):
-    workspace = writer.workspace
-    jobs = [
-        (audit.ordinal, audit)
-        for audit in audits
-        if not (workspace / f"encoded-{audit.record.sequence_id}.json").exists()
-    ]
-    for _ in episode_results(
+    jobs = [(audit.ordinal, audit) for audit in audits]
+    results = episode_results(
         encoder, sources, jobs, config.run.execution.data_loading.num_workers
-    ):
-        pass
-    has_mask = False
-    static_paths = []
-    for audit in audits:
-        record = audit.record
-        sequence = record.sequence_id
-        saved = json.loads((workspace / f"encoded-{sequence}.json").read_text())
-        writer.add_file(
-            sequence,
-            workspace / f"encoded-{sequence}.parquet",
-            saved["first"],
-            saved["length"],
-            saved["views"],
-            episode_id=record.episode_id,
-            group_id=record.group_id,
-            trajectory=saved["seed"],
+    )
+    for audit, episode in zip(audits, results, strict=True):
+        writer.add(
+            episode.rows,
+            episode.views,
+            episode_id=audit.record.episode_id,
+            group_id=audit.record.group_id,
+            trajectory=episode.trajectory,
         )
-        if encoder.static_payload:
-            static_paths.append(workspace / f"static-{sequence}.parquet")
-        has_mask |= saved["mask"]
-    if static_paths:
-        writer.write_static(pl.read_parquet(static_paths))
-    return has_mask
+        if episode.static is not None:
+            writer.add_static(episode.static)

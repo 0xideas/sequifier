@@ -388,8 +388,8 @@ meaning and the training run's execution-determinism setting.
 
 ## Indexed splits and fresh raw data
 
-Point `input.path` at an indexed split manifest to run inference for that split.
-For example, point it at `data/events-indexed/2.split.json` for a third split. The
+Select a split by appending its name to the dataset manifest path.
+For example, use `data/events-indexed/dataset.json#test` for the split named `test`. The
 manifest resolves its sequence shards and preprocessing metadata. Forecast, embedding,
 policy prediction, and both rollout routes also accept a preprocessing split by name:
 
@@ -423,7 +423,7 @@ Alternatively run `sequifier preprocess` with `operation: prepare_inference` and
 the same original metadata, then use the prediction manifest.
 
 ```yaml
-input: {path: data/new-events-indexed/predict.split.json}
+input: {path: data/new-events-indexed/dataset.json#predict}
 ```
 
 Both paths apply the same fitted maps, casting rules and statistics. The

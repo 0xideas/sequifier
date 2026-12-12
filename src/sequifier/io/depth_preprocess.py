@@ -418,49 +418,64 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
     )
 
 
-def collapse_depth_table(source, destination, name, layout):
-    """Convert ordered child rows into the canonical masked decision layout."""
-    schema = pq.read_schema(source)
-    coordinates = {"sequenceId", "itemPosition", layout.position_column}
-    deep = set(layout.columns)
-    shallow = [column for column in schema.names if column not in coordinates | deep]
-    mask_key = depth_mask_metadata_key(name)
-    if mask_key in schema.names:
-        raise ValueError(f"Raw child rows cannot also supply {mask_key}")
-    fields = [
-        pa.field(field.name, pa.list_(field.type)) if field.name in deep else field
-        for field in schema
-        if field.name != layout.position_column
-    ]
-    fields.append(pa.field(mask_key, pa.list_(pa.bool_())))
-    result_schema = pa.schema(fields)
-    with pq.ParquetWriter(destination, result_schema) as writer:
-        pending = []
-        for item in _file_items(
-            str(source), "parquet", schema.names, layout.max_depth_length
+@dataclass(frozen=True)
+class DepthProjection:
+    name: str
+    layout: DepthLayoutModel
+    columns: list[str]
+
+    def schema(self, source):
+        layout = self.layout
+        mask_key = depth_mask_metadata_key(self.name)
+        if mask_key in source.names:
+            raise ValueError(f"Raw child rows cannot also supply {mask_key}")
+        fields = [
+            pa.field(field.name, pa.list_(field.type))
+            if field.name in layout.columns
+            else field
+            for field in source
+            if field.name != layout.position_column
+        ]
+        return pa.schema([*fields, pa.field(mask_key, pa.list_(pa.bool_()))])
+
+    def collapse(self, frame):
+        """Group one episode's child rows before fitting or encoding its observations."""
+        from itertools import groupby
+        from operator import itemgetter
+
+        layout = self.layout
+        schema = self.schema(frame.to_arrow().schema)
+        coordinates = {"sequenceId", "itemPosition", layout.position_column}
+        shallow = [
+            name
+            for name in frame.columns
+            if name not in coordinates and name not in layout.columns
+        ]
+        mask_key = depth_mask_metadata_key(self.name)
+        result = []
+        for (sequence, position), raw in groupby(
+            frame.iter_rows(named=True), key=itemgetter("sequenceId", "itemPosition")
         ):
+            item = RawItem(sequence, position, list(raw), "policy depth")
             children, _ = _validated_item_rows(item, layout.columns, (), layout, ())
-            row = {column: item.rows[0][column] for column in shallow}
+            row = {name: item.rows[0][name] for name in shallow}
             if any(
-                any(child[column] != value for column, value in row.items())
+                any(child[name] != value for name, value in row.items())
                 for child in item.rows[1:]
             ):
                 raise ValueError(
-                    f"Shallow values disagree for outer item {(item.sequence_id, item.position)}"
+                    f"Shallow values disagree for outer item {(sequence, position)}"
                 )
-            row.update(sequenceId=item.sequence_id, itemPosition=item.position)
+            row.update(sequenceId=sequence, itemPosition=position)
             for column in layout.columns:
-                row[column] = [children[0][1][column]] * layout.max_depth_length
+                values = [children[0][1][column]] * layout.max_depth_length
                 for slot, child in children:
-                    row[column][slot] = child[column]
+                    values[slot] = child[column]
+                row[column] = values
             slots = {slot for slot, _ in children}
             row[mask_key] = [slot in slots for slot in range(layout.max_depth_length)]
-            pending.append(row)
-            if len(pending) == 1024:
-                writer.write_table(pa.Table.from_pylist(pending, schema=result_schema))
-                pending.clear()
-        if pending:
-            writer.write_table(pa.Table.from_pylist(pending, schema=result_schema))
+            result.append(row)
+        return pl.from_arrow(pa.Table.from_pylist(result, schema=schema))
 
 
 @dataclass(frozen=True)

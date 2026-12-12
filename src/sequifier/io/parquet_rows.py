@@ -15,6 +15,10 @@ class ParquetRows:
     path: Path
 
     @cached_property
+    def columns(self):
+        return pq.read_schema(self.path).names
+
+    @cached_property
     def offsets(self):
         metadata = pq.read_metadata(self.path)
         sizes = (metadata.row_group(i).num_rows for i in range(metadata.num_row_groups))

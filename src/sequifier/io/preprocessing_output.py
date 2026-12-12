@@ -172,22 +172,14 @@ class IndexedOutput:
         return self.writer.split_sequence_ids(0)
 
     def write_static(self, static, fields):
-        self.writer.write_static(static)
+        self.writer.add_static(static)
         columns = list(fields["column_data_types"])
         _add_static_metadata(self.metadata, "static.parquet", columns, fields)
 
     def write_metadata(self, metadata, columns):
         run = self.run
         self.feature_columns = columns
-        names = (
-            ["predict"]
-            if self.prediction
-            else [str(index) for index in range(run.n_splits)]
-        )
         metadata.update(
-            split_paths=[f"{name}.split.json" for name in names],
-            indexed_views=names,
-            split_names=["predict"] if self.prediction else list(run.config.splits),
             indexed_passthrough=run.config.indexed_passthrough,
             fit_split_indices=(
                 []
@@ -231,4 +223,5 @@ class IndexedOutput:
             self.metadata,
             feature_columns=self.feature_columns,
             provenance=run.source_provenance(),
+            prediction=self.prediction,
         )

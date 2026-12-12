@@ -27,7 +27,6 @@ from sequifier.config.metadata import (
     dataset_tensor_kind,
     dataset_tensor_version,
     load_dataset_metadata,
-    validate_persisted_metadata_versions,
 )
 from sequifier.config.preprocess_config import (
     PreprocessorModel,
@@ -71,7 +70,7 @@ from sequifier.io.preprocess_pool import (
     create_preprocess_pool as _create_preprocess_pool,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
-from sequifier.io.preprocessing_workspace import WORKSPACE_DIR, preprocessing_workspace
+from sequifier.io.preprocessing_workspace import WORKSPACE_DIR
 from sequifier.io.pt_payload import StoredTensorBatch, load_pt_payload, save_pt_payload
 from sequifier.io.sample_order import (
     CURRICULUM_COLUMN_PREFIX,
@@ -620,8 +619,7 @@ class Preprocessor:
         if self.config.metadata_config_path is None:
             return None
         path = Path(self.config.project_root) / self.config.metadata_config_path
-        frozen = json.loads(path.read_bytes())
-        validate_persisted_metadata_versions(frozen)
+        frozen = load_dataset_metadata(str(path)).model_dump(mode="json")
         validate_special_token_ids(frozen["special_token_ids"], source=str(path))
         return frozen
 
@@ -768,7 +766,7 @@ class Preprocessor:
             return
         root = Path(authored.project_root).resolve()
         destination = root / authored.indexed_output_path
-        with preprocessing_workspace(destination) as work:
+        with IndexedSequenceWriter(destination) as writer:
             dependencies = DependencyManifest(root)
             if self.sequence_manifest_path:
                 dependencies.merge(self.sequence_dependencies)
@@ -789,8 +787,7 @@ class Preprocessor:
                     root / location, media_files(location, authored.project_root)
                 )
             self.sequence_dependencies = dependencies
-            with IndexedSequenceWriter(destination, workspace=work) as writer:
-                self._process(IndexedOutput(self, writer), self._read_frozen_metadata())
+            self._process(IndexedOutput(self, writer), self._read_frozen_metadata())
 
     def source_provenance(self):
         if self.sequence_manifest_path:
@@ -907,7 +904,9 @@ class Preprocessor:
         self.output_features: FittedColumns
         self.media = self._prepare_media()
         self.image_manifest = {"time_alignment_column": config.time_alignment_column}
-        if self.media and not self.output.indexed:
+        if self.media and self.output.indexed:
+            self.output.writer.bind_media(self.media, config)
+        elif self.media:
             self.image_manifest.update(self.media.metadata())
             self.output.bind_media_paths(self.image_manifest)
         self._setup_directories()
@@ -1187,15 +1186,20 @@ class Preprocessor:
         if self._static_source is not None:
             self._select_static_sequences(fit.sequence_summaries)
         self._export_metadata(fit.features)
-        if self.output.indexed is True or fit.spans_files:
-            if fit.spans_files:
-                logger.warning(
-                    "Sequences span multiple input files; processing the folder as "
-                    "one logical dataset to preserve sequence boundaries."
-                )
+        if fit.spans_files:
+            logger.warning(
+                "Sequences span multiple input files; processing the folder as "
+                "one logical dataset to preserve sequence boundaries."
+            )
             self._process_fragmented_folder(
                 fit, selected_columns, sequence_split_assignments
             )
+        elif self.output.indexed:
+            for path, data in self._encoded_folder_files(fit, selected_columns):
+                self.output.write_sequences(
+                    _validate_sequence_coordinates(data, path),
+                    sequence_split_assignments,
+                )
         else:
             self._process_batches_multiple_files(
                 fit,
@@ -1556,8 +1560,6 @@ class Preprocessor:
 
         temp_path = os.path.join(self.config.project_root, "data", self.target_dir)
 
-        if self.output.indexed and os.path.exists(temp_path):
-            shutil.rmtree(temp_path)
         os.makedirs(temp_path, exist_ok=True)
 
     @beartype
@@ -1573,28 +1575,10 @@ class Preprocessor:
             for i in range(n_splits)
         ]
 
-    @beartype
-    def _process_fragmented_folder(
-        self,
-        fit: _FolderFit,
-        selected_columns: Optional[list[str]],
-        sequence_split_assignments: Optional[dict[int, int]],
-    ) -> None:
-        """Process cross-file fragments through bounded disk-backed hash buckets."""
-        total_input_bytes = sum(os.path.getsize(path) for path in fit.files)
-        target_bucket_bytes = 256 * 1024 * 1024
-        bucket_count = min(
-            4096,
-            max(self.num_workers, math.ceil(total_input_bytes / target_bucket_bytes)),
-        )
-        bucket_dir = os.path.join(
-            self.config.project_root, "data", self.target_dir, "fragment-buckets"
-        )
-        os.makedirs(bucket_dir, exist_ok=True)
-        bucket_files: dict[int, list[str]] = {}
+    def _encoded_folder_files(self, fit, selected_columns):
         rows_read = 0
 
-        for file_index, path in enumerate(fit.files):
+        for path in fit.files:
             remaining_rows = (
                 None
                 if self.config.max_rows is None
@@ -1621,6 +1605,34 @@ class Preprocessor:
                 retain_mask=self.output.indexed,
             )
             data = self._add_indexed_passthrough(data, path)
+            rows_read += data.height
+            yield path, data
+
+    @beartype
+    def _process_fragmented_folder(
+        self,
+        fit: _FolderFit,
+        selected_columns: Optional[list[str]],
+        sequence_split_assignments: Optional[dict[int, int]],
+    ) -> None:
+        """Process cross-file fragments through bounded disk-backed hash buckets."""
+        total_input_bytes = sum(os.path.getsize(path) for path in fit.files)
+        target_bucket_bytes = 256 * 1024 * 1024
+        bucket_count = min(
+            4096,
+            max(
+                1 if self.output.indexed else self.num_workers,
+                math.ceil(total_input_bytes / target_bucket_bytes),
+            ),
+        )
+        bucket_dir = os.path.join(
+            self.config.project_root, "data", self.target_dir, "fragment-buckets"
+        )
+        os.makedirs(bucket_dir, exist_ok=True)
+        bucket_files: dict[int, list[str]] = {}
+        for file_index, (_, data) in enumerate(
+            self._encoded_folder_files(fit, selected_columns)
+        ):
             data = data.with_columns(
                 (
                     pl.col("sequenceId").hash(seed=self.config.seed % (2**64))
@@ -1638,7 +1650,6 @@ class Preprocessor:
                     bucket_path, compression="lz4"
                 )
                 bucket_files.setdefault(bucket, []).append(bucket_path)
-            rows_read += data.height
 
         worker_pool = (
             _create_preprocess_pool(self.num_workers)

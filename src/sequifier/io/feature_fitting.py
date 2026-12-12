@@ -494,15 +494,13 @@ class FittedColumns:
             dtype, None, self.statistics.get(name) if normalize else None
         )
 
-    def metadata(self, *, for_resume=False):
+    def metadata(self):
         return {
             "id_maps": self.id_maps,
             "categorical_label_types": self.label_types,
             "n_classes": self.n_classes,
             "column_data_types": self.col_types,
-            "selected_columns_statistics": self.statistics
-            if for_resume
-            else {
+            "selected_columns_statistics": {
                 column: {"mean": values["mean"], "std": values["std"]}
                 for column, values in self.statistics.items()
             },

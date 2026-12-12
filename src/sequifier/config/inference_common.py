@@ -150,7 +150,9 @@ class InferenceExecutionConfig(ConfigModel):
             else None
         )
         if self.data_path:
-            inputs.append(self.data_path)
+            from sequifier.config.metadata import indexed_reference
+
+            inputs.append(str(indexed_reference(self.data_path)[0]))
         metadata = getattr(self, "dataset_metadata", None)
         sequence = bool(
             data

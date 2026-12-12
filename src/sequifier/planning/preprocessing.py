@@ -68,10 +68,7 @@ def sequence_inputs(source, project, binding, *, include_static=True):
             source=declaration,
             include_static=include_static,
             groups=portable_groups(dependencies.selection(), project),
-            files=sorted(
-                project.name(p)
-                for p in dependencies.identity.keys() - dependencies.validation_only
-            ),
+            files=sorted(project.name(p) for p in dependencies.identity),
         )
     return [project.path(p) for p in binding["files"]]
 
@@ -195,15 +192,13 @@ def directory_members(path):
 
 
 def settings_for(config, project, authored=None):
-    sequence_index = (
-        isinstance(config, PreprocessorModel)
-        and config.indexed_output_path is not None
-        and config.read_format == "sequence"
+    indexed = (
+        isinstance(config, PreprocessorModel) and config.indexed_output_path is not None
     )
     effective = config.model_dump(mode="json")
-    if sequence_index:
-        # A committed manifest is rendered as one table into indexed storage.
+    if indexed:
         for field in (
+            "output_path",
             "write_format",
             "merge_output",
             "batches_per_file",
@@ -211,7 +206,7 @@ def settings_for(config, project, authored=None):
             "process_by_file",
         ):
             del effective[field]
-    if isinstance(config, PreparePolicyConfig) or sequence_index:
+    if isinstance(config, PreparePolicyConfig) or indexed:
         effective["window_stride"] = config.resolved_window_stride
     if authored is None:
         authored = config.model_dump(mode="json", exclude_unset=True)
@@ -225,9 +220,7 @@ def settings_for(config, project, authored=None):
             "random"
         )
     runtime = []
-    if isinstance(config, PreparePolicyConfig) or (
-        sequence_index and not config.depth_layouts
-    ):
+    if isinstance(config, (PreparePolicyConfig, PrepareInferenceConfig)) or indexed:
         del effective["run"]["execution"]["data_loading"]["num_workers"]
     elif isinstance(config, PreprocessorModel) and not config.num_workers:
         from multiprocessing import cpu_count
@@ -379,7 +372,7 @@ def prepare_rollout(source, config_path, seed):
     dependencies = {
         str(project.path(p)): stamp for p, stamp in (inputs | config_versions).items()
     }
-    return output / "metadata.json", dependencies
+    return output / "dataset.json", dependencies
 
 
 def replace_publication(config, execute, dest, inputs):
@@ -504,7 +497,7 @@ def reconcile(
             )
         replace_publication(config, execute, dest, inputs)
         if directory:
-            metadata = dest / "metadata.json"
+            metadata = dest / ("metadata.json" if windows else "dataset.json")
             paths = (
                 list(window_outputs(config, metadata))
                 if windows
@@ -521,6 +514,8 @@ def reconcile(
             raise ValueError(f"Preprocessing did not produce all outputs for {dest}")
         if metadata.is_file():
             values = json.loads(metadata.read_bytes())
+            if values.get("format") == "sequifier.indexed-sequences":
+                values = values["metadata"]
             split_root = dest if directory and not windows else project.root
             record["splits"] = [
                 name

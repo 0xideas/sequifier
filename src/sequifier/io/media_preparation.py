@@ -3,13 +3,10 @@
 import json
 import os
 from dataclasses import dataclass
-from itertools import chain
 from pathlib import Path
 from shutil import copyfile
 
 import polars as pl
-import pyarrow as pa
-import pyarrow.parquet as pq
 
 from sequifier.config.image_config import (
     ImageSourceConfig,
@@ -70,9 +67,7 @@ class MediaBinding:
     def publish(self, writer, config):
         """Publish the external binding or embed its media into the completed tables."""
         if config.embed_media:
-            metadata = self.metadata(inline=True)
-            self._embed_items(writer, config.project_root, metadata)
-            return metadata
+            return self.metadata(inline=True)
 
         metadata = self.metadata()
         root = Path(config.project_root)
@@ -101,83 +96,48 @@ class MediaBinding:
             }
         return metadata
 
-    def _embed_items(self, writer, project_root, metadata):
-        """Embed once at publication, leaving resumable item checkpoints untouched."""
-        store = ImageStore(self.sources, self.prefix, str(project_root))
+
+class EmbeddedMedia:
+    """Bind event frames and prefix images as their final Parquet rows are written."""
+
+    def __init__(self, binding, project_root):
+        self.binding = binding
+        self.store = ImageStore(binding.sources, binding.prefix, str(project_root))
+
+    def frames(self, sequence, rows, record):
+        if not self.binding.sources:
+            yield rows
+            return
         frame_bytes = sum(
-            s.frame_capacity * 3 * s.crop_size**2 for s in self.sources.values()
+            s.frame_capacity * 3 * s.crop_size**2 for s in self.binding.sources.values()
         )
-        if self.sources:
-            for sequence, record in writer.sequences.items():
-                path = writer.item_path(sequence)
-                _write_batches(
-                    path,
-                    _embedded_frames(
-                        path, sequence, store, _media_batch_size(frame_bytes)
-                    ),
+        for batch in rows.iter_slices(_media_batch_size(frame_bytes)):
+            frames = self.store.sequence_frames(sequence, batch["itemPosition"])
+            yield batch.with_columns(pl.Series(k, v.numpy()) for k, v in frames.items())
+        if payload := (record.get("trajectory") or {}).get("context"):
+            context = CONTEXT_RECORDS.validate_json(payload)
+            record["trajectory"].update(
+                seed_metadata(
+                    self.store.complete_context(context, sequence, record["position"])
                 )
-                if payload := (record.get("trajectory") or {}).get("context"):
-                    context = CONTEXT_RECORDS.validate_json(payload)
-                    record["trajectory"].update(
-                        seed_metadata(
-                            store.complete_context(
-                                context, sequence, record["position"]
-                            )
-                        )
-                    )
-        if self.prefix:
-            path = writer.root / "static.parquet"
-            size = _media_batch_size(
-                len(self.prefix.views) * 3 * self.prefix.crop_size**2
             )
 
-            static_rows = (
-                _parquet_batches(path, size)
-                if path.exists()
-                else pl.DataFrame({"sequenceId": list(writer.sequences)}).iter_slices(
-                    size
+    def static_frames(self, rows):
+        prefix = self.binding.prefix
+        if not prefix:
+            yield rows
+            return
+        size = _media_batch_size(len(prefix.views) * 3 * prefix.crop_size**2)
+        for batch in rows.iter_slices(size):
+            yield batch.with_columns(
+                pl.Series(
+                    PREFIX_IMAGE, self.store.gather_prefix(batch["sequenceId"]).numpy()
                 )
             )
-            _write_batches(
-                path,
-                (
-                    rows.with_columns(
-                        pl.Series(
-                            PREFIX_IMAGE,
-                            store.gather_prefix(rows["sequenceId"]).numpy(),
-                        )
-                    )
-                    for rows in static_rows
-                ),
-            )
-            if path not in writer.files:
-                writer.files.append(path)
-            metadata["static_features_path"] = path.name
 
 
 def _media_batch_size(row_bytes):
     return min(ROW_GROUP_SIZE, max(1, (32 * 1024**2) // row_bytes))
-
-
-def _parquet_batches(path, size):
-    with pq.ParquetFile(path) as file:
-        for batch in file.iter_batches(batch_size=size):
-            yield pl.DataFrame(pa.Table.from_batches([batch]))
-
-
-def _embedded_frames(path, sequence, store, batch_size):
-    for rows in _parquet_batches(path, batch_size):
-        frames = store.sequence_frames(sequence, rows["itemPosition"])
-        yield rows.with_columns(pl.Series(k, v.numpy()) for k, v in frames.items())
-
-
-def _write_batches(path, frames):
-    with atomic_path(path, track=False) as temporary:
-        tables = (rows.to_arrow() for rows in frames)
-        first = next(tables)
-        with pq.ParquetWriter(temporary, first.schema) as output:
-            for table in chain((first,), tables):
-                output.write_table(table, row_group_size=len(table))
 
 
 def _coordinates(paths, time_column, max_rows, repeated, read_format):

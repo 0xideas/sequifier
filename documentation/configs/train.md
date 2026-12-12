@@ -1395,10 +1395,10 @@ datasets:
     sources:
       train:
         type: indexed_sequence
-        path: data/events-indexed/0.split.json
+        path: data/events-indexed/dataset.json#train
       validation:
         type: indexed_sequence
-        path: data/events-indexed/1.split.json
+        path: data/events-indexed/dataset.json#validation
 ```
 
 Reference `events.train` in phase `sources` and `events.validation` in

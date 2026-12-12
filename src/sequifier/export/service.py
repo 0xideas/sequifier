@@ -75,6 +75,20 @@ def export_set(config, rank=0, *, replace=False):
         yield None
         return
     destination = model_export_directory(config)
+    if destination.exists() and not replace:
+        from sequifier.io.output_paths import run_manifest_path
+        from sequifier.planning.catalog import current_receipt
+
+        report = current_receipt(
+            config.project_root, run_manifest_path(config), "train"
+        )
+        identity = config._command_identity or {}
+        replace = bool(
+            report
+            and report["settings"].get("config_path") == identity.get("config_path")
+            and (Path(config.project_root) / report["model_path"]).absolute()
+            == Path(config.outputs.model_path).absolute()
+        )
     output_directory(destination.parent)
     with TemporaryDirectory(
         prefix=f".{destination.name}-", dir=destination.parent

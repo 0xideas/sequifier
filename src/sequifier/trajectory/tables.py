@@ -43,7 +43,7 @@ def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     for path in paths:
         if path.suffix.lower() == ".csv":
             scan = pl.scan_csv(path, infer_schema_length=None)
-        elif path.suffix.lower() == ".parquet":
+        elif path.suffix.lower() == ".parquet" or path.is_dir():
             scan = pl.scan_parquet(path)
         else:
             raise ValueError("table sources require CSV or Parquet files")
@@ -63,44 +63,93 @@ def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     return pl.concat(scans, how="vertical_relaxed")
 
 
-class IndexedTable:
-    """Canonical sorted storage with direct row-group access per episode.
+def _episode_locations(paths, sequence_column, selected):
+    """Locate contiguous sequence runs. Interleaved records need a sorted spool."""
+    import pyarrow.parquet as pq
 
-    The temporary directory lives as long as its episode references. CSV parsing
-    and sorting happen once; cache misses never filter the original source.
-    """
-
-    def __init__(self, data, sequence_column, *, directory=None):
-        import pyarrow.parquet as pq
-
-        self.directory = None
-        if directory is None:
-            self.directory = tempfile.TemporaryDirectory(prefix="sequifier-episodes-")
-            directory = self.directory.name
-        self.path = Path(directory) / "episodes.parquet"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        order = (
-            [sequence_column, "itemPosition"]
-            if "itemPosition" in data.collect_schema()
-            else [sequence_column]
-        )
-        data.sort(order).sink_parquet(self.path, row_group_size=8192)
-        self.rows = ParquetRows(self.path)
-        self.ranges = {}
+    locations = {}
+    for path in paths:
+        reader = ParquetRows(path)
+        spans = {}
         offset = 0
-        with pq.ParquetFile(self.path) as table:
+        with pq.ParquetFile(path) as table:
             for batch in table.iter_batches(columns=[sequence_column]):
                 for identity in batch.column(0).to_pylist():
                     if isinstance(identity, bool) or not isinstance(identity, int):
                         raise ValueError("sequenceId must contain non-null integers")
-                    if identity not in self.ranges:
-                        self.ranges[identity] = [offset, offset + 1]
-                    else:
-                        self.ranges[identity][1] = offset + 1
+                    if selected is None or identity in selected:
+                        span = spans.get(identity)
+                        if span is None:
+                            spans[identity] = [offset, offset + 1]
+                        elif span[1] == offset:
+                            span[1] = offset + 1
+                        else:
+                            return None
                     offset += 1
+        for identity, (start, stop) in spans.items():
+            locations.setdefault(identity, []).append((reader, start, stop))
+    return locations
+
+
+class IndexedTable:
+    """Read each episode by Parquet row-group offsets, spilling interleaved input once."""
+
+    def __init__(
+        self,
+        data,
+        sequence_column,
+        *,
+        directory=None,
+        paths=(),
+        selected=None,
+        depth=None,
+    ):
+        self.directory = None
+        self.depth = depth
+        self.schema = data.collect_schema()
+        if depth:
+            self.schema = pl.Schema(
+                {column: self.schema[column] for column in depth.columns}
+            )
+            data = data.select(depth.columns)
+        self.arrow_schema = pl.DataFrame(schema=self.schema).to_arrow().schema
+        if depth:
+            self.arrow_schema = depth.schema(self.arrow_schema)
+        locations = None
+        if paths and all(Path(path).suffix.lower() == ".parquet" for path in paths):
+            locations = _episode_locations(paths, sequence_column, selected)
+        if locations is None:
+            if directory is None:
+                self.directory = tempfile.TemporaryDirectory(
+                    prefix="sequifier-episodes-"
+                )
+                directory = self.directory.name
+            path = Path(directory) / "episodes.parquet"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            order: list[str] = [sequence_column]
+            if "itemPosition" in self.schema:
+                order.append("itemPosition")
+            if selected is not None:
+                data = data.filter(pl.col(sequence_column).is_in(sorted(selected)))
+            data.sort(order).sink_parquet(path, row_group_size=8192)
+            locations = _episode_locations([path], sequence_column, None)
+            assert locations is not None
+        self.locations = locations
+        self.ranges = {
+            key: (0, sum(end - start for _, start, end in locations[key]))
+            for key in sorted(locations)
+        }
 
     def load(self, identity):
-        return self.rows.read(*self.ranges[identity])
+        rows = pl.concat(
+            [
+                reader.read(start, end, columns=self.schema.names()).cast(self.schema)
+                for reader, start, end in self.locations[identity]
+            ]
+        )
+        if "itemPosition" in self.schema and not rows["itemPosition"].is_sorted():
+            rows = rows.sort("itemPosition")
+        return self.depth.collapse(rows) if self.depth else rows
 
 
 class IndexedEpisodeTable:
@@ -211,7 +260,18 @@ class TableEpisodeReference:
 
     def read_rows(self):
         static = self.static_table.load(self.sequence_id) if self.static_table else None
-        return EpisodeRows(self.table.load(self.sequence_id), static)
+        rows = self.table.load(self.sequence_id)
+        if static is not None and not self.prepared:
+            identities = [
+                name
+                for name in (SEQUENCE_NAME_COLUMN, GROUP_COLUMN)
+                if name in static.columns and name not in rows.columns
+            ]
+            if identities:
+                rows = rows.with_columns(
+                    pl.lit(static[name][0]).alias(name) for name in identities
+                )
+        return EpisodeRows(rows, static)
 
     def load(self, rows=None, *, compact_media=False) -> SequenceEpisode:
         rows = self.read_rows() if rows is None else rows
@@ -554,6 +614,7 @@ def table_episodes(
     directory=None,
     consistent=(),
     stored_policy=None,
+    depth=None,
 ):
     view = resolved.view
     source = resolved.declaration
@@ -607,23 +668,32 @@ def table_episodes(
                 "Policy tables require sequenceId and itemPosition. "
                 "For prepared data, select an indexed split manifest."
             )
-        if manifest.get("sequence_metadata"):
-            assert static_path is not None
-            identities = pl.scan_parquet(static_path).select(
-                "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
-            )
-            data = data.join(identities, on="sequenceId", validate="m:1")
-        table = IndexedTable(data, "sequenceId", directory=directory)
+        table = IndexedTable(
+            data, "sequenceId", directory=directory, paths=resolved.paths, depth=depth
+        )
 
     static_table = None
     if static_path:
         from sequifier.io.sequence import validate_static_coverage
 
-        static = scan_tables((Path(static_path),)).drop(excluded, strict=False)
+        static_files = (
+            tuple(sorted(static_path.glob("*.parquet")))
+            if static_path.is_dir()
+            else (static_path,)
+        )
+        static = scan_tables(static_files)
+        wanted = set(policy.static_columns) - excluded
+        if manifest.get("sequence_metadata"):
+            wanted.update((SEQUENCE_NAME_COLUMN, GROUP_COLUMN))
+        static = static.select(
+            "sequenceId", *[name for name in static.collect_schema() if name in wanted]
+        )
         static_table = IndexedTable(
-            static.filter(pl.col("sequenceId").is_in(list(table.ranges))),
+            static,
             "sequenceId",
             directory=directory / "static" if directory else None,
+            paths=static_files,
+            selected=set(table.ranges),
         )
         validate_static_coverage(
             table.ranges,

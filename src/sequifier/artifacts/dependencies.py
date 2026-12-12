@@ -58,7 +58,6 @@ class DependencyManifest:
         self.roots: set[Path] = set()
         self._media: dict[Path, tuple[str, ...]] = {}
         self._paths: dict[Path, Path] = {}
-        self.validation_only: set[str] = set()
         self._embedded_references: set[str] = set()
 
     @property
@@ -67,7 +66,6 @@ class DependencyManifest:
 
     def selection(self):
         return {
-            "validation_only": sorted(self.validation_only),
             "folders": self.folders,
             "views": self.views,
             "sequences": self.sequences,
@@ -76,23 +74,19 @@ class DependencyManifest:
             },
         }
 
-    def _record(self, path, resolved, version, *, validation_only=False):
+    def _record(self, path, resolved, version):
         name = str(path)
-        if validation_only and name not in self.identity:
-            self.validation_only.add(name)
-        elif not validation_only:
-            self.validation_only.discard(name)
         if self._paths.setdefault(path, resolved) != resolved:
             raise ValueError(f"Training dependency moved: {path}")
         if self.identity.setdefault(name, version) != version:
             raise ValueError(f"Training dependency changed during preparation: {path}")
 
-    def add(self, path, version=None, *, validation_only=False):
+    def add(self, path, version=None):
         path = Path(path).absolute()
         resolved = path.resolve()
         if version is None:
             version = self.project.require([path])[self.project.name(path)]
-        self._record(path, resolved, version, validation_only=validation_only)
+        self._record(path, resolved, version)
         return version
 
     def read_json(self, path: Path):
@@ -111,7 +105,6 @@ class DependencyManifest:
                 path,
                 resolved,
                 other.identity[str(path)],
-                validation_only=str(path) in other.validation_only,
             )
 
     def add_reference(self, path, checkpoint_version):
@@ -154,9 +147,8 @@ class DependencyManifest:
 
     def add_indexed_view(self, view, *, include_media=False):
         self.views[str(view.path)] = view.selected_members()
-        checked = view.validation_only_files()
         for file in view.input_files(include_media=include_media):
-            self.add(file, validation_only=file in checked)
+            self.add(file)
 
     def add_media_directory(self, directory, files):
         self.roots.add(directory.resolve())
@@ -174,11 +166,7 @@ class DependencyManifest:
         self._embedded_references.update(other._embedded_references)
 
     def validate(self, expected):
-        if changed := [
-            p
-            for p in differences(expected, self.identity)
-            if p not in self.validation_only
-        ]:
+        if changed := differences(expected, self.identity):
             raise ValueError(
                 f"Training dependencies differ from checkpoint: {changed[:10]}"
             )

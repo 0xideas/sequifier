@@ -592,11 +592,11 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 Set `indexed_output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
-store packs complete sequences into shared Parquet shards. The dataset manifest
-records the sequence IDs and row counts in each shard in physical order. The first split is
-`0.split.json`, the next is `1.split.json`, and so on. Keep the
-generated `metadata.json` as the preprocessing metadata for that model. A
-prepared prediction view also keeps the supplied original model metadata.
+store writes each item once in shared Parquet shards. Its single `dataset.json`
+contains the fitted feature metadata, the physical spans of each sequence, and
+the ranges belonging to each named split. Use a selector such as
+`dataset.json#train` to read one split. Use `dataset.json` as the fitted
+metadata for explicit preparation of new data.
 For a store shared with policy phases, use `indexed_passthrough` to keep auxiliary
 columns such as `reward`, `terminated`, and `truncated` in
 their original representation. Training and evaluation phases can reference
@@ -627,18 +627,12 @@ Use `operation: prepare_policy` for policy demonstrations. It takes the same
 named splits, per-split window lengths, `window_stride`, prediction alignment, and optional overrides
 for categorical and real feature roles. Set `output_path` to the destination directory.
 
-| `output_layout` | Episode rows on disk |
-|---|---|
-| `indexed` (default) | Shared Parquet shards store each episode once. Splits select ranges from those shards. |
-| `merged` | One Parquet per split, for example `split-0.parquet`. |
-| `sharded` | Per-split Parquets, for example `split-0/part-00000000.parquet`. Each episode's rows stay together. The shard size target is 128 MiB. |
-
-Select a prepared split for training through `metadata.json` and its split name,
-or point the source at its manifest, such as `0.split.json`. All layouts use
-the same fitted features, split ownership, and window placement. For temporal
-splits, merged and sharded tables include each episode from its first row through
-the split's last row. The manifest distinguishes earlier context from owned
-targets, including when a model requests a longer window.
+Policy and supervised indexed preparation write shared Parquet item shards. Each
+episode is stored once. The dataset manifest holds sequence identities, named
+split ranges and fitted feature metadata. Select a split through the dataset
+and split name, or use a selector such as `dataset.json#train`. Reading a
+temporal split can use earlier observations for context while targets stay
+within its range.
 
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
@@ -719,7 +713,7 @@ training. Give the fresh data its own output location.
 ```yaml
 operation: prepare_inference
 preprocessing_data_path: data/new-events.parquet
-metadata_config_path: data/events-indexed/metadata.json
+metadata_config_path: data/events-indexed/dataset.json
 output_path: data/new-events-indexed
 ```
 

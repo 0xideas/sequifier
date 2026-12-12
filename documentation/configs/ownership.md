@@ -22,7 +22,7 @@ training, evaluation and metadata fitting.
 
 * A `prepared` source points to a preprocessing metadata file. With no explicit
   views, the dataset exposes the named splits common to its sources.
-* An `indexed_sequence` source points to one recorded split manifest. Each
+* An `indexed_sequence` source selects a named split, for example `dataset.json#train`. Each
   source is available as a view under its own name.
 * A `sequence` source supplies episode data. A `preferences` source supplies
   a preference manifest whose spans refer to episode sources or recorded splits.
