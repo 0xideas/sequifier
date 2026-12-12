@@ -95,6 +95,13 @@ def load_policy(
         from sequifier.artifacts.model_config import extend_prediction_distributions
 
         extend_prediction_distributions(execution, model)
+    if metadata_config_path is not None:
+        from sequifier.config.infer_config import bind_policy_metadata
+        from sequifier.config.metadata import load_dataset_metadata
+
+        bind_policy_metadata(
+            execution, interface_name, load_dataset_metadata(str(metadata_config_path))
+        )
     resolved = bind_policy(execution, interface_name, binding)
     original_parameters = (
         {name for name, _ in network.named_parameters()}
@@ -104,10 +111,6 @@ def load_policy(
     policy = Policy.from_network(network, execution, resolved)
     if original_parameters is not None:
         policy.transfer_report = attachment_report(policy, original_parameters)
-    if metadata_config_path is not None:
-        from sequifier.config.infer_config import validate_policy_metadata
-
-        validate_policy_metadata(execution, interface_name, metadata_config_path)
     validate_policy_weights(policy)
     policy.eval()
     return policy

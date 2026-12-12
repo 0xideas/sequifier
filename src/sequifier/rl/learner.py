@@ -485,6 +485,7 @@ def execute_policy(
         artifacts = PhaseArtifacts.for_phase(config, phase.name, identity.run_id)
         context = PhaseContext(
             config,
+            identity.run_id,
             phase_identity,
             phase,
             actor,
@@ -567,6 +568,13 @@ def execute_policy(
             ),
         )
         save_checkpoint(commit=commit, best=execution.best)
+        if commit.result["provenance"].get("committed_sequence_manifest"):
+            from sequifier.rl.sequence_output import prune_collection_batches
+
+            on_writer(
+                strategy,
+                lambda: prune_collection_batches(config.parent, transition.phase.name),
+            )
         if strategy.world_size > 1:
             continuation = strategy.broadcast(
                 (recovery.incoming_actor, recovery.continuation, recovery.stopped)

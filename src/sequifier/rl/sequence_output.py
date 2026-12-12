@@ -1,13 +1,16 @@
 """Publish PPO and GRPO transitions and collection diagnostics in one decision table."""
 
 import json
-from uuid import uuid4
+import re
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from sequifier.artifacts.phase import PhaseArtifacts
+from sequifier.config.naming import directory_name
 from sequifier.io.output_paths import collection_directory
 from sequifier.training.distributed_strategy import on_writer
+from sequifier.trajectory.manifest import committed_member
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
     action_record,
@@ -15,7 +18,6 @@ from sequifier.trajectory.sequence_output import (
     trajectory_coordinates,
     write_parts,
 )
-from sequifier.trajectory.sources import committed_parquet_path
 
 
 def _collection_type(algorithm, output):
@@ -52,6 +54,62 @@ def _collection_type(algorithm, output):
     return pa.struct(fields)
 
 
+def _checkpoint_parts(checkpoint, project_root):
+    from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+
+    envelope = load_checkpoint_for_plan(checkpoint, project_root)
+    if envelope["recovery_type"] == "learning":
+        envelope = envelope["recovery"]["native_checkpoint"]
+    if envelope is None or envelope["recovery_type"] != "policy":
+        return ()
+    state = envelope["recovery"]["phase_state"] or {}
+    return [part["path"] for part in state.get("sequence_parts", ())]
+
+
+def prune_collection_batches(config, phase, *, committed_latest=True):
+    """Sweep generated batches under the training lock, after the phase commit."""
+    from sequifier.artifacts.run_checkpoint import checkpoint_path
+
+    root = collection_directory(config, phase)
+    batches = root / "batches"
+    if not batches.exists():
+        return
+    if batches != batches.resolve():
+        raise ValueError(f"Unexpected symlink in collection batch directory: {batches}")
+    resume = checkpoint_path(config, for_read=True)
+    latest = checkpoint_path(config)
+    sources = {resume, latest}
+    if committed_latest:
+        sources.discard(latest)
+    source_parts = {
+        part
+        for path in sources
+        if path.is_file()
+        for part in _checkpoint_parts(path, config.project_root)
+    }
+    for directory in batches.iterdir():
+        if (
+            not re.fullmatch(r"[a-f0-9]{32}", directory.name)
+            or directory.is_symlink()
+            or not directory.is_dir()
+        ):
+            continue
+        history = PhaseArtifacts.for_phase(config, phase, directory.name).directory
+        retained = source_parts.union(
+            part
+            for checkpoint in history.glob("iteration-*.pt")
+            for part in _checkpoint_parts(checkpoint, config.project_root)
+        )
+        for path in directory.glob("*.parquet"):
+            if (
+                re.fullmatch(r"[a-f0-9]{32}", path.stem)
+                and path.relative_to(root).as_posix() not in retained
+            ):
+                path.unlink()
+        if not any(directory.iterdir()):
+            directory.rmdir()
+
+
 class CollectedSequences:
     def __init__(self, context, state):
         self.strategy = context.strategy
@@ -62,19 +120,11 @@ class CollectedSequences:
         restoring = self.output is not None and bool(state)
         self.parts = list(state["sequence_parts"]) if restoring else []
         self.committed = dict(state["sequence_positions"]) if restoring else {}
-        self.namespace = (
-            state["sequence_namespace"]
-            if restoring
-            else (
-                f"{context.metrics.run_id}/{context.index}"
-                if context.metrics
-                else uuid4().hex
-            )
-        )
+        self.namespace = f"{context.run_id}/{context.index}"
         if self.output:
-            self.manifest = (
-                collection_directory(context.run, self.phase) / "manifest.json"
-            )
+            root = collection_directory(context.run, self.phase)
+            self.manifest = root / "manifest.json"
+            self.batch_directory = root / "batches" / directory_name(context.run_id)
             self.layout = TrajectoryRowLayout(
                 self.policy.observation_columns,
                 self.policy.static_columns,
@@ -82,7 +132,6 @@ class CollectedSequences:
                 mask_column=self.output.mask_column or self.policy.raw_mask_column,
                 aliases=self.output.action_columns,
             )
-            self.namespace = self.strategy.broadcast(self.namespace)
             if "__collection" in (
                 *self.policy.observation_columns,
                 *self.policy.static_columns,
@@ -94,7 +143,7 @@ class CollectedSequences:
     def _require_parts(self):
         directory = self.manifest.parent
         for part in self.parts:
-            path = committed_parquet_path(directory, part)
+            path = committed_member(directory, part["path"])
             try:
                 pq.read_metadata(path)
             except pa.ArrowInvalid as error:
@@ -103,7 +152,6 @@ class CollectedSequences:
     def checkpoint(self):
         return (
             {
-                "sequence_namespace": self.namespace,
                 "sequence_parts": self.parts,
                 "sequence_positions": self.committed,
             }
@@ -155,6 +203,7 @@ class CollectedSequences:
             write_parts(
                 self.manifest,
                 checked_rows(),
+                batch_directory=self.batch_directory,
                 policy=self.policy,
                 layout=self.layout,
                 collection_type=_collection_type(self.algorithm, self.output),

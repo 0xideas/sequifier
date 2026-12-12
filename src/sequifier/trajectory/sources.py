@@ -2,69 +2,42 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from stat import S_ISREG
 from typing import TYPE_CHECKING
 
 from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.trajectory.manifest import committed_member, read_sequence_manifest
 
 if TYPE_CHECKING:
     from sequifier.io.indexed_sequences import IndexedView
 
 
-def committed_parquet_path(directory, entry):
-    if (
-        not isinstance(entry, dict)
-        or not isinstance(entry.get("path"), str)
-        or not entry["path"]
-    ):
-        raise ValueError("each manifest entry requires a nonempty path")
-    path = directory / entry["path"]
-    if Path(entry["path"]).is_absolute() or not path.resolve().is_relative_to(
-        directory.resolve()
-    ):
-        raise ValueError(f"Invalid manifest member: {entry['path']}")
-    stat = path.stat()
-    if not S_ISREG(stat.st_mode):
-        raise ValueError(f"Expected a committed Parquet file: {path}")
-    return path
-
-
 def _source_files(source, root, metadata, dependencies):
     manifest = None
+    static_path = root / source.static_data_path if source.static_data_path else None
     if source.split is not None:
         index = metadata.named_split_index(source.split)
         paths = [root / metadata.split_paths[index]]
     elif source.manifest_path is None:
         paths = [root / path for path in source.paths]
     else:
-        manifest_path = root / source.manifest_path
-        manifest = dependencies.read_json(manifest_path)
-        if not isinstance(manifest, dict):
-            raise ValueError("Source manifest must be a mapping")
-        manifest_format = manifest.get("format")
-        if manifest_format != "sequifier.sequence-data":
-            raise ValueError(f"Unsupported source manifest format {manifest_format!r}")
-
-        require_contract_version(
-            manifest_format,
-            manifest.get("version"),
-            ContractVersions.SEQUENCE_DATA_MANIFEST,
+        manifest_path, manifest = read_sequence_manifest(
+            root / source.manifest_path, dependencies
         )
-        entries = manifest.get("shards")
-        if not isinstance(entries, list) or not entries:
-            raise ValueError("source manifest requires a nonempty shards list")
-        dependencies.sequences[str(manifest_path)] = [
-            e["path"] for e in [manifest["sequence_metadata"], *entries]
-        ]
+        directory = manifest_path.parent
         paths = [
-            committed_parquet_path(manifest_path.parent, entry) for entry in entries
+            committed_member(directory, shard["path"]) for shard in manifest["shards"]
         ]
+        metadata_entry = manifest.get("sequence_metadata")
+        static_path = (
+            committed_member(directory, metadata_entry["path"])
+            if metadata_entry is not None
+            else None
+        )
     if not paths or len({path.resolve() for path in paths}) != len(paths):
         raise ValueError("sources require nonempty, unique paths")
-    return paths, manifest
+    return paths, manifest, static_path
 
 
 @dataclass(frozen=True)
@@ -122,13 +95,12 @@ def resolve_source(
     metadata_path = (
         root / source.metadata_config_path if source.metadata_config_path else None
     )
-    static_path = root / source.static_data_path if source.static_data_path else None
     metadata = None
     if metadata_path is not None:
         dependencies.add(metadata_path)
         metadata = load_dataset_metadata(str(metadata_path))
     # Keep manifest-relative locations for symlink revalidation.
-    paths, manifest = _source_files(source, root, metadata, dependencies)
+    paths, manifest, static_path = _source_files(source, root, metadata, dependencies)
 
     view = None
     if manifest is not None:
@@ -137,9 +109,6 @@ def resolve_source(
             raise ValueError(
                 "committed sequence data already declares its encoding and boundaries"
             )
-        static_path = committed_parquet_path(
-            (root / source.manifest_path).parent, manifest["sequence_metadata"]
-        )
     elif (
         source.split is not None
         or source.format == "prepared"

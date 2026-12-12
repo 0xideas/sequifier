@@ -266,7 +266,7 @@ output directory. For example, `models/demand-best-3.pt` writes predictions to
 probability files still use the named directory.
 
 `sequifier infer` and `sequifier plan infer` stop and print the path when a
-finished output already exists. Use `sequifier plan infer CONFIG_PATH --replace`
+complete output set already exists. Missing members of a matching run can be repaired alongside the remaining files. Use `sequifier plan infer CONFIG_PATH --replace`
 to preview replacement. Run `sequifier infer CONFIG_PATH --replace` to purge
 all outputs owned by that config and run inference again. Interrupted
 publications resume from their journal.
@@ -355,6 +355,7 @@ selection, read/write formats, device, seed, `enforce_determinism` and batch siz
 | Policy field | Default / meaning |
 | --- | --- |
 | `output.path` | null; override the generated prediction destination |
+| `output.shard_size` | Maximum decisions per policy prediction file and matching probability file. Omit for one file per table. |
 | `action_selection` | `deterministic`; sequential mode/location choices, or `stochastic` sampling |
 | `desired_return` | null; fixed budget for return-conditioned policies |
 | `input.desired_return_column` | `desired_return`; per-row budget when no fixed budget is supplied |
@@ -451,19 +452,11 @@ maps to `[other]` (ID 1). When preparing a policy view explicitly, list recorded
 action columns used for lagged feedback in `passthrough_columns` to preserve
 their original values. With a rollout manifest, policy inference uses the
 manifest's action column mapping to read the incoming action at the current position. Forecast prediction also accepts materialized windows. For fresh rows, use `input.layout: raw`, integer
-`sequenceId` and `itemPosition`, and the original metadata. For an actor trained
-directly on demonstrations, `sequifier preprocess` with `operation: export_metadata`
-writes its frozen preprocessing metadata. For example, the PPO toy prediction
-and rollout configs use the file produced by this preprocessing config.
-
-```yaml
-operation: export_metadata
-model_path: models/online-ppo.pt
-output_path: configs/metadata_configs/online-ppo.json
-```
-
-Older hashed actors can load the original categorical
-settings through `load_policy(..., metadata_config_path=...)`.
+`sequenceId` and `itemPosition`, and the original metadata. For raw policy inference, you can omit
+`input.metadata_config_path` when the selected interface contains the frozen
+preprocessing contract. Supply the original metadata if the actor has hash bucket
+labels without their hashing settings. Use `operation: export_metadata` when
+you need the model's frozen metadata as a separate JSON file.
 
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
@@ -482,7 +475,9 @@ replacing their contents in place and requesting fresh inference.
 Sequifier stores completed run records in the project catalog. An adjacent `.sequifier-inference` directory holds the execution journal, staged files and completed publication ID.
 Interrupted prediction work can restart as a whole. Publication can resume
 from staged files. A completed rollout keeps a copy of its trajectory so a
-missing output can be restored without contacting the environment.
+missing output can be restored without contacting the environment. The operation
+journal is removed after the publication commits. If both copies of an output
+are lost, recovery reports the missing file.
 
 ### Recovering an interrupted rollout
 

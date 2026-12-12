@@ -9,6 +9,7 @@ from sequifier.config.inference_common import (
     InferenceExecutionConfig,
     ResolvedInferenceModel,
 )
+from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_config import PolicyConfigBase
 from sequifier.config.policy_plan import OnlineEnvironmentConfig
 from sequifier.config.rollout_config import RolloutSelection
@@ -31,6 +32,7 @@ class PolicyInferenceConfig(InferenceExecutionConfig):
     data_path: str | None = None
     image_paths: MediaPath = None
     preconditioning_image_paths: MediaPath = None
+    shard_size: int | None = Field(default=None, gt=0)
     output_probabilities: bool = False
     action_selection: Literal["deterministic", "stochastic"] = "deterministic"
     desired_return: float | None = Field(default=None, allow_inf_nan=False)
@@ -75,6 +77,11 @@ class ResolvedPolicyInferenceConfig(PolicyInferenceConfig):
 
     _model: ResolvedInferenceModel = PrivateAttr()
     _indexed_view: object | None = PrivateAttr(default=None)
+    _metadata: DatasetMetadata = PrivateAttr()
+
+    @property
+    def dataset_metadata(self):
+        return self._metadata
 
     def input_paths(self):
         paths = super().input_paths()

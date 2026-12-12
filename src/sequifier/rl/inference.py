@@ -1,23 +1,25 @@
 """CLI policy prediction and environment execution using the shared model lifecycle."""
 
 from collections import deque
-from contextlib import contextmanager
-from itertools import chain, islice
+from contextlib import ExitStack, contextmanager
+from itertools import chain, groupby, islice
+from operator import itemgetter
 from pathlib import Path
-from typing import cast
 
 import polars as pl
 import torch
-from loguru import logger
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, next_item_coordinates
 from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.helpers import configure_determinism
 from sequifier.io.actions import decode_action, encode_action
-from sequifier.io.batch import SequifierInputs, collate_model_inputs
-from sequifier.io.inference_workspace import probability_table, rollout_journal
-from sequifier.io.inference_workspace import write_inference_data as write_data
+from sequifier.io.inference_workspace import (
+    inference_table_writer,
+    needs_part,
+    probability_table,
+    rollout_journal,
+)
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -27,7 +29,7 @@ from sequifier.io.sequence import (
 from sequifier.rl.checkpoint import load_policy
 from sequifier.rl.distributions import action_generator
 from sequifier.rl.environment import load_online_adapter
-from sequifier.rl.history import PolicyFrame, history_inputs
+from sequifier.rl.history import PolicyFrame, history_batch
 from sequifier.rl.runtime import collect_policy_rollout
 from sequifier.rollout.history import numeric_scalar
 from sequifier.trajectory.schema import SeedHistory
@@ -351,85 +353,121 @@ def infer_rollout(policy, history, config, identity):
 
 @torch.no_grad()
 def predict_policy(policy, spec, frames, config, row_key):
-    from sequifier.infer import inference_output_path, reserve_prediction_part
-    from sequifier.io.indexed_sequences import WINDOW_CHUNK_SIZE
+    from sequifier.infer import reserve_prediction_part
 
     spec = spec.model_copy(update={"input_encoding": "model"})
+    model = Path(config.model_paths[0]).stem
+
+    def part_at(offset):
+        return offset // config.shard_size if config.shard_size else 0
+
+    histories = _decision_histories(frames, spec, config, row_key)
+    batches = _prediction_batches(histories, spec, config, model, part_at)
+    if config.run.execution.parallel is None:
+        scored = (
+            (
+                index,
+                score_policy_batch(
+                    policy,
+                    batch,
+                    config.action_selection == "deterministic",
+                    config.output_probabilities,
+                ),
+            )
+            for index, batch in batches
+        )
+    else:
+        from sequifier.rl.parallel_inference import parallel_prediction_batches
+
+        scored = parallel_prediction_batches(config, batches)
+
+    rows = (
+        (part_at(offset), row)
+        for index, batch in scored
+        for offset, row in enumerate(batch, index * config.inference_batch_size)
+    )
+    target_types = {name: field.type for name, field in spec.actions.items()}
     action_dtypes = {
         name: pl.Series(field.values).dtype
         if field.type == "categorical"
         else pl.Float64
         for name, field in spec.actions.items()
     }
-    model = Path(config.model_paths[0]).stem
-    windows = policy_windows(frames, spec, config, row_key)
-    batches = _prediction_batches(windows, config)
-    if config.run.execution.parallel is None:
-        predictions = chain.from_iterable(
-            score_policy_batch(
-                policy,
-                batch,
-                config.action_selection == "deterministic",
-                config.output_probabilities,
-            )
-            for batch in batches
-        )
-    else:
-        from sequifier.rl.parallel_inference import parallel_prediction_batches
-
-        predictions = parallel_prediction_batches(config, batches)
     reserved, existing_files = set(), set()
-    target_types = {name: field.type for name, field in spec.actions.items()}
-    for part, chunk in enumerate(
-        iter(lambda: list(islice(predictions, WINDOW_CHUNK_SIZE)), [])
-    ):
+    for part, group in groupby(rows, key=itemgetter(0)):
+        if not needs_part(config, model, part):
+            continue
         if config.output_path is not None and config.output_probabilities:
             reserve_prediction_part(
                 config, model, target_types, part, reserved, existing_files
             )
-        records = [row for row, _ in chunk]
-        destination = inference_output_path(
-            config.project_root,
-            config.write_format,
-            "predictions",
-            model,
-            part,
-            output_path=config.output_path,
-            config=config,
+        _write_policy_part(
+            config, spec, model, part, action_dtypes, map(itemgetter(1), group)
         )
-        write_data(
-            pl.DataFrame(records, schema_overrides=action_dtypes),
-            destination,
-            config.write_format,
-        )
-        for name in chunk[0][1]:
+
+
+def _write_policy_part(config, spec, model, part, action_dtypes, records):
+    from sequifier.infer import inference_output_path
+
+    with ExitStack() as stack:
+
+        def writer(kind, target=None):
             path = inference_output_path(
                 config.project_root,
                 config.write_format,
-                "probabilities",
+                kind,
                 model,
                 part,
-                name,
+                target,
+                output_path=config.output_path,
                 config=config,
             )
-            values = [probabilities[name] for _, probabilities in chunk]
-            write_data(
-                probability_table(spec.actions[name].values, values),
-                path,
-                config.write_format,
+            return stack.enter_context(
+                inference_table_writer(path, config.write_format)
             )
-        logger.info(f"Wrote {len(records)} policy predictions to '{destination}'")
+
+        predictions = writer("predictions")
+        probabilities = {
+            name: writer("probabilities", name)
+            for name, field in spec.actions.items()
+            if config.output_probabilities and field.type == "categorical"
+        }
+        while chunk := list(islice(records, 1024)):
+            if predictions:
+                predictions(
+                    pl.DataFrame(
+                        [row for row, _ in chunk], schema_overrides=action_dtypes
+                    )
+                )
+            for name, append in probabilities.items():
+                if append:
+                    append(
+                        probability_table(
+                            spec.actions[name].values, [p[name] for _, p in chunk]
+                        )
+                    )
 
 
-def _prediction_batches(windows, config):
+def _prediction_batches(histories, spec, config, model, part_at):
     from sequifier.rl.collection import stream_seed
 
-    for index, batch in enumerate(
-        iter(lambda: list(islice(windows, config.inference_batch_size)), [])
-    ):
-        _, histories, identities = zip(*batch)
-        seed = stream_seed(config.seed, "offline-actions", index)
-        yield cast(SequifierInputs, collate_model_inputs(histories)), identities, seed
+    size = config.inference_batch_size
+    view = PolicyWindowView(spec)
+    groups = groupby(enumerate(histories), key=lambda row: row[0] // size)
+    for index, group in groups:
+        first = part_at(index * size)
+        last = part_at((index + 1) * size - 1)
+        if not any(needs_part(config, model, part) for part in range(first, last + 1)):
+            continue
+        windows, identities = [], []
+        for _, (_, history, identity) in group:
+            windows.append(tuple(history))
+            identities.append(identity)
+        inputs = history_batch(spec, windows, window=view)
+        yield (
+            index,
+            (inputs, identities, stream_seed(config.seed, "offline-actions", index)),
+        )
 
 
 @torch.no_grad()
@@ -464,14 +502,6 @@ def policy_row_key(data, spec):
     while key in reserved:
         key += "_"
     return key
-
-
-def policy_windows(frames, spec, config, row_key):
-    view = PolicyWindowView(spec)
-    for row_index, history, identity in _decision_histories(
-        frames, spec, config, row_key
-    ):
-        yield row_index, history_inputs(spec, history, window=view), identity
 
 
 def _stored_context_frames(payload, row, static, spec, config, sequence, position):

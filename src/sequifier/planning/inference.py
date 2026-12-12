@@ -40,6 +40,16 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
     if (
         not missing
         and not config.rollout
+        and config.task == "policy"
+        and config.shard_size
+    ):
+        details.append(
+            f"Up to {config.shard_size} decisions per part, starting at {brief(outputs)}"
+        )
+    elif (
+        not missing
+        and not config.rollout
+        and config.task != "policy"
         and (
             getattr(config, "_indexed_view", None) is not None
             or (source and Path(config.project_root, source).is_dir())

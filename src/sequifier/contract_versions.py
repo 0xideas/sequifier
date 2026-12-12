@@ -17,7 +17,7 @@ class ContractVersions:
     VIDEO_FRAME_INDEX = 100
 
     # Rollout records and offline source manifests.
-    SEQUENCE_DATA_MANIFEST = 100
+    SEQUENCE_DATA_MANIFEST = 101
 
     FORECAST_ROLLOUT_ADAPTER = 100
     ONLINE_POLICY_ADAPTER = 100

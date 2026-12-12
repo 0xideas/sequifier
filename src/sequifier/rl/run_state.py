@@ -120,6 +120,7 @@ class PolicyPhaseIdentity:
 @dataclass(frozen=True)
 class PhaseContext(Generic[PhaseType, DataType]):
     run: "ResolvedPolicyRun"
+    run_id: str
     identity: PolicyPhaseIdentity
     phase: PhaseType
     actor: Policy

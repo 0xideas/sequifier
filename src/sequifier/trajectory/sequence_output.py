@@ -124,9 +124,12 @@ def arrival_table(batch, layout, policy, collection_type=None):
     )
 
 
-def write_parts(manifest, rows, *, layout, policy=None, collection_type=None):
+def write_parts(
+    manifest, rows, *, layout, policy=None, collection_type=None, batch_directory=None
+):
     """Bound memory per batch and retain immutable training checkpoint prefixes."""
     manifest = Path(manifest)
+    directory = batch_directory or manifest.parent / "batches"
     rows = iter(rows)
     with TemporaryDirectory() as work:
         shard = Path(work) / "batch.parquet"
@@ -137,7 +140,7 @@ def write_parts(manifest, rows, *, layout, policy=None, collection_type=None):
                 **_store_parquet(
                     shard,
                     manifest,
-                    manifest.parent / "batches" / f"{uuid4().hex}.parquet",
+                    directory / f"{uuid4().hex}.parquet",
                 ),
                 "rows": len(table),
                 "sequences": sorted(table["sequenceId"].unique().to_pylist()),
@@ -242,31 +245,35 @@ def publish_sequences(
             scan, layout.actions.values(), observations, mask_column=layout.mask_column
         )
         fields = ["sequenceName", "groupId", *static]
-        metadata_path = Path(work) / "sequences.parquet"
         metadata = scan.select("sequenceId", *fields).unique()
         if metadata.select(pl.len()).collect().item() != len(bounds):
             raise ValueError(
                 "Sequence identity, group and static inputs must be constant"
             )
-        metadata.sort("sequenceId").sink_parquet(metadata_path)
         commit = (
             manifest.parent / "commits" / uuid4().hex
             if pin
             else manifest.with_name(manifest.name + ".parts") / publication_id()
         )
-        sequence_metadata = _store_parquet(
-            metadata_path,
-            manifest,
-            commit / "sequence-metadata.parquet",
-            destination_scope,
-        )
-        scan.drop(fields).sort(["sequenceId", "itemPosition"]).sink_parquet(
+        snapshot = commit / "manifest.json" if pin else manifest
+        members = {}
+        if static:
+            metadata_path = Path(work) / "sequences.parquet"
+            metadata.sort("sequenceId").sink_parquet(metadata_path)
+            members["sequence_metadata"] = _store_parquet(
+                metadata_path,
+                snapshot,
+                commit / "sequence-metadata.parquet",
+                destination_scope,
+            )
+            scan = scan.drop(fields)
+        scan.sort(["sequenceId", "itemPosition"]).sink_parquet(
             compact, compression="zstd"
         )
         shard = {
             **_store_parquet(
                 compact,
-                manifest,
+                snapshot,
                 commit / "decisions.parquet",
                 destination_scope,
             ),
@@ -283,20 +290,16 @@ def publish_sequences(
         "decisions": shard["decisions"],
         "provenance": provenance,
         "shards": [shard],
-        "sequence_metadata": sequence_metadata,
+        **members,
     }
     reports = {}
     if pin:
-        data_file = manifest.parent / shard["path"]
-        pinned = {**values, "shards": [{**shard, "path": data_file.name}]}
-        pinned["sequence_metadata"] = {
-            **sequence_metadata,
-            "path": Path(sequence_metadata["path"]).name,
-        }
-        snapshot = data_file.parent / "manifest.json"
-        write_json_atomic(snapshot, pinned)
-        reports = {
-            "committed_sequence_manifest": str(snapshot),
+        write_json_atomic(snapshot, values)
+        reports["committed_sequence_manifest"] = str(snapshot)
+        values = {
+            "format": values["format"],
+            "version": values["version"],
+            "commit": snapshot.relative_to(manifest.parent).as_posix(),
         }
     with destination_scope(manifest) as staged:
         write_json_atomic(staged, values)
@@ -394,7 +397,7 @@ def supervised_manifest_input(
             dependencies.project.root if dependencies is not None else path.parent,
         )
         manifest = resolved.manifest
-        assert manifest is not None and resolved.static_path is not None
+        assert manifest is not None
         if dependencies is not None:
             dependencies.merge(resolved.dependencies)
         scan = scan_tables(resolved.paths)
@@ -413,20 +416,18 @@ def supervised_manifest_input(
         )
         static = manifest["static_columns"]
         static_path = None
-        if static:
+        if resolved.static_path is not None:
+            metadata = pl.scan_parquet(resolved.static_path)
             static_path = table.with_suffix(".static.parquet")
-            pl.scan_parquet(resolved.static_path).select(
-                "sequenceId", *static
-            ).sink_parquet(static_path)
-        auxiliary = set(curriculum_columns) | {split_column}
-        selected = [
-            "sequenceName",
-            "groupId",
-            *(field for field in static if field in auxiliary),
-        ]
-        if selected:
+            metadata.select("sequenceId", *static).sink_parquet(static_path)
+            auxiliary = set(curriculum_columns) | {split_column}
+            selected = [
+                "sequenceName",
+                "groupId",
+                *(s for s in static if s in auxiliary),
+            ]
             scan = scan.join(
-                pl.scan_parquet(resolved.static_path).select("sequenceId", *selected),
+                metadata.select("sequenceId", *selected),
                 on="sequenceId",
                 validate="m:1",
             )

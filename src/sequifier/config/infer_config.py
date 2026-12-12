@@ -158,7 +158,7 @@ def _metadata_layout(request, view) -> InferenceMetadataLayout:
     if request.task == "policy" or request.rollout is not None:
         raise ValueError(
             "Policy inference and environment rollouts require an indexed split "
-            "or fresh input with input.layout: raw and input.metadata_config_path"
+            "or fresh input with input.layout: raw"
         )
     return "stored"
 
@@ -203,15 +203,33 @@ class InferenceMetadataSource:
                 )
 
 
-def validate_policy_metadata(
-    execution, interface_name, path, *, layout: InferenceMetadataLayout = "raw"
+def bind_policy_metadata(
+    execution, name, metadata, layout: InferenceMetadataLayout = "raw"
 ):
-    source = InferenceMetadataSource(
-        execution.interface(interface_name),
-        execution.interface_storage.get(interface_name),
-        "policy metadata",
+    """Validate the selected contract and bind its raw codecs to the in-memory actor."""
+    from sequifier.io.categorical import missing_hash_settings
+
+    interface = execution.interface(name)
+    storage = execution.interface_storage.get(name)
+    if layout == "raw" and storage is not None:
+        cardinality = dict(storage.cardinality_config)
+        for column in missing_hash_settings(interface.id_maps, cardinality):
+            original = metadata.cardinality_config.get(column, {})
+            if original.get("hashing"):
+                # Preserve known model settings for the contract comparison below.
+                known = {
+                    k: v
+                    for k, v in cardinality.get(column, {}).items()
+                    if v is not None
+                }
+                cardinality[column] = {**original, **known}
+        storage = storage.model_copy(update={"cardinality_config": cardinality})
+    InferenceMetadataSource(interface, storage, "policy metadata").validate(
+        metadata, layout
     )
-    source.validate(load_dataset_metadata(str(path)), layout)
+    execution.interface_storage[name] = (
+        storage or ResolvedInterfaceStorage.from_metadata(metadata)
+    )
 
 
 @beartype
@@ -341,6 +359,7 @@ def _resolve_policy_inference(
         f"policy artifact {model_path!r}",
     )
     from sequifier.io.prepare_inference import (
+        embedded_policy_metadata,
         original_metadata_path,
         resolve_inference_view,
     )
@@ -356,11 +375,13 @@ def _resolve_policy_inference(
     indexed = resolve_inference_view(config)
     layout = _metadata_layout(config, indexed)
     metadata_path = original_metadata_path(config, indexed)
-    assert metadata_path is not None
-    metadata = load_dataset_metadata(str(metadata_path))
-    InferenceMetadataSource(
-        interface, execution.interface_storage.get(selected), "policy metadata"
-    ).validate(metadata, layout)
+    metadata = (
+        load_dataset_metadata(str(metadata_path))
+        if metadata_path is not None
+        else embedded_policy_metadata(model)
+    )
+    bind_policy_metadata(execution, selected, metadata, layout)
+    config._metadata = metadata
     config._model = model
     config._indexed_view = indexed
     return config

@@ -124,11 +124,15 @@ class TableOutput(ConfigModel):
     write_format: Literal["csv", "parquet"] = "csv"
 
 
-class PolicyOutput(TableOutput):
+class PredictionOutput(TableOutput):
     output_probabilities: bool = False
 
 
-class ForecastOutput(PolicyOutput):
+class PolicyOutput(PredictionOutput):
+    shard_size: int | None = Field(default=None, gt=0)
+
+
+class ForecastOutput(PredictionOutput):
     decode_categories: bool = True
 
 

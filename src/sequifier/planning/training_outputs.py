@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.trajectory.manifest import sequence_members
 
 
 def auxiliary_outputs(report):
@@ -21,10 +22,9 @@ def auxiliary_outputs(report):
             if path:
                 manifest = json.loads(Path(path).read_bytes())
                 outputs[path] = {"json": manifest}
-                for entry in [manifest["sequence_metadata"], *manifest["shards"]]:
-                    outputs[str(Path(path).parent / entry["path"])] = {
-                        "trajectory": True
-                    }
+                if field == "committed_sequence_manifest":
+                    for member in sequence_members(manifest):
+                        outputs[str(Path(path).parent / member)] = {"trajectory": True}
     return outputs
 
 

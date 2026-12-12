@@ -585,7 +585,7 @@ initialize_from: models/mixed.pt
 model_interface: actor
 ```
 
-The operation atomically publishes the decision table, per-sequence metadata, and a manifest recording both Parquet file sizes.
+The operation publishes a manifest and a decisions table. Datasets with static inputs also have a per-sequence metadata table.
 See [policy learning](../policy-learning.md#optional-committed-import) and
 [import-policy-sequences.yaml](../example_inputs/configs/import-policy-sequences.yaml).
 

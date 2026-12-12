@@ -11,7 +11,7 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
-from sequifier.io.categorical import is_hash_bucket_label
+from sequifier.io.categorical import missing_hash_settings
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
@@ -65,13 +65,17 @@ def _prepare_inference(
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
-    metadata_path = root / config.metadata_config_path
-    original_contents = metadata_path.read_bytes()
-    metadata = load_dataset_metadata(str(metadata_path))
-    if metadata_path.read_bytes() != original_contents:
-        raise ValueError(
-            "The original preprocessing metadata changed during preparation"
-        )
+    if config.metadata_config_path:
+        metadata_path = root / config.metadata_config_path
+        original_contents = metadata_path.read_bytes()
+        metadata = load_dataset_metadata(str(metadata_path))
+        if metadata_path.read_bytes() != original_contents:
+            raise ValueError(
+                "The original preprocessing metadata changed during preparation"
+            )
+    else:
+        metadata = config.dataset_metadata
+        original_contents = metadata.model_dump_json().encode()
     persisted_mask = metadata.raw_mask_column
     if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
         raise ValueError("mask_column differs from the original preprocessing metadata")
@@ -436,7 +440,9 @@ def resolve_inference_view(config, *, skip_metadata=False):
     if config.input_layout == "raw":
         if view is not None or path is None:
             raise ValueError("Raw inference requires a fresh raw data_path")
-        if skip_metadata or not config.metadata_config_path:
+        if skip_metadata or (
+            config.task != "policy" and not config.metadata_config_path
+        ):
             raise ValueError("Raw inference requires the original metadata_config_path")
     if config.input_layout == "indexed" and path is not None and view is None:
         raise ValueError("Indexed inference requires an indexed split manifest")
@@ -494,28 +500,36 @@ def write_policy_metadata(config):
     model = ResolvedInferenceModel.load(
         str(path), interface_name=config.model_interface, task="policy"
     )
+    metadata = embedded_policy_metadata(model)
+    output = root / config.output_path
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8") as stream:
+        json.dump(metadata.model_dump(mode="json"), stream, indent=2)
+
+
+def embedded_policy_metadata(model):
+    """Recover the frozen raw-input contract shared by export and policy inference."""
     execution, name = model.execution, model.interface_name
     assert execution is not None and name is not None
     interface = execution.interface(name)
     if interface.policy is None:
-        raise ValueError("Metadata export requires a policy-bound model")
+        raise ValueError("Expected a policy-bound model interface")
     storage = execution.interface_storage.get(name)
+    if storage is None:
+        raise ValueError(
+            "Original preprocessing metadata is required for a policy without embedded storage settings"
+        )
     metadata = interface.preprocessing_metadata(storage)
-    if any(
-        not metadata.cardinality_config.get(column, {}).get("hashing")
-        and any(is_hash_bucket_label(label) for label in mapping)
-        for column, mapping in metadata.id_maps.items()
-    ):
+    if missing_hash_settings(metadata.id_maps, metadata.cardinality_config):
         raise ValueError(
             "Original preprocessing metadata is required for this actor's categorical hashing"
         )
-    values = metadata.model_dump(mode="json")
-    values["split_names"] = []
-    values["split_paths"] = []
-    values["prediction_aligned_splits"] = []
-    values["split_index"] = None
-    values["window_lengths"] = None
-    output = root / config.output_path
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("x", encoding="utf-8") as stream:
-        json.dump(values, stream, indent=2)
+    return metadata.model_copy(
+        update={
+            "split_names": [],
+            "split_paths": [],
+            "prediction_aligned_splits": [],
+            "split_index": None,
+            "window_lengths": None,
+        }
+    )

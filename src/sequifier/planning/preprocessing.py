@@ -197,11 +197,9 @@ def directory_members(path):
     if (path / "manifest.json").is_file():
         manifest = json.loads((path / "manifest.json").read_bytes())
         if manifest.get("format") == "sequifier.sequence-data":
-            return [
-                path / "manifest.json",
-                path / manifest["sequence_metadata"]["path"],
-                *(path / shard["path"] for shard in manifest["shards"]),
-            ]
+            from sequifier.trajectory.manifest import sequence_files
+
+            return list(sequence_files(path / "manifest.json"))
     return []
 
 

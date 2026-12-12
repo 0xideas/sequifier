@@ -38,11 +38,12 @@ def changed_groups(groups, project):
                     member.name for member in media_files(str(path), str(project.root))
                 ]
             else:
-                manifest = json.loads(path.read_bytes())
-                current = [
-                    entry["path"]
-                    for entry in [manifest["sequence_metadata"], *manifest["shards"]]
-                ]
+                from sequifier.trajectory.manifest import sequence_members
+
+                if not path.is_file():
+                    yield name
+                    continue
+                current = sequence_members(json.loads(path.read_bytes()))
             if current != previous:
                 yield name
 

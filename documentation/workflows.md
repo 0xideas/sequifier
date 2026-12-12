@@ -176,7 +176,7 @@ Training can start fresh after input changes, continue from a compatible checkpo
 
 A random seed is retained across retries of the same computation. If the finished model already exists, both training commands stop and show its path. Use `sequifier plan train CONFIG_PATH --replace` to preview replacement, then `sequifier train CONFIG_PATH --replace` to purge that config's outputs and train again. To keep both results, give the replicate its own model name and distinct output paths.
 
-Inference also stops at an existing finished output. Give `run.inference_name` a new value to keep separate generated output directories for the same model. Use `sequifier plan infer CONFIG_PATH --replace` to preview a config-scoped purge and `sequifier infer CONFIG_PATH --replace` to execute it and rerun inference.
+Inference stops when a complete output set already exists. For a matching run with missing files, it can repair the incomplete publication. Give `run.inference_name` a new value to keep separate generated output directories for the same model. Use `sequifier plan infer CONFIG_PATH --replace` to preview a config-scoped purge and `sequifier infer CONFIG_PATH --replace` to execute it and rerun inference.
 
 ### Finding downstream consumers
 

@@ -163,14 +163,11 @@ class InferenceExecutionConfig(ConfigModel):
             data_path = Path(self.project_root) / self.data_path
             dependencies = ()
             if is_sequence_input(data_path, self.read_format):
-                from sequifier.config.policy_train_config import SequenceSourceConfig
-                from sequifier.trajectory.sources import resolve_source
+                from sequifier.trajectory.manifest import sequence_files
 
-                source = resolve_source(
-                    SequenceSourceConfig(manifest_path=str(data_path.absolute())),
-                    data_path.parent,
+                dependencies = tuple(
+                    str(path) for path in sequence_files(data_path.absolute())
                 )
-                dependencies = tuple(source.dependencies.identity)
             self._sequence_dependencies = dependencies
         normalized.extend(self._sequence_dependencies or ())
         return normalized

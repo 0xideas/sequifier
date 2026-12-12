@@ -109,16 +109,18 @@ uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the projec
 
 | Path within the run | Contents |
 | --- | --- |
-| `collections/<phase>/manifest.json` | Public manifest for the latest committed version |
-| `collections/<phase>/batches/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
-| `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet`, `sequence-metadata.parquet`, and the recovery `manifest.json` |
+| `collections/<phase>/manifest.json` | Pointer to the latest immutable manifest |
+| `collections/<phase>/batches/<run-id>/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
+| `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet` and `manifest.json`, plus `sequence-metadata.parquet` for static inputs |
 | `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
 | `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Preparation journals and resumable partial workspaces |
 | `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
 
-The manifest records relative member paths for the temporal
-rows and per-sequence metadata files. The latter holds `sequenceName`, `groupId`, and
-static inputs once per sequence. Action aliases and the observation mask column
+On phase completion, Sequifier releases batches that retained checkpoints no longer
+reference. Shard paths resolve relative to the immutable manifest. Collections with
+static inputs store those inputs, `sequenceName`, and `groupId` once per sequence
+in the metadata table. Other collections keep both identity fields in the decisions
+table. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the
 arrivals produced by its own actions.
