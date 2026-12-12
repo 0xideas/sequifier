@@ -9,27 +9,20 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from sequifier.artifacts.backbone_repository import (
-    load_revision,
-    publish_selected_backbone,
-    select_revision,
-)
+from sequifier.artifacts.backbone_repository import load_revision, select_revision
 from sequifier.artifacts.dependencies import add_backbone_revision, add_initialization
+from sequifier.artifacts.model_selection import retained_exports
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhasePublication
 from sequifier.artifacts.reports import (
     HandoffCandidate,
     PhaseResult,
     completed_run_report,
     publish_run_report,
-    publish_selected_model,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.helpers import configure_determinism, configure_logger
-from sequifier.io.output_paths import (
-    policy_graph_paths,
-    run_manifest_path,
-    validate_training_destinations,
-)
+from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.settings import portable_settings
 from sequifier.rl.checkpoint import policy_model_artifact, validate_policy_weights
 from sequifier.rl.compilation import compiled_policies
@@ -374,7 +367,9 @@ def execute_policy(
     optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
-    def save_checkpoint(state=None, *, commit=None, best=None, retained=None):
+    def save_checkpoint(
+        state=None, *, commit=None, best=None, retained=None, export_candidates=None
+    ):
         random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
         def publish():
@@ -396,6 +391,26 @@ def execute_policy(
                     ),
                 )
             payload = recovery.payload(state, random, model=model)
+            if commit is not None and export_candidates is not None:
+                last, best_candidate = export_candidates
+                selected = commit.model_identity
+                identities = {
+                    "selected": (selected["phase"], selected["transaction"]),
+                    "last": (last.phase_index, last.transaction),
+                }
+                if best_candidate.metric is not None:
+                    identities["best"] = (
+                        best_candidate.phase_index,
+                        best_candidate.transaction,
+                    )
+                candidates = {"last": last, "best": best_candidate}
+                payload.update(
+                    retained_exports(
+                        identities,
+                        config.parent.run.export.selections,
+                        lambda name: candidates[name].require_weights(),
+                    )
+                )
             if (
                 commit
                 and commit.policy_selection
@@ -505,6 +520,10 @@ def execute_policy(
             else None,
             preserve_optimizer=transition.preserves_optimizer,
             incoming_best=incoming_best,
+            final_phase=(
+                position == len(config.phases) - 1
+                and publication.following_phase is None
+            ),
         )
         with compiled_policies(
             config.parent.run.execution.policy_compile_mode, actor, reference
@@ -567,7 +586,13 @@ def execute_policy(
                 execution, evaluation, destination, following
             ),
         )
-        save_checkpoint(commit=commit, best=execution.best)
+        save_checkpoint(
+            commit=commit,
+            best=execution.best,
+            export_candidates=(execution.last, execution.best)
+            if following is None
+            else None,
+        )
         if commit.result["provenance"].get("committed_sequence_manifest"):
             from sequifier.rl.sequence_output import prune_collection_batches
 
@@ -613,23 +638,21 @@ def execute_policy(
     def publish_final():
         data.clear()
         prepared.close()
-        graph_paths = policy_graph_paths(config.parent)
         report = run_report(
             config.outputs,
             checkpoint,
             identity,
             recovery.completed,
             resume=config.resume,
-            additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
             input_selection=dependencies.selection(),
             source_provenance=data_identity,
             reference_provenance=recovery.reference_contract,
             initialization=recovery.initialization,
             backbone_parent_revision_id=parent_revision_id,
-            backbone_publication=publish_selected_backbone(
+            **publish_training_outputs(
                 config.parent,
-                recovery.incoming_actor,
+                checkpoint,
                 parent_revision_id,
                 identity.run_id,
                 recovery.completed[-1].result,
@@ -637,13 +660,6 @@ def execute_policy(
             resource_accounting=prepared.accounting.snapshot(),
         )
         results = tuple(PhaseResult.model_validate(phase) for phase in report["phases"])
-        from sequifier.artifacts.model_artifact import read_execution_artifact
-
-        publish_selected_model(
-            config.parent,
-            read_execution_artifact(checkpoint),
-            graphs=graph_paths,
-        )
         publish_run_report(report, config)
         return results
 

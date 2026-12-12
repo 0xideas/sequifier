@@ -111,7 +111,7 @@ def run_report(
     resume,
     completion_reason,
     source_provenance,
-    additional_exports=(),
+    exports=None,
     **details,
 ):
     return {
@@ -124,8 +124,8 @@ def run_report(
         "status": "complete",
         "completion_reason": completion_reason,
         "exports": [
-            *(str(path) for path in additional_exports),
-            str(outputs.model_path),
+            str(path)
+            for path in ((outputs.model_path,) if exports is None else exports)
         ],
         "inputs": source_provenance,
         "initialization": {},
@@ -136,19 +136,26 @@ def run_report(
     }
 
 
-def publish_selected_model(config, artifact, *, graphs=None):
-    """Export the terminal checkpoint's executable model at the public destination."""
-    from sequifier.artifacts.model_artifact import save_model_artifact
+def publish_training_outputs(config, checkpoint, parent_revision, run_id, phase):
+    from sequifier.artifacts.backbone_repository import publish_selected_backbone
+    from sequifier.artifacts.model_selection import checkpoint_exports
+    from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+    from sequifier.export.service import export_paths_by_selection, publish_exports
 
-    if graphs is not None:
-        from sequifier.export.policy import export_policy_graphs
-        from sequifier.export.service import export_set
-
-        with export_set(config) as directory:
-            export_policy_graphs(
-                config, artifact, {k: directory / p.name for k, p in graphs.items()}
-            )
-    save_model_artifact(artifact, config.outputs.model_path)
+    envelope = load_checkpoint_for_plan(checkpoint, config.project_root)
+    identities, artifact_for = checkpoint_exports(envelope)
+    return {
+        "exports": publish_exports(config, identities, artifact_for),
+        "export_paths_by_selection": export_paths_by_selection(config, identities),
+        "weight_selections": identities,
+        "backbone_publication": publish_selected_backbone(
+            config,
+            envelope["model"]["model_state_dict"],
+            parent_revision,
+            run_id,
+            phase,
+        ),
+    }
 
 
 def completed_run_report(config, checkpoint, run_id, commits):
@@ -249,6 +256,11 @@ def report_paths(report, convert):
     result = paths(report)
     if "exports" in report:
         result["exports"] = [convert(path) for path in report["exports"]]
+    if "export_paths_by_selection" in report:
+        result["export_paths_by_selection"] = {
+            name: [convert(path) for path in paths]
+            for name, paths in report["export_paths_by_selection"].items()
+        }
     return result
 
 

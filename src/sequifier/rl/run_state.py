@@ -97,6 +97,7 @@ class PhaseExecution:
     result: PhaseResult
     continuation: OptimizerContinuation | None
     best: HandoffCandidate
+    last: HandoffCandidate
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     global_step_offset: int = 0
     strategy: DistributedStrategy = field(default_factory=LocalStrategy)
     incoming_best: HandoffCandidate = field(default_factory=HandoffCandidate)
+    final_phase: bool = False
 
     @property
     def index(self):
@@ -628,15 +630,16 @@ class PhaseSession:
             }
         phase = self.context.phase
         actor = self.context.actor.eval()
-        selected = self.best.select(
-            phase,
-            lambda: HandoffCandidate(
-                self.last_metric,
-                self.transaction,
-                self.capture_actor(),
-                self.context.index,
-            ),
+        retain_last = (
+            self.context.final_phase or scope == "end_plan"
+        ) and "last" in self.context.run.parent.run.export.selections
+        last = HandoffCandidate(
+            self.last_metric,
+            self.transaction,
+            self.capture_actor() if phase.handoff == "last" or retain_last else None,
+            self.context.index,
         )
+        selected = self.best.select(phase, lambda: last)
         weights = selected.require_weights()
         if phase.handoff == "best" and not isinstance(
             self.strategy, FullyShardedStrategy
@@ -694,4 +697,4 @@ class PhaseSession:
             if self.strategy.rank == 0:
                 actor.network.load_state_dict(weights)
             restore_rng_state(self.strategy.device, random)
-        return PhaseExecution(actor, weights, result, continuation, self.best)
+        return PhaseExecution(actor, weights, result, continuation, self.best, last)

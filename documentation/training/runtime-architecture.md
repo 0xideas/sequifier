@@ -63,19 +63,7 @@ layouts independently. Run checkpoints retain the initialization contract, resol
 branch policies, and optimizer, scaler, and RNG state.
 Resume comparisons use the current layout and payload fields.
 
-## Export preflight and publication
-
-Before depth training with ONNX enabled, rank zero runs capability preflight in
-a disposable subprocess; errors are communicated through the existing rank
-coordination. Successful graph/session/output validation is cached under
-`.sequifier/export-preflight`. Cache keys include the complete execution graph,
-depth and temporal architectures, composite order and widths, selected embedding
-sites, decoder/objective semantics, masks and capacities, dropout mode, FP32 and
-attention-lowering policy, exporter options, exact PyTorch and ONNX package
-versions, CPU execution provider/session identity, and protocol/seed policy.
-Training weights, paths, and epochs do not establish graph capability. Failed
-checks are never cached. The child does not receive the live training network
-or optimizer.
+## Model export
 
 Publication rebuilds a disposable network, preserves the parent's RNG, converts
 parameters and buffers to FP32, and exports with opset 18 and the dynamo exporter.

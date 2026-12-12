@@ -1,79 +1,96 @@
-"""Coordinated, non-mutating model export."""
+"""Plan and publish portable models and interface-bound ONNX graphs."""
 
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Protocol
 
 import torch
 
-from sequifier.artifacts.model_export import model_execution_config, onnx_model_config
+from sequifier.artifacts.model_artifact import (
+    restore_model_artifact,
+    save_model_artifact,
+)
+from sequifier.artifacts.model_export import onnx_model_config
 from sequifier.export.embedding import EmbeddingModelExporter
 from sequifier.export.onnx import OnnxModelExporter
-from sequifier.export.pytorch import PyTorchModelExporter
 from sequifier.io.output_paths import model_export_directory
-from sequifier.logging_paths import model_artifact_path
 from sequifier.model.embedding import ONNX_EMBEDDING_LAYER_NAMES_KEY
-from sequifier.model.execution import ModelExecution
 from sequifier.model.execution_schema import MODEL_CONFIG_KEY
-from sequifier.model.factory import build_transformer_network
-from sequifier.runtime.random_state import RandomStateManager
+from sequifier.runtime.random_state import evaluation_rng
 from sequifier.special_tokens import ONNX_CATEGORICAL_TARGET_CODECS_KEY
 
 
 @dataclass(frozen=True)
-class ExportOptions:
-    suffix: str
-    epoch: int
+class ExportTarget:
+    selection: str
+    purpose: str
+    interface: str | None = None
 
 
-@dataclass(frozen=True)
-class ExportResult:
-    paths: tuple[Path, ...] = ()
-    network: Any | None = field(default=None, compare=False)
+def graph_interfaces(config):
+    """Select the interfaces used by each graph's execution contract."""
+    prediction = {
+        dataset.model_interface for dataset in config.dataset_training.values()
+    }
+    policy = {
+        phase.model_interface
+        for phase in config.training_plan
+        if phase.algorithm != "supervised"
+    }
+    settings = config.run.export
+    if settings.prediction and settings.prediction.onnx:
+        yield from (("prediction", name) for name in sorted(prediction))
+        yield from (("policy", name) for name in sorted(policy))
+    if settings.embedding and settings.embedding.onnx:
+        yield from (("embedding", name) for name in sorted(prediction | policy))
 
 
-def export_paths(config, options):
-    """Requested supervised exports, keyed by purpose, format and dataset."""
+def export_plan(config, selections):
+    """Map each requested logical output to the physical file that serves it."""
+    canonical = Path(config.outputs.model_path)
+    directory = model_export_directory(config)
+    settings = config.run.export
+    portable = any(
+        formats and formats.pt for formats in (settings.prediction, settings.embedding)
+    )
+    paths = {ExportTarget("selected", "pt"): canonical}
+    owners = {tuple(selections["selected"]): "selected"}
+    graphs = list(graph_interfaces(config))
+    for selection in settings.selections:
+        if selection not in selections:
+            if selection == "best":
+                raise ValueError("Best weights require a finite evaluation")
+            raise ValueError(f"No {selection} model weights available for export")
+        owner = owners.setdefault(tuple(selections[selection]), selection)
+        stem = f"{canonical.stem}-{owner}"
+        if portable:
+            paths[ExportTarget(selection, "pt")] = (
+                canonical if owner == "selected" else directory / f"{stem}.pt"
+            )
+        for purpose, interface in graphs:
+            paths[ExportTarget(selection, purpose, interface)] = (
+                directory / f"{stem}-{purpose}-{interface}.onnx"
+            )
+    return paths
+
+
+def export_paths_by_selection(config, selections):
     paths = {}
-    for purpose in ("prediction", "embedding"):
-        formats = getattr(config.run.export, purpose)
-        if formats is None:
-            continue
-        suffix = options.suffix + ("-embedding" if purpose == "embedding" else "")
-        for extension in ("pt", "onnx"):
-            if getattr(formats, extension) is None:
-                continue
-            datasets = list(config.dataset_training) if extension == "onnx" else [None]
-            for dataset in datasets:
-                name = model_artifact_path(
-                    config.project_root,
-                    config.model_name,
-                    f"{suffix}-{options.epoch}",
-                    extension,
-                    study_name=config.study_name,
-                    dataset_name=dataset,
-                    dataset_count=len(datasets),
-                ).name
-                paths[purpose, extension, dataset] = (
-                    model_export_directory(config) / name
-                )
+    for target, path in export_plan(config, selections).items():
+        paths.setdefault(target.selection, []).append(str(path))
     return paths
 
 
 @contextmanager
-def export_set(config, rank=0, *, replace=False):
-    """Replace all explicitly requested exports together, including ONNX external data."""
+def export_set(config, *, replace=False):
+    """Replace the optional export directory once all requested members are ready."""
     from sequifier.io.atomic import publish_directory
     from sequifier.planning.ownership import output_directory
 
-    if rank != 0:
-        yield None
-        return
     destination = model_export_directory(config)
     if destination.exists() and not replace:
         from sequifier.io.output_paths import run_manifest_path
@@ -89,6 +106,8 @@ def export_set(config, rank=0, *, replace=False):
             and (Path(config.project_root) / report["model_path"]).absolute()
             == Path(config.outputs.model_path).absolute()
         )
+        if not replace:
+            raise FileExistsError(destination)
     output_directory(destination.parent)
     with TemporaryDirectory(
         prefix=f".{destination.name}-", dir=destination.parent
@@ -96,125 +115,106 @@ def export_set(config, rank=0, *, replace=False):
         stage = Path(work) / "exports"
         stage.mkdir()
         yield stage
-        if any(stage.iterdir()) or destination.exists():
+        if any(stage.iterdir()):
             publish_directory(stage, destination, replace=replace)
-            if not any(destination.iterdir()):
-                destination.rmdir()
+        elif destination.exists():
+            destination.rename(Path(work) / "retired")
 
 
-class Exporter(Protocol):
-    def export(
-        self, network: Any, config: Any, destination: Path, options: ExportOptions
-    ) -> Path: ...
+def _export_graphs(config, artifact, targets):
+    """Trace each graph from these weights and its selected interface."""
+    network = execution = None
+    exporter = OnnxModelExporter()
+    for target, path in targets:
+        name = target.interface
+        if target.purpose == "policy":
+            from sequifier.export.policy import export_policy_graph
 
-
-class ExportService:
-    def __init__(self, config: Any, rank: int) -> None:
-        self.config = config
-        self.rank = rank
-        self.pytorch = PyTorchModelExporter()
-        self.onnx = OnnxModelExporter()
-        self.embedding = EmbeddingModelExporter()
-
-    def export(self, network, state_dict, options, *, directory=None):
-        manager = RandomStateManager(torch.device("cpu"))
-        state = manager.capture_local()
-        try:
-            return self._export(network, state_dict, options, directory)
-        finally:
-            manager.restore(state)
-
-    def _export(
-        self,
-        network: Any,
-        state_dict: dict[str, Any],
-        options: ExportOptions,
-        directory: Path | None,
-    ) -> ExportResult:
-        if self.rank != 0:
-            return ExportResult()
-        del network
-        execution = ModelExecution.from_config(self.config)
-        export_network = build_transformer_network(
-            execution, device=torch.device("cpu"), initialize=False
-        )
-        export_network.load_state_dict(state_dict)
-        from sequifier.model.factory import validate_hash_contracts
-
-        validate_hash_contracts(export_network, execution)
-        export_network.eval()
-        paths: list[Path] = []
-        export = self.config.run.export
-        destinations = {
-            key: directory / path.name if directory is not None else path
-            for key, path in export_paths(self.config, options).items()
-        }
-        if path := destinations.get(("prediction", "pt", None)):
-            exported_path = self.pytorch.export(
-                export_network, self.config, path, options
-            )
-            paths.append(exported_path)
-        if path := destinations.get(("embedding", "pt", None)):
-            embedding_options = ExportOptions(
-                f"{options.suffix}-embedding", options.epoch
-            )
-            paths.append(
-                self.pytorch.export(
-                    export_network, self.config, path, embedding_options
-                )
-            )
-        prediction_graph = export.prediction.onnx if export.prediction else None
-        embedding_graph = export.embedding.onnx if export.embedding else None
-        if prediction_graph or embedding_graph:
-            contract = model_execution_config(execution)
-            settings = execution.options
-            datasets = self.config.dataset_training
-            for dataset_name, dataset in datasets.items():
-                name = dataset.model_interface
-                interface = execution.interface(name)
-                metadata = {
-                    MODEL_CONFIG_KEY: onnx_model_config(contract, name),
-                    ONNX_CATEGORICAL_TARGET_CODECS_KEY: json.dumps(
-                        interface.target_decoder_ids
-                    ),
-                }
-                if path := destinations.get(("prediction", "onnx", dataset_name)):
-                    assert prediction_graph is not None
-                    paths.append(
-                        self.onnx.export(
-                            export_network,
-                            interface,
-                            path,
-                            interface_name=name,
-                            batch_size=prediction_graph.batch_size,
-                            context_length=settings.context_length,
-                            training=prediction_graph.with_dropout,
-                            metadata=metadata,
-                        )
-                    )
-                if path := destinations.get(("embedding", "onnx", dataset_name)):
-                    assert embedding_graph is not None
-                    embedding = self.embedding.build(export_network, name, execution)
-                    paths.append(
-                        self.onnx.export(
-                            embedding,
-                            interface,
-                            path,
-                            interface_name=None,
-                            batch_size=embedding_graph.batch_size,
-                            context_length=settings.context_length,
-                            training=embedding_graph.with_dropout,
-                            metadata={
-                                **metadata,
-                                ONNX_EMBEDDING_LAYER_NAMES_KEY: json.dumps(
-                                    execution.embedding_layer_names
-                                ),
-                            },
-                        )
-                    )
-        return ExportResult(
-            paths=tuple(
-                model_export_directory(self.config) / path.name for path in paths
+            export_policy_graph(config, artifact, name, path)
+            continue
+        if network is None:
+            network, execution, _ = restore_model_artifact(artifact)
+            network.eval()
+        assert execution is not None
+        interface = execution.interface(name)
+        metadata = {
+            MODEL_CONFIG_KEY: onnx_model_config(artifact.model_config.values, name),
+            ONNX_CATEGORICAL_TARGET_CODECS_KEY: json.dumps(
+                interface.target_decoder_ids
             ),
-            network=export_network,
+        }
+        module, bound_name = network, name
+        if target.purpose == "embedding":
+            module = EmbeddingModelExporter().build(network, name, execution)
+            bound_name = None
+            metadata[ONNX_EMBEDDING_LAYER_NAMES_KEY] = json.dumps(
+                execution.embedding_layer_names
+            )
+        graph = getattr(config.run.export, target.purpose).onnx
+        exporter.export(
+            module,
+            interface,
+            path,
+            interface_name=bound_name,
+            batch_size=graph.batch_size,
+            context_length=execution.options.context_length,
+            training=graph.with_dropout,
+            metadata=metadata,
         )
+
+
+def _with_embedding_sites(artifact, layers):
+    if artifact.model_config.values["embedding_layer_names"] == layers:
+        return artifact
+    contract = replace(
+        artifact.model_config,
+        values={**artifact.model_config.values, "embedding_layer_names": layers},
+    )
+    return replace(artifact, model_config=contract)
+
+
+def publish_exports(
+    config, selections, artifact_for, *, canonical=True, optional=True, replace=False
+):
+    """Publish requested outputs once per distinct weight selection."""
+    plan = export_plan(config, selections)
+    model_path = Path(config.outputs.model_path)
+    destinations = tuple(dict.fromkeys(plan.values()))
+    groups = {}
+    for target, path in plan.items():
+        enabled = canonical if path == model_path else optional
+        if enabled:
+            groups.setdefault(tuple(selections[target.selection]), {}).setdefault(
+                path, target
+            )
+    stage_optional = optional and (
+        model_export_directory(config).exists()
+        or any(path != model_path for path in destinations)
+    )
+    publication = (
+        export_set(config, replace=replace) if stage_optional else nullcontext(None)
+    )
+    selected = None
+    with publication as directory:
+        for targets in groups.values():
+            selection = next(iter(targets.values())).selection
+            artifact = _with_embedding_sites(
+                artifact_for(selection), config.run.export.embedding_layer_names
+            )
+            graphs = []
+            for path, target in targets.items():
+                if path == model_path:
+                    selected = artifact
+                    continue
+                assert directory is not None
+                destination = directory / path.name
+                if target.purpose == "pt":
+                    save_model_artifact(artifact, destination)
+                else:
+                    graphs.append((target, destination))
+            if graphs:
+                with evaluation_rng(torch.device("cpu")):
+                    _export_graphs(config, artifact, graphs)
+    if selected is not None:
+        save_model_artifact(selected, model_path)
+    return destinations

@@ -4,23 +4,9 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from sequifier.artifacts.reports import (
-    publish_run_report,
-    publish_selected_model,
-    report_paths,
-)
+from sequifier.artifacts.reports import publish_run_report, report_paths
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
-from sequifier.export.service import (
-    ExportOptions,
-    ExportService,
-    export_paths,
-    export_set,
-)
-from sequifier.io.output_paths import (
-    policy_graph_paths,
-    run_manifest_path,
-    validate_training_destinations,
-)
+from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.artifacts import (
     Decision,
     FinishedOutputExistsError,
@@ -482,17 +468,11 @@ def checkpoint_details(envelope):
 
 
 def requested_exports(config, report):
-    paths = [Path(config.outputs.model_path)]
-    if config.run_mode == "supervised":
-        for kind in ("best", "last"):
-            paths.extend(
-                export_paths(
-                    config, ExportOptions(kind, report["source_epoch"])
-                ).values()
-            )
-    else:
-        paths.extend(policy_graph_paths(config).values())
-    return paths
+    from sequifier.export.service import export_plan
+
+    return list(
+        dict.fromkeys(export_plan(config, report["weight_selections"]).values())
+    )
 
 
 def checkpoint_mismatch(config, envelope):
@@ -588,19 +568,15 @@ class TrainingPlan:
             return
         if self.report is None:
             checkpoint = checkpoint_path(config)
-            previous = load_report(config, checkpoint_path(config, for_read=True))
-            possible = []
-            if config.run_mode == "supervised" and "source_epoch" in previous:
-                # Epoch-named exports depend on where the new run finishes.
-                possible = requested_exports(config, previous)
+            from sequifier.io.output_paths import model_export_directory
+
             publication_notice(
                 config.project_root,
                 [
                     Path(config.outputs.model_path),
-                    *policy_graph_paths(config).values(),
+                    model_export_directory(config),
                     checkpoint,
                 ],
-                possible=possible,
             )
         else:
             paths = [*self.exports, *self.auxiliary, run_manifest_path(config)]
@@ -856,6 +832,17 @@ def publication_plan(config, report, changed_auxiliary):
                 missing.append(path)
     export_changed = saved["export"] != config.run.export.model_dump(mode="json")
     canonical = Path(config.outputs.model_path)
+    if export_changed:
+        from sequifier.config.ownership import ExportSettings
+
+        previous_layers = ExportSettings.model_validate(
+            saved["export"]
+        ).embedding_layer_names
+        if (
+            previous_layers != config.run.export.embedding_layer_names
+            and canonical not in missing
+        ):
+            missing.append(canonical)
     if export_changed or any(path != canonical for path in missing):
         # Rebuild the complete optional set in a sibling directory and switch it once.
         missing = [p for p in expected if p != canonical or p in missing]
@@ -880,11 +867,8 @@ def publication_plan(config, report, changed_auxiliary):
 
 
 def repair_publication(config, plan):
-    from sequifier.artifacts.model_artifact import (
-        ModelArtifact,
-        read_execution_artifact,
-    )
-    from sequifier.export.policy import export_policy_graphs
+    from sequifier.artifacts.model_selection import checkpoint_exports
+    from sequifier.export.service import export_paths_by_selection, publish_exports
 
     project = ProjectFiles(config.project_root)
     report = dict(plan.report)
@@ -910,40 +894,22 @@ def repair_publication(config, plan):
             from sequifier.planning.training_outputs import repair_auxiliary
 
             repair_auxiliary(report, plan.auxiliary, envelope, project)
-        if canonical in requested:
-            artifact = ModelArtifact.from_state_dict(envelope["model"])
-            publish_selected_model(config, artifact)
-        if replace_exports:
-            with export_set(config, replace=True) as directory:
-                assert (
-                    directory is not None
-                )  # Completed publications have a single writer.
-                if config.run_mode == "supervised":
-                    for kind in ("best", "last"):
-                        options = ExportOptions(kind, report["source_epoch"])
-                        weights = envelope["recovery"]["last_weights"]
-                        if kind == "best":
-                            weights = (
-                                envelope["recovery"]["run_state"]["selection"][
-                                    "weights"
-                                ]
-                                or weights
-                            )
-                        ExportService(config, 0).export(
-                            None, weights, options, directory=directory
-                        )
-                else:
-                    graphs = {
-                        name: directory / path.name
-                        for name, path in policy_graph_paths(config).items()
-                    }
-                    if graphs:
-                        export_policy_graphs(
-                            config, read_execution_artifact(canonical), graphs
-                        )
+        if requested or replace_exports:
+            identities, artifact_for = checkpoint_exports(envelope)
+            publish_exports(
+                config,
+                identities,
+                artifact_for,
+                canonical=canonical in requested,
+                optional=replace_exports,
+                replace=True,
+            )
     report.update(
         model_path=config.outputs.model_path,
         exports=list(map(str, requested_exports(config, report))),
+        export_paths_by_selection=export_paths_by_selection(
+            config, report["weight_selections"]
+        ),
     )
     report["_repaired"] = [project.name(p) for p in [*requested, *plan.auxiliary]]
     publish_run_report(report, config)

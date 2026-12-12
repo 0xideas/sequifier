@@ -89,7 +89,12 @@ class _ShardBuffer:
         self.spans = []
         self.size = 0
 
-    def append(self, table, sequence=None):
+    def append(self, frame, sequence=None):
+        # A sliced Polars struct can expose a parent offset relative to its unsliced
+        # buffer and child arrays relative to the slice. Align those before Arrow I/O.
+        table = frame.with_columns(
+            pl.col(pl.Struct).gather(pl.int_range(pl.len(), dtype=pl.get_index_type()))
+        ).to_arrow()
         if self.tables and table.schema != self.tables[0].schema:
             self.flush()
         while len(table):
@@ -191,7 +196,7 @@ class IndexedSequenceWriter:
             self.split_ranges.setdefault(str(split), []).append((sequence, low, high))
         frames = self.media.frames(sequence, items, record) if self.media else (items,)
         for frame in frames:
-            self.items.append(frame.drop("sequenceId").to_arrow(), sequence)
+            self.items.append(frame.drop("sequenceId"), sequence)
 
     def split_sequence_ids(self, split):
         return {sequence for sequence, _, _ in self.split_ranges.get(str(split), ())}
@@ -199,7 +204,7 @@ class IndexedSequenceWriter:
     def add_static(self, static):
         frames = self.media.static_frames(static) if self.media else (static,)
         for frame in frames:
-            self.static.append(frame.to_arrow())
+            self.static.append(frame)
 
     def finish_items(self):
         self.items.flush()

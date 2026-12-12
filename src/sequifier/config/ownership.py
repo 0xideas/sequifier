@@ -206,8 +206,18 @@ class EmbeddingExport(ArtifactFormats):
 
 
 class ExportSettings(Settings):
+    selections: list[Literal["selected", "best", "last"]] = Field(
+        default_factory=lambda: ["selected"], min_length=1
+    )
     prediction: ArtifactFormats | None = None
     embedding: EmbeddingExport | None = None
+
+    @field_validator("selections")
+    @classmethod
+    def distinct_selections(cls, values):
+        if len(set(values)) != len(values):
+            raise ValueError("Export selections must be unique")
+        return values
 
     @property
     def embedding_layer_names(self) -> list[str]:

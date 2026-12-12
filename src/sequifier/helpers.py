@@ -1,4 +1,3 @@
-import glob
 import hashlib
 import os
 import random
@@ -15,7 +14,7 @@ from pydantic import ValidationError
 from torch import Tensor
 
 from sequifier.io.tensors import gather_tensor
-from sequifier.logging_paths import model_artifact_path, model_log_directory
+from sequifier.logging_paths import model_log_directory
 from sequifier.objectives import (
     ALLOWED_OBJECTIVE_NAMES,
     OBJECTIVE_NAME_MESSAGE,
@@ -853,44 +852,3 @@ def get_torch_dtype(dtype_str: str) -> torch.dtype:
         )
 
     return dtype_map[dtype_str]
-
-
-@beartype
-def get_best_model_path(
-    project_root: str,
-    run_name: str,
-    model_type: str,
-    *,
-    dataset_name: str | None = None,
-    dataset_count: int = 1,
-    study_name: str | None = None,
-) -> tuple[str, int]:
-    """Return the highest-epoch canonical best-model path."""
-    search_pattern = str(
-        model_artifact_path(
-            project_root,
-            run_name,
-            "best-*",
-            model_type,
-            dataset_name=dataset_name,
-            dataset_count=dataset_count,
-            study_name=study_name,
-        )
-    )
-    matching_models: list[tuple[str, int]] = []
-    for candidate in glob.glob(search_pattern):
-        stem = os.path.splitext(os.path.basename(candidate))[0]
-        epoch_text = stem.rsplit("-best-", 1)[-1]
-        if epoch_text.isdigit():
-            matching_models.append((candidate, int(epoch_text)))
-
-    if not matching_models:
-        raise FileNotFoundError(
-            f"Could not find an exported 'best' model matching: {search_pattern}"
-        )
-
-    best_model_path, last_epoch = max(
-        matching_models,
-        key=lambda candidate: candidate[1],
-    )
-    return best_model_path, last_epoch

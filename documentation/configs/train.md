@@ -922,17 +922,27 @@ selection must use their canonical YAML locations.
 See [Training artifacts](../training/artifacts.md) for the shared output paths,
 checkpoint envelopes, reports, logging and collection schemas across algorithms.
 
-PT is the default training export; supervised ONNX exports are opt-in. All
-training routes also publish the canonical final PT model configured by
-`run.outputs.model_path`. ONNX favors a
-portable deployment runtime, while PT embeds its execution contract and retains
-PyTorch behavior. See the "ONNX or PT?" section of the inference guide for the
-trade-offs.
+Every run publishes one canonical PT for the final phase’s selected weights.
+It supports both ordinary inference and embeddings. If the run publishes a
+backbone revision, that revision uses the same weights.
 
-Single-dataset filenames use `<model>`, while multi-dataset logs, metrics, and
-ONNX files use `<model>-<dataset>`. Part names are metric-row fields, not
-filename components. PT inference bundles and exact-resume checkpoints remain
-run-wide. Generated filenames do not use a `sequifier-` prefix.
+`run.export.selections` defaults to `[selected]`. To retain additional final-phase
+weights, request `best` or `last` when training. For example:
+
+```yaml
+run:
+  export:
+    selections: [selected, best, last]
+    prediction: {pt: {}, onnx: {}}
+    embedding: {onnx: {}, layers: [backbone.final_norm]}
+```
+
+The run manifest’s `export_paths_by_selection` lists the paths for each requested
+selection. Selections that identify the same training step share their files.
+ONNX graphs are specific to their interface and purpose. Datasets using the
+same forecast interface share a prediction graph. An embedding graph or a
+policy action graph has its own outputs and file. Optional exports live in
+`<model>.exports/` next to the canonical PT.
 
 The PT inference bundle contains `artifact_type`, `format_version`,
 `model_state_dict`, an execution-only `model_config`, and export metadata

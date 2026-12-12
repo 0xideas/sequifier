@@ -5,10 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sequifier.artifacts.backbone_repository import (
-    publish_selected_backbone,
-    select_revision,
-)
+from sequifier.artifacts.backbone_repository import select_revision
 from sequifier.artifacts.checkpoint_envelope import (
     checkpoint_envelope,
     phase_boundary,
@@ -21,13 +18,14 @@ from sequifier.artifacts.dependencies import (
     add_backbone_revision,
     add_initialization,
 )
-from sequifier.artifacts.model_artifact import ModelArtifact, read_execution_artifact
+from sequifier.artifacts.model_artifact import read_execution_artifact
+from sequifier.artifacts.model_selection import checkpoint_exports, retained_exports
 from sequifier.artifacts.phase import CommittedPhases, PhaseCommit, PhasePublication
 from sequifier.artifacts.reports import (
     PhaseResult,
     completed_run_report,
     publish_run_report,
-    publish_selected_model,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import (
@@ -38,11 +36,7 @@ from sequifier.artifacts.run_checkpoint import (
     write_checkpoint,
 )
 from sequifier.config.components import ResumeConfig
-from sequifier.io.output_paths import (
-    policy_graph_paths,
-    run_manifest_path,
-    validate_training_destinations,
-)
+from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.artifacts import setting_difference
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -344,7 +338,7 @@ def _run_learning_plan(config, prepared, environment):
 
     selected_model = envelope["model"] if envelope else None
 
-    def save_boundary(*, native=None, pin=None, candidate_weights=None):
+    def save_boundary(*, native=None, pin=None, candidate_weights=None, exports=None):
         nonlocal selected_model
         if selected_model is None and initial:
             selected_model = read_execution_artifact(initial).state_dict()
@@ -364,6 +358,8 @@ def _run_learning_plan(config, prepared, environment):
             selected_model,
             boundary=boundary(native),
         )
+        if exports is not None:
+            payload.update(exports)
         if candidate_weights is not None:
             payload["candidate_weights"] = candidate_weights
         write_checkpoint(payload, checkpoint, config, pin=pin)
@@ -420,10 +416,22 @@ def _run_learning_plan(config, prepared, environment):
                 state["active"] = None
             else:
                 active["phase_index"] = len(completed)
+            exports = None
+            if commit is not None and (
+                len(completed) == len(phases)
+                or commit.result["stop_scope"] == "end_plan"
+            ):
+                identities, artifact_for = checkpoint_exports(payload)
+                exports = retained_exports(
+                    identities,
+                    config.run.export.selections,
+                    lambda name: artifact_for(name).model_state_dict,
+                )
             save_boundary(
                 native=payload if state["active"] is not None else None,
                 pin=pin,
                 candidate_weights=payload.get("candidate_weights"),
+                exports=exports,
             )
 
         group_offset = progress_after(
@@ -487,10 +495,6 @@ def _run_learning_plan(config, prepared, environment):
     )
 
     def publish_final():
-        assert selected_model is not None
-        final = ModelArtifact.from_state_dict(selected_model)
-        graph_paths = policy_graph_paths(config)
-        publish_selected_model(config, final, graphs=graph_paths)
         initialization = (
             completed[0]
             .result["provenance"]
@@ -503,7 +507,6 @@ def _run_learning_plan(config, prepared, environment):
             identity,
             completed,
             resume=resume,
-            additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
             input_selection=selection,
             source_provenance={
@@ -516,9 +519,9 @@ def _run_learning_plan(config, prepared, environment):
             },
             initialization=initialization,
             backbone_parent_revision_id=state["backbone_revision"],
-            backbone_publication=publish_selected_backbone(
+            **publish_training_outputs(
                 config,
-                final.model_state_dict,
+                checkpoint,
                 state["backbone_revision"],
                 identity.run_id,
                 completed[-1].result,

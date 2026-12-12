@@ -12,20 +12,17 @@ from typing import Any
 
 import torch
 
-from sequifier.artifacts.backbone_repository import publish_revision
-from sequifier.artifacts.model_artifact import read_execution_artifact
 from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
 from sequifier.artifacts.reports import (
     HandoffCandidate,
     PhaseResult,
     publish_run_report,
-    publish_selected_model,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import LoaderState
 from sequifier.evaluation.compatibility import compatible_supervised_phases
 from sequifier.evaluation.service import EvaluationContext, EvaluationResult
-from sequifier.export.service import ExportOptions, export_set
 from sequifier.integration.contexts import (
     BatchPrepared,
     ForwardCompleted,
@@ -205,24 +202,7 @@ class TrainingEngine:
         )
         return value
 
-    def _publish(self, run: Any, network: Any, epoch: int) -> dict[str, Any]:
-        repository = run.config.execution.backbone.repository
-        if repository is None:
-            return {"success": False, "reason": "repository_not_configured"}
-        if not repository.publish:
-            return {"success": False, "reason": "publication_disabled"}
-        return publish_revision(
-            network.backbone,
-            run.config.execution.backbone,
-            run.config.backbone_repository_path,
-            parent_revision_id=run.state.backbone_parent_revision_id,
-            source_run_id=run.state.run_id,
-            source_epoch=epoch,
-        )
-
-    def _manifest(self, run: Any, result: RunResult) -> None:
-        if run.distributed.rank != 0:
-            return
+    def _manifest(self, run, completion_reason, outputs):
         publish_run_report(
             run_report(
                 run.config.outputs,
@@ -232,11 +212,10 @@ class TrainingEngine:
                 resume=run.config.run.recovery.resume,
                 input_selection=run.dependencies.selection(),
                 source_provenance=run.dependencies.identity,
-                completion_reason=result.completion_reason,
+                completion_reason=completion_reason,
                 source_epoch=run.state.epoch,
-                additional_exports=result.exports,
                 backbone_parent_revision_id=run.state.backbone_parent_revision_id,
-                backbone_publication=result.publication,
+                **outputs,
             ),
             run.config,
         )
@@ -851,36 +830,21 @@ class TrainingEngine:
                 {},
             )
         run.distributed.barrier()
-        last_state = run.distributed.capture_model_state(run.network)
-        best_state = state.selection.weights or last_state
-        with export_set(config, run.distributed.rank) as directory:
-            last_export = run.exporting.export(
-                run.network,
-                last_state,
-                ExportOptions("last", state.epoch),
-                directory=directory,
-            )
-            best_export = run.exporting.export(
-                run.network,
-                best_state,
-                ExportOptions("best", state.epoch),
-                directory=directory,
-            )
-        publication = (
-            self._publish(run, last_export.network, state.epoch)
-            if run.distributed.rank == 0
-            else {"success": False, "reason": "nonzero_rank"}
-        )
         result = RunResult(
-            completion_reason,
-            best_export.paths + last_export.paths,
-            publication,
+            completion_reason, (), {"success": False, "reason": "nonzero_rank"}
         )
         if run.distributed.rank == 0:
-            publish_selected_model(
-                config, read_execution_artifact(state.phase_commits[-1].model_path)
+            outputs = publish_training_outputs(
+                config,
+                run.checkpoints.store.latest_path,
+                state.backbone_parent_revision_id,
+                state.run_id,
+                state.phase_commits[-1].result,
             )
-        self._manifest(run, result)
+            self._manifest(run, completion_reason, outputs)
+            result = RunResult(
+                completion_reason, outputs["exports"], outputs["backbone_publication"]
+            )
         run.integrations.emit(
             RunCompleted(access=access, completion_reason=completion_reason)
         )

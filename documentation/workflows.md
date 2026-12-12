@@ -131,7 +131,7 @@ Once you have your data in the input format described above, you can train a tra
    sequifier infer
    ```
 
-9. **Find your predictions.** They are written to `[PROJECT ROOT]/outputs/predictions/[EXPORTED_MODEL_BASENAME]/part-000.[FORMAT]`, for example `outputs/predictions/your-model-best-3/part-000.csv`.
+9. **Find your predictions.** They are written to `[PROJECT ROOT]/outputs/predictions/[EXPORTED_MODEL_BASENAME]/part-000.[FORMAT]`, for example `outputs/predictions/your-model/part-000.csv`.
 
 ### Previewing work
 

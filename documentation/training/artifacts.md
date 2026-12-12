@@ -13,12 +13,12 @@ All paths are relative to `run.project_root` unless absolute.
 | `run.outputs.model_path` | `models/<model_name>.pt` |
 | `run.recovery.resume.checkpoint_path` | `checkpoints/<model_name>/<model_name>-latest.pt` |
 
-The final model and recovery checkpoint paths must have a `.pt` extension. Every runner publishes this
-portable model independently of the optional
-best/last, embedding and ONNX exports controlled by `run.export`. Supervised
-training retains its existing `<model>-best-<epoch>` and `<model>-last-<epoch>`
-exports. The canonical final model follows the final executed phase's
-`model_selection.handoff`.
+The final model and recovery checkpoint paths use the `.pt` extension. Each runner
+publishes the canonical model selected by the final executed phase’s
+`model_selection.handoff`. The backbone repository uses that selection too.
+Set `run.export.selections` to request additional best or last weights. The run
+manifest maps selection names to their PT and ONNX files, including selections
+that refer to the same training step.
 
 ### Recovery and handoff
 

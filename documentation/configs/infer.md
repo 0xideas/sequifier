@@ -84,7 +84,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model.exports/event-model-best-5.onnx
+  - models/event-model.exports/event-model-selected-prediction-main.onnx
 input:
   training_route:
     config_path: configs/train.yaml
@@ -119,7 +119,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model.exports/event-model-best-5.pt
+  - models/event-model.pt
 input:
   path: data/events-test.parquet
 ```
@@ -249,8 +249,8 @@ its stored windows rather than this first-window reduction.
 
 `<model>` is the model artifact filename without its extension. Set
 `run.inference_name: holdout` to append `-holdout` to each selected model's
-output directory. For example, `models/demand.exports/demand-best-3.pt` writes predictions to
-`outputs/predictions/demand-best-3-holdout/part-000.csv`. An explicit
+output directory. For example, `models/demand.pt` writes predictions to
+`outputs/predictions/demand-holdout/part-000.csv`. An explicit
 `output.path` takes precedence for the whole result directory. Probability files
 are stored under `probabilities/<target>/` inside it.
 
@@ -288,7 +288,7 @@ run:
     seed: 1010
 artifact:
   paths:
-  - models/item-model.exports/item-model-best-5.onnx
+  - models/item-model.exports/item-model-selected-prediction-main.onnx
 input:
   path: data/raw-items/raw-items-split2
   read_format: pt

@@ -25,7 +25,6 @@ from sequifier.artifacts.run_checkpoint import (
 )
 from sequifier.config.optimizer_config import OptimizerPlan
 from sequifier.evaluation.service import EvaluationService
-from sequifier.export.service import ExportService
 from sequifier.integration.callbacks import IntegrationManager
 from sequifier.model.factory import build_transformer_network, compile_unique_layers
 from sequifier.model.parameter_catalog import (
@@ -70,7 +69,6 @@ class TrainingRun:
     random: RandomStateManager
     integrations: IntegrationManager
     evaluation: EvaluationService
-    exporting: ExportService
     checkpoints: CheckpointService
     metrics: MetricsService
     loss: LossService
@@ -305,9 +303,6 @@ class RunBuilder:
                 raise RuntimeError("Rank zero did not provide a run identity")
         state.run_id, state.session_id = identity.run_id, identity.session_id
 
-        from sequifier.export.preflight import ensure_export_preflight
-
-        ensure_export_preflight(config, strategy)
         network = build_transformer_network(
             config,
             device=torch.device("cpu")
@@ -468,7 +463,6 @@ class RunBuilder:
             random=random_manager,
             integrations=integrations,
             evaluation=EvaluationService(loss_service, precision=precision),
-            exporting=ExportService(config, execution.rank),
             checkpoints=CheckpointService(
                 store,
                 strategy,

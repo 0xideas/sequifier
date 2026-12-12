@@ -101,25 +101,6 @@ def model_export_directory(config):
     return Path(config.outputs.model_path).with_suffix(".exports")
 
 
-def policy_graph_paths(config):
-    """Name the requested actor graphs within the model export set."""
-    prediction = config.run.export.prediction
-    if config.run_mode == "supervised" or not prediction or not prediction.onnx:
-        return {}
-    model = model_export_directory(config) / Path(config.outputs.model_path).name
-    names = [
-        name
-        for name, interface in config.interfaces.items()
-        if interface.policy is not None
-    ]
-    return {
-        name: model.with_suffix(".onnx")
-        if len(names) == 1
-        else model.with_name(f"{model.stem}-{name}.onnx")
-        for name in names
-    }
-
-
 def validate_training_destinations(
     config,
     checkpoint,
@@ -142,9 +123,6 @@ def validate_training_destinations(
         phases = config.phases
     else:
         phases = config.training_plan
-    if not group:
-        parent = config.parent if isinstance(config, ResolvedPolicyRun) else config
-        files.extend(policy_graph_paths(parent).values())
 
     deferred = getattr(config, "_rollout_plan", None)
     if deferred is not None and not group:

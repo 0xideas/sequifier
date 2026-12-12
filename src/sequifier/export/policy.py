@@ -79,7 +79,9 @@ class PolicyGraph(nn.Module):
                 value, latent, component, log_prob = _real_selection(
                     distribution, stochastic, uniform, draws[:, 2 + 2 * index]
                 )
-                decision.latents[name] = latent
+                # An unbounded action can be its own latent. ONNX requires a
+                # separate named graph result for each public output.
+                decision.latents[name] = latent.clone()
                 decision.components[name] = component
             else:
                 value, log_prob = _categorical_selection(
@@ -137,26 +139,24 @@ def _check_output(name, actual, expected):
         raise ValueError(f"ONNX output {name!r} differs from native policy execution")
 
 
-def export_policy_graphs(config, artifact, paths):
-    for name, path in paths.items():
-        with torch.random.fork_rng(devices=[]):
-            actor = load_policy(artifact, interface_name=name)
-        inputs, schema = policy_graph_schema(actor.interface, actor.config)
-        contract = artifact.model_config.values
-        metadata = {
-            POLICY_GRAPH_KEY: json.dumps(
-                {"interface": name, "version": ContractVersions.POLICY_ONNX}
-            ),
-            MODEL_CONFIG_KEY: onnx_model_config(contract, name),
-        }
-        graph = PolicyGraph(actor, inputs)
-        OnnxModelExporter().export_graph(
-            graph,
-            schema,
-            path,
-            interface_name=name,
-            batch_size=config.run.export.prediction.onnx.batch_size,
-            training=False,
-            validate_outputs=graph.validate_outputs,
-            metadata=metadata,
-        )
+def export_policy_graph(config, artifact, name, path):
+    actor = load_policy(artifact, interface_name=name)
+    inputs, schema = policy_graph_schema(actor.interface, actor.config)
+    contract = artifact.model_config.values
+    metadata = {
+        POLICY_GRAPH_KEY: json.dumps(
+            {"interface": name, "version": ContractVersions.POLICY_ONNX}
+        ),
+        MODEL_CONFIG_KEY: onnx_model_config(contract, name),
+    }
+    graph = PolicyGraph(actor, inputs)
+    OnnxModelExporter().export_graph(
+        graph,
+        schema,
+        path,
+        interface_name=name,
+        batch_size=config.run.export.prediction.onnx.batch_size,
+        training=False,
+        validate_outputs=graph.validate_outputs,
+        metadata=metadata,
+    )

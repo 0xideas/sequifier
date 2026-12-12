@@ -59,24 +59,3 @@ def dataset_artifact_prefix(
         model_log_directory(project_root, model_name, study_name)
         / f"{model_name}{suffix}"
     )
-
-
-@beartype
-def model_artifact_path(
-    project_root: str | Path,
-    model_name: str,
-    artifact: str,
-    extension: str,
-    *,
-    dataset_name: str | None = None,
-    dataset_count: int = 1,
-    study_name: str | None = None,
-) -> Path:
-    """Construct one canonical model or dataset-bound artifact path."""
-
-    suffix = f"-{dataset_name}" if dataset_count > 1 and dataset_name else ""
-    return (
-        artifact_directory(project_root, "models", study_name)
-        / f"{model_name}.exports"
-        / f"{model_name}{suffix}-{artifact}.{extension.lstrip('.')}"
-    )
