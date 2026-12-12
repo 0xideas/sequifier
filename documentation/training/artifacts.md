@@ -239,8 +239,8 @@ All inference routes accept `output.path` for one model. A relative path resolve
 under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
 `-part-NNN` to the stem inside the result directory. For example, `actions.csv` produces
 `actions/actions-part-000.csv` and subsequent parts as needed. Its probability
-files appear under `actions/probabilities/<target>/`. Policy prediction streams one file per table by default. Set `output.shard_size`
-to cap the number of decisions per file.
+files appear under `actions/probabilities/<target>/`. All tasks stream one file per nonempty table by default. Set `output.shard_size`
+to cap the number of rows per file.
 Every categorical probability part follows its prediction part’s row order.
 The inference batch size controls model execution independently of file boundaries.
 

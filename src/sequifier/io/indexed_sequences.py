@@ -3,6 +3,7 @@
 import json
 import os
 from bisect import bisect_right
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby, islice
@@ -144,7 +145,10 @@ class _ShardBuffer:
 class IndexedSequenceWriter:
     """Write each encoded sequence once, sharing its item shards across splits."""
 
-    def __init__(self, output_path):
+    def __init__(self, output_path, *, transient=False):
+        self.transient = transient
+        self.buffered_items = None
+        self.buffered_static = None
         self.destination = Path(output_path).absolute()
         self.destination.parent.mkdir(parents=True, exist_ok=True)
         if self.destination.exists():
@@ -207,7 +211,12 @@ class IndexedSequenceWriter:
             self.static.append(frame)
 
     def finish_items(self):
-        self.items.flush()
+        # A one-shot reader can consume the bounded Arrow buffer directly. Once
+        # a table has spilled, keep using the ordinary sharded reader for it.
+        if self.transient and not self.items.shards and self.items.tables:
+            self.buffered_items = _BufferedRows(pa.concat_tables(self.items.tables))
+        else:
+            self.items.flush()
         if (
             self.media
             and self.media.binding.prefix
@@ -219,7 +228,10 @@ class IndexedSequenceWriter:
                     schema={"sequenceId": pl.Int64},
                 )
             )
-        self.static.flush()
+        if self.transient and not self.static.shards and self.static.tables:
+            self.buffered_static = pl.DataFrame(pa.concat_tables(self.static.tables))
+        else:
+            self.static.flush()
         self.files.extend(self.root / name for name in self.items.shards)
         static_files = [self.root / name for name in self.static.shards]
         if len(static_files) == 1:
@@ -285,8 +297,44 @@ class IndexedSequenceWriter:
         }
         if provenance is not None:
             manifest["provenance"] = provenance
-        write_json(manifest_path, manifest)
+        if self.transient:
+            manifest["sequences"] = {str(k): v for k, v in self.sequences.items()}
+            if self.buffered_items is not None:
+                manifest["shards"]["buffer"] = self.items.spans
+            self.prediction = IndexedView(
+                self.destination / "dataset.json#predict",
+                self.destination / "dataset.json",
+                {"view": "predict", "ranges": [], "shards": list(self.shards)},
+                manifest,
+                self.buffered_items,
+                self.buffered_static,
+            )
+        else:
+            write_json(manifest_path, manifest)
         os.rename(self.root, self.destination)
+
+    def prediction_view(self):
+        if self.transient:
+            return self.prediction
+        return IndexedView.load(self.destination / "dataset.json#predict")
+
+
+class _BufferedRows:
+    """One bounded group with the same range operations as a Parquet shard."""
+
+    def __init__(self, table):
+        self.table = table
+        self.columns = table.column_names
+        self.offsets = [0, len(table)]
+
+    def locate(self, row):
+        return 0, row
+
+    def read(self, start, stop, columns):
+        return pl.DataFrame(self.table.select(columns).slice(start, stop - start))
+
+    def read_row_group(self, group, columns):
+        return self.table.select(columns)
 
 
 @dataclass
@@ -295,6 +343,8 @@ class IndexedView:
     manifest_path: Path
     view: dict
     dataset: dict
+    buffered_items: _BufferedRows | None = None
+    buffered_static: pl.DataFrame | None = None
 
     @classmethod
     def load(cls, path):
@@ -347,6 +397,8 @@ class IndexedView:
 
     @cached_property
     def item_shards(self):
+        if self.buffered_items is not None:
+            return {"buffer": self.buffered_items}
         return {name: ParquetRows(self.root / name) for name in self.view["shards"]}
 
     def dependencies(self):
@@ -392,6 +444,11 @@ class IndexedView:
     @property
     def static_path(self):
         return self._metadata.static_features_path
+
+    def scan_static(self):
+        if self.buffered_static is not None:
+            return self.buffered_static.lazy()
+        return pl.scan_parquet(self.static_path)
 
     def image_store(self, sources=None, prefix=None, *, project_root=None):
         from sequifier.io.images import ImageStore
@@ -475,7 +532,11 @@ class IndexedView:
                 )
 
         resources = set()
-        resources.update(shard.path for shard in self.item_shards.values())
+        resources.update(
+            shard.path
+            for shard in self.item_shards.values()
+            if isinstance(shard, ParquetRows)
+        )
         for source in metadata.image_sources.values():
             indexes = [source.time_index_path, *source.video_index_paths.values()]
             if metadata.indexed_inline_media == bool(source.path) or (
@@ -507,11 +568,11 @@ class IndexedView:
             )
         if prefix and metadata.indexed_inline_media:
             columns.add(PREFIX_IMAGE)
-        if not self.static_path:
+        if not self.static_path and self.buffered_static is None:
             if columns:
                 raise ValueError(f"{self.path}: static features require a static table")
             return
-        static = pl.scan_parquet(self.static_path)
+        static = self.scan_static()
         if missing := (columns | {"sequenceId"}) - set(static.collect_schema().names()):
             raise ValueError(
                 f"{self.path}: static table lacks columns: {sorted(missing)}"
@@ -524,8 +585,12 @@ class IndexedView:
         masks = {depth_mask_metadata_key(name) for name in metadata.depth_layouts.root}
         coordinates = {"sequenceId", "itemPosition"}
         for shard in self.item_shards.values():
-            location = shard.path
-            schema = pl.scan_parquet(shard.path).collect_schema()
+            if isinstance(shard, ParquetRows):
+                location = shard.path
+                schema = pl.scan_parquet(shard.path).collect_schema()
+            else:
+                location = self.path
+                schema = pl.DataFrame(shard.table).schema
             aliases = self.dataset["metadata"].get("indexed_column_aliases", {})
             if missing := {
                 name for name in required if aliases.get(name, name) not in schema
@@ -867,7 +932,12 @@ class IndexedImageStore:
             groups.setdefault(group, []).append((row, step, offset))
 
         for path, groups in requests.items():
-            with pq.ParquetFile(self.view.root / path) as file:
+            reader = self.view.item_shards[path]
+            with (
+                pq.ParquetFile(reader.path)
+                if isinstance(reader, ParquetRows)
+                else nullcontext(reader)
+            ) as file:
                 for group, requests_in_group in groups.items():
                     batch_rows, batch_steps, offsets = zip(*requests_in_group)
                     table = file.read_row_group(group, columns=list(fields))
@@ -894,7 +964,7 @@ class IndexedImageStore:
         if self.prefix is not None:
             ids = sequence_ids.tolist()
             rows = (
-                pl.scan_parquet(self.view.static_path)
+                self.view.scan_static()
                 .filter(pl.col("sequenceId").is_in(ids))
                 .select("sequenceId", PREFIX_IMAGE)
                 .collect()

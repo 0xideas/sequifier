@@ -85,11 +85,6 @@ class DependencyIndex:
             expanded.add((run.publication, output))
             print(f"{self.display(output)} ← {self.describe(run)}")
             for item in run.inputs:
-                if (
-                    item.kind == "model"
-                    and run.output_models.get(output, item.path) != item.path
-                ):
-                    continue
                 source = self.runs.get(item.publication)
                 stamp = item.observation or {}
                 version = source.publication if source else "observed input"
@@ -108,7 +103,7 @@ class DependencyIndex:
             new = set(incoming) - inputs[key]
             if new:
                 inputs[key].update(new)
-                for output in self.runs[key].affected_outputs(new):
+                for output in self.runs[key].outputs:
                     if output in outputs[key]:
                         continue
                     outputs[key].add(output)
@@ -145,11 +140,7 @@ class DependencyIndex:
             print(
                 f"Recorded {description} from {self.describe(run)} → {self.display(run.destination)}"
             )
-            models = [
-                self.display(a.path)
-                for a in run.inputs
-                if a.kind == "model" and run.output_models.get(path, a.path) == a.path
-            ]
+            models = [self.display(a.path) for a in run.inputs if a.kind == "model"]
             if models:
                 print("  Used model: " + brief(models))
         if not direct:
@@ -159,10 +150,7 @@ class DependencyIndex:
         inputs, outputs = self.downstream(direct)
         for key, used in inputs.items():
             run = self.runs[key]
-            targets = {item.path for item in outputs[key]}
             destination = self.display(run.destination)
-            if run.output_models and run.destination not in targets:
-                destination = brief(self.display(p) for p in sorted(targets))
             reasons = [
                 self.display(p) + ("" if p.exists() else " (missing)")
                 for p in sorted({item.path for item in used})

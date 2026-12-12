@@ -3,7 +3,7 @@ import os
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 import numpy as np
 import onnxruntime
@@ -32,11 +32,10 @@ from sequifier.helpers import (
 )
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
-    note_output_part,
+    inference_table_writer,
     probability_table,
     table_members,
 )
-from sequifier.io.inference_workspace import write_inference_data as write_data
 from sequifier.io.output_paths import inference_part_path
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.io.pt_payload import StoredTensorBatch
@@ -200,7 +199,7 @@ def _seed_inference(config):
 
 
 @beartype
-def load_pt_dataset(data_path: str, partition=(0, 1)) -> Iterator[Any]:
+def load_pt_dataset(data_path: str) -> Iterator[Any]:
     """Yield the assigned sorted top-level PT files."""
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
     from sequifier.config.metadata import validate_persisted_metadata_versions
@@ -215,16 +214,16 @@ def load_pt_dataset(data_path: str, partition=(0, 1)) -> Iterator[Any]:
         validate_persisted_metadata_versions(metadata)
         layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
         classes = metadata["n_classes"]
-    for pt_file in pt_files[partition[0] :: partition[1]]:
+    for pt_file in pt_files:
         yield load_pt_payload(pt_file, layouts=layouts, n_classes=classes)
 
 
 @beartype
-def load_parquet_folder_dataset(data_path: str, partition=(0, 1)) -> Iterator[Any]:
+def load_parquet_folder_dataset(data_path: str) -> Iterator[Any]:
     """Yield the assigned sorted top-level Parquet files."""
     parquet_files = table_members(data_path, "parquet")
 
-    for parquet_file in parquet_files[partition[0] :: partition[1]]:
+    for parquet_file in parquet_files:
         yield pl.read_parquet(parquet_file)
 
 
@@ -368,7 +367,7 @@ def _windowed_inference_batch_from_storage(
         input_starts,
         config.image_store(),
     )
-    static = table_for_config(config)
+    static = config._static_table or table_for_config(config)
     if static is not None:
         inputs.update(static.lookup(payload.sequence_ids[stored_rows]))
     return WindowedInferenceBatch(
@@ -466,7 +465,7 @@ def _windowed_inference_batch(
     raise TypeError(f"Unsupported preprocessed inference chunk: {type(data).__name__}")
 
 
-def _indexed_inference_batches(config, partition=(0, 1)):
+def _indexed_inference_batches(config):
     from sequifier.objectives import get_objective_class
 
     view = config._indexed_view
@@ -498,16 +497,11 @@ def _indexed_inference_batches(config, partition=(0, 1)):
         config.input_columns,
         config.storage_layout.window_length,
         entries,
-        partition=partition,
     )
 
 
 @beartype
-def infer_worker(
-    config: ResolvedInferenceConfig,
-    *,
-    partition=(0, 1),
-):
+def infer_worker(config: ResolvedInferenceConfig):
     """Load data, instantiate models, and run the configured inference mode."""
     indexed = getattr(config, "_indexed_view", None) is not None
     if getattr(config, "input_layout", "auto") == "raw" and not indexed:
@@ -526,11 +520,15 @@ def infer_worker(
                 }
             )
             config._indexed_view = view
-            return infer_worker(config, partition=partition)
-    if config.run.execution.parallel is not None:
-        from sequifier.io.parallel_inference import run_parallel_inference
+            if view.buffered_static is not None and config.static_columns:
+                from sequifier.io.static_features import StaticFeatureTable
 
-        return run_parallel_inference(config)
+                config._static_table = StaticFeatureTable(
+                    view.buffered_static,
+                    tuple(config.static_columns),
+                    tuple(config.column_data_types[c] for c in config.static_columns),
+                )
+            return infer_worker(config)
     logger.info(f"Reading data from '{config.data_path}'...")
     is_folder_input = not indexed and os.path.isdir(
         normalize_path(config.data_path, config.project_root)
@@ -554,34 +552,32 @@ def infer_worker(
             )
         ]
 
-    for model in config._models:
-        if indexed:
-            dataset = _indexed_inference_batches(config, partition)
-        elif is_folder_input:
-            if config.read_format == "pt":
-                dataset = load_pt_dataset(config.data_path, partition)
-            elif config.read_format == "parquet":
-                dataset = load_parquet_folder_dataset(config.data_path, partition)
+    if indexed:
+        dataset = _indexed_inference_batches(config)
+    elif is_folder_input:
+        if config.read_format == "pt":
+            dataset = load_pt_dataset(config.data_path)
+        elif config.read_format == "parquet":
+            dataset = load_parquet_folder_dataset(config.data_path)
+    if dataset is None:
+        raise ValueError(f"Unsupported input type or read format: {config.read_format}")
+    model = config._model
+    model_id = Path(model.path).stem
+    logger.info(f"Inferring for {model_id}")
+    if config.run.execution.parallel:
+        from sequifier.io.parallel_inference import parallel_results
 
-        if dataset is None:
-            raise Exception(
-                f"Unsupported input type or read format: {config.read_format}"
-            )
-
+        batches = parallel_results(config, dataset)
+    else:
         inferer = Inferer(config, model)
-        column_data_types = _torch_column_types(config)
-
-        model_id = Path(model.path).stem
-
-        logger.info(f"Inferring for {model_id}")
-        if config.task == "forecast":
-            infer_generative(
-                config, inferer, model_id, dataset, column_data_types, partition
+        column_types = _torch_column_types(config)
+        if config.rollout is not None:
+            return infer_numeric_rollout(
+                config, inferer, model_id, dataset, column_types
             )
-        if config.task == "embedding":
-            infer_embedding(
-                config, inferer, model_id, dataset, column_data_types, partition
-            )
+        score = infer_embedding if config.task == "embedding" else infer_generative
+        batches = (score(config, inferer, data, column_types) for data in dataset)
+    write_prediction_batches(config, model_id, batches)
 
     logger.info("--- Inference Complete ---")
 
@@ -742,7 +738,7 @@ def inference_output_path(
     *,
     config: InferenceExecutionConfig | None = None,
 ) -> str:
-    """Resolve an output path and record the model and input part it represents."""
+    """Resolve a public output shard."""
     destination, label = _inference_destination(
         project_root,
         write_format,
@@ -755,371 +751,334 @@ def inference_output_path(
     )
     if config is not None:
         config.validate_output_destination(destination, label=label)
-    note_output_part(destination, model_id, data_id)
     return str(destination)
 
 
-@beartype
-def infer_embedding(
-    config: "ResolvedInferenceConfig",
-    inferer: "Inferer",
-    model_id: str,
-    dataset: Union[list[Any], Iterator[Any]],
-    column_data_types: dict[str, torch.dtype],
-    partition=(0, 1),
-) -> None:
-    """Write embeddings for each dataset chunk."""
-    for local_index, data in enumerate(dataset):
-        data_id = partition[0] + local_index * partition[1]
-        prediction_length = inferer.prediction_length
-        windowed = _windowed_inference_batch(config, data, column_data_types)
-        if windowed.sequence_ids.numel() == 0:
-            continue
-        embeddings = inferer.infer_embedding(
-            {key: value.numpy() for key, value in windowed.inputs.items()},
-            metadata={key: value.numpy() for key, value in windowed.metadata.items()},
-            column_data_types=column_data_types,
-        )
-        model_start_positions = windowed.model_start_positions.numpy()
-        if config.aligned_data_path:
-            # The embedding at each selected model position represents the
-            # context used to predict its corresponding target position.
-            final_positions = calculate_item_positions(
-                model_start_positions,
-                config.window_view.context_length,
-                prediction_length,
-                config.training_objective,
-                config.window_view.target_offset,
-            )
-            valid_prediction_mask = _flatten_valid_mask(
-                config, windowed.metadata, prediction_length
-            )
-        else:
-            base_offsets = np.arange(
-                config.window_view.context_length - prediction_length,
-                config.window_view.context_length,
-            )
-            base_positions_repeated = np.repeat(
-                model_start_positions, prediction_length
-            )
-            final_positions = base_positions_repeated + np.tile(
-                base_offsets, len(model_start_positions)
-            )
-            valid_prediction_mask = _flatten_valid_mask(
-                config,
-                windowed.metadata,
-                prediction_length,
-                mask_key="attention_valid_mask",
-            )
-        split_starts_repeated = np.repeat(
-            windowed.split_start_positions.numpy(), prediction_length
-        )
-        split_ends_repeated = np.repeat(
-            windowed.split_end_positions.numpy(), prediction_length
-        )
-        valid_prediction_mask &= (final_positions >= split_starts_repeated) & (
-            final_positions < split_ends_repeated
-        )
-        sequence_ids_repeated = np.repeat(
-            windowed.sequence_ids.numpy(),
-            prediction_length,
-        )
-        subsequence_ids_repeated = np.repeat(
-            windowed.subsequence_ids.numpy(),
-            prediction_length,
-        )
-        window_offsets_repeated = np.repeat(
-            windowed.window_start_offsets.numpy(),
-            prediction_length,
-        )
-        embeddings = _apply_valid_prediction_mask(
-            embeddings, valid_prediction_mask, "embeddings"
-        )
-        final_positions = _apply_valid_prediction_mask(
-            final_positions, valid_prediction_mask, "itemPosition"
-        )
-        sequence_ids_repeated = _apply_valid_prediction_mask(
-            sequence_ids_repeated, valid_prediction_mask, "sequenceId"
-        )
-        subsequence_ids_repeated = _apply_valid_prediction_mask(
-            subsequence_ids_repeated, valid_prediction_mask, "subsequenceId"
-        )
-        window_offsets_repeated = _apply_valid_prediction_mask(
-            window_offsets_repeated,
-            valid_prediction_mask,
-            "windowStartOffset",
-        )
+def write_prediction_batches(config, model_id, batches):
+    """Split aligned rows only at requested output boundaries."""
+    kind = "embeddings" if config.task == "embedding" else "predictions"
+    part = 0
+    used = 0
+    limit = config.shard_size
+    with ExitStack() as stack:
 
-        embeddings_df = pl.DataFrame(
-            {
-                "sequenceId": sequence_ids_repeated,
-                "subsequenceId": subsequence_ids_repeated,
-                "windowStartOffset": window_offsets_repeated,
-                "itemPosition": final_positions,
-                **dict(
-                    zip(
-                        [str(v) for v in range(embeddings.shape[1])],
-                        [embeddings[:, i] for i in range(embeddings.shape[1])],
-                    )
-                ),
-            }
-        )
-
-        embeddings_path = inference_output_path(
-            config.project_root,
-            config.write_format,
-            "embeddings",
-            model_id,
-            data_id,
-            output_path=config.output_path,
-            config=config,
-        )
-        logger.info(f"Writing embeddings to '{embeddings_path}'")
-        write_data(
-            embeddings_df,
-            embeddings_path,
-            config.write_format,
-        )
-
-
-@beartype
-def infer_generative(
-    config: "ResolvedInferenceConfig",
-    inferer: "Inferer",
-    model_id: str,
-    dataset: Union[list[Any], Iterator[Any]],
-    column_data_types: dict[str, torch.dtype],
-    partition=(0, 1),
-):
-    """Write generative predictions/probabilities for each dataset chunk."""
-    if config.rollout is not None:
-        infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
-        return
-    for local_index, data in enumerate(dataset):
-        data_id = partition[0] + local_index * partition[1]
-        if config.generation_steps is not None and isinstance(data, pl.DataFrame):
-            data = _autoregressive_seed_dataframe(config, data)
-        windowed = _windowed_inference_batch(config, data, column_data_types)
-        if windowed.sequence_ids.numel() == 0:
-            continue
-        total_steps = config.generation_steps or 1
-        probs, preds = forecast_steps(
-            config, inferer, windowed, column_data_types, total_steps
-        )
-
-        if total_steps == 1:
-            output_count_per_window = inferer.prediction_length
-            valid_prediction_mask = _flatten_valid_mask(
-                config,
-                windowed.metadata,
-                inferer.prediction_length,
+        def open_table(target=None):
+            path = inference_output_path(
+                config.project_root,
+                config.write_format,
+                "probabilities" if target is not None else kind,
+                model_id,
+                part,
+                target,
+                output_path=config.output_path,
+                config=config,
             )
-            item_positions_for_preds = calculate_item_positions(
-                windowed.model_start_positions.numpy(),
-                config.window_view.context_length,
-                inferer.prediction_length,
-                config.training_objective,
-                config.window_view.target_offset,
-            )
-        else:
-            output_count_per_window = total_steps
-            valid_prediction_mask = np.repeat(
-                _flatten_valid_mask(config, windowed.metadata, 1),
-                total_steps,
-            )
-            first_positions = (
-                windowed.model_start_positions.numpy()
-                + config.window_view.context_length
-                + config.window_view.target_offset
-                - 1
-            )
-            item_positions_for_preds = np.concatenate(
-                [np.arange(start, start + total_steps) for start in first_positions]
+            return stack.enter_context(
+                inference_table_writer(path, config.write_format)
             )
 
-        sequence_ids_for_preds = np.repeat(
-            windowed.sequence_ids.numpy(),
-            output_count_per_window,
-        )
-        subsequence_ids_for_preds = np.repeat(
-            windowed.subsequence_ids.numpy(),
-            output_count_per_window,
-        )
-        window_offsets_for_preds = np.repeat(
-            windowed.window_start_offsets.numpy(),
-            output_count_per_window,
-        )
-
-        if inferer.decode_categories:
-            for target_column, predictions in preds.items():
-                if target_column in inferer.index_map:
-                    preds[target_column] = np.array(
-                        [inferer.index_map[target_column][i] for i in predictions.flat]
-                    ).reshape(predictions.shape)
-
-        for target_column, predictions in preds.items():
-            if inferer.target_column_types.get(target_column) == "real":
-                preds[target_column] = inferer.invert_normalization(
-                    predictions, target_column
-                )
-
-        assert valid_prediction_mask is not None
-        # A static head emits once per window. Only the last output row owns it.
-        static_targets = set()
-        for name, values in preds.items():
-            if (
-                output_count_per_window > 1
-                and len(values) == windowed.sequence_ids.numel()
-            ):
-                static_targets.add(name)
-                preds[name] = np.repeat(values.reshape(-1), output_count_per_window)
-                if probs is not None and name in probs:
-                    values_per_window = probs[name]
-                    aligned = np.full(
-                        (
-                            len(values),
-                            output_count_per_window,
-                            values_per_window.shape[-1],
-                        ),
-                        np.nan,
-                        dtype=values_per_window.dtype,
-                    )
-                    aligned[:, -1] = values_per_window
-                    probs[name] = aligned.reshape(-1, values_per_window.shape[-1])
-
-        sequence_ids_for_preds = _apply_valid_prediction_mask(
-            sequence_ids_for_preds, valid_prediction_mask, "sequenceId"
-        )
-        subsequence_ids_for_preds = _apply_valid_prediction_mask(
-            subsequence_ids_for_preds,
-            valid_prediction_mask,
-            "subsequenceId",
-        )
-        window_offsets_for_preds = _apply_valid_prediction_mask(
-            window_offsets_for_preds,
-            valid_prediction_mask,
-            "windowStartOffset",
-        )
-        item_positions_for_preds = _apply_valid_prediction_mask(
-            item_positions_for_preds, valid_prediction_mask, "itemPosition"
-        )
-        preds = _apply_valid_prediction_mask_to_dict(
-            preds, valid_prediction_mask, "preds"
-        )
-        probs = _apply_valid_prediction_mask_to_dict(
-            probs, valid_prediction_mask, "probs"
-        )
-
-        if config.output_probabilities:
-            assert probs is not None
-
-            for target_column in inferer.target_columns:
-                if inferer.target_column_types[target_column] == "categorical":
-                    probabilities_path = inference_output_path(
-                        config.project_root,
-                        config.write_format,
-                        "probabilities",
-                        model_id,
-                        data_id,
-                        target_column,
-                        output_path=config.output_path,
-                        config=config,
-                    )
-                    logger.info(f"Writing probabilities to '{probabilities_path}'")
-                    decoder_ids = inferer.target_decoder_ids.get(
-                        target_column, range(probs[target_column].shape[-1])
-                    )
-                    labels = [inferer.index_map[target_column][i] for i in decoder_ids]
-                    values = probs[target_column]
-                    if values.ndim == 3:
-                        layout = (
-                            config.dataset_metadata.depth_layouts.layout_for_column(
-                                target_column
-                            )
-                        )
-                        if layout is None:
-                            raise ValueError(
-                                f"Depth probabilities require a layout for {target_column}"
-                            )
-                        labels = [
-                            f"{label}[{i + layout.position_base}]"
-                            for i in range(layout.max_depth_length)
-                            for label in labels
-                        ]
-                        values = values.reshape(len(values), -1)
-                    write_data(
-                        probability_table(labels, values),
-                        probabilities_path,
-                        config.write_format,
-                    )
-
-        assert preds is not None
-        coordinates = {"itemPosition": item_positions_for_preds}
-        if (
-            config.window_view.target_offset == 1
-            and config.training_objective in {"causal", "final_value", "policy"}
-            and inferer.prediction_length == 1
-        ):
-            coordinates = next_item_coordinates(item_positions_for_preds - 1)
-        columns = {}
-        static_present = None
-        if static_targets:
-            last_window_row = np.zeros_like(valid_prediction_mask)
-            last_window_row[output_count_per_window - 1 :: output_count_per_window] = (
-                True
-            )
-            static_present = last_window_row[valid_prediction_mask]
-        for target in inferer.target_columns:
-            layout = config.dataset_metadata.depth_layouts.layout_for_column(target)
-            if layout is None:
-                values = preds[target].reshape(-1)
-                columns[target] = (
-                    _nullable_prediction_column(values, static_present)
-                    if static_present is not None and target in static_targets
-                    else values
-                )
+        writers = {}
+        for result in batches:
+            if result is None:
                 continue
-            layout_name = config.dataset_metadata.depth_layouts.column_to_layout[target]
-            occupied = (
-                preds[f"depth_occupancy:{layout_name}"].reshape(
-                    -1, layout.max_depth_length
+            frame, probabilities = result
+            offset = 0
+            while offset < frame.height:
+                if not writers:
+                    writers = {None: open_table()}
+                    writers.update({name: open_table(name) for name in probabilities})
+                size = frame.height - offset
+                if limit is not None:
+                    size = min(size, limit - used)
+                for target, append in writers.items():
+                    table = frame if target is None else probabilities[target]
+                    append(table.slice(offset, size))
+                offset += size
+                used += size
+                if used == limit:
+                    stack.close()
+                    writers.clear()
+                    used = 0
+                    part += 1
+
+
+def infer_embedding(config, inferer, data, column_data_types):
+    prediction_length = inferer.prediction_length
+    windowed = _windowed_inference_batch(config, data, column_data_types)
+    if windowed.sequence_ids.numel() == 0:
+        return None
+    embeddings = inferer.infer_embedding(
+        {key: value.numpy() for key, value in windowed.inputs.items()},
+        metadata={key: value.numpy() for key, value in windowed.metadata.items()},
+        column_data_types=column_data_types,
+    )
+    model_start_positions = windowed.model_start_positions.numpy()
+    if config.aligned_data_path:
+        # The embedding at each selected model position represents the
+        # context used to predict its corresponding target position.
+        final_positions = calculate_item_positions(
+            model_start_positions,
+            config.window_view.context_length,
+            prediction_length,
+            config.training_objective,
+            config.window_view.target_offset,
+        )
+        valid_prediction_mask = _flatten_valid_mask(
+            config, windowed.metadata, prediction_length
+        )
+    else:
+        base_offsets = np.arange(
+            config.window_view.context_length - prediction_length,
+            config.window_view.context_length,
+        )
+        base_positions_repeated = np.repeat(model_start_positions, prediction_length)
+        final_positions = base_positions_repeated + np.tile(
+            base_offsets, len(model_start_positions)
+        )
+        valid_prediction_mask = _flatten_valid_mask(
+            config,
+            windowed.metadata,
+            prediction_length,
+            mask_key="attention_valid_mask",
+        )
+    split_starts_repeated = np.repeat(
+        windowed.split_start_positions.numpy(), prediction_length
+    )
+    split_ends_repeated = np.repeat(
+        windowed.split_end_positions.numpy(), prediction_length
+    )
+    valid_prediction_mask &= (final_positions >= split_starts_repeated) & (
+        final_positions < split_ends_repeated
+    )
+    sequence_ids_repeated = np.repeat(
+        windowed.sequence_ids.numpy(),
+        prediction_length,
+    )
+    subsequence_ids_repeated = np.repeat(
+        windowed.subsequence_ids.numpy(),
+        prediction_length,
+    )
+    window_offsets_repeated = np.repeat(
+        windowed.window_start_offsets.numpy(),
+        prediction_length,
+    )
+    embeddings = _apply_valid_prediction_mask(
+        embeddings, valid_prediction_mask, "embeddings"
+    )
+    final_positions = _apply_valid_prediction_mask(
+        final_positions, valid_prediction_mask, "itemPosition"
+    )
+    sequence_ids_repeated = _apply_valid_prediction_mask(
+        sequence_ids_repeated, valid_prediction_mask, "sequenceId"
+    )
+    subsequence_ids_repeated = _apply_valid_prediction_mask(
+        subsequence_ids_repeated, valid_prediction_mask, "subsequenceId"
+    )
+    window_offsets_repeated = _apply_valid_prediction_mask(
+        window_offsets_repeated,
+        valid_prediction_mask,
+        "windowStartOffset",
+    )
+
+    embeddings_df = pl.DataFrame(
+        {
+            "sequenceId": sequence_ids_repeated,
+            "subsequenceId": subsequence_ids_repeated,
+            "windowStartOffset": window_offsets_repeated,
+            "itemPosition": final_positions,
+            **dict(
+                zip(
+                    [str(v) for v in range(embeddings.shape[1])],
+                    [embeddings[:, i] for i in range(embeddings.shape[1])],
                 )
-                >= 0
-            )
-            values = preds[target].reshape(-1, layout.max_depth_length)
-            for slot in range(layout.max_depth_length):
-                position = slot + layout.position_base
-                columns[f"{target}[{position}]"] = _nullable_prediction_column(
-                    values[:, slot], occupied[:, slot]
-                )
-                columns[f"depth_occupancy:{layout_name}[{position}]"] = occupied[
-                    :, slot
-                ]
-        predictions = pl.DataFrame(
-            {
-                "sequenceId": sequence_ids_for_preds,
-                "subsequenceId": subsequence_ids_for_preds,
-                "windowStartOffset": window_offsets_for_preds,
-                **coordinates,
-                **columns,
-            }
+            ),
+        }
+    )
+
+    return embeddings_df, {}
+
+
+def infer_generative(config, inferer, data, column_data_types):
+    if config.generation_steps is not None and isinstance(data, pl.DataFrame):
+        data = _autoregressive_seed_dataframe(config, data)
+    windowed = _windowed_inference_batch(config, data, column_data_types)
+    if windowed.sequence_ids.numel() == 0:
+        return None
+    total_steps = config.generation_steps or 1
+    probs, preds = forecast_steps(
+        config, inferer, windowed, column_data_types, total_steps
+    )
+
+    if total_steps == 1:
+        output_count_per_window = inferer.prediction_length
+        valid_prediction_mask = _flatten_valid_mask(
+            config,
+            windowed.metadata,
+            inferer.prediction_length,
+        )
+        item_positions_for_preds = calculate_item_positions(
+            windowed.model_start_positions.numpy(),
+            config.window_view.context_length,
+            inferer.prediction_length,
+            config.training_objective,
+            config.window_view.target_offset,
+        )
+    else:
+        output_count_per_window = total_steps
+        valid_prediction_mask = np.repeat(
+            _flatten_valid_mask(config, windowed.metadata, 1),
+            total_steps,
+        )
+        first_positions = (
+            windowed.model_start_positions.numpy()
+            + config.window_view.context_length
+            + config.window_view.target_offset
+            - 1
+        )
+        item_positions_for_preds = np.concatenate(
+            [np.arange(start, start + total_steps) for start in first_positions]
         )
 
-        predictions_path = inference_output_path(
-            config.project_root,
-            config.write_format,
-            "predictions",
-            model_id,
-            data_id,
-            output_path=config.output_path,
-            config=config,
+    sequence_ids_for_preds = np.repeat(
+        windowed.sequence_ids.numpy(),
+        output_count_per_window,
+    )
+    subsequence_ids_for_preds = np.repeat(
+        windowed.subsequence_ids.numpy(),
+        output_count_per_window,
+    )
+    window_offsets_for_preds = np.repeat(
+        windowed.window_start_offsets.numpy(),
+        output_count_per_window,
+    )
+
+    if inferer.decode_categories:
+        for target_column, predictions in preds.items():
+            if target_column in inferer.index_map:
+                preds[target_column] = np.array(
+                    [inferer.index_map[target_column][i] for i in predictions.flat]
+                ).reshape(predictions.shape)
+
+    for target_column, predictions in preds.items():
+        if inferer.target_column_types.get(target_column) == "real":
+            preds[target_column] = inferer.invert_normalization(
+                predictions, target_column
+            )
+
+    assert valid_prediction_mask is not None
+    # A static head emits once per window. Only the last output row owns it.
+    static_targets = set()
+    for name, values in preds.items():
+        if output_count_per_window > 1 and len(values) == windowed.sequence_ids.numel():
+            static_targets.add(name)
+            preds[name] = np.repeat(values.reshape(-1), output_count_per_window)
+            if probs is not None and name in probs:
+                values_per_window = probs[name]
+                aligned = np.full(
+                    (
+                        len(values),
+                        output_count_per_window,
+                        values_per_window.shape[-1],
+                    ),
+                    np.nan,
+                    dtype=values_per_window.dtype,
+                )
+                aligned[:, -1] = values_per_window
+                probs[name] = aligned.reshape(-1, values_per_window.shape[-1])
+
+    sequence_ids_for_preds = _apply_valid_prediction_mask(
+        sequence_ids_for_preds, valid_prediction_mask, "sequenceId"
+    )
+    subsequence_ids_for_preds = _apply_valid_prediction_mask(
+        subsequence_ids_for_preds,
+        valid_prediction_mask,
+        "subsequenceId",
+    )
+    window_offsets_for_preds = _apply_valid_prediction_mask(
+        window_offsets_for_preds,
+        valid_prediction_mask,
+        "windowStartOffset",
+    )
+    item_positions_for_preds = _apply_valid_prediction_mask(
+        item_positions_for_preds, valid_prediction_mask, "itemPosition"
+    )
+    preds = _apply_valid_prediction_mask_to_dict(preds, valid_prediction_mask, "preds")
+    probs = _apply_valid_prediction_mask_to_dict(probs, valid_prediction_mask, "probs")
+
+    tables = {}
+    if config.output_probabilities:
+        assert probs is not None
+
+        for target_column in inferer.target_columns:
+            if inferer.target_column_types[target_column] == "categorical":
+                decoder_ids = inferer.target_decoder_ids.get(
+                    target_column, range(probs[target_column].shape[-1])
+                )
+                labels = [inferer.index_map[target_column][i] for i in decoder_ids]
+                values = probs[target_column]
+                if values.ndim == 3:
+                    layout = config.dataset_metadata.depth_layouts.layout_for_column(
+                        target_column
+                    )
+                    if layout is None:
+                        raise ValueError(
+                            f"Depth probabilities require a layout for {target_column}"
+                        )
+                    labels = [
+                        f"{label}[{i + layout.position_base}]"
+                        for i in range(layout.max_depth_length)
+                        for label in labels
+                    ]
+                    values = values.reshape(len(values), -1)
+                tables[target_column] = probability_table(labels, values)
+
+    assert preds is not None
+    coordinates = {"itemPosition": item_positions_for_preds}
+    if (
+        config.window_view.target_offset == 1
+        and config.training_objective in {"causal", "final_value", "policy"}
+        and inferer.prediction_length == 1
+    ):
+        coordinates = next_item_coordinates(item_positions_for_preds - 1)
+    columns = {}
+    static_present = None
+    if static_targets:
+        last_window_row = np.zeros_like(valid_prediction_mask)
+        last_window_row[output_count_per_window - 1 :: output_count_per_window] = True
+        static_present = last_window_row[valid_prediction_mask]
+    for target in inferer.target_columns:
+        layout = config.dataset_metadata.depth_layouts.layout_for_column(target)
+        if layout is None:
+            values = preds[target].reshape(-1)
+            columns[target] = (
+                _nullable_prediction_column(values, static_present)
+                if static_present is not None and target in static_targets
+                else values
+            )
+            continue
+        layout_name = config.dataset_metadata.depth_layouts.column_to_layout[target]
+        occupied = (
+            preds[f"depth_occupancy:{layout_name}"].reshape(-1, layout.max_depth_length)
+            >= 0
         )
-        logger.info(f"Writing predictions to '{predictions_path}'")
-        write_data(
-            predictions,
-            predictions_path,
-            config.write_format,
-        )
+        values = preds[target].reshape(-1, layout.max_depth_length)
+        for slot in range(layout.max_depth_length):
+            position = slot + layout.position_base
+            columns[f"{target}[{position}]"] = _nullable_prediction_column(
+                values[:, slot], occupied[:, slot]
+            )
+            columns[f"depth_occupancy:{layout_name}[{position}]"] = occupied[:, slot]
+    predictions = pl.DataFrame(
+        {
+            "sequenceId": sequence_ids_for_preds,
+            "subsequenceId": subsequence_ids_for_preds,
+            "windowStartOffset": window_offsets_for_preds,
+            **coordinates,
+            **columns,
+        }
+    )
+
+    return predictions, tables
 
 
 def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types):

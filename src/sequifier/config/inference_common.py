@@ -28,7 +28,8 @@ class InferenceExecutionConfig(ConfigModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
-    model_paths: list[str] = Field(min_length=1)
+    model_paths: list[str] = Field(min_length=1, max_length=1)
+    shard_size: int | None = Field(default=None, gt=0)
     model_interface: str | None = None
     read_format: str = "parquet"
     write_format: str = "csv"
@@ -108,8 +109,6 @@ class InferenceExecutionConfig(ConfigModel):
     def validate_resources(self):
         if self.run.execution.parallel and self.rollout is not None:
             raise ValueError("parallel inference requires offline inputs")
-        if self.output_path is not None and len(self.model_paths) != 1:
-            raise ValueError("output_path requires exactly one model path")
         rollout = self.rollout
         if rollout is not None:
             manifest = rollout.output.manifest_path

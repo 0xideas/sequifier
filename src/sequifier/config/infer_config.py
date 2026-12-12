@@ -520,13 +520,11 @@ def _resolve_inference_request(public_request, config_path):
         authored_values["training_config_path"] = str(
             (Path(root) / route_path).absolute()
         )
-    models = []
     request = InferenceConfig.model_validate(authored_values)
     authored_values["run"] = request.run.model_dump(mode="python", exclude_unset=True)
 
     project_root = request.project_root
     selected_metadata = None
-    sources: list[InferenceMetadataSource] = []
 
     dataset_name = request.dataset
     training_config_path = request.training_config_path
@@ -593,30 +591,26 @@ def _resolve_inference_request(public_request, config_path):
             selected_metadata = part.metadata
 
     autoregressive_decoder_targets: set[str] = set()
-    for model_path in request.model_paths:
-        model = ResolvedInferenceModel.load(
-            normalize_path(model_path, project_root),
-            interface_name=authored_values.get("model_interface"),
-            task=request.task,
-        )
-        models.append(model)
-        execution, interface_name = model.execution, model.interface_name
-        interface = execution.interface(interface_name)
-        decoder = interface.decoder
-        branches = (
-            decoder.branches.values() if decoder.type == "composite" else (decoder,)
-        )
-        autoregressive_decoder_targets.update(
-            target
-            for branch in branches
-            if branch.type == "autoregressive_transformer"
-            for target in branch.target_columns
-        )
-        label = f"Model artifact {model_path!r}"
-        sources.append(InferenceMetadataSource.from_model(model))
-        _merge_loaded_execution_values(
-            authored_values, _execution_values(execution.options, interface), label
-        )
+    (model_path,) = request.model_paths
+    model = ResolvedInferenceModel.load(
+        normalize_path(model_path, project_root),
+        interface_name=authored_values.get("model_interface"),
+        task=request.task,
+    )
+    execution, interface_name = model.execution, model.interface_name
+    interface = execution.interface(interface_name)
+    decoder = interface.decoder
+    branches = decoder.branches.values() if decoder.type == "composite" else (decoder,)
+    autoregressive_decoder_targets.update(
+        target
+        for branch in branches
+        if branch.type == "autoregressive_transformer"
+        for target in branch.target_columns
+    )
+    label = f"Model artifact {model_path!r}"
+    _merge_loaded_execution_values(
+        authored_values, _execution_values(execution.options, interface), label
+    )
 
     config = try_catch_excess_keys(config_path, InferenceConfig, authored_values)
     sampled_autoregressive = autoregressive_decoder_targets.intersection(
@@ -629,22 +623,16 @@ def _resolve_inference_request(public_request, config_path):
             "the internally generated prefix; requested "
             f"{sorted(sampled_autoregressive)!r}."
         )
-    first = sources[0]
-    metadata, indexed_view, layout = _model_input(config, first)
-    for source in sources[1:]:
-        if source.interface.feature_selection != first.interface.feature_selection:
-            raise ValueError(
-                "Inference models must select the same features and image views"
-            )
-        source.validate(metadata, layout)
+    source = InferenceMetadataSource.from_model(model)
+    metadata, indexed_view, layout = _model_input(config, source)
     if training_source is not None:
         training_source.validate(metadata, layout)
     if selected_metadata is not None:
-        first.validate(selected_metadata, layout)
+        source.validate(selected_metadata, layout)
     return _resolve_inference_config(
         config,
         metadata,
-        models=tuple(models),
+        model=model,
         route_metadata=selected_metadata,
         indexed_view=indexed_view,
     )
@@ -671,7 +659,7 @@ def _resolve_inference_config(
     config: Any,
     metadata: DatasetMetadata,
     *,
-    models: tuple[ResolvedInferenceModel, ...],
+    model: ResolvedInferenceModel,
     route_metadata: DatasetMetadata | None = None,
     indexed_view: Any = None,
 ) -> "ResolvedInferenceConfig":
@@ -861,7 +849,7 @@ def _resolve_inference_config(
         }
     )
     resolved = ResolvedInferenceConfig.model_validate(values)
-    resolved._models = models
+    resolved._model = model
     resolved._indexed_view = indexed_view
     return resolved
 
@@ -1004,7 +992,8 @@ class ResolvedInferenceConfig(
     window_view: ModelWindowView
     dataset_metadata: DatasetMetadata = Field(exclude=True)
     _image_store: Any = PrivateAttr(default=None)
-    _models: tuple[ResolvedInferenceModel, ...] = PrivateAttr()
+    _static_table: Any = PrivateAttr(default=None)
+    _model: ResolvedInferenceModel = PrivateAttr()
     _indexed_view: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")

@@ -52,11 +52,9 @@ run:
     batch_size: 32
 ```
 
-Forecast and embedding workers first divide the models in `artifact.paths` among the slots. With extra
-slots, workers share a model's sorted PT or Parquet input shards, or the batches
-of an indexed view. Output part numbers identify the same inputs as in serial
-execution. Sampling and dropout use independent random streams for each model
-and partition. Keep the device list and seed fixed to replay a stochastic run.
+Each slot loads the same model. PT inference runs eagerly for every task. Forecast and embedding workers score consecutive
+input batches round-robin. The parent writes results in source order. Keep the
+device list and seed fixed to replay sampling or dropout.
 
 For offline policy inference, each device slot loads the selected actor. The
 coordinator builds complete decision histories and distributes consecutive batches
@@ -135,12 +133,12 @@ Sequifier resolves inference configuration in this order:
 1. Compose `additional_config_paths`, then apply CLI overrides.
 2. Load the selected interface and its fitted preprocessing metadata from each model.
 3. Resolve the input path or dataset view and validate its recorded metadata when available.
-4. Check authored assertions and agreement across models.
+4. Check authored assertions against the selected model.
 
 Explicit values are assertions, not silent overrides. If an authored column,
 type, objective, context, prediction length, interface, or metadata value
 disagrees with its training config or portable artifact, inference stops and names the
-conflicting field and source. Multiple model paths must share one contract.
+conflicting field and source.
 
 Relative model and data paths resolve under `project_root`.
 `additional_config_paths` also resolve there; fragments cannot include further
@@ -152,7 +150,7 @@ fragments or define the same field twice.
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `artifact.paths` | Required | Non-empty list of compatible model paths; policy requires exactly one. |
+| `artifact.paths` | Required | A list containing exactly one model path. |
 | `task` | Required | `forecast`, `policy`, or `embedding`. |
 | `run.execution.device` | `cpu` | ONNX: `cpu` or `cuda`; PT also supports `mps`. ONNX CUDA requires an installed runtime exposing `CUDAExecutionProvider`. |
 | `run.project_root` | `.` | Base for project paths; normally `.`. |
@@ -200,6 +198,7 @@ stored folder window if the remaining layout and semantics match.
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. Empty results produce no table. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
 | `output.decode_categories` | `true` | Decode categorical predictions to their original values. |
 | `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
@@ -344,7 +343,6 @@ selection, read/write formats, device, seed, `enforce_determinism` and batch siz
 | Policy field | Default / meaning |
 | --- | --- |
 | `output.path` | null; override the generated prediction destination |
-| `output.shard_size` | Maximum decisions per policy prediction file and matching probability file. Omit for one file per table. |
 | `action_selection` | `deterministic`; sequential mode/location choices, or `stochastic` sampling |
 | `desired_return` | null; fixed budget for return-conditioned policies |
 | `input.desired_return_column` | `desired_return`; per-row budget when no fixed budget is supplied |
@@ -430,6 +428,11 @@ Both paths apply the same fitted maps, casting rules and statistics. The
 prepared dataset records how it encoded the columns present in the new data.
 Inference checks those transforms against the selected model, which supplies
 the output vocabulary even when the new data omits the target column.
+One-shot raw inference keeps encoded rows in bounded buffers and spills larger
+tables to temporary shards. Only explicit preparation writes a reusable dataset
+manifest. Ordered rollout shards can supply episodes directly. External media
+alignment and unordered inputs may require temporary indexes or sorted tables.
+
 Rollout manifests also work with `input.layout: raw`.
 Use `input.read_format: sequence` for a manifest without a `.json` suffix.
 Every sequence includes its final observation.

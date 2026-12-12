@@ -67,7 +67,7 @@ def forecast_source_seed(config, sequence, rows, action_columns):
     static_inputs = {}
     if config.static_columns:
         static = (
-            pl.scan_parquet(view.static_path)
+            view.scan_static()
             .filter(pl.col("sequenceId") == sequence)
             .select("sequenceId", *config.static_columns)
             .collect()

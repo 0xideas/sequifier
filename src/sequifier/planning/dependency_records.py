@@ -18,29 +18,17 @@ class Computation:
     destination: Path
     inputs: list[Artefact]
     outputs: list[Artefact]
-    output_models: dict[Path, Path] = field(default_factory=dict)
 
     publication: str | None = None
     config: str | None = None
     current: bool = True
-
-    def affected_outputs(self, inputs):
-        if not self.output_models or any(item.kind != "model" for item in inputs):
-            return self.outputs
-        models = {item.path for item in inputs}
-        return [
-            item
-            for item in self.outputs
-            if item.path not in self.output_models
-            or self.output_models[item.path] in models
-        ]
 
 
 def computation(record, destination, project):
     """Project a completed receipt onto the input and output relations."""
     stage = record["stage"]
     inputs, outputs = record["inputs"], record["outputs"]
-    input_roles, output_roles, models = {}, {}, {}
+    input_roles, output_roles = {}, {}
     config_files = record.get("config_files", {})
     if stage == "train":
         config_files = record["settings"].get("config_files", {})
@@ -61,13 +49,6 @@ def computation(record, destination, project):
             if request["task"] == "embedding"
             else "predictions"
         )
-        models = {
-            project.path(path): project.path(entry["part"][0])
-            for path, entry in outputs.items()
-            if entry.get("part")
-        }
-        outputs = {path: entry["published"] for path, entry in outputs.items()}
-
     inputs = {**config_files, **inputs}
     input_roles.update(dict.fromkeys(config_files, "config"))
     if stamp := record.get("destination_observation"):
@@ -84,5 +65,4 @@ def computation(record, destination, project):
         Path(destination),
         entries(inputs, input_roles),
         entries(outputs, output_roles),
-        models,
     )

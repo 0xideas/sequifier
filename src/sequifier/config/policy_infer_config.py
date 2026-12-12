@@ -25,14 +25,12 @@ class PolicyRolloutConfig(RolloutSelection):
 
 
 class PolicyInferenceConfig(InferenceExecutionConfig):
-    model_paths: list[str] = Field(min_length=1, max_length=1)
     task: Literal["policy"]
 
     training_config_path: str | None = None
     data_path: str | None = None
     image_paths: MediaPath = None
     preconditioning_image_paths: MediaPath = None
-    shard_size: int | None = Field(default=None, gt=0)
     output_probabilities: bool = False
     action_selection: Literal["deterministic", "stochastic"] = "deterministic"
     desired_return: float | None = Field(default=None, allow_inf_nan=False)

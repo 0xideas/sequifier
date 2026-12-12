@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack, contextmanager
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -386,6 +387,25 @@ def publish_inference_rollout(trajectory, config):
     )
 
 
+@dataclass(frozen=True)
+class ArrivalProjection:
+    """Apply the same arrival fields to a complete scan or individual episodes."""
+
+    paths: tuple[Path, ...]
+    expressions: dict[str, pl.Expr]
+    drop_mask: str | None
+
+    def apply(self, rows):
+        rows = rows.with_columns(**self.expressions)
+        return rows.drop(self.drop_mask, strict=False) if self.drop_mask else rows
+
+    def physical_columns(self, requested):
+        columns = set(requested).difference(self.expressions)
+        for expression in self.expressions.values():
+            columns.update(expression.meta.root_names())
+        return sorted(columns)
+
+
 @contextmanager
 def supervised_manifest_input(
     path,
@@ -395,6 +415,7 @@ def supervised_manifest_input(
     split_column=None,
     curriculum_columns=(),
     static_fields=None,
+    direct=False,
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
@@ -424,12 +445,11 @@ def supervised_manifest_input(
             manifest["observation_columns"],
             mask_column=manifest["mask_column"],
         )
-        scan = scan.with_columns(
-            pl.col(action_fields[0])
+        expressions = {
+            INCOMING_ACTION_PRESENT: pl.col(action_fields[0])
             .is_not_null()
             .cast(pl.Float32)
-            .alias(INCOMING_ACTION_PRESENT)
-        )
+        }
         static = manifest["static_columns"]
         static_path = resolved.static_path
         if static_path is not None and static_fields is None:
@@ -454,10 +474,16 @@ def supervised_manifest_input(
         if target_mask is None and scan.select(mask.any()).collect().item():
             target_mask = stored_mask
         if target_mask:
-            scan = scan.with_columns(mask.alias(target_mask))
-        if target_mask != stored_mask:
-            scan = scan.drop(stored_mask)
+            expressions[target_mask] = mask
+        projection = ArrivalProjection(
+            tuple(resolved.paths),
+            expressions,
+            stored_mask if target_mask != stored_mask else None,
+        )
         manifest = {**manifest, "mask_column": target_mask}
-        scan.sink_parquet(table)
+        if direct:
+            yield projection, manifest, static_path
+            return
+        projection.apply(scan).sink_parquet(table)
         resolved.dependencies.revalidate()
         yield table, manifest, static_path

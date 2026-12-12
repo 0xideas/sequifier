@@ -41,7 +41,7 @@ def _control(path):
     return path.parent / _DIRECTORY / "files" / path.name
 
 
-def _primary(request, model_path=None):
+def _primary(request):
     root = request.run.project_root
     rollout = getattr(request, "rollout", None)
     if rollout:
@@ -54,7 +54,7 @@ def _primary(request, model_path=None):
         root,
         output.write_format if output else "csv",
         "embeddings" if request.task == "embedding" else "predictions",
-        Path(model_path or request.artifact.paths[0]).stem,
+        Path(request.artifact.paths[0]).stem,
         0,
         output_path=path,
         inference_name=request.run.inference_name,
@@ -124,7 +124,6 @@ class InferenceWorkspace:
         self.record = record
         self.table_sets: dict[Path, Path] = {}
         self.outputs: dict[Path, Path] = {}
-        self.parts: dict[Path, tuple[str, int]] = {}
         self.decision: Decision | None = None
 
     def begin(self, inputs):
@@ -247,15 +246,7 @@ def inference_workspace(
     primary = _entry(_primary(request))
     rollout = getattr(request, "rollout", None)
     manifest = primary if rollout else None
-    directories = (
-        []
-        if rollout
-        else [
-            _entry(_primary(request, model)).parent for model in request.artifact.paths
-        ]
-    )
-    if len(set(directories)) != len(directories):
-        raise ValueError("Inference models must have distinct output directories")
+    directories = [] if rollout else [primary.parent]
     declared = [
         *request.artifact.paths,
         request.input.path,
@@ -398,19 +389,7 @@ def inference_workspace(
                     work.publish_rollout(manifest, previous, replace)
                 else:
                     work.publish_tables(replace)
-                models = {
-                    Path(p).stem: p for p in settings["effective"]["artifact"]["paths"]
-                }
-                observations = project.inventory(work.outputs)
-                record["outputs"] = {
-                    project.name(path): {
-                        "published": observations[project.name(path)],
-                        "part": [models[part[0]], part[1]]
-                        if (part := work.parts.get(path))
-                        else None,
-                    }
-                    for path in work.outputs
-                }
+                record["outputs"] = project.inventory(work.outputs)
                 publish(project.root, key, primary, record)
             finally:
                 _active.reset(token)
@@ -431,12 +410,6 @@ def inference_output(path):
     yield str(staged)
 
 
-def note_output_part(destination, model, part):
-    work = _active.get()
-    if work is not None:
-        work.parts[_entry(destination)] = (model, part)
-
-
 def bind_inference_inputs(config, *, preview_workspace=None):
     work = preview_workspace or _active.get()
     if work is not None:
@@ -448,8 +421,6 @@ def bind_inference_inputs(config, *, preview_workspace=None):
             inputs.extend(
                 normalize_path(p, config.project_root) for p in (paths or {}).values()
             )
-        for model in getattr(config, "_models", ()):
-            inputs.extend(model.external_files)
         if model := getattr(config, "_model", None):
             inputs.extend(model.external_files)
         metadata = getattr(config, "dataset_metadata", None)
@@ -565,10 +536,3 @@ def inference_table_writer(path, write_format):
                 writer.write_table(table)
 
         yield append
-
-
-def write_inference_data(data, path, write_format):
-    from sequifier.helpers import write_data
-
-    with inference_output(path) as destination:
-        write_data(data, destination, write_format)

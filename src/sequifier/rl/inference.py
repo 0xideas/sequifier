@@ -1,9 +1,8 @@
 """CLI policy prediction and environment execution using the shared model lifecycle."""
 
 from collections import deque
-from contextlib import ExitStack, contextmanager
-from itertools import chain, groupby, islice
-from operator import itemgetter
+from contextlib import contextmanager
+from itertools import chain, groupby
 from pathlib import Path
 
 import polars as pl
@@ -14,7 +13,7 @@ from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.helpers import configure_determinism
 from sequifier.io.actions import decode_action, encode_action
-from sequifier.io.inference_workspace import inference_table_writer, probability_table
+from sequifier.io.inference_workspace import probability_table
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -168,8 +167,8 @@ def _indexed_policy_frames(view, spec, config):
         if name != PREFIX_IMAGE or metadata.indexed_inline_media
     ]
     static = (
-        pl.read_parquet(view.static_path, columns=["sequenceId", *static_columns])
-        if static_columns and view.static_path
+        view.scan_static().select("sequenceId", *static_columns).collect()
+        if static_columns
         else None
     )
     selected_media = metadata.select_media(
@@ -371,9 +370,6 @@ def predict_policy(policy, spec, frames, config, row_key):
     spec = spec.model_copy(update={"input_encoding": "model"})
     model = Path(config.model_paths[0]).stem
 
-    def part_at(offset):
-        return offset // config.shard_size if config.shard_size else 0
-
     histories = _decision_histories(frames, spec, config, row_key)
     batches = _prediction_batches(histories, spec, config)
     if config.run.execution.parallel is None:
@@ -394,59 +390,26 @@ def predict_policy(policy, spec, frames, config, row_key):
 
         scored = parallel_prediction_batches(config, batches)
 
-    rows = (
-        (part_at(offset), row)
-        for index, batch in scored
-        for offset, row in enumerate(batch, index * config.inference_batch_size)
-    )
     action_dtypes = {
         name: pl.Series(field.values).dtype
         if field.type == "categorical"
         else pl.Float64
         for name, field in spec.actions.items()
     }
-    for part, group in groupby(rows, key=itemgetter(0)):
-        _write_policy_part(
-            config, spec, model, part, action_dtypes, map(itemgetter(1), group)
-        )
+    from sequifier.infer import write_prediction_batches
 
-
-def _write_policy_part(config, spec, model, part, action_dtypes, records):
-    from sequifier.infer import inference_output_path
-
-    with ExitStack() as stack:
-
-        def writer(kind, target=None):
-            path = inference_output_path(
-                config.project_root,
-                config.write_format,
-                kind,
-                model,
-                part,
-                target,
-                output_path=config.output_path,
-                config=config,
-            )
-            return stack.enter_context(
-                inference_table_writer(path, config.write_format)
+    def tables():
+        for _, batch in scored:
+            yield (
+                pl.DataFrame([row for row, _ in batch], schema_overrides=action_dtypes),
+                {
+                    name: probability_table(field.values, [p[name] for _, p in batch])
+                    for name, field in spec.actions.items()
+                    if config.output_probabilities and field.type == "categorical"
+                },
             )
 
-        predictions = writer("predictions")
-        probabilities = {
-            name: writer("probabilities", name)
-            for name, field in spec.actions.items()
-            if config.output_probabilities and field.type == "categorical"
-        }
-        while chunk := list(islice(records, 1024)):
-            predictions(
-                pl.DataFrame([row for row, _ in chunk], schema_overrides=action_dtypes)
-            )
-            for name, append in probabilities.items():
-                append(
-                    probability_table(
-                        spec.actions[name].values, [p[name] for _, p in chunk]
-                    )
-                )
+    write_prediction_batches(config, model, tables())
 
 
 def _prediction_batches(histories, spec, config):

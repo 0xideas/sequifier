@@ -14,7 +14,7 @@ from sequifier.config.rollout_config import RolloutConfig
 
 
 class ArtifactSelection(ConfigModel):
-    paths: list[str] = Field(min_length=1)
+    paths: list[str] = Field(min_length=1, max_length=1)
     interface: str | None = None
 
 
@@ -107,16 +107,13 @@ class ForecastAssertions(ContractAssertions):
 
 
 class TableOutput(ConfigModel):
+    shard_size: int | None = Field(default=None, gt=0)
     path: str | None = None
     write_format: Literal["csv", "parquet"] = "csv"
 
 
 class PredictionOutput(TableOutput):
     output_probabilities: bool = False
-
-
-class PolicyOutput(PredictionOutput):
-    shard_size: int | None = Field(default=None, gt=0)
 
 
 class ForecastOutput(PredictionOutput):
@@ -127,19 +124,12 @@ class InferenceRequest(ConfigModel):
     artifact: ArtifactSelection
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
 
-    @model_validator(mode="after")
-    def validate_output_selection(self):
-        output = getattr(self, "output", None)
-        if output and output.path is not None and len(self.artifact.paths) != 1:
-            raise ValueError("output.path requires exactly one model path")
-        return self
-
     def effective_request(self):
         values = self.model_dump(mode="json", exclude_none=True)
         if "rollout" not in values and "output" not in values:
             output_type = {
                 "forecast": ForecastOutput,
-                "policy": PolicyOutput,
+                "policy": PredictionOutput,
                 "embedding": TableOutput,
             }[values["task"]]
             values["output"] = output_type().model_dump(exclude_none=True)
@@ -206,7 +196,7 @@ class PolicyRequest(InferenceRequest):
     input: PolicyInput
     action_selection: Literal["deterministic", "stochastic"] = "deterministic"
     desired_return: float | None = Field(default=None, allow_inf_nan=False)
-    output: PolicyOutput | None = None
+    output: PredictionOutput | None = None
     rollout: PolicyRolloutConfig | None = None
 
     @model_validator(mode="after")
@@ -216,8 +206,6 @@ class PolicyRequest(InferenceRequest):
         )
         if self.rollout and self.output:
             raise ValueError("A policy rollout produces its own trajectory")
-        if len(self.artifact.paths) != 1:
-            raise ValueError("Policy inference requires one artifact")
         return self
 
 

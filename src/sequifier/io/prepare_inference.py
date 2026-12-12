@@ -82,8 +82,11 @@ def _prepare_inference(
     optional_passthrough,
     num_workers=1,
     sequence_table=None,
+    transient=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
+    from sequifier.trajectory.sequence_output import ArrivalProjection
+    from sequifier.trajectory.tables import scan_tables
 
     persisted_mask = metadata.raw_mask_column
     if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
@@ -95,6 +98,11 @@ def _prepare_inference(
         with supervised_manifest_input(
             raw_path,
             mask_column=mask_column,
+            direct=not (
+                config.image_paths
+                or config.preconditioning_image_paths
+                or metadata.time_alignment_column
+            ),
             static_fields=(
                 []
                 if config.static_data_path
@@ -112,6 +120,7 @@ def _prepare_inference(
                 optional_passthrough=optional_passthrough,
                 num_workers=num_workers,
                 sequence_table=table,
+                transient=transient,
                 metadata=metadata,
             )
     read_format = read_format or raw_path.suffix.lower().lstrip(".")
@@ -133,22 +142,26 @@ def _prepare_inference(
         raise ValueError(
             "Raw inference with static model inputs requires a static data table"
         )
-    files = (
-        [str(raw_path)]
-        if raw_path.is_file()
-        else _folder_input_files(
-            str(raw_path),
-            read_format,
-            (
-                configured_static,
-                getattr(config, "_published_directory", None) or destination,
-            ),
+    if isinstance(raw_path, ArrivalProjection):
+        files = []
+        schemas = [raw_path.apply(scan_tables(raw_path.paths)).collect_schema()]
+    else:
+        files = (
+            [str(raw_path)]
+            if raw_path.is_file()
+            else _folder_input_files(
+                str(raw_path),
+                read_format,
+                (
+                    configured_static,
+                    getattr(config, "_published_directory", None) or destination,
+                ),
+            )
         )
-    )
-    if not files:
-        raise ValueError("Fresh data requires at least one input file")
-    scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
-    schemas = [scan(file).collect_schema() for file in files]
+        if not files:
+            raise ValueError("Fresh data requires at least one input file")
+        scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
+        schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
     required_columns = set(required_columns)
     missing = required_columns - available
@@ -208,7 +221,6 @@ def _prepare_inference(
         and not (config.image_paths or config.preconditioning_image_paths)
     ):
         from sequifier.io.indexed_sequences import PREFIX_IMAGE
-        from sequifier.trajectory.tables import scan_tables
 
         prefix_available = metadata.preconditioning_image is None or (
             static_path
@@ -222,8 +234,10 @@ def _prepare_inference(
             for name, physical in manifest.get("action_columns", {}).items()
             if physical in available
         }
-    if sequence_table is not None and (depth or inline_media):
-        _prepare_structured_rollout(
+    if sequence_table is not None and (
+        isinstance(raw_path, ArrivalProjection) or depth or inline_media
+    ):
+        return _prepare_structured_rollout(
             raw_path,
             static_path,
             destination,
@@ -234,15 +248,15 @@ def _prepare_inference(
             inline_media,
             static_columns=static_columns,
             sequence_provenance=sequence_provenance,
+            transient=transient,
         )
-        return IndexedView.load(destination / "dataset.json#predict")
     image_sources, prefix = bind_image_paths(
         metadata.image_sources,
         metadata.preconditioning_image,
         config.image_paths,
         config.preconditioning_image_paths,
     )
-    with IndexedSequenceWriter(destination) as writer:
+    with IndexedSequenceWriter(destination, transient=transient) as writer:
         options = PreprocessorModel.model_validate(
             {
                 "run": {
@@ -282,7 +296,7 @@ def _prepare_inference(
         Preprocessor(options, input_files=files).prepare_prediction(
             writer, sequence_provenance, metadata
         )
-    return IndexedView.load(destination / "dataset.json#predict")
+    return writer.prediction_view()
 
 
 def encode_seed_context(payload, metadata, observations):
@@ -353,12 +367,14 @@ def _prepare_structured_rollout(
     *,
     static_columns,
     sequence_provenance=None,
+    transient=False,
 ):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import select_static_rows
-    from sequifier.trajectory.tables import IndexedTable, observation_mask, scan_tables
+    from sequifier.trajectory.sequence_output import ArrivalProjection
+    from sequifier.trajectory.tables import IndexedTable, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
         raise ValueError(
@@ -368,18 +384,21 @@ def _prepare_structured_rollout(
     extra = image_columns(metadata.image_sources) | {
         depth_mask_metadata_key(name) for name in layouts.root
     }
-    scan = pl.scan_parquet(source)
-    mask = observation_mask(scan, mask_column)
-    schema = scan.collect_schema()
+    projection = (
+        source
+        if isinstance(source, ArrivalProjection)
+        else ArrivalProjection((source,), {}, None)
+    )
+    scan = scan_tables(projection.paths)
+    schema = projection.apply(scan).collect_schema()
     required = {*extra, *columns, *passthrough}
+    if mask_column:
+        required.add(mask_column)
     if missing := required - set(schema.names()):
         raise ValueError(f"Rollout lacks structured input columns: {sorted(missing)}")
-    data = scan
-    if mask_column:
-        data = data.with_columns(mask.alias(mask_column))
-        required.add(mask_column)
-    data = data.select("sequenceId", "itemPosition", *sorted(required))
-    table = IndexedTable(data.sort("itemPosition"), "sequenceId")
+    selected = ["sequenceId", "itemPosition", *sorted(required)]
+    physical = projection.physical_columns(selected)
+    table = IndexedTable(scan.select(physical), "sequenceId", paths=projection.paths)
     required_static = [
         *static_columns,
         *([PREFIX_IMAGE] if metadata.preconditioning_image else []),
@@ -394,11 +413,11 @@ def _prepare_structured_rollout(
         static = source.select("sequenceId", *required_static).collect()
         static = select_static_rows(static, table.ranges)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
-    with IndexedSequenceWriter(destination) as writer:
+    with IndexedSequenceWriter(destination, transient=transient) as writer:
         if static is not None:
             writer.add_static(static)
         for sequence in table.ranges:
-            rows = table.load(sequence)
+            rows = projection.apply(table.load(sequence)).select(selected)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
             actions = set(
                 (sequence_provenance or {}).get("action_columns", {}).values()
@@ -453,6 +472,7 @@ def _prepare_structured_rollout(
             provenance=sequence_provenance,
             prediction=True,
         )
+    return writer.prediction_view()
 
 
 def resolve_inference_view(config):
@@ -479,6 +499,7 @@ def fresh_view_from_raw(
             root=root,
             raw_path=raw_path,
             destination=Path(temporary) / "dataset",
+            transient=True,
             metadata=config.dataset_metadata,
             read_format=config.read_format
             if raw_path.is_dir() or config.read_format == "sequence"
