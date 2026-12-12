@@ -594,7 +594,7 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 Set `indexed_output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
 store packs complete sequences into shared Parquet shards. The dataset manifest
-locates each sequence by shard, starting row and length. The first split is
+records the sequence IDs and row counts in each shard in physical order. The first split is
 `0.split.json`, the next is `1.split.json`, and so on. Keep the
 generated `metadata.json` as the preprocessing metadata for that model. A
 prepared prediction view also keeps the supplied original model metadata.
@@ -621,10 +621,26 @@ splits:
     fraction: 0.2
 ```
 
+## Policy preprocessing output
+
 Use `operation: prepare_policy` for policy demonstrations. It takes the same
 `source` and `policy_binding` declarations as `import_sequences`, and adds
 named splits, per-split window lengths, `window_stride`, prediction alignment, and optional overrides
-for categorical and real feature roles. Set `indexed_output_path` for the indexed store.
+for categorical and real feature roles. Set `output_path` to the destination directory.
+
+| `output_layout` | Episode rows on disk |
+|---|---|
+| `indexed` (default) | Shared Parquet shards store each episode once. Splits select ranges from those shards. |
+| `merged` | One Parquet per split, for example `split-0.parquet`. |
+| `sharded` | Per-split Parquets, for example `split-0/part-00000000.parquet`. Each episode's rows stay together. The shard size target is 128 MiB. |
+
+Select a prepared split for training through `metadata.json` and its split name,
+or point the source at its manifest, such as `0.split.json`. All layouts use
+the same fitted features, split ownership, and window placement. For temporal
+splits, merged and sharded tables include each episode from its first row through
+the split's last row. The manifest distinguishes earlier context from owned
+targets, including when a model requests a longer window.
+
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
 retain curriculum positions on supervised windows read from the same store.
@@ -663,8 +679,7 @@ preprocessing. A supplied rule must agree with reused preprocessing metadata.
 The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
-for every split. Policy preparation writes the same indexed format and
-uses the same between-sequence assignment as supervised preprocessing and direct
+for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
 policy training. For table inputs, assignment compares recorded rows by item position
 and includes static data. Sequence IDs, episode names, collection groups and collection
 diagnostics are excluded from the content comparison. Matching records and explicit
@@ -698,7 +713,7 @@ to discard partial work and start over. Import resumes
 after the last completed shard. Policy preparation reuses the saved episode
 schema, fitted feature metadata, and completed episodes. Supervised indexed
 preprocessing reuses completed item files and repeats feature fitting and split
-assignment. Both indexed routes pack the completed sequences at publication.
+assignment. Episode tables are packed at publication.
 Policy training computes episode eligibility for its selected policy when it
 first opens the corpus.
 

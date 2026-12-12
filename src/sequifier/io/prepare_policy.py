@@ -1,4 +1,4 @@
-"""Prepare indexed training views from canonical policy demonstrations."""
+"""Prepare training views from canonical policy demonstrations."""
 
 import json
 from dataclasses import asdict, replace
@@ -90,7 +90,7 @@ def prepare_policy(config):
 
 
 def build_policy_dataset(config):
-    destination = (Path(config.project_root) / config.indexed_output_path).absolute()
+    destination = (Path(config.project_root) / config.output_path).absolute()
     with preprocessing_workspace(destination) as work:
         resolved, original = _preparation_inputs(config)
         with IndexedSequenceWriter(destination, workspace=work) as writer:
@@ -468,6 +468,7 @@ def _prepare_policy(config, writer, resolved, original):
         metadata.update(media.metadata(inline=True))
     writer.publish(
         metadata,
+        output_layout=config.output_layout,
         feature_columns=columns + derived,
         provenance={
             **resolved.provenance(),

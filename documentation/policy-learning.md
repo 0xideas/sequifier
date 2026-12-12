@@ -71,8 +71,9 @@ See [continuation rules](configs/train.md#optimization-across-phases) for
 ## Offline data
 
 Sequence sources accept CSV or Parquet observation rows, a sequence
-manifest, or an indexed split. To use the same prepared data for supervised and
-policy phases, set `indexed_output_path` during preprocessing. Declare the observation and static column names
+manifest, or a prepared split. Both supervised and policy phases can use the split
+manifests from any `prepare_policy` output layout or from supervised preprocessing
+with `indexed_output_path`. Declare the observation and static column names
 under `source.columns` when importing a table without a model. Each sequence
 starts at zero and ends with the genuine final observation. Every position
 after zero carries the complete action that produced its observation. Optional

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Generic, Literal, TypeVar
 
-from pydantic import AliasChoices, Field, PrivateAttr, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import (
@@ -50,7 +50,7 @@ def select_policy_input(values, path, *, source_format=None):
                 "Policy preprocessing folders require read_format: csv or parquet"
             )
         static = values.get("static_data_path") or source.get("static_data_path")
-        output = values.get("indexed_output_path") or values.get("output_path")
+        output = values.get("output_path")
         paths = _folder_input_files(
             str(location),
             read_format,
@@ -94,6 +94,7 @@ def select_policy_input(values, path, *, source_format=None):
 
 class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
     run: CommandRun
+    output_path: str = Field(min_length=1)
     source: SequenceSourceConfig
     policy_binding: PolicyBinding
     initialize_from: str | None = None
@@ -159,7 +160,6 @@ class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
 
 class SequenceImportConfig(EpisodeSourceConfig[CommandRunSettings]):
     run: CommandRunSettings = Field(default_factory=CommandRunSettings)
-    output_path: str = Field(min_length=1)
     operation: Literal["import_sequences"]
     passthrough_columns: list[str] = Field(default_factory=list)
     episodes_per_shard: int = Field(default=64, gt=0)
@@ -185,13 +185,10 @@ class PreparePolicyConfig(
     EpisodeSourceConfig[PreprocessingRunSettings], SequencePreprocessingSettings
 ):
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
-    indexed_output_path: str = Field(
-        min_length=1,
-        validation_alias=AliasChoices("indexed_output_path", "output_path"),
-    )
     _published_directory: Path | None = PrivateAttr(default=None)
 
     operation: Literal["prepare_policy"]
+    output_layout: Literal["indexed", "merged", "sharded"] = "indexed"
     embed_media: bool = False
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     selected_columns: list[str] | None = None

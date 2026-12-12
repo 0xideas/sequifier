@@ -63,11 +63,17 @@ def window_destinations(config):
         yield data / f"{name}-split{index}{extension}"
 
 
+def output_field(config):
+    return (
+        "indexed_output_path"
+        if isinstance(config, PreprocessorModel)
+        else "output_path"
+    )
+
+
 def destination(config):
     root = Path(config.run.project_root).resolve()
-    if path := getattr(config, "indexed_output_path", None) or getattr(
-        config, "output_path", None
-    ):
+    if path := getattr(config, output_field(config)):
         return root / path
     return root / "configs/metadata_configs" / f"{window_name(config)}.json"
 
@@ -363,7 +369,7 @@ def verify_inputs(config, inputs):
 
 
 def prepare_rollout(source, config_path, seed):
-    """Publish one indexed dataset for this commit and effective preparation recipe."""
+    """Publish one prepared dataset for this commit and effective recipe."""
     from sequifier.preprocess import _execute_preprocessing
 
     project = source.dependencies.project
@@ -379,10 +385,11 @@ def prepare_rollout(source, config_path, seed):
     pinned = {project.name(path) for path in source.dependencies.identity}
     external = {name: stamp for name, stamp in inputs.items() if name not in pinned}
     settings = settings_for(config, project)["effective"]
-    del settings["indexed_output_path"]
+    field = output_field(config)
+    del settings[field]
     recipe = json.dumps([settings, external], sort_keys=True, separators=(",", ":"))
     output = directory / hashlib.sha256(recipe.encode()).hexdigest()
-    config = config.model_copy(update={"indexed_output_path": str(output)})
+    config = config.model_copy(update={field: str(output)})
     reconcile(
         config,
         _execute_preprocessing,
@@ -403,12 +410,7 @@ def replace_publication(config, execute, dest, stage, record_path, pending):
         shutil.rmtree(stage)
     elif stage.exists():
         stage.unlink()
-    field = (
-        "indexed_output_path"
-        if getattr(config, "indexed_output_path", None)
-        else "output_path"
-    )
-    replacement = config.model_copy(update={field: str(stage)})
+    replacement = config.model_copy(update={output_field(config): str(stage)})
     if isinstance(
         replacement, (PreprocessorModel, PrepareInferenceConfig, PreparePolicyConfig)
     ):

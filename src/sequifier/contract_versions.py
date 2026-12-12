@@ -13,7 +13,7 @@ class ContractVersions:
     PT_TENSOR_BATCH = 100
     DATASET_TENSOR_METADATA = 100
     DEPTH_TENSOR_METADATA = 100
-    INDEXED_SEQUENCES = 101
+    INDEXED_SEQUENCES = 102
     VIDEO_FRAME_INDEX = 100
 
     # Rollout records and offline source manifests.

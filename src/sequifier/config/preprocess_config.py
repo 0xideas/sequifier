@@ -66,16 +66,18 @@ def load_preprocessor_config(config_path, args_config):
 def rollout_preprocessing_config(
     config_path, manifest, directory, root, seed, config_files
 ):
-    """Bind a preprocessing recipe to committed sequences and indexed storage."""
+    """Bind a preprocessing recipe to committed sequences and its destination."""
     values = load_composed_yaml_config(str(config_path), input_paths=config_files)
     values = bind_request_seed(values, seed)
     values.setdefault("run", {})["project_root"] = str(root)
-    values.update(indexed_output_path=str(directory), read_format="sequence")
+    values["read_format"] = "sequence"
     if values.get("operation") == "prepare_policy":
-        values.pop("output_path", None)  # Alias for indexed_output_path.
+        values["output_path"] = str(directory)
         select_policy_input(values, manifest, source_format="sequifier.sequence-data")
         return PreparePolicyConfig.model_validate(values)
-    values["preprocessing_data_path"] = str(manifest)
+    values.update(
+        indexed_output_path=str(directory), preprocessing_data_path=str(manifest)
+    )
     return PreprocessorModel.model_validate(values)
 
 

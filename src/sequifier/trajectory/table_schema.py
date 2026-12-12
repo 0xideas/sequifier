@@ -5,6 +5,7 @@ import sys
 import pyarrow as pa
 
 from sequifier.io.action_record import action_record_layout
+from sequifier.io.values import is_integer
 from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.trajectory.tables import (
     GROUP_COLUMN,
@@ -16,14 +17,10 @@ from sequifier.trajectory.tables import (
 MAX_FLOAT64_INTEGER = int(sys.float_info.max)
 
 
-def _is_integer(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _float64_value(value, dtype, column):
     if value is None:
         return value
-    if pa.types.is_float64(dtype) and _is_integer(value):
+    if pa.types.is_float64(dtype) and is_integer(value):
         if abs(value) > MAX_FLOAT64_INTEGER:
             raise ValueError(f"{column}: integer exceeds the finite float64 range")
         converted = float(value)
@@ -80,7 +77,7 @@ def _action_type(field):
         raise ValueError(
             "categorical sequence actions cannot mix string and numeric labels"
         )
-    if all(_is_integer(label) for label in field.values):
+    if all(is_integer(label) for label in field.values):
         if min(field.values) >= 0 and max(field.values) >= 2**63:
             return pa.uint64()
         return pa.int64()
