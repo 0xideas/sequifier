@@ -1,5 +1,8 @@
 # Train Command Guide
 
+Training publishes the selected PT at `run.outputs.model_path`. Optional PT and ONNX exports share its sibling `<model-stem>.exports` directory. Changing only `run.export` and invoking the original train config again replaces the complete export directory from the finished checkpoint. The canonical model and training run keep their identity.
+
+
 For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
 IQL and online PPO through the same commands, see [policy learning](../policy-learning.md).
 
@@ -52,7 +55,7 @@ datasets:
   events:
     sources:
       original:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         type: prepared
 phases:
   train_events:
@@ -188,11 +191,11 @@ datasets:
     model_interface: event_prediction
     sources:
       original:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         read_format: parquet
         type: prepared
       increment:
-        metadata_config_path: configs/metadata_configs/events-increment.json
+        metadata_config_path: data/events-increment/metadata.json
         read_format: parquet
         type: prepared
     views:
@@ -493,7 +496,7 @@ datasets:
   default:
     model_interface: default
     sources:
-      observations: {type: prepared, metadata_config_path: configs/metadata_configs/events.json}
+      observations: {type: prepared, metadata_config_path: data/events/metadata.json}
 ```
 
 Here `accountId` uses both hashed input embeddings and hashed target heads;
@@ -563,7 +566,7 @@ datasets:
   default:
     sources:
       default:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         file_order: name
         read_format: parquet
         type: prepared
@@ -1005,7 +1008,7 @@ datasets:
     model_interface: prediction
     sources:
       main:
-        metadata_config_path: configs/metadata_configs/camera_data.json
+        metadata_config_path: data/camera_data/metadata.json
         image_paths:
           front: data/front_images
           side: data/side_videos

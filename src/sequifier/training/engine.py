@@ -25,7 +25,7 @@ from sequifier.artifacts.reports import (
 from sequifier.artifacts.run_checkpoint import LoaderState
 from sequifier.evaluation.compatibility import compatible_supervised_phases
 from sequifier.evaluation.service import EvaluationContext, EvaluationResult
-from sequifier.export.service import ExportOptions
+from sequifier.export.service import ExportOptions, export_set
 from sequifier.integration.contexts import (
     BatchPrepared,
     ForwardCompleted,
@@ -853,14 +853,19 @@ class TrainingEngine:
         run.distributed.barrier()
         last_state = run.distributed.capture_model_state(run.network)
         best_state = state.selection.weights or last_state
-        last_export = run.exporting.export(
-            run.network, last_state, ExportOptions("last", state.epoch)
-        )
-        best_export = run.exporting.export(
-            run.network,
-            best_state,
-            ExportOptions("best", state.epoch),
-        )
+        with export_set(config, run.distributed.rank) as directory:
+            last_export = run.exporting.export(
+                run.network,
+                last_state,
+                ExportOptions("last", state.epoch),
+                directory=directory,
+            )
+            best_export = run.exporting.export(
+                run.network,
+                best_state,
+                ExportOptions("best", state.epoch),
+                directory=directory,
+            )
         publication = (
             self._publish(run, last_export.network, state.epoch)
             if run.distributed.rank == 0

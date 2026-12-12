@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
 import torch
@@ -13,6 +15,7 @@ from sequifier.artifacts.model_export import model_execution_config, onnx_model_
 from sequifier.export.embedding import EmbeddingModelExporter
 from sequifier.export.onnx import OnnxModelExporter
 from sequifier.export.pytorch import PyTorchModelExporter
+from sequifier.io.output_paths import model_export_directory
 from sequifier.logging_paths import model_artifact_path
 from sequifier.model.embedding import ONNX_EMBEDDING_LAYER_NAMES_KEY
 from sequifier.model.execution import ModelExecution
@@ -47,7 +50,7 @@ def export_paths(config, options):
                 continue
             datasets = list(config.dataset_training) if extension == "onnx" else [None]
             for dataset in datasets:
-                paths[purpose, extension, dataset] = model_artifact_path(
+                name = model_artifact_path(
                     config.project_root,
                     config.model_name,
                     f"{suffix}-{options.epoch}",
@@ -55,8 +58,34 @@ def export_paths(config, options):
                     study_name=config.study_name,
                     dataset_name=dataset,
                     dataset_count=len(datasets),
-                ).resolve()
+                ).name
+                paths[purpose, extension, dataset] = (
+                    model_export_directory(config) / name
+                )
     return paths
+
+
+@contextmanager
+def export_set(config, rank=0, *, replace=False):
+    """Replace all explicitly requested exports together, including ONNX external data."""
+    from sequifier.io.atomic import publish_directory
+    from sequifier.planning.ownership import output_directory
+
+    if rank != 0:
+        yield None
+        return
+    destination = model_export_directory(config)
+    output_directory(destination.parent)
+    with TemporaryDirectory(
+        prefix=f".{destination.name}-", dir=destination.parent
+    ) as work:
+        stage = Path(work) / "exports"
+        stage.mkdir()
+        yield stage
+        if any(stage.iterdir()) or destination.exists():
+            publish_directory(stage, destination, replace=replace)
+            if not any(destination.iterdir()):
+                destination.rmdir()
 
 
 class Exporter(Protocol):
@@ -73,11 +102,11 @@ class ExportService:
         self.onnx = OnnxModelExporter()
         self.embedding = EmbeddingModelExporter()
 
-    def export(self, network, state_dict, options, *, only=None):
+    def export(self, network, state_dict, options, *, directory=None):
         manager = RandomStateManager(torch.device("cpu"))
         state = manager.capture_local()
         try:
-            return self._export(network, state_dict, options, only)
+            return self._export(network, state_dict, options, directory)
         finally:
             manager.restore(state)
 
@@ -86,7 +115,7 @@ class ExportService:
         network: Any,
         state_dict: dict[str, Any],
         options: ExportOptions,
-        only: set[Path] | None,
+        directory: Path | None,
     ) -> ExportResult:
         if self.rank != 0:
             return ExportResult()
@@ -103,9 +132,8 @@ class ExportService:
         paths: list[Path] = []
         export = self.config.run.export
         destinations = {
-            key: path
+            key: directory / path.name if directory is not None else path
             for key, path in export_paths(self.config, options).items()
-            if only is None or path in only
         }
         if path := destinations.get(("prediction", "pt", None)):
             exported_path = self.pytorch.export(
@@ -171,6 +199,8 @@ class ExportService:
                         )
                     )
         return ExportResult(
-            paths=tuple(paths),
+            paths=tuple(
+                model_export_directory(self.config) / path.name for path in paths
+            ),
             network=export_network,
         )

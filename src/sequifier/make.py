@@ -26,11 +26,7 @@ outputs/
 data/
 state/
 rollouts/
-configs/metadata_configs/
 .sequifier/
-.sequifier-locks/
-.sequifier-preprocessing/
-.sequifier-inference/
 .DS_Store"""
 
 

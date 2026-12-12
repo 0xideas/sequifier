@@ -111,7 +111,7 @@ Once you have your data in the input format described above, you can train a tra
    sequifier preprocess
    ```
 
-5. **Reference the generated metadata.** Preprocessing outputs metadata at `configs/metadata_configs/[INPUT BASENAME].json`. Reference that file from `datasets.<dataset>.sources.<source>.metadata_config_path` in `train.yaml`. Inference reads the fitted metadata from the selected model interface.
+5. **Reference the generated metadata.** Preprocessing outputs metadata at `data/[INPUT BASENAME]/metadata.json`. Reference that file from `datasets.<dataset>.sources.<source>.metadata_config_path` in `train.yaml`. Inference reads the fitted metadata from the selected model interface.
 
 6. **Configure and train the model.** Adapt `train.yaml` with your transformer hyperparameters, then run:
 
@@ -172,11 +172,11 @@ sequifier plan train --apply-new-defaults
 sequifier preprocess --strict
 ```
 
-Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference can finish an interrupted publication from staged files.
+Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference publishes complete result sets and starts a fresh attempt after an interruption.
 
 A random seed is retained across retries of the same computation. If the finished model already exists, both training commands stop and show its path. Use `sequifier plan train CONFIG_PATH --replace` to preview replacement, then `sequifier train CONFIG_PATH --replace` to purge that config's outputs and train again. To keep both results, give the replicate its own model name and distinct output paths.
 
-Inference stops when a complete output set already exists. For a matching run with missing files, it can repair the incomplete publication. Give `run.inference_name` a new value to keep separate generated output directories for the same model. Use `sequifier plan infer CONFIG_PATH --replace` to preview a config-scoped purge and `sequifier infer CONFIG_PATH --replace` to execute it and rerun inference.
+Inference publishes a result directory per model or a manifest for rollout. Give `run.inference_name` a distinct value to keep several results for one model. Use `sequifier plan infer CONFIG_PATH --replace` to preview replacement and `sequifier infer CONFIG_PATH --replace` to publish the newly computed result.
 
 ### Finding downstream consumers
 
@@ -210,11 +210,7 @@ or the selected publication, and follows its inputs upstream. Raw inputs have
 filesystem observations. Sequifier-produced inputs can also name a producer.
 
 Models, checkpoints, prepared data and reports stay at their configured paths.
-Destination locks live in adjacent `.sequifier-locks/` directories. Interrupted
-preprocessing and inference keep local journals and staged files. On completion
-their journal holds the catalog publication ID. The catalog commits the receipt,
-dependencies and pending receipt delivery together so an interrupted delivery
-can finish when the destination is next opened.
+Preprocessing and inference stage outputs before publishing them. Replacement switches the completed output set and retires its previous files. The project catalog stores lineage and input observations. A failed operation can be invoked again.
 
 ## Key Features
 

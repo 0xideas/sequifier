@@ -231,16 +231,16 @@ A prediction from an independent observation at position zero has target positio
 relative to the subsequence. Each policy decision materializes a single window
 in its subsequence, so its offset is zero. Categorical probabilities
 are separate target-specific files under
-`outputs/probabilities/<model>/<target>/part-NNN.<format>`, with decoded category
+`outputs/predictions/<model>/probabilities/<target>/part-NNN.<format>`, with decoded category
 labels as column names. Policy predictions additionally include
 `action_log_probability` when probabilities are requested. Conditional policy
 probabilities remain conditional on the selected preceding actions.
 
 All inference routes accept `output.path` for one model. A relative path resolves
 under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
-`-part-NNN` to the stem. For example, `actions.csv` produces `actions-part-000.csv`
-and, when needed, `actions-part-001.csv` and subsequent parts. Probability
-files keep their canonical target-specific destinations. Policy prediction streams one file per table by default. Set `output.shard_size`
+`-part-NNN` to the stem inside the result directory. For example, `actions.csv` produces
+`actions/actions-part-000.csv` and subsequent parts as needed. Its probability
+files appear under `actions/probabilities/<target>/`. Policy prediction streams one file per table by default. Set `output.shard_size`
 to cap the number of decisions per file.
 Every categorical probability part follows its prediction part’s row order.
 The inference batch size controls model execution independently of file boundaries.

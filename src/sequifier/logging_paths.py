@@ -77,5 +77,6 @@ def model_artifact_path(
     suffix = f"-{dataset_name}" if dataset_count > 1 and dataset_name else ""
     return (
         artifact_directory(project_root, "models", study_name)
+        / f"{model_name}.exports"
         / f"{model_name}{suffix}-{artifact}.{extension.lstrip('.')}"
     )

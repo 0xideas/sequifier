@@ -146,7 +146,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     _published_directory: Path | None = PrivateAttr(default=None)
-    _owned_window_outputs: set[Path] = PrivateAttr(default_factory=set)
 
     depth_layouts: DepthLayoutRegistryModel = Field(
         default_factory=DepthLayoutRegistryModel
@@ -162,6 +161,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
     read_format: str = "csv"
     write_format: str = "parquet"
+    output_path: str | None = Field(default=None, min_length=1)
     indexed_output_path: str | None = Field(default=None, min_length=1)
     embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
@@ -175,7 +175,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     max_rows: Optional[int] = None
     batches_per_file: int = 1024
     process_by_file: bool = True
-    reprocess: bool = False
 
     use_precomputed_maps: Optional[list[str]] = None
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
@@ -224,6 +223,10 @@ class PreprocessorModel(SequencePreprocessingSettings):
         validate_column_names(
             curriculum_columns(self.curriculum_column), "curriculum_column"
         )
+        if self.output_path and self.indexed_output_path:
+            raise ValueError(
+                "Choose output_path for windows or indexed_output_path for sequences"
+            )
         if self.embed_media and self.indexed_output_path is None:
             raise ValueError("embed_media requires indexed_output_path")
         if self.indexed_passthrough and self.indexed_output_path is None:

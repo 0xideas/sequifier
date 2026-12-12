@@ -140,10 +140,14 @@ def publish_selected_model(config, artifact, *, graphs=None):
     """Export the terminal checkpoint's executable model at the public destination."""
     from sequifier.artifacts.model_artifact import save_model_artifact
 
-    if graphs:
+    if graphs is not None:
         from sequifier.export.policy import export_policy_graphs
+        from sequifier.export.service import export_set
 
-        export_policy_graphs(config, artifact, graphs)
+        with export_set(config) as directory:
+            export_policy_graphs(
+                config, artifact, {k: directory / p.name for k, p in graphs.items()}
+            )
     save_model_artifact(artifact, config.outputs.model_path)
 
 

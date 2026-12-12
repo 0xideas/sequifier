@@ -112,7 +112,6 @@ uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the projec
 | `collections/<phase>/batches/<run-id>/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
 | `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet` and `manifest.json`, plus `sequence-metadata.parquet` for static inputs |
 | `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
-| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Preparation journals and resumable partial workspaces |
 | `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
 
 On phase completion, Sequifier releases batches that retained checkpoints no longer

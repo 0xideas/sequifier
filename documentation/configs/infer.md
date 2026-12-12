@@ -84,7 +84,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model-best-5.onnx
+  - models/event-model.exports/event-model-best-5.onnx
 input:
   training_route:
     config_path: configs/train.yaml
@@ -95,8 +95,7 @@ input:
 The training route selects the input data. To use an input file directly, set
 `input.path` and omit the route.
 
-All routes accept `output.path` for one selected model. Each prediction or embedding file appends
-`-part-NNN` to its stem, starting at `-part-000` even for a single part.
+All table routes accept `output.path` for one selected model. Its filename stem names the result directory and each prediction or embedding part. For example, `reports/scores.csv` publishes `reports/scores/scores-part-000.csv`.
 Prediction identity and probability-file layouts are described in
 [Training artifacts](../training/artifacts.md#inference-and-collection-outputs).
 
@@ -120,7 +119,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model-best-5.pt
+  - models/event-model.exports/event-model-best-5.pt
 input:
   path: data/events-test.parquet
 ```
@@ -245,21 +244,22 @@ its stored windows rather than this first-window reduction.
 
 - Generative predictions: `outputs/predictions/<model>/part-NNN.<format>`.
 - Categorical probabilities, when enabled:
-  `outputs/probabilities/<model>/<target-column>/part-NNN.<format>`.
+  `outputs/predictions/<model>/probabilities/<target-column>/part-NNN.<format>`.
 - Embeddings: `outputs/embeddings/<model>/part-NNN.<format>`.
 
 `<model>` is the model artifact filename without its extension. Set
 `run.inference_name: holdout` to append `-holdout` to each selected model's
-output directory. For example, `models/demand-best-3.pt` writes predictions to
+output directory. For example, `models/demand.exports/demand-best-3.pt` writes predictions to
 `outputs/predictions/demand-best-3-holdout/part-000.csv`. An explicit
-`output.path` takes precedence for predictions and embeddings. Generated
-probability files still use the named directory.
+`output.path` takes precedence for the whole result directory. Probability files
+are stored under `probabilities/<target>/` inside it.
 
-`sequifier infer` and `sequifier plan infer` stop and print the path when a
-complete output set already exists. Missing members of a matching run can be repaired alongside the remaining files. Use `sequifier plan infer CONFIG_PATH --replace`
-to preview replacement. Run `sequifier infer CONFIG_PATH --replace` to purge
-all outputs owned by that config and run inference again. Interrupted
-publications resume from their journal.
+Each inference operation stages and publishes a complete result directory per
+model. Replacing a table result replaces everything in its directory. Rollout
+uses its manifest as the publication point. Use
+`sequifier plan infer CONFIG_PATH --replace` to preview a new invocation and
+`sequifier infer CONFIG_PATH --replace` to publish a replacement. A failed
+invocation leaves the previous result visible. An explicit retry starts fresh.
 
 Prediction and embedding outputs contain sequence and window identifiers. Probability files
 contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
@@ -288,9 +288,9 @@ run:
     seed: 1010
 artifact:
   paths:
-  - models/item-model-best-5.onnx
+  - models/item-model.exports/item-model-best-5.onnx
 input:
-  path: data/raw-items-split2
+  path: data/raw-items/raw-items-split2
   read_format: pt
 ```
 
@@ -450,39 +450,9 @@ data. Supply prior items when a new batch contains only a sequence fragment.
 
 ## Repeating an inference command
 
-A completed forecast, embedding, policy prediction, or rollout is reused when
-the request and destination match. This includes probability tables and every
-output part. Concurrent copies of the command share the execution. A
-`seed: random` request keeps the seed chosen on its first execution.
-File references identify inputs and models. Use a new destination when
-replacing their contents in place and requesting fresh inference.
-
-Sequifier stores completed run records in the project catalog. An adjacent `.sequifier-inference` directory holds the execution journal, staged files and completed publication ID.
-Interrupted prediction work can restart as a whole. Publication can resume
-from staged files. A completed rollout keeps a copy of its trajectory so a
-missing output can be restored without contacting the environment. The operation
-journal is removed after the publication commits. If both copies of an output
-are lost, recovery reports the missing file.
-
-### Recovering an interrupted rollout
-
-External adapters can implement
-`inference_operation(episode_id, step, payload)`. The first operation uses
-`step="reset"`. Subsequent operations use zero-based integer steps. The
-adapter must attach to the same episode across process restarts. Apply an
-operation at most once and return its original response on retry. Persist the
-key, payload, response, and environment change together at the point where
-the effect occurs. Reject a different payload under an existing key.
-
-| Route | Reset payload and response | Step payload and response |
-| --- | --- | --- |
-| Forecast | JSON fields of `ResetRequest`, returning `None` | JSON fields of `StepRequest`, returning `StepResult` |
-| Policy | `{"initial": ..., "seed": ...}` with the fields of `OnlineResetResult`, returning `OnlineResetResult` | Domain action mapping, returning `OnlineStepResult` |
-
-An isolated, in-process simulator can instead declare
-`inference_isolated_snapshot = True` and implement `snapshot_state()` and
-`restore_state(state)` with a complete JSON-compatible snapshot, including
-its random state. This requires all effects to be private to the simulator.
-Adapters using the original reset and step methods still run normally on
-the first invocation. An interrupted episode using those methods requires
-manual reconciliation before starting a fresh rollout at a new destination.
+Each invocation samples a fresh seed for `seed: random`. A failed inference
+can be repeated as a new invocation. Supplying the same numeric seed gives a
+repeatable starting point. Published results and their input dependencies are
+recorded in the project catalog. Rollout publishes a finished manifest once
+all its members are present. An interrupted rollout can already have affected
+its external environment.

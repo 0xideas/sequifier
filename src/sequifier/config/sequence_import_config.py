@@ -99,7 +99,6 @@ class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
     policy_binding: PolicyBinding
     initialize_from: str | None = None
     model_interface: str | None = None
-    reprocess: bool = False
 
     @model_validator(mode="after")
     def validate_interface_source(self):

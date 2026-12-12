@@ -42,8 +42,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
 | `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
 | `write_format` | `str` | No | `parquet` | Format of output data (`csv`, `parquet`, `pt`). |
+| `output_path` | `str` | No | `data/[NAME]` | Directory containing materialized splits, their metadata and any static or media indexes. Use a destination separate from the input directory. |
 | `merge_output` | `bool` | No | `true` | Whether to merge split files into single files or keep them sharded. |
-| `reprocess` | `bool` | No | `false` | By default, reuse completed intermediate work after an interruption. Set to `true` to discard checkpoints and start from scratch. |
 
 
 > **Important Constraint on `write_format`:**
@@ -455,8 +455,8 @@ To use a static vocabulary:
 
 After running `preprocess`, the following are generated:
 
-1.  **Data Files:** Located in `data/`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
-2.  **Metadata Config:** Located in `configs/metadata_configs/[NAME].json`.
+1.  **Data Files:** Located in `data/[NAME]/` by default, or in the configured `output_path`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
+2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`.
       * **Crucial:** This file contains the integer mappings for categorical variables (`id_maps`), statistics for real variables (`selected_columns_statistics`), and whether those variables were normalized (`normalize_real_columns`).
       * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. Training embeds the fitted preprocessing metadata and available split paths in each exported model.
 
@@ -543,8 +543,7 @@ values are stored under `metadata.sample_positions`; their source names are
 stored under `metadata.curriculum_columns`, and multiple preserved columns use
 shape `[N,C]`. Generated metadata records whether the dataset is tabular
 or includes depth. A model interface retains the dataset kind even when it selects
-only shallow columns from a depth dataset. The depth preprocessing checkpoint records the serial or parallel rendering mode
-and the names of committed shards.
+only shallow columns from a depth dataset.
 Categorical padding is the existing unknown-token ID (zero); real padding is
 finite zero after normalization. Temporal padding has false depth masks.
 
@@ -565,7 +564,7 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 
 `operation: import_sequences` selects the explicit policy-data import operation.
 It accepts a `source`, a model-independent `policy_binding`, an `output_path`
-(dataset directory) and optional `episodes_per_shard` (episodes per intermediate checkpoint, default 64). Sources
+(dataset directory) and optional `episodes_per_shard` (episodes per intermediate batch, default 64). Sources
 can be raw CSV/Parquet item tables, indexed split manifests, or committed sequence
 datasets selected with `source.manifest_path`. Import preserves domain values and missing
 transition information; it does not fit vocabularies/statistics or create padded
@@ -666,7 +665,7 @@ count, capped by the number of episodes in each pass. Within-sequence fitting
 and fitting on all data combine auditing and fitting in one pass, followed by
 encoding. Training-only between-sequence and cutoff splits audit first, fit the
 training intervals next, and encode last. Fully frozen feature metadata skips
-fitting. Changing the worker count preserves split membership and permits resume.
+fitting. Changing the worker count preserves split membership.
 
 For a single input, `preprocessing_data_path` can supply the location in YAML
 or Python while `source.columns` supplies feature roles when needed.
@@ -706,25 +705,15 @@ Image demonstrations can reuse frozen image metadata by supplying the matching
 frames and masks as observations. The indexed store keeps those aligned frames
 with the item data and keeps preconditioning images with the static data.
 
-For `import_sequences`, `prepare_policy`, and supervised `indexed_output_path`,
-a published dataset at the same path is reused with either setting of
-`reprocess`. Interrupted work resumes by default. Set `reprocess: true`
-to discard partial work and start over. Import resumes
-after the last completed shard. Policy preparation reuses the saved episode
-schema, fitted feature metadata, and completed episodes. Supervised indexed
-preprocessing reuses completed item files and repeats feature fitting and split
-assignment. Episode tables are packed at publication.
-Policy training computes episode eligibility for its selected policy when it
-first opens the corpus.
+Preprocessing builds the complete dataset in a temporary directory, then publishes
+its split, metadata and media files together. Replacing a dataset retires its previous
+members. An interrupted attempt leaves the previous publication available. Retry
+the same command to rebuild the dataset.
 
-Both indexed preprocessors record the inputs, settings, and resolved seed used for
-each new store. A repeated invocation checks them before reusing completed or
-partial work. With `seed: random`, retries reuse the recorded draw.
-When the selected inputs or numerical settings change, preprocessing clears superseded partial work under the publication lock before recording the new request. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
-
-The project catalog stores completed preprocessing receipts. The adjacent
-`.sequifier-preprocessing` directory holds the execution journal and replacement
-workspace. After publication the journal contains its catalog publication ID.
+The project catalog records the inputs, settings and resolved seed of a completed
+publication. Repeating the same request reuses the published dataset. Use
+`--strict` to detect source metadata changes at existing paths. Policy training
+computes episode eligibility for its selected policy when it first opens the corpus.
 
 To prepare fresh model inputs explicitly, reuse the JSON that was generated for
 training. Give the fresh data its own output location.

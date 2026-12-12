@@ -60,17 +60,8 @@ def validate_receipt(record, stage, path):
         or not isinstance(record.get("computation"), dict)
     ):
         raise ValueError(f"Invalid training computation record at {path}")
-    if stage == "infer" and record.get("state") not in {
-        "running",
-        "ready",
-        "complete",
-    }:
-        raise ValueError(f"Invalid inference journal state in {path}")
-    if stage == "train" or (
-        stage == "infer" and record["state"] in {"ready", "complete"}
-    ):
-        if not isinstance(record.get("outputs"), dict):
-            raise ValueError(f"Missing {stage} output inventory in {path}")
+    if not isinstance(record.get("outputs"), dict):
+        raise ValueError(f"Missing {stage} output inventory in {path}")
     return record
 
 

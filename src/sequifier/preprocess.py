@@ -53,7 +53,6 @@ from sequifier.helpers import (
     read_data,
     resolve_unified_polars_numeric_dtype,
 )
-from sequifier.io.atomic import write_json_atomic
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -368,9 +367,8 @@ def _folder_input_files(data_path, read_format, excluded=()):
             not in {
                 WORKSPACE_DIR,
                 ".sequifier",
-                ".sequifier-locks",
-                ".sequifier-inference",
             }
+            and not name.startswith(f"{WORKSPACE_DIR}-")
             and (parent / name).resolve() not in excluded
         )
         for name in sorted(files):
@@ -816,16 +814,13 @@ class Preprocessor:
         source = Path(config.preprocessing_data_path)
         if source.is_file():
             return [str(source)]
-        published = config._published_directory
-        if published is None and config.indexed_output_path:
-            published = (
-                Path(config.project_root) / config.indexed_output_path
-            ).resolve()
-        excluded = [config.static_data_path, published]
-        if published is None:
-            from sequifier.planning.preprocessing import window_destinations
+        from sequifier.planning.preprocessing import destination
 
-            excluded.extend(window_destinations(config))
+        excluded = [
+            config.static_data_path,
+            destination(config),
+            config._published_directory,
+        ]
         return _folder_input_files(source, config.read_format, excluded)
 
     def table_input_paths(self):
@@ -949,8 +944,6 @@ class Preprocessor:
         return self.window_plan.assign_sequences(lengths, groups, self.config.seed)
 
     def _process(self, output, frozen) -> None:
-        from sequifier.io.preprocessing_output import WindowOutput
-
         config = self.config
         self.output = output
         self._frozen_metadata = frozen
@@ -986,6 +979,7 @@ class Preprocessor:
         self.image_manifest = {"time_alignment_column": config.time_alignment_column}
         if self.media and not self.output.indexed:
             self.image_manifest.update(self.media.metadata())
+            self.output.bind_media_paths(self.image_manifest)
         self._setup_directories()
 
         self._read_sequence_identities()
@@ -1064,18 +1058,6 @@ class Preprocessor:
             from sequifier.io.depth_preprocess import preprocess_depth
 
             preprocess_depth(self, selected_columns)
-            self.output.finish()
-            return
-
-        if (
-            isinstance(self.output, WindowOutput)
-            and self.output.cleanup_checkpoint.is_file()
-        ):
-            completed = json.loads(self.output.cleanup_checkpoint.read_bytes())
-            self.output_features = FittedColumns.from_metadata(
-                completed["data_columns"], completed
-            )
-            self.has_sample_positions = completed["has_sample_positions"]
             self.output.finish()
             return
 
@@ -1639,16 +1621,15 @@ class Preprocessor:
     @beartype
     def _setup_split_paths(self, write_format: str, n_splits: int) -> None:
         """Set final split output paths."""
-        split_paths = [
-            os.path.join(
-                self.config.project_root,
-                "data",
-                f"{self.data_name_root}-split{i}.{write_format}",
-            )
+        directory = (
+            self.output.directory
+            if not self.output.indexed
+            else Path(self.config.project_root) / "data"
+        )
+        self.split_paths = [
+            str(directory / f"{self.data_name_root}-split{i}.{write_format}")
             for i in range(n_splits)
         ]
-
-        self.split_paths = split_paths
 
     @beartype
     def _process_fragmented_folder(
@@ -1816,14 +1797,7 @@ class Preprocessor:
 
         if not self.config.merge_output:
             for i, split_path in enumerate(self.split_paths):
-                split = f"split{i}"
-                folder_path = os.path.join(
-                    self.config.project_root, "data", f"{self.data_name_root}-{split}"
-                )
-                if folder_path not in split_path:
-                    raise ValueError(
-                        f"Folder path '{folder_path}' mismatch with split path '{split_path}'"
-                    )
+                folder_path = str(Path(split_path).with_suffix(""))
 
                 logger.info(f"Make path '{folder_path}'")
                 os.makedirs(folder_path, exist_ok=True)
@@ -1861,12 +1835,13 @@ class Preprocessor:
             "special_token_ids": SPECIAL_TOKEN_IDS.ids_by_label,
             **self.config.split_metadata(),
             "split_paths": [
-                os.path.relpath(
+                self.output.member_name(
                     split_path
                     if self.config.merge_output
-                    else os.path.splitext(split_path)[0],
-                    self.config.project_root,
+                    else os.path.splitext(split_path)[0]
                 )
+                if not self.output.indexed
+                else split_path
                 for split_path in self.split_paths
             ],
             "normalize_real_columns": self.normalize_real_columns,
@@ -1902,10 +1877,7 @@ class Preprocessor:
 
         for file_path in files:
             try:
-                summary_path = (
-                    self.output.cleanup_checkpoint.parent
-                    / f"{file_path.name}.metadata.json"
-                )
+                summary_path = Path(self.target_dir) / f"{file_path.name}.metadata.json"
                 if summary_path.exists():
                     with open(summary_path, "r") as summary_file:
                         summary = json.load(summary_file)
@@ -2372,7 +2344,6 @@ def _process_batches_multiple_files_inner(
     """Apply the fitted transform and write each file in this worker's shard."""
     config = plan.config
     outputs = []
-    scratch = Path(config.project_root) / "data" / plan.target_dir
     if not file_paths:
         raise ValueError("No files found to process.")
     pad_width = len(str(len(file_paths) - 1))
@@ -2387,15 +2358,6 @@ def _process_batches_multiple_files_inner(
             file_index = str(index).zfill(pad_width)
             name = f"{plan.name}-{process_id}-{file_index}"
             file_plan = plan.named(name)
-            checkpoint = scratch / f"{name}.complete.json"
-            if checkpoint.is_file():
-                saved = json.loads(checkpoint.read_text())
-                if all((scratch / part).is_file() for part in saved["parts"]):
-                    rows_read += saved["rows"]
-                    if config.merge_output:
-                        outputs.append(file_plan.intermediate_paths)
-                    logger.info(f"Skipping already processed file: {path}")
-                    continue
             data = _load_and_preprocess_data(
                 path,
                 config.read_format,
@@ -2418,15 +2380,6 @@ def _process_batches_multiple_files_inner(
                 paths = file_plan.intermediate_paths
                 merge_window_outputs(shards, paths, config.write_format)
                 outputs.append(paths)
-            else:
-                paths = [path for batch_paths in shards for path in batch_paths]
-            write_json_atomic(
-                checkpoint,
-                {
-                    "rows": data.height,
-                    "parts": [Path(part).name for part in paths],
-                },
-            )
     return outputs
 
 
@@ -2874,12 +2827,6 @@ def preprocess_batch(
 ) -> list[str]:
     """Extract and write all split windows for one batch."""
     config = plan.config
-    scratch = Path(config.project_root) / "data" / plan.target_dir
-    checkpoint = scratch / f"{plan.name}-batch-{process_id}.complete.json"
-    if checkpoint.is_file():
-        parts = [str(scratch / part) for part in json.loads(checkpoint.read_text())]
-        if all(Path(part).is_file() for part in parts):
-            return parts
     batch_arrays = _batch_to_arrays(batch, plan.columns)
     split_schemas = [
         _schema_for_split(plan.schema, width) for width in plan.windows.widths
@@ -2972,9 +2919,7 @@ def preprocess_batch(
     finally:
         if writers is not None:
             writers.close()
-    parts = writers.paths if writers is not None else shard_paths
-    write_json_atomic(checkpoint, [Path(part).name for part in parts])
-    return parts
+    return writers.paths if writers is not None else shard_paths
 
 
 def _dense_windows(batch, start, stop, placement, samples, columns):

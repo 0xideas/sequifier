@@ -12,7 +12,6 @@ from sequifier.io.inference_workspace import (
     _active,
     inference_output,
     note_output_part,
-    table_members,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.planning.artifacts import ProjectFiles
@@ -31,7 +30,7 @@ def assignments(models, devices, sharded):
         yield devices[slot], jobs
 
 
-def _run_slot(slot, *, config, directory, repair, pending):
+def _run_slot(slot, *, config, directory):
     device, jobs = slot
     from sequifier.config.inference_common import ResolvedInferenceModel
     from sequifier.infer import _seed_inference, infer_worker
@@ -42,10 +41,9 @@ def _run_slot(slot, *, config, directory, repair, pending):
     original_seed = config.seed
     result = []
     work = InferenceWorkspace(
-        Path(directory), {"id": uuid4().hex}, ProjectFiles(config.project_root)
+        Path(directory) / uuid4().hex, {}, ProjectFiles(config.project_root)
     )
     work.work.mkdir()
-    work.pending_parts = pending
     token = _active.set(work)
     try:
         for path, partition in jobs:
@@ -58,9 +56,8 @@ def _run_slot(slot, *, config, directory, repair, pending):
             ) % (2**32)
             _seed_inference(config)
             infer_worker(config, partition=partition)
-        for path, index in work.outputs.items():
-            if not repair or path in repair:
-                result.append((path, work.work / f"output-{index}", work.parts[path]))
+        for path, staged in work.outputs.items():
+            result.append((path, staged, work.parts[path]))
         return result
     finally:
         _active.reset(token)
@@ -71,20 +68,6 @@ def run_parallel_inference(config):
     models = [m.path for m in config._models]
     if len({Path(p).stem for p in models}) != len(models):
         raise ValueError("parallel inference requires distinct model output names")
-    if (
-        config.output_path
-        and config.output_probabilities
-        and config._indexed_view is None
-        and Path(config.data_path).is_dir()
-    ):
-        from sequifier.infer import validate_probability_destinations
-
-        validate_probability_destinations(
-            config,
-            Path(models[0]).stem,
-            config.target_column_types,
-            len(table_members(config.data_path, config.read_format)),
-        )
     sharded = config._indexed_view is not None or Path(config.data_path).is_dir()
     slots = list(assignments(models, devices, sharded))
     child_config = config.model_copy()
@@ -96,8 +79,6 @@ def run_parallel_inference(config):
             _run_slot,
             config=child_config,
             directory=directory,
-            repair=parent.repair if parent else (),
-            pending=parent.pending_parts if parent else None,
         )
         outputs = sorted(
             chain.from_iterable(ordered_worker_results(len(slots), worker, slots))

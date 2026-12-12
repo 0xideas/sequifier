@@ -1,20 +1,12 @@
 """Shared path geometry and destination checks."""
 
-import re
 from pathlib import Path
 
 from sequifier.logging_paths import artifact_directory, model_log_directory
 
 
 def inference_part_path(base: Path, part: int) -> Path:
-    return base.with_name(f"{base.stem}-part-{part:03d}{base.suffix}")
-
-
-def unique_paths(paths, message):
-    paths = [Path(path).resolve() for path in paths]
-    if len(set(paths)) != len(paths):
-        raise ValueError(message)
-    return paths
+    return base.parent / base.stem / f"{base.stem}-part-{part:03d}{base.suffix}"
 
 
 def contains_path(directory, path):
@@ -37,7 +29,7 @@ def validate_path_conflicts(paths, protected, *, label, check_each_other=True):
 
 
 def require_public_destination(path):
-    if {".sequifier", ".sequifier-locks"}.intersection(Path(path).resolve().parts):
+    if ".sequifier" in Path(path).resolve().parts:
         raise ValueError(
             f"Destination is inside the reserved project state directory: {path}"
         )
@@ -104,12 +96,17 @@ def run_manifest_path(config):
     return (root / f"{config.model_name}.json").absolute()
 
 
+def model_export_directory(config):
+    """One replaceable namespace for all optional exports of this model."""
+    return Path(config.outputs.model_path).with_suffix(".exports")
+
+
 def policy_graph_paths(config):
-    """Place one graph per policy-bound interface beside the canonical model."""
+    """Name the requested actor graphs within the model export set."""
     prediction = config.run.export.prediction
     if config.run_mode == "supervised" or not prediction or not prediction.onnx:
         return {}
-    model = Path(config.outputs.model_path)
+    model = model_export_directory(config) / Path(config.outputs.model_path).name
     names = [
         name
         for name, interface in config.interfaces.items()
@@ -143,10 +140,8 @@ def validate_training_destinations(
 
     if isinstance(config, ResolvedPolicyRun):
         phases = config.phases
-        dataset_names = ()
     else:
         phases = config.training_plan
-        dataset_names = tuple(config.dataset_training)
     if not group:
         parent = config.parent if isinstance(config, ResolvedPolicyRun) else config
         files.extend(policy_graph_paths(parent).values())
@@ -196,25 +191,19 @@ def validate_training_destinations(
     require_file_destinations(files)
     require_directory_destinations(directories)
     validate_path_conflicts([*files, *directories], protected, label="training output")
-    if any(phase.algorithm == "supervised" for phase in phases):
-        export_directory = artifact_directory(
-            config.project_root, "models", config.study_name
-        ).resolve()
-        names = [config.model_name] + [
-            f"{config.model_name}-{name}" for name in dataset_names
-        ]
-        pattern = re.compile(
-            "(?:"
-            + "|".join(re.escape(name) for name in names)
-            + r")-(?:best|last)(?:-embedding)?-\d+\.(?:pt|onnx)"
+    if not group:
+        exports = model_export_directory(config)
+        require_directory_destinations([exports])
+        validate_path_conflicts(
+            [exports],
+            [
+                *protected,
+                checkpoint,
+                config.outputs.model_path,
+                run_manifest_path(config),
+            ],
+            label="model export set",
         )
-        for path in [*files, *directories, *(Path(p).resolve() for p in protected)]:
-            if contains_path(path, export_directory) or (
-                path.parent == export_directory and pattern.fullmatch(path.name)
-            ):
-                raise ValueError(
-                    f"training destination/input overlaps generated exports: {path}"
-                )
 
 
 def resolve_training_output_paths(run):

@@ -16,7 +16,6 @@ from sequifier.helpers import configure_determinism
 from sequifier.io.actions import decode_action, encode_action
 from sequifier.io.inference_workspace import (
     inference_table_writer,
-    needs_part,
     probability_table,
     rollout_journal,
 )
@@ -353,8 +352,6 @@ def infer_rollout(policy, history, config, identity):
 
 @torch.no_grad()
 def predict_policy(policy, spec, frames, config, row_key):
-    from sequifier.infer import reserve_prediction_part
-
     spec = spec.model_copy(update={"input_encoding": "model"})
     model = Path(config.model_paths[0]).stem
 
@@ -362,7 +359,7 @@ def predict_policy(policy, spec, frames, config, row_key):
         return offset // config.shard_size if config.shard_size else 0
 
     histories = _decision_histories(frames, spec, config, row_key)
-    batches = _prediction_batches(histories, spec, config, model, part_at)
+    batches = _prediction_batches(histories, spec, config)
     if config.run.execution.parallel is None:
         scored = (
             (
@@ -386,21 +383,13 @@ def predict_policy(policy, spec, frames, config, row_key):
         for index, batch in scored
         for offset, row in enumerate(batch, index * config.inference_batch_size)
     )
-    target_types = {name: field.type for name, field in spec.actions.items()}
     action_dtypes = {
         name: pl.Series(field.values).dtype
         if field.type == "categorical"
         else pl.Float64
         for name, field in spec.actions.items()
     }
-    reserved, existing_files = set(), set()
     for part, group in groupby(rows, key=itemgetter(0)):
-        if not needs_part(config, model, part):
-            continue
-        if config.output_path is not None and config.output_probabilities:
-            reserve_prediction_part(
-                config, model, target_types, part, reserved, existing_files
-            )
         _write_policy_part(
             config, spec, model, part, action_dtypes, map(itemgetter(1), group)
         )
@@ -433,32 +422,24 @@ def _write_policy_part(config, spec, model, part, action_dtypes, records):
             if config.output_probabilities and field.type == "categorical"
         }
         while chunk := list(islice(records, 1024)):
-            if predictions:
-                predictions(
-                    pl.DataFrame(
-                        [row for row, _ in chunk], schema_overrides=action_dtypes
+            predictions(
+                pl.DataFrame([row for row, _ in chunk], schema_overrides=action_dtypes)
+            )
+            for name, append in probabilities.items():
+                append(
+                    probability_table(
+                        spec.actions[name].values, [p[name] for _, p in chunk]
                     )
                 )
-            for name, append in probabilities.items():
-                if append:
-                    append(
-                        probability_table(
-                            spec.actions[name].values, [p[name] for _, p in chunk]
-                        )
-                    )
 
 
-def _prediction_batches(histories, spec, config, model, part_at):
+def _prediction_batches(histories, spec, config):
     from sequifier.rl.collection import stream_seed
 
     size = config.inference_batch_size
     view = PolicyWindowView(spec)
     groups = groupby(enumerate(histories), key=lambda row: row[0] // size)
     for index, group in groups:
-        first = part_at(index * size)
-        last = part_at((index + 1) * size - 1)
-        if not any(needs_part(config, model, part) for part in range(first, last + 1)):
-            continue
         windows, identities = [], []
         for _, (_, history, identity) in group:
             windows.append(tuple(history))

@@ -32,24 +32,18 @@ from sequifier.helpers import (
 )
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
-    needs_part,
     note_output_part,
     probability_table,
     rollout_journal,
     table_members,
 )
 from sequifier.io.inference_workspace import write_inference_data as write_data
-from sequifier.io.output_paths import (
-    inference_part_path,
-    require_file_destinations,
-    unique_paths,
-)
+from sequifier.io.output_paths import inference_part_path
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
-from sequifier.planning.ownership import output_directory
 from sequifier.special_tokens import (
     ONNX_CATEGORICAL_TARGET_CODECS_KEY,
     SPECIAL_TOKEN_IDS,
@@ -562,8 +556,6 @@ def infer_worker(
         ]
 
     for model in config._models:
-        if not needs_part(config, Path(model.path).stem):
-            continue
         if indexed:
             dataset = _indexed_inference_batches(config, partition)
         elif is_folder_input:
@@ -584,15 +576,6 @@ def infer_worker(
 
         logger.info(f"Inferring for {model_id}")
         if config.task == "forecast":
-            if config.output_path is not None and config.output_probabilities:
-                part_count = 1
-                if is_folder_input:
-                    part_count = len(
-                        table_members(config.data_path, config.read_format)
-                    )
-                validate_probability_destinations(
-                    config, model_id, inferer.target_column_types, part_count
-                )
             infer_generative(
                 config, inferer, model_id, dataset, column_data_types, partition
             )
@@ -730,16 +713,22 @@ def _inference_destination(
     *,
     inference_name: str | None = None,
 ) -> tuple[Path, str]:
-    if output_path is not None and artifact_type in {"predictions", "embeddings"}:
-        destination = inference_part_path(Path(project_root) / output_path, data_id)
+    if output_path is not None:
+        requested = inference_part_path(Path(project_root) / output_path, data_id)
+        directory, filename = requested.parent, requested.name
         label = "output_path"
     else:
-        directory = f"{model_id}-{inference_name}" if inference_name else model_id
-        output_dir = Path(project_root) / "outputs" / artifact_type / directory
-        if target_column is not None:
-            output_dir /= target_column
-        destination = output_dir / f"part-{data_id:03d}.{write_format}"
+        name = f"{model_id}-{inference_name}" if inference_name else model_id
+        kind = "embeddings" if artifact_type == "embeddings" else "predictions"
+        directory = Path(project_root) / "outputs" / kind / name
+        filename = f"part-{data_id:03d}.{write_format}"
         label = f"{artifact_type} output"
+    if artifact_type == "probabilities":
+        if target_column is None:
+            raise ValueError("A probability output requires a target column")
+        directory = directory / "probabilities" / target_column
+        filename = f"part-{data_id:03d}.{write_format}"
+    destination = directory / filename
     return destination, label
 
 
@@ -754,7 +743,7 @@ def inference_output_path(
     *,
     config: InferenceExecutionConfig | None = None,
 ) -> str:
-    """Prepare an inference output path, checking inputs before creating directories."""
+    """Resolve an output path and record the model and input part it represents."""
     destination, label = _inference_destination(
         project_root,
         write_format,
@@ -768,61 +757,7 @@ def inference_output_path(
     if config is not None:
         config.validate_output_destination(destination, label=label)
     note_output_part(destination, model_id, data_id)
-    output_directory(destination.parent)
     return str(destination)
-
-
-def validate_probability_destinations(config, model_id, target_types, part_count):
-    """Reserve all prediction and probability files before writing either."""
-    reserved, existing_files = set(), set()
-    for part in range(part_count):
-        reserve_prediction_part(
-            config, model_id, target_types, part, reserved, existing_files
-        )
-
-
-def reserve_prediction_part(
-    config, model_id, target_types, part, reserved, existing_files
-):
-    paths = [
-        _inference_destination(
-            config.project_root,
-            config.write_format,
-            "predictions",
-            model_id,
-            part,
-            output_path=config.output_path,
-            inference_name=config.run.inference_name,
-        )[0],
-        *(
-            _inference_destination(
-                config.project_root,
-                config.write_format,
-                "probabilities",
-                model_id,
-                part,
-                target,
-                inference_name=config.run.inference_name,
-            )[0]
-            for target, kind in target_types.items()
-            if kind == "categorical"
-        ),
-    ]
-    message = "prediction and probability outputs must be distinct"
-    paths = unique_paths(paths, message)
-    if reserved.intersection(paths):
-        raise ValueError(message)
-    reserved.update(paths)
-    require_file_destinations(paths)
-    for path in paths:
-        try:
-            stat = path.stat()
-        except FileNotFoundError:
-            continue
-        identity = (stat.st_dev, stat.st_ino)
-        if identity in existing_files:
-            raise ValueError("prediction and probability outputs must be distinct")
-        existing_files.add(identity)
 
 
 @beartype
@@ -837,8 +772,6 @@ def infer_embedding(
     """Write embeddings for each dataset chunk."""
     for local_index, data in enumerate(dataset):
         data_id = partition[0] + local_index * partition[1]
-        if not needs_part(config, model_id, data_id):
-            continue
         prediction_length = inferer.prediction_length
         windowed = _windowed_inference_batch(config, data, column_data_types)
         if windowed.sequence_ids.numel() == 0:
@@ -965,8 +898,6 @@ def infer_generative(
         return
     for local_index, data in enumerate(dataset):
         data_id = partition[0] + local_index * partition[1]
-        if not needs_part(config, model_id, data_id):
-            continue
         if config.generation_steps is not None and isinstance(data, pl.DataFrame):
             data = _autoregressive_seed_dataframe(config, data)
         windowed = _windowed_inference_batch(config, data, column_data_types)
@@ -1092,6 +1023,7 @@ def infer_generative(
                         model_id,
                         data_id,
                         target_column,
+                        output_path=config.output_path,
                         config=config,
                     )
                     logger.info(f"Writing probabilities to '{probabilities_path}'")
@@ -1762,7 +1694,12 @@ class Inferer:
     def _onnx_observed_memory(self, x, metadata):
         session = self.history_session
         assert session is not None
-        return session.run([HISTORY_MEMORY], self._onnx_inputs(session, x, metadata))[0]
+        (memory,) = session.run(
+            [HISTORY_MEMORY], self._onnx_inputs(session, x, metadata)
+        )
+        if not isinstance(memory, np.ndarray):
+            raise ValueError("Expected a dense ONNX history memory tensor")
+        return memory
 
     @beartype
     def prepare_inference_batches(

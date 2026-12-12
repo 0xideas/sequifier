@@ -396,25 +396,13 @@ def load_inferer_config(
         )
         if workspace is None:
             return None
-        # A partial computation or repaired part must use the producing settings.
-        if not workspace.fresh:
-            values = dict(workspace.record["settings"]["effective"])
-            values["run"] = {
-                **values["run"],
-                "project_root": public_request.run.project_root,
-            }
-            public_request = REQUESTS.validate_python(
-                bind_request_seed(values, workspace.record["seed"])
-            )
         public_request.run.reproducibility.seed = workspace.record["seed"]
     config = _resolve_inference_request(public_request, config_path)
     if preview and workspace is not None:
         assert workspace.decision is not None
         from sequifier.planning.inference import show_inference_preview
 
-        show_inference_preview(
-            config, workspace.decision, workspace.repair, workspace.previous_outputs
-        )
+        show_inference_preview(config, workspace.decision)
         return None
     return config
 

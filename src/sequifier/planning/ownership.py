@@ -4,7 +4,7 @@ import errno
 import fcntl
 import os
 import stat
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,11 +48,6 @@ class OutputCapture:
                 stamp.identity,
             )
             for path, stamp in changed.items()
-            if ".sequifier-locks" not in path.parts
-            and not (
-                path.name == "publish.lock"
-                and path.parent.name == ".sequifier-inference"
-            )
         ]
         yield self.config, self.search, entries
         self.before = after
@@ -211,25 +206,10 @@ def _remove(path, identity):
 
 
 def _remove_outputs(root, targets):
-    """Coordinate deletion with other projects publishing to the same destinations."""
-    from sequifier.io.atomic import destination_lock_path, file_lock
-
-    paths = [Path(os.path.abspath(root / name)) for name in targets]
-    primary = {destination_lock_path(path) for path in paths}
-    parents = {path.parent.resolve() for path in paths}
-    publishers = [
-        parent / ".sequifier-inference" / "publish.lock" for parent in sorted(parents)
-    ]
-    with ExitStack() as locks:
-        # Inference takes its primary lock before the per-directory publication locks.
-        for group in (sorted(primary), publishers):
-            for lock in group:
-                if lock.is_file() and not lock.is_symlink():
-                    locks.enter_context(file_lock(lock))
-        return sum(
-            _remove(Path(os.path.abspath(root / name)), targets[name])
-            for name in sorted(targets, key=len, reverse=True)
-        )
+    return sum(
+        _remove(Path(os.path.abspath(root / name)), targets[name])
+        for name in sorted(targets, key=len, reverse=True)
+    )
 
 
 def _training_history(root):

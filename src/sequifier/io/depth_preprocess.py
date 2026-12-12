@@ -1,9 +1,7 @@
 """Ordered, bounded preprocessing for one repeated-row depth layout."""
 
 import heapq
-import json
 import math
-import os
 import pickle
 import tempfile
 from collections import Counter, deque
@@ -26,7 +24,6 @@ from sequifier.config.depth_layout import (
     depth_mask_metadata_key,
 )
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
-from sequifier.io.atomic import write_json_atomic
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -37,7 +34,6 @@ from sequifier.io.feature_fitting import (
 from sequifier.io.pt_payload import (
     StoredTensorBatch,
     concatenate_pt_batches,
-    load_pt_payload,
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
@@ -616,29 +612,22 @@ def _render_depth_windows(
     batches_per_file,
     encoder,
     scratch_root,
-    completed,
     shard_path,
-    on_commit=None,
 ):
     """Stream ordered items once, retaining at most one window and one shard per split."""
     output = [[] for _ in plan.widths]
     counts = Counter()
-    expected = set()
     max_width = max(plan.widths)
 
     def flush(split, filename):
         destination = scratch_root / filename
-        temporary = destination.with_suffix(".pt.tmp")
         batch = concatenate_pt_batches(output[split])
         save_pt_payload(
             batch,
-            temporary,
+            destination,
             layouts=encoder.layouts,
             n_classes=encoder.features.n_classes,
         )
-        os.replace(temporary, destination)
-        if on_commit is not None:
-            on_commit(filename)
         output[split].clear()
 
     with closing(items):
@@ -650,10 +639,7 @@ def _render_depth_windows(
                 placement = interval.placement()
                 for subsequence, (start, pad) in enumerate(placement):
                     filename = shard_path(split, counts[split] // batches_per_file)
-                    expected.add(filename)
                     counts[split] += 1
-                    if filename in completed:
-                        continue
                     stop = start + placement.width
                     # A wider aligned window in the next split may need earlier items.
                     while item is not None and (item.sequence_id, item.position) < (
@@ -679,7 +665,6 @@ def _render_depth_windows(
         for split, pending in enumerate(output):
             if pending:
                 flush(split, shard_path(split, counts[split] // batches_per_file))
-    return expected
 
 
 def _index_source(job):
@@ -771,7 +756,6 @@ def _render_depth_sequence(job):
         job["batches_per_file"],
         encoder,
         job["scratch_root"],
-        job["completed"],
         shard_path,
     )
 
@@ -1085,67 +1069,11 @@ def preprocess_depth(owner, selected_columns):
                 )
         return
 
-    # A committed shard can be in scratch or already moved into its split folder.
-    ledger_path = scratch_root / "depth-shards.json"
     parallel_render = multi_file or parallel_groups is not None
-    if ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text())
-        recorded = ledger["completed_shards"]
-        mode = ledger["mode"]
-        if not isinstance(mode, str) or mode not in {"serial", "parallel"}:
-            raise ValueError("Depth resume ledger requires serial or parallel mode")
-        if mode == "parallel" and not parallel_render:
-            raise ValueError(
-                "Depth parallel resume requires the original input partitions and num_workers > 1"
-            )
-        parallel_render = mode == "parallel"
-    else:
-        mode = "parallel" if parallel_render else "serial"
-        recorded = []
-
     owner._export_metadata(fitted)
 
     def shard_path(split, index):
         return Path(owner.split_paths[split]).stem + f"-0-{index:08d}.pt"
-
-    completed = set()
-    for split_path in owner.split_paths:
-        folder = Path(split_path).with_suffix("")
-        for filename in recorded:
-            if Path(filename).name != filename or not filename.startswith(
-                f"{folder.name}-0-"
-            ):
-                continue
-            path = scratch_root / filename
-            if not path.is_file():
-                path = folder / filename
-            if path.is_file():
-                try:
-                    load_pt_payload(
-                        path,
-                        layouts=encoder.layouts,
-                        n_classes=encoder.features.n_classes,
-                    )
-                except (
-                    pickle.UnpicklingError,
-                    EOFError,
-                    RuntimeError,
-                    ValueError,
-                    KeyError,
-                ):
-                    continue
-                completed.add(filename)
-
-    committed = completed.copy()
-
-    def commit_ledger(names):
-        committed.update(names)
-        write_json_atomic(
-            ledger_path, {"mode": mode, "completed_shards": sorted(committed)}
-        )
-
-    if not ledger_path.exists():
-        commit_ledger(())
 
     sequences = (
         (
@@ -1163,16 +1091,6 @@ def preprocess_depth(owner, selected_columns):
         row_group_audits = parallel_audits or []
 
         check_sources()
-        # A worker can be interrupted after replacing a payload but before its
-        # result reaches the parent ledger. Such files have no committed record.
-        for stale in scratch_root.glob("*.pt"):
-            if stale.name not in completed and any(
-                stale.name.startswith(Path(path).stem + "-0-")
-                for path in owner.split_paths
-            ):
-                stale.unlink()
-        expected_shards = set()
-
         with tempfile.TemporaryDirectory(
             prefix="depth-sequences-", dir=scratch_root
         ) as directory:
@@ -1199,7 +1117,6 @@ def preprocess_depth(owner, selected_columns):
                         "encoder": encoder,
                         "split_paths": owner.split_paths,
                         "scratch_root": scratch_root,
-                        "completed": completed,
                         "plan": owner.window_plan,
                         "batches_per_file": config.batches_per_file,
                     }
@@ -1213,37 +1130,16 @@ def preprocess_depth(owner, selected_columns):
                 min(owner.num_workers, max(len(sequence_counts), len(files)))
             ) as pool:
                 sequence_runs = index_sources(pool, directory) if multi_file else {}
-                for names in pool.imap_unordered(_render_depth_sequence, render_jobs()):
-                    expected_shards.update(names)
-                    commit_ledger(names)
+                for _ in pool.imap_unordered(_render_depth_sequence, render_jobs()):
+                    pass
             check_sources()
     else:
-        expected_shards = _render_depth_windows(
+        _render_depth_windows(
             selected_items(),
             sequences,
             owner.window_plan,
             config.batches_per_file,
             encoder,
             scratch_root,
-            completed,
             shard_path,
-            on_commit=lambda filename: commit_ledger((filename,)),
         )
-    for stale in scratch_root.glob("*.pt"):
-        if stale.name not in expected_shards:
-            raise ValueError(
-                f"Depth temp folder contains stale output {stale}; "
-                "use a fresh output location"
-            )
-    for split_path in owner.split_paths:
-        folder = Path(split_path).with_suffix("")
-        if folder.exists():
-            for stale in folder.glob("*.pt"):
-                if stale.name not in expected_shards:
-                    if stale.absolute() in config._owned_window_outputs:
-                        stale.unlink()
-                        continue
-                    raise ValueError(
-                        f"Existing split folder contains stale output {stale}; "
-                        "use a fresh output location"
-                    )

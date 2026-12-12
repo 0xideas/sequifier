@@ -10,7 +10,12 @@ from sequifier.artifacts.reports import (
     report_paths,
 )
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
-from sequifier.export.service import ExportOptions, ExportService, export_paths
+from sequifier.export.service import (
+    ExportOptions,
+    ExportService,
+    export_paths,
+    export_set,
+)
 from sequifier.io.output_paths import (
     policy_graph_paths,
     run_manifest_path,
@@ -153,7 +158,7 @@ def training_writer(config, *, training=False):
     checkpoint = checkpoint_path(config)
     # A lock's parent must not create a directory where an output file belongs.
     validate_training_destinations(config, checkpoint, ())
-    lock = training_lock(checkpoint, (run.outputs.model_path, run_manifest_path(run)))
+    lock = training_lock(checkpoint)
     root = Path(run.project_root)
     locations = []
     if training:
@@ -212,6 +217,7 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
     run = run.model_copy(deep=True)
     resolve_training_output_paths(run)
     manifest_only = False
+    reexport = False
     if preview and lineage:
         project = ProjectFiles(run.project_root)
         receipt = current_receipt(project.root, run_manifest_path(run), "train")
@@ -223,9 +229,17 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
         )
     elif model := finished_model_path(run, identity, recover=not preview):
         if not replace:
-            if run.retrain or run_manifest_path(run).exists():
+            receipt = current_receipt(run.project_root, run_manifest_path(run), "train")
+            reexport = bool(
+                receipt
+                and receipt["computation"]["export"]
+                != run.export.model_dump(mode="json")
+                and receipt["settings"].get("config_path")
+                == identity.get("config_path")
+            )
+            if run.retrain or (run_manifest_path(run).exists() and not reexport):
                 raise finished_model_error(run, model)
-            manifest_only = True
+            manifest_only = not reexport
         else:
             from sequifier.purge import purge
 
@@ -266,7 +280,9 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
         if preview and lineage:
             show_global_training_preview(config, lineage, replace, report=report)
             return True
-        work = training_plan(config, inspect_finished=manifest_only)
+        work = training_plan(config, inspect_finished=manifest_only or reexport)
+        if reexport and work.decision.action not in {"export", "publish"}:
+            raise finished_model_error(run, run.outputs.model_path)
         if manifest_only and work.decision.action != "restore":
             raise finished_model_error(run, run.outputs.model_path)
         if work.report is None:
@@ -847,32 +863,10 @@ def publication_plan(config, report, changed_auxiliary):
             if differences(previous, project.inventory(files)):
                 missing.append(path)
     export_changed = saved["export"] != config.run.export.model_dump(mode="json")
-    if export_changed:
-        # A layer selection or ONNX option can change bytes at the same path.
-        old = saved["export"]
-        new = config.run.export.model_dump(mode="json")
-        if config.run_mode == "supervised":
-            for kind in ("best", "last"):
-                for (purpose, extension, _), path in export_paths(
-                    config, ExportOptions(kind, report["source_epoch"])
-                ).items():
-                    before, after = old.get(purpose) or {}, new.get(purpose) or {}
-                    settings_changed = before.get(extension) != after.get(
-                        extension
-                    ) or (
-                        purpose == "embedding"
-                        and before.get("layers") != after.get("layers")
-                    )
-                    if settings_changed and path not in missing:
-                        missing.append(path)
-        elif (old.get("prediction") or {}).get("onnx") != (
-            new.get("prediction") or {}
-        ).get("onnx"):
-            missing.extend(
-                path
-                for path in policy_graph_paths(config).values()
-                if path not in missing
-            )
+    canonical = Path(config.outputs.model_path)
+    if export_changed or any(path != canonical for path in missing):
+        # Rebuild the complete optional set in a sibling directory and switch it once.
+        missing = [p for p in expected if p != canonical or p in missing]
     changed = [*missing, *changed_auxiliary]
     if changed or export_changed or set(report["exports"]) != set(map(str, expected)):
         return TrainingPlan(
@@ -912,7 +906,11 @@ def repair_publication(config, plan):
             config.project_root, run_manifest_path(config), report["publication"]
         )
         return
-    if requested or plan.auxiliary:
+    canonical = Path(config.outputs.model_path)
+    replace_exports = bool(requested - {canonical}) or (
+        report["computation"]["export"] != config.run.export.model_dump(mode="json")
+    )
+    if requested or plan.auxiliary or replace_exports:
         envelope = load_checkpoint_for_plan(
             Path(report["checkpoint_path"]), config.project_root
         )
@@ -920,31 +918,37 @@ def repair_publication(config, plan):
             from sequifier.planning.training_outputs import repair_auxiliary
 
             repair_auxiliary(report, plan.auxiliary, envelope, project)
-        canonical = Path(config.outputs.model_path)
         if canonical in requested:
             artifact = ModelArtifact.from_state_dict(envelope["model"])
             publish_selected_model(config, artifact)
-        if config.run_mode == "supervised":
-            for kind in ("best", "last"):
-                options = ExportOptions(kind, report["source_epoch"])
-                if requested.intersection(export_paths(config, options).values()):
-                    weights = envelope["recovery"]["last_weights"]
-                    if kind == "best":
-                        weights = (
-                            envelope["recovery"]["run_state"]["selection"]["weights"]
-                            or weights
+        if replace_exports:
+            with export_set(config, replace=True) as directory:
+                assert (
+                    directory is not None
+                )  # Completed publications have a single writer.
+                if config.run_mode == "supervised":
+                    for kind in ("best", "last"):
+                        options = ExportOptions(kind, report["source_epoch"])
+                        weights = envelope["recovery"]["last_weights"]
+                        if kind == "best":
+                            weights = (
+                                envelope["recovery"]["run_state"]["selection"][
+                                    "weights"
+                                ]
+                                or weights
+                            )
+                        ExportService(config, 0).export(
+                            None, weights, options, directory=directory
                         )
-                    ExportService(config, 0).export(
-                        None, weights, options, only=requested
-                    )
-        else:
-            graphs = {
-                name: path
-                for name, path in policy_graph_paths(config).items()
-                if path in requested
-            }
-            if graphs:
-                export_policy_graphs(config, read_execution_artifact(canonical), graphs)
+                else:
+                    graphs = {
+                        name: directory / path.name
+                        for name, path in policy_graph_paths(config).items()
+                    }
+                    if graphs:
+                        export_policy_graphs(
+                            config, read_execution_artifact(canonical), graphs
+                        )
     report.update(
         model_path=config.outputs.model_path,
         exports=list(map(str, requested_exports(config, report))),

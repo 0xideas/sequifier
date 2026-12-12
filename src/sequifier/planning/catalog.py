@@ -1,7 +1,6 @@
 """Project publications, observed artifact versions and filesystem ownership."""
 
 import json
-import os
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -96,18 +95,15 @@ def deliver_receipt(db, project, row):
     name, publication = row["path"], row["id"]
     path = project.path(name)
     record = json.loads(row["receipt"])
-    training = record["stage"] == "train"
     if _revision(path) == row["pending"]:
-        document = record if training else {"publication": publication}
-        write_json_atomic(path, document, track=False)
+        write_json_atomic(path, record, track=False)
     elif (
         not path.is_file()
         or json.loads(path.read_bytes()).get("publication") != publication
     ):
         raise FileExistsError(f"Receipt changed during publication: {path}")
     own(db, [(name, row["config"], row["search"], file_identity(path.lstat()))])
-    if training:
-        _store_version(db, name, project.require([path])[name], publication)
+    _store_version(db, name, project.require([path])[name], publication)
     db.execute("UPDATE publications SET pending=NULL WHERE id=?", (publication,))
 
 
@@ -121,30 +117,14 @@ def restore_training_manifest(root, path, publication):
         deliver_receipt(db, project, {**row, "pending": ""})
 
 
-def _journal_catalog(root, path):
-    return os.path.relpath(database_path(root).absolute(), Path(path).parent)
-
-
-def write_journal(root, path, record):
-    from sequifier.io.atomic import write_json_atomic
-
-    write_json_atomic(path, {**record, "catalog": _journal_catalog(root, path)})
-
-
 def current_receipt(root, path, stage, *, recover=False):
     project = ProjectFiles(root)
     name = project.name(path)
     with connection(root) as db:
         row = _head(db, name)
         pending = row and row["pending"] is not None
-        if not pending and stage != "train" and path.is_file():
-            journal = json.loads(path.read_bytes())
-            if journal.get("catalog") == _journal_catalog(root, path):
-                return validate_receipt(journal, stage, path)
-            if not row or journal != {"publication": row["id"]}:
-                raise FileExistsError(f"Another publication owns {path}")
     if not row:
-        if path.exists():
+        if stage == "train" and path.exists():
             raise FileExistsError(f"Receipt has no catalog owner: {path}")
         return None
     if pending and recover:
@@ -225,7 +205,7 @@ def publish(root, path, destination, record):
                 config,
                 search,
                 json.dumps(record, allow_nan=False),
-                _revision(path),
+                _revision(path) if run.command == "train" else None,
             ),
         )
         for item in run.inputs:
@@ -233,20 +213,12 @@ def publish(root, path, destination, record):
         for item in run.outputs:
             key = project.name(item.path)
             _store_version(db, key, item.observation, publication)
-            # A resumed inference journal may already have published this part.
-            if run.command == "infer" and record["outputs"][key].get("owned"):
-                if project.inventory([item.path])[key] == item.observation:
-                    identity = file_identity(item.path.lstat())
-                    db.execute(
-                        "INSERT INTO artifacts VALUES (?, ?, ?, ?) ON CONFLICT(path) "
-                        "DO UPDATE SET config=excluded.config, search=excluded.search, stamp=excluded.stamp "
-                        "WHERE artifacts.stamp!=excluded.stamp",
-                        (key, config, search, identity),
-                    )
         if run.command == "train":
             db.execute("DELETE FROM unfinished_models WHERE receipt=?", (name,))
-    with connection(root, write=True) as db:
-        deliver_receipt(db, project, _head(db, name))
+    if run.command == "train":
+        with connection(root, write=True) as db:
+            deliver_receipt(db, project, _head(db, name))
+    return publication
 
 
 def supersede(root, path):

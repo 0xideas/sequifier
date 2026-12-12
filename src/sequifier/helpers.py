@@ -725,12 +725,12 @@ def metadata_config_path_from_preprocessing_data_path(
     preprocessing_data_path: str,
 ) -> str:
     """Return the metadata path generated for a preprocessing input path."""
-    data_name = os.path.splitext(
-        os.path.basename(os.path.normpath(preprocessing_data_path))
-    )[0]
+    from sequifier.io.preprocessing_workspace import window_data_name
+
+    data_name = window_data_name(preprocessing_data_path)
     if not data_name:
         raise ValueError("preprocessing_data_path must have a non-empty basename")
-    return os.path.join("configs", "metadata_configs", f"{data_name}.json")
+    return os.path.join("data", data_name, "metadata.json")
 
 
 @beartype

@@ -89,7 +89,7 @@ datasets:
     sources:
       train:
         read_format: pt
-        metadata_config_path: metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         type: prepared
 ```
 

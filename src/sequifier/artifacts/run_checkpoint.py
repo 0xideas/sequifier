@@ -252,23 +252,18 @@ def checkpoint_path(
 
 
 @contextmanager
-def training_lock(checkpoint: Path, destinations=()):
+def training_lock(checkpoint: Path):
     """Serialize training owners sharing a checkpoint publication directory."""
     import fcntl
     import os
-    from contextlib import ExitStack
 
-    from sequifier.io.atomic import destination_lock_path, file_lock
     from sequifier.planning.ownership import output_directory
 
     output_directory(checkpoint.parent)
     descriptor = os.open(checkpoint.parent, os.O_RDONLY)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        with ExitStack() as locks:
-            for path in sorted({destination_lock_path(p) for p in destinations}):
-                locks.enter_context(file_lock(path))
-            yield
+        yield
     finally:
         os.close(descriptor)
 

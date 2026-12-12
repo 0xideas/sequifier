@@ -124,7 +124,7 @@ class InferenceExecutionConfig(ConfigModel):
             destination = inference_part_path(
                 Path(self.project_root) / self.output_path, 0
             )
-            self.validate_output_destination(destination, label="output_path")
+            self.validate_output_destination(destination.parent, label="output_path")
         return self
 
     def validate_output_destination(

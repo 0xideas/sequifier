@@ -1,7 +1,7 @@
 """Preprocessing destinations for materialized windows and indexed sequences."""
 
 import json
-import re
+import os
 import shutil
 from functools import cached_property
 from pathlib import Path
@@ -9,7 +9,6 @@ from typing import Literal
 
 import polars as pl
 
-from sequifier.io.atomic import write_json_atomic
 from sequifier.io.pt_payload import load_pt_payload
 from sequifier.io.window_placement import indexed_ranges
 from sequifier.preprocess import (
@@ -33,19 +32,32 @@ class WindowOutput:
     def __init__(self, run):
         self.run = run
         self.fragments = []
-        self.metadata_path = (
-            Path(run.config.project_root)
-            / "configs"
-            / "metadata_configs"
-            / f"{run.data_name_root}.json"
-        )
-        self.time_index_name = f"data/{run.data_name_root}-image-time-index.parquet"
-        self.video_index_dir = f"data/{run.data_name_root}-video-indexes"
+        from sequifier.planning.preprocessing import destination
 
-    @property
-    def cleanup_checkpoint(self):
-        scratch = Path(self.run.config.project_root) / "data" / self.run.target_dir
-        return scratch / "windows-complete.json"
+        self.directory = destination(run.config)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.published_directory = run.config._published_directory or self.directory
+        run.target_dir = str(self.directory / "scratch")
+        self.metadata_path = self.directory / "metadata.json"
+        self.time_index_name = (
+            self.directory / f"{run.data_name_root}-image-time-index.parquet"
+        )
+        self.video_index_dir = self.directory / f"{run.data_name_root}-video-indexes"
+
+    def member_name(self, path):
+        return os.path.relpath(
+            self.published_directory / Path(path).relative_to(self.directory),
+            self.run.config.project_root,
+        )
+
+    def bind_media_paths(self, image_manifest):
+        for source in image_manifest.get("image_sources", {}).values():
+            if path := source.get("time_index_path"):
+                source["time_index_path"] = self.member_name(path)
+            source["video_index_paths"] = {
+                key: self.member_name(path)
+                for key, path in source.get("video_index_paths", {}).items()
+            }
 
     def training_sequence_ids(self):
         run = self.run
@@ -53,7 +65,7 @@ class WindowOutput:
         folder = path.with_suffix("")
         files = (
             sorted(folder.glob(f"*.{run.config.write_format}"))
-            if folder.is_dir()
+            if not run.config.merge_output
             else [path]
         )
         ids: set[int] = set()
@@ -117,8 +129,8 @@ class WindowOutput:
 
     def write_static(self, static, fields):
         run = self.run
-        path = Path("data") / f"{run.data_name_root}-static.parquet"
-        static.write_parquet(Path(run.config.project_root) / path)
+        path = self.directory / f"{run.data_name_root}-static.parquet"
+        static.write_parquet(path)
         files = [self.metadata_path]
         if not run.config.merge_output:
             files.extend(
@@ -128,7 +140,7 @@ class WindowOutput:
         columns = list(fields["column_data_types"])
         for file in files:
             metadata = json.loads(file.read_text())
-            _add_static_metadata(metadata, path, columns, fields)
+            _add_static_metadata(metadata, self.member_name(path), columns, fields)
             file.write_text(json.dumps(metadata, indent=4))
 
     def finish(self):
@@ -136,39 +148,6 @@ class WindowOutput:
         if self.fragments:
             merge_window_outputs(
                 self.fragments, run.split_paths, run.config.write_format
-            )
-        if not run.config.depth_layouts and not self.cleanup_checkpoint.exists():
-            # Only prune before any shards move. A retry of cleanup may find
-            # valid shards in the final folder and no longer in scratch.
-            if not run.config.merge_output:
-                for index, split in enumerate(run.split_paths):
-                    folder = Path(split).with_suffix("")
-                    if not folder.is_dir():
-                        continue
-                    pattern = re.compile(
-                        rf"{re.escape(run.data_name_root)}(?:-.*)?-split{index}"
-                        rf"-\d+-\d+\.{re.escape(run.config.write_format)}"
-                    )
-                    for part in folder.iterdir():
-                        if (
-                            pattern.fullmatch(part.name)
-                            and not (
-                                self.cleanup_checkpoint.parent / part.name
-                            ).is_file()
-                        ):
-                            if part.absolute() not in run.config._owned_window_outputs:
-                                raise FileExistsError(
-                                    f"Unowned preprocessing output: {part}"
-                                )
-                            part.unlink()
-            write_json_atomic(
-                self.cleanup_checkpoint,
-                {
-                    "data_columns": run.output_features.data_columns,
-                    "has_sample_positions": run.has_sample_positions,
-                    **run.output_features.metadata(),
-                },
-                allow_nan=True,
             )
         run._cleanup(run.config.write_format)
         if run._static_source is not None:
