@@ -26,9 +26,8 @@ def _source_files(source, root, metadata, dependencies, include_static):
     elif source.manifest_path is None:
         paths = [root / path for path in source.paths]
     else:
-        manifest_path, manifest = read_sequence_manifest(
-            root / source.manifest_path, dependencies
-        )
+        manifest_path = root / source.manifest_path
+        manifest = read_sequence_manifest(manifest_path, dependencies)
         directory = manifest_path.parent
         paths = [
             committed_member(directory, shard["path"]) for shard in manifest["shards"]

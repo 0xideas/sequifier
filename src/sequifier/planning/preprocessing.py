@@ -1,6 +1,5 @@
 """Plan preprocessing at the publication boundary shared by each storage layout."""
 
-import hashlib
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -340,39 +339,25 @@ def verify_inputs(config, inputs):
         raise ValueError("Preprocessing inputs changed during execution")
 
 
-def prepare_rollout(source, config_path, seed):
-    """Publish one prepared dataset for this commit and effective recipe."""
+def prepare_rollout(source, config_path, seed, directory):
+    """Fit and window a collected sequence in its consumer's workspace."""
     from sequifier.preprocess import _execute_preprocessing
 
     project = source.dependencies.project
-    manifest = project.path(source.declaration.manifest_path)
-    # The producer pins its manifest at <collection>/commits/<commit>/manifest.json.
-    directory = manifest.parents[2] / "prepared" / manifest.parent.name
     config_files = []
     config = rollout_preprocessing_config(
-        config_path, manifest, directory, project.root, seed, config_files
+        config_path,
+        project.path(source.declaration.manifest_path),
+        directory,
+        project.root,
+        seed,
+        config_files,
     )
-    config_versions = project.require(config_files)
-    inputs = source_inventory(config, {})
-    pinned = {project.name(path) for path in source.dependencies.identity}
-    external = {name: stamp for name, stamp in inputs.items() if name not in pinned}
-    settings = settings_for(config, project)["effective"]
-    field = output_field(config)
-    del settings[field]
-    recipe = json.dumps([settings, external], sort_keys=True, separators=(",", ":"))
-    output = directory / hashlib.sha256(recipe.encode()).hexdigest()
-    config = config.model_copy(update={field: str(output)})
-    reconcile(
-        config,
-        _execute_preprocessing,
-        preview=False,
-        config_files=config_files,
-        expected_inputs=inputs,
-    )
-    dependencies = {
-        str(project.path(p)): stamp for p, stamp in (inputs | config_versions).items()
+    inputs = source_inventory(config, {}) | project.require(config_files)
+    _execute_preprocessing(config)
+    return directory / "dataset.json", {
+        str(project.path(name)): stamp for name, stamp in inputs.items()
     }
-    return output / "dataset.json", dependencies
 
 
 def replace_publication(config, execute, dest, inputs):

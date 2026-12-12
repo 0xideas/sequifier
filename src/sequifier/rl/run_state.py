@@ -36,6 +36,7 @@ from sequifier.training.distributed_strategy import (
 if TYPE_CHECKING:
     from sequifier.rl.metrics import PolicyMetrics
     from sequifier.rl.run_config import ResolvedPolicyRun
+    from sequifier.rl.sequence_output import CollectedSequences
 
 PhaseType = TypeVar("PhaseType", bound=PhaseConfig)
 DataType = TypeVar("DataType")
@@ -98,6 +99,7 @@ class PhaseExecution:
     continuation: OptimizerContinuation | None
     best: HandoffCandidate
     last: HandoffCandidate
+    collection: "CollectedSequences | None" = None
 
 
 @dataclass(frozen=True)
@@ -618,7 +620,9 @@ class PhaseSession:
         if prune:
             raise SystemExit(143)
 
-    def finish(self, clocks, provenance):
+    def finish(self, clocks, provenance, *, collection=None):
+        if collection is not None and collection.output:
+            provenance = {**provenance, "sequence_manifest": str(collection.manifest)}
         if self.context.metrics is not None:
             self.context.metrics.flush(self)
         clocks = {**clocks, "global_step": self.global_step}
@@ -704,4 +708,12 @@ class PhaseSession:
             if self.strategy.rank == 0:
                 actor.network.load_state_dict(weights)
             restore_rng_state(self.strategy.device, random)
-        return PhaseExecution(actor, weights, result, continuation, self.best, last)
+        return PhaseExecution(
+            actor,
+            weights,
+            result,
+            continuation,
+            self.best,
+            last,
+            collection if collection is not None and collection.output else None,
+        )

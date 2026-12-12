@@ -16,15 +16,11 @@ def auxiliary_outputs(report):
         outputs[path] = {"json": json.loads(Path(path).read_bytes())}
         outputs[backbone["weights_path"]] = {"backbone": True}
     for phase in report["phases"]:
-        provenance = phase["provenance"]
-        for field in ("sequence_manifest", "committed_sequence_manifest"):
-            path = provenance.get(field)
-            if path:
-                manifest = json.loads(Path(path).read_bytes())
-                outputs[path] = {"json": manifest}
-                if field == "committed_sequence_manifest":
-                    for member in sequence_members(manifest):
-                        outputs[str(Path(path).parent / member)] = {"trajectory": True}
+        if path := phase["provenance"].get("sequence_manifest"):
+            manifest = json.loads(Path(path).read_bytes())
+            outputs[path] = {"json": manifest}
+            for member in sequence_members(manifest):
+                outputs[str(Path(path).parent / member)] = {"trajectory": True}
     return outputs
 
 

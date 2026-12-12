@@ -375,7 +375,13 @@ def execute_policy(
     restore_rng_state(strategy.device, random)
 
     def save_checkpoint(
-        state=None, *, commit=None, best=None, retained=None, export_candidates=None
+        state=None,
+        *,
+        commit=None,
+        best=None,
+        retained=None,
+        export_candidates=None,
+        collection=None,
     ):
         random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
@@ -425,6 +431,8 @@ def execute_policy(
             ):
                 assert best is not None
                 payload["candidate_weights"] = best.require_weights()
+            if collection is not None:
+                collection.publish()
             publication.checkpoint(
                 payload,
                 checkpoint,
@@ -600,17 +608,11 @@ def execute_policy(
         save_checkpoint(
             commit=commit,
             best=execution.best,
+            collection=execution.collection,
             export_candidates=(execution.last, execution.best)
             if following is None
             else None,
         )
-        if commit.result["provenance"].get("committed_sequence_manifest"):
-            from sequifier.rl.sequence_output import prune_collection_batches
-
-            on_writer(
-                strategy,
-                lambda: prune_collection_batches(config.parent, transition.phase.name),
-            )
         if strategy.world_size > 1:
             continuation = strategy.broadcast(
                 (recovery.incoming_actor, recovery.continuation, recovery.stopped)

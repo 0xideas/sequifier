@@ -106,19 +106,12 @@ Set `output.manifest_path` for inference. For PPO and GRPO training, set
 A single run stores its rollouts under `rollouts/<model-name>/`. A search trial
 uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the project root.
 
-| Path within the run | Contents |
-| --- | --- |
-| `collections/<phase>/manifest.json` | Pointer to the latest immutable manifest |
-| `collections/<phase>/batches/<run-id>/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
-| `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet` and `manifest.json`, plus `sequence-metadata.parquet` for static inputs |
-| `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
-| `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
-
-On phase completion, Sequifier releases batches that retained checkpoints no longer
-reference. Shard paths resolve relative to the immutable manifest. Collections with
-static inputs store those inputs, `sequenceName`, and `groupId` once per sequence
-in the metadata table. Other collections keep both identity fields in the decisions
-table. Action aliases and the observation mask column
+Each completed collection owns `collections/<phase>/<run-id>/manifest.json` and
+its decision shards. The phase report names that manifest in `sequence_manifest`.
+Shard paths resolve relative to the manifest. Collections with static inputs store
+those inputs, `sequenceName`, and `groupId` once per sequence in
+`sequence-metadata.parquet`. Other collections keep both identity fields in the
+decision shards. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the
 arrivals produced by its own actions.
@@ -150,17 +143,11 @@ datasets:
         preprocessing_config_path: configs/preprocess-simulations.yaml
 ```
 
-The preprocessing config supplies the feature roles and named splits. The first
-consumer prepares an indexed dataset under the producer's
-`prepared/<rollout-commit>/<recipe-digest>/` directory. Later groups, datasets,
-and parts that use the same commit and effective recipe reuse that dataset and
-its receipt, including after a restart. Supervised and policy phases can select
-compatible splits from the same publication.
-
-The recipe digest covers the resolved settings, seed, and filesystem versions
-of external inputs such as frozen metadata, ID maps, and media. Equivalent
-config files share the publication. Changing the split order, seed, or an
-external input version selects a separate directory.
+The preprocessing config supplies the feature roles and named splits. The consumer
+builds its indexed view in a temporary directory and releases it when the phase
+group finishes. Its dependencies are the collected data, recipe and external
+inputs such as frozen metadata, ID maps and media. To retain an indexed dataset
+for another command, run preprocessing explicitly against the collection manifest.
 
 An omitted seed uses the standalone preprocessing default. An explicit integer
 fixes the split assignment in both routes. In a training plan, `random` uses
@@ -174,7 +161,8 @@ the resulting view.
 
 ## Boundaries and trajectory API
 
-Every issued prediction/action executes once. True termination disables bootstrap;
+Each invocation starts a new episode. A completed inference publishes its trajectory
+once. An interrupted attempt can be run again from the seed. True termination disables bootstrap and
 truncation retains the final pre-reset successor. `max_steps` is a collection budget:
 exhaustion sets `collection_cutoff` without inventing a boundary. Optional
 `max_episode_steps` imposes a truncation. For return-conditioned policies with a

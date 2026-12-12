@@ -218,5 +218,6 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
             "env_steps": env_steps,
             **session.optimizer_clocks(),
         },
-        {"adapter": identity, **sequences.publish()},
+        {"adapter": identity},
+        collection=sequences,
     )

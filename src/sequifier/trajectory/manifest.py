@@ -1,4 +1,4 @@
-"""Locations selected by a sequence manifest or its public commit pointer."""
+"""Locations selected by a sequence manifest."""
 
 import json
 from pathlib import Path
@@ -22,8 +22,6 @@ def committed_member(directory, name):
 
 
 def sequence_members(manifest, *, include_static=True):
-    if "commit" in manifest:
-        return [manifest["commit"]]
     shards = manifest.get("shards")
     if not isinstance(shards, list) or not shards:
         raise ValueError("Source manifest requires a nonempty shards list")
@@ -33,40 +31,29 @@ def sequence_members(manifest, *, include_static=True):
 
 
 def read_sequence_manifest(path, dependencies=None):
-    def read(member):
-        manifest = (
-            dependencies.read_json(member)
-            if dependencies is not None
-            else json.loads(member.read_bytes())
-        )
-        if (
-            not isinstance(manifest, dict)
-            or manifest.get("format") != "sequifier.sequence-data"
-        ):
-            raise ValueError(f"Expected a sequence manifest at {member}")
-        require_contract_version(
-            manifest["format"],
-            manifest.get("version"),
-            ContractVersions.SEQUENCE_DATA_MANIFEST,
-        )
-        if dependencies is not None:
-            dependencies.sequences[str(member)] = sequence_members(manifest)
-        return manifest
-
-    manifest = read(path)
-    if "commit" in manifest:
-        path = committed_member(path.parent, manifest["commit"])
-        manifest = read(path)
-        if "commit" in manifest:
-            raise ValueError("A sequence commit must directly describe its shards")
-    return path, manifest
+    manifest = (
+        dependencies.read_json(path)
+        if dependencies is not None
+        else json.loads(path.read_bytes())
+    )
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("format") != "sequifier.sequence-data"
+    ):
+        raise ValueError(f"Expected a sequence manifest at {path}")
+    require_contract_version(
+        manifest["format"],
+        manifest.get("version"),
+        ContractVersions.SEQUENCE_DATA_MANIFEST,
+    )
+    if dependencies is not None:
+        dependencies.sequences[str(path)] = sequence_members(manifest)
+    return manifest
 
 
-def sequence_files(public, *, include_static=True):
-    """Enumerate both manifests and the data selected by the immutable commit."""
-    commit, manifest = read_sequence_manifest(public)
-    yield public
-    if public != commit:
-        yield commit
+def sequence_files(path, *, include_static=True):
+    """Enumerate the manifest and its selected data files."""
+    manifest = read_sequence_manifest(path)
+    yield path
     for name in sequence_members(manifest, include_static=include_static):
-        yield committed_member(commit.parent, name)
+        yield committed_member(path.parent, name)

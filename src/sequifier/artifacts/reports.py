@@ -207,16 +207,6 @@ def publish_run_report(report, config):
             )
             identity = settings_snapshot({}, supplied)
         report["settings"] = identity
-    # A previous session may have stopped between the phase commit and batch cleanup.
-    for phase in report["phases"]:
-        provenance = phase["provenance"]
-        if (
-            provenance.get("committed_sequence_manifest")
-            and provenance["session_id"] != report["session_id"]
-        ):
-            from sequifier.rl.sequence_output import prune_collection_batches
-
-            prune_collection_batches(parent, phase["name"], committed_latest=False)
     report["computation"] = publication_observations(parent, report, selection)
     write_run_report(config, report)
 
@@ -229,7 +219,6 @@ def report_paths(report, convert):
         "manifest_path",
         "weights_path",
         "sequence_manifest",
-        "committed_sequence_manifest",
         "initialize_from",
         "source_path",
         "path",

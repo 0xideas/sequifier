@@ -4,7 +4,6 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import atomic_path
@@ -312,7 +311,6 @@ def inference_workspace(
     record = {
         "format": RECEIPT_FORMAT,
         "stage": "infer",
-        "id": uuid4().hex,
         "settings": settings,
         "inputs": {},
         "bindings": [],
@@ -437,15 +435,6 @@ def note_output_part(destination, model, part):
     work = _active.get()
     if work is not None:
         work.parts[_entry(destination)] = (model, part)
-
-
-def rollout_journal():
-    work = _active.get()
-    if work is not None:
-        from sequifier.rollout.inference_journal import InferenceJournal
-
-        return InferenceJournal(work.work / "operations", work.record["id"])
-    return None
 
 
 def bind_inference_inputs(config, *, preview_workspace=None):

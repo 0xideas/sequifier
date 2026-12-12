@@ -165,6 +165,26 @@ class DependencyManifest:
         self.sequences.update(other.sequences)
         self._embedded_references.update(other._embedded_references)
 
+    def substitute_prepared_inputs(self, directory, sources):
+        """A transient view depends on the collected data and its preparation recipe."""
+
+        def exclude_workspace(mapping: dict):
+            for path in list(mapping):
+                if Path(path).is_relative_to(directory):
+                    del mapping[path]
+
+        for mapping in (
+            self.identity,
+            self._paths,
+            self._media,
+            self.folders,
+            self.views,
+            self.sequences,
+        ):
+            exclude_workspace(mapping)
+        self.roots = {path for path in self.roots if not path.is_relative_to(directory)}
+        self.merge(sources)
+
     def validate(self, expected):
         if changed := differences(expected, self.identity):
             raise ValueError(

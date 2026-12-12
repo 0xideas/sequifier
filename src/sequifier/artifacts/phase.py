@@ -57,11 +57,6 @@ class PhaseCommit:
         result = PhaseResult.model_validate(commit.result)
         if not result.model_path:
             raise ValueError("A committed phase must identify its handoff checkpoint")
-        if snapshot := result.provenance.get("committed_sequence_manifest"):
-            from sequifier.config.policy_train_config import SequenceSourceConfig
-            from sequifier.trajectory.sources import resolve_source
-
-            resolve_source(SequenceSourceConfig(manifest_path=snapshot))
         return commit
 
     @property

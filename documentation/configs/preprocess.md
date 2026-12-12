@@ -563,12 +563,15 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 ## Import sequence demonstrations
 
 `operation: import_sequences` selects the explicit policy-data import operation.
-It accepts a `source`, a model-independent `policy_binding`, an `output_path`
-(dataset directory) and optional `episodes_per_shard` (episodes per intermediate batch, default 64). Sources
-can be raw CSV/Parquet item tables, indexed split manifests, or committed sequence
-datasets selected with `source.manifest_path`. Import preserves domain values and missing
-transition information; it does not fit vocabularies/statistics or create padded
-windows. Raw tables can also be used directly by policy training without this step.
+It accepts a `source`, a model-independent `policy_binding` and an `output_path`
+for the dataset directory. The directory contains a `manifest.json` and ordered
+Parquet shards named `part-00000.parquet`, `part-00001.parquet` and so on.
+`episodes_per_shard` sets the maximum number of complete episodes per shard and
+defaults to 64. Datasets with static inputs also have a `sequence-metadata.parquet`
+table with one row per episode. Sources can be raw CSV/Parquet item tables,
+indexed split references, or published sequence datasets selected with
+`source.manifest_path`. Import preserves domain values and missing transition
+information. Policy training can also use raw tables directly.
 
 For table sources, set `passthrough_columns: [tick]` on `import_sequences` to
 retain an auxiliary column in the published decision table. A later preprocessing

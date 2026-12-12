@@ -14,11 +14,7 @@ from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.helpers import configure_determinism
 from sequifier.io.actions import decode_action, encode_action
-from sequifier.io.inference_workspace import (
-    inference_table_writer,
-    probability_table,
-    rollout_journal,
-)
+from sequifier.io.inference_workspace import inference_table_writer, probability_table
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -352,7 +348,6 @@ def infer_rollout(policy, history, config, identity):
         else None,
         action_selection=config.action_selection,
         random_seed=config.seed,
-        journal=rollout_journal(),
     )
     trajectory.metadata.update(
         {

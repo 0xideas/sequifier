@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -411,7 +412,10 @@ def _run_learning_plan(
         write_checkpoint(payload, checkpoint, config, pin=pin)
 
     def run_group(transition):
-        group = transition.phase
+        with ExitStack() as scope:
+            return execute_group(transition.phase, scope)
+
+    def execute_group(group, scope):
         index = group.index
         manifest.revalidate()
         active = state["active"]
@@ -424,15 +428,22 @@ def _run_learning_plan(
             state["active"] = active
             on_writer(strategy, save_boundary)
         if isinstance(group, PendingGroup):
-            group, inputs = group.compile(
-                config, completed, artifact_before(group.index), prepared, strategy
+            group, sources, workspace = group.compile(
+                config,
+                completed,
+                artifact_before(group.index),
+                prepared,
+                strategy,
+                identity.run_id,
+                scope,
             )
             recovering = state["native_checkpoint"] is not None
-            deps, _ = group.preflight(
+            inputs, _ = group.preflight(
                 state["deferred_dependencies"].get(str(group.index)),
                 len(completed) - group.index + int(recovering),
             )
-            inputs.merge(deps)
+            inputs.substitute_prepared_inputs(workspace, sources)
+            add_initialization(inputs, group.config, artifact_before(index))
             expected = state["deferred_dependencies"].setdefault(
                 str(group.index), inputs.identity
             )

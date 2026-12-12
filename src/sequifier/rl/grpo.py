@@ -236,8 +236,8 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             "env_steps": env_steps,
         },
         {
-            **sequences.publish(),
             "reference_binding": context.reference_identity,
             "adapter": identity,
         },
+        collection=sequences,
     )

@@ -1,22 +1,18 @@
 """Policy rollout through the same environment and causal history used in training."""
 
 from copy import deepcopy
-from dataclasses import asdict
 from typing import Literal
 from uuid import uuid4
-
-import torch
 
 from sequifier.config.policy_infer_config import PolicyRolloutConfig
 from sequifier.config.rollout_config import TrajectoryInputBinding
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import encode_action
 from sequifier.io.values import portable_fields
-from sequifier.rl.collection import PolicyCursor, PolicyDecision
+from sequifier.rl.collection import PolicyCursor
 from sequifier.rl.environment import (
     OnlineEnvironmentAdapter,
     OnlineResetResult,
-    OnlineStepResult,
     require_seeded_reset,
     validate_online_adapter,
     validate_reset,
@@ -37,7 +33,6 @@ def collect_policy_rollout(
     seed_returns: list | None = None,
     action_selection: Literal["deterministic", "stochastic"] = "deterministic",
     random_seed: int = 1010,
-    journal=None,
     compute_entropy: bool | None = None,
 ) -> Trajectory:
     """Execute a supplied initial observation, preserving actual episode boundaries."""
@@ -84,7 +79,7 @@ def collect_policy_rollout(
             seed.static_inputs,
             units,
         )
-        episode_id = journal.episode_id if journal else str(uuid4())
+        episode_id = str(uuid4())
         policy.eval()
         cursor = PolicyCursor(
             policy, adapter, units, random_seed, strict_vocabulary=False
@@ -114,20 +109,7 @@ def collect_policy_rollout(
             previous_action=actions[-1],
         )
 
-        def reset_adapter():
-            return adapter.reset_from_observation(deepcopy(initial), random_seed)
-
-        reset = (
-            journal.execute(
-                adapter,
-                "reset",
-                {"initial": asdict(initial), "seed": random_seed},
-                reset_adapter,
-                OnlineResetResult,
-            )
-            if journal
-            else reset_adapter()
-        )
+        reset = adapter.reset_from_observation(deepcopy(initial), random_seed)
         reset = validate_reset(reset, units)
         if dict(reset.observation) != dict(initial.observation) or dict(
             reset.static_inputs
@@ -139,37 +121,12 @@ def collect_policy_rollout(
             episode_id, config.max_episode_steps if horizon is None else None
         )
 
-        def select():
+        for _ in range(max_steps):
             decision = cursor.decide(
                 deterministic=action_selection == "deterministic",
                 compute_entropy=compute_entropy,
             )
-            return {
-                "decision": asdict(decision),
-                "rng": cursor.generator.get_state().tolist(),
-            }
-
-        for step_id in range(max_steps):
-            if journal:
-                selected = journal.decision(step_id, select)
-                decision = PolicyDecision(**selected["decision"])
-                cursor.generator.set_state(
-                    torch.tensor(selected["rng"], dtype=torch.uint8)
-                )
-                response = journal.execute(
-                    adapter,
-                    step_id,
-                    decision.domain_action,
-                    lambda: adapter.step(decision.domain_action),
-                    OnlineStepResult,
-                )
-                result = cursor.accept_step(decision, response)
-            else:
-                decision = cursor.decide(
-                    deterministic=action_selection == "deterministic",
-                    compute_entropy=compute_entropy,
-                )
-                result = cursor.step(decision)
+            result = cursor.step(decision)
 
             successor = portable_fields(result.observation)
             latents, components = action_record_layout(spec).unpack_auxiliary(

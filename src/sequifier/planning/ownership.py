@@ -218,8 +218,18 @@ def _training_history(root):
         for history in checkpoints.glob(pattern):
             if history.is_dir() and not history.is_symlink():
                 yield history
-                # A retained policy checkpoint may reference collected rollout shards.
-                yield root / "rollouts" / history.parent.relative_to(checkpoints)
+                collections = (
+                    root
+                    / "rollouts"
+                    / history.parent.relative_to(checkpoints)
+                    / "collections"
+                )
+                if collections.is_dir():
+                    run_ids = {run.name for run in history.iterdir() if run.is_dir()}
+                    for phase in collections.iterdir():
+                        for run_id in run_ids:
+                            yield phase / run_id
+                            yield phase / f".building-{run_id}"
 
 
 def purge_outputs(root, config=None, *, replacement=False):

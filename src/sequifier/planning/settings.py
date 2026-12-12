@@ -33,7 +33,6 @@ PATH_FIELDS = {
     "checkpoint_path",
     "weights_path",
     "sequence_manifest",
-    "committed_sequence_manifest",
     "source_path",
 }
 OPAQUE_FIELDS = {

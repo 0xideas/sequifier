@@ -34,7 +34,6 @@ from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     note_output_part,
     probability_table,
-    rollout_journal,
     table_members,
 )
 from sequifier.io.inference_workspace import write_inference_data as write_data
@@ -1231,8 +1230,6 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
         rollout.max_steps,
         random_seed=config.seed,
         history_validator=validate_history,
-        journal=rollout_journal(),
-        replay_predictor_rng=config.infer_with_dropout,
         metadata={
             "model_id": model_id,
             "model_paths": config.model_paths,

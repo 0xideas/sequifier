@@ -150,11 +150,7 @@ def validate_training_destinations(
     for phase in phases:
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
-            directory = collection_directory(config, phase.name)
-            files.append(directory / "manifest.json")
-            directories.extend(
-                directory / name for name in ("batches", "commits", "prepared")
-            )
+            directories.append(collection_directory(config, phase.name))
     files = [Path(path).resolve() for path in files]
     history = checkpoint_history_directory(root, owner, config.study_name)
     require_directory_destinations([history])
