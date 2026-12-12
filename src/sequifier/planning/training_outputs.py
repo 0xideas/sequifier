@@ -37,9 +37,11 @@ def repair_auxiliary(report, paths, checkpoint, project):
         if "json" in entry:
             write_json_atomic(path, entry["json"])
         elif entry.get("backbone"):
-            weights = ModelArtifact.from_state_dict(
-                checkpoint["model"]
-            ).model_state_dict
+            weights = (
+                checkpoint["recovery"]["last_weights"]
+                if checkpoint["recovery_type"] == "supervised"
+                else ModelArtifact.from_state_dict(checkpoint["model"]).model_state_dict
+            )
             atomic_save(
                 path,
                 {

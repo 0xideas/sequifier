@@ -18,7 +18,6 @@ from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
-from sequifier.rl.selection import PolicyCandidate
 from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoints_due
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.pruning import pruning_requested
@@ -98,7 +97,7 @@ class PhaseExecution:
     weights: dict[str, torch.Tensor]
     result: PhaseResult
     continuation: OptimizerContinuation | None
-    best: PolicyCandidate
+    best: HandoffCandidate
 
 
 @dataclass(frozen=True)
@@ -139,7 +138,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     preserve_optimizer: bool = False
     global_step_offset: int = 0
     strategy: DistributedStrategy = field(default_factory=LocalStrategy)
-    incoming_best: PolicyCandidate = field(default_factory=PolicyCandidate)
+    incoming_best: HandoffCandidate = field(default_factory=HandoffCandidate)
 
     @property
     def index(self):
@@ -233,7 +232,7 @@ class PhaseSession:
         self.monitor = context.phase.evaluation.monitor
         selection = self.state["selection"] if self.state else {}
         self.best = (
-            PolicyCandidate(**selection["best"])
+            HandoffCandidate(**selection["best"])
             if self.state
             else context.incoming_best
         )
@@ -365,7 +364,9 @@ class PhaseSession:
         return TransactionSchedule(
             timestamp=now,
             evaluate=scheduled_evaluation or (retain and phase.evaluation.on_snapshot),
-            checkpoint=retain or latest,
+            checkpoint=retain
+            or latest
+            or self.transaction in phase.checkpoints.keep.iterations,
             timed_snapshot=timed,
         )
 
@@ -384,14 +385,13 @@ class PhaseSession:
         if metric is not None and not math.isfinite(metric):
             raise ValueError(f"non-finite selection metric {self.monitor.metric}")
         self.last_metric = metric
-        best = self.best.observe(
+        self.best = self.best.observe(
             metric,
             self.transaction,
             self.monitor.direction,
             lambda: self.strategy.capture_model_state(self.context.actor.network),
+            phase_index=self.context.index,
         )
-        if best is not self.best:
-            self.best = PolicyCandidate(**vars(best), phase_index=self.context.index)
         if self._count_stopping:
             self.stopping.observe(
                 self.context.phase.stopping,
@@ -554,6 +554,14 @@ class PhaseSession:
             for role, update in self.optimization.items()
         }
 
+    def capture_actor(self):
+        if (self.best.phase_index, self.best.transaction) == (
+            self.context.index,
+            self.transaction,
+        ):
+            return self.best.require_weights()
+        return self.strategy.capture_model_state(self.context.actor.network)
+
     def checkpoint(self, schedule, payload=None):
         # A scheduled evaluation may just have triggered early stopping.
         prune = pruning_requested(self.context.run, self.strategy)
@@ -573,7 +581,9 @@ class PhaseSession:
                 **extra,
                 "rank_states": rank_states,
                 "networks": {
-                    name: self.strategy.capture_model_state(module)
+                    name: self.capture_actor()
+                    if name == "actor"
+                    else self.strategy.capture_model_state(module)
                     for name, module in self.networks.items()
                 },
                 "optimization": self.optimization_state(include_steps=True),
@@ -629,7 +639,8 @@ class PhaseSession:
             lambda: HandoffCandidate(
                 self.last_metric,
                 self.transaction,
-                self.strategy.capture_model_state(actor.network),
+                self.capture_actor(),
+                self.context.index,
             ),
         )
         weights = selected.require_weights()
@@ -649,11 +660,6 @@ class PhaseSession:
                 provenance={
                     **provenance,
                     "model_interface": actor.interface_name,
-                    "selected_phase_index": (
-                        self.best.phase_index
-                        if phase.handoff == "best"
-                        else self.context.index
-                    ),
                     "trainable_parameters": self.mask_ids,
                     "resolved_seeds": {
                         "run": self.context.identity.run_seed,

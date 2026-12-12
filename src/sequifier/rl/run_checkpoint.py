@@ -14,11 +14,9 @@ from sequifier.artifacts.checkpoint_envelope import (
 )
 from sequifier.artifacts.model_artifact import ModelArtifact, ModelArtifactMetadata
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhaseCommit
-from sequifier.artifacts.reports import PhaseResult, report_paths
+from sequifier.artifacts.reports import PhaseResult
 from sequifier.artifacts.run_checkpoint import select_run_checkpoint
 from sequifier.contract_versions import ContractVersions
-from sequifier.planning.artifacts import ProjectFiles
-from sequifier.rl.checkpoint import policy_model_artifact
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
     ActorRepresentation,
@@ -26,7 +24,7 @@ from sequifier.rl.run_state import (
     PhaseExecution,
     require_equal,
 )
-from sequifier.rl.selection import save_candidate
+from sequifier.rl.selection import candidate_record
 from sequifier.runtime.plan import new_run_id
 
 
@@ -106,7 +104,7 @@ class RunCheckpoint:
         result = previous.result if previous is not None else None
         return {
             "run": self.run_id,
-            "phase": result["index"] if result else None,
+            "phase": result["provenance"]["selected_phase_index"] if result else None,
             "transaction": result["selected_transaction"] if result else None,
         }
 
@@ -180,13 +178,20 @@ class RunCheckpoint:
         validate_finite_state(self.incoming_actor, "incoming_actor")
         for record in self.completed:
             result = PhaseResult.model_validate(record.result)
-            artifacts = PhaseArtifacts.for_phase(config, result.name)
-            for key, path in artifacts.describe().items():
-                require_equal(path, result.provenance[key], f"resume.{key}")
+            artifacts = PhaseArtifacts.for_phase(config, result.name, self.run_id)
             require_equal(
-                str(artifacts.model), record.result["model_path"], "resume.model_path"
+                str(artifacts.report),
+                result.provenance["report_path"],
+                "resume.report_path",
             )
-            record.verify_model()
+            if Path(record.model_path) not in (
+                artifacts.handoff(result.provenance["session_id"]),
+                Path(config.checkpoint_path),
+            ):
+                raise ValueError(f"Unexpected handoff path: {record.model_path}")
+            require_equal(
+                record.model_path, result.provenance["actor_path"], "resume.actor_path"
+            )
             validate_finite_state(record.result, "completed_phase")
         state = self.phase_state
         if state is None:
@@ -230,7 +235,7 @@ class RunCheckpoint:
         phase = config.phases[self.phase_index]
         if origin is not None and origin < self.next_phase_index:
             previous = self.completed[-1] if self.completed else previous_commit
-            carried = previous.sidecars.get("policy_selection", {}) if previous else {}
+            carried = (previous.policy_selection or {}) if previous else {}
             if phase.model_selection.scope != "compatible_phases" or any(
                 selection[field] != carried.get(field)
                 for field in ("phase_index", "transaction", "metric")
@@ -282,11 +287,11 @@ class RunCheckpoint:
             active=active,
         )
 
-    def payload(self, state, random_by_rank):
+    def payload(self, state, random_by_rank, *, model=None):
         """Capture the run and its algorithm-owned recovery state."""
         self.random_by_rank = random_by_rank
         self.phase_state = state
-        model = ModelArtifact(
+        model = model or ModelArtifact(
             ContractVersions.MODEL_ARTIFACT,
             self.representation.execution,
             state["networks"]["actor"] if state else self.incoming_actor,
@@ -314,17 +319,9 @@ class RunCheckpoint:
         evaluation,
         checkpoint,
         artifacts,
+        following,
     ):
-        actor, result = execution.actor, execution.result
-        sidecars = {}
-        candidate = save_candidate(
-            artifacts,
-            execution.best,
-            evaluation,
-            execution.weights,
-        )
-        if candidate is not None:
-            sidecars["policy_selection"] = candidate
+        result = execution.result
         provenance = dict(result.provenance)
         if result.algorithm in {"ppo", "grpo"}:
             for key in ("evaluations", "continuations"):
@@ -332,19 +329,11 @@ class RunCheckpoint:
         report_result = result.model_copy(
             update={"metrics": tuple(history["metrics"]), "provenance": provenance}
         )
-        commit = PhaseCommit.save_model(
-            artifacts,
+        commit = PhaseCommit.create(
             report_result,
-            checkpoint_path=checkpoint,
-            model=policy_model_artifact(
-                actor,
-                metadata=report_paths(
-                    result.model_dump(mode="json"),
-                    ProjectFiles(artifacts.project_root).name,
-                ),
-                weights=execution.weights,
-            ),
-            sidecars=sidecars,
+            checkpoint,
+            artifacts.report,
+            candidate_record(execution.best, evaluation, result, following),
         )
         self.completed.append(commit)
         self.stopped = result.stop_scope == "end_plan"

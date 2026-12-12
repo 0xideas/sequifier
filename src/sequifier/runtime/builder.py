@@ -204,8 +204,9 @@ class RunBuilder:
         random_manager = RandomStateManager(execution.device)
         loader_state = LoaderStateService()
         restorer = CheckpointRestorer()
-        destination = checkpoint_path(config)
         checkpoint_model_name = log_model_name or config.model_name
+        store = RunCheckpointStore(config, checkpoint_model_name)
+        destination = store.latest_path
         if publication.native_resume is not None:
             loaded = restorer.load(
                 destination, config.project_root, envelope=publication.native_resume
@@ -469,7 +470,7 @@ class RunBuilder:
             evaluation=EvaluationService(loss_service, precision=precision),
             exporting=ExportService(config, execution.rank),
             checkpoints=CheckpointService(
-                RunCheckpointStore(config, checkpoint_model_name),
+                store,
                 strategy,
                 random_manager,
                 loader_state,

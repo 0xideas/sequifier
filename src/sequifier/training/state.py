@@ -26,6 +26,7 @@ class RunState:
     last_validation_metric: float | None = None
     selection: HandoffCandidate = field(default_factory=HandoffCandidate)
     plan_stopped: bool = False
+    integration_stopped: bool = False
     initial_evaluated_phases: list[int] = field(default_factory=list)
     phase_index: int = 0  # Position within the native plan.
     metric_positions: dict = field(default_factory=dict)

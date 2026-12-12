@@ -15,14 +15,10 @@ def phase_boundary(run_id, *, selected=None, active=None):
     }
 
 
-def selected_model_identity(completed):
-    if not completed:
-        return None
-    latest = completed[-1]
-    result = latest["result"]
+def selected_model_identity(result):
     return {
         "path": result["model_path"],
-        "phase": result["index"],
+        "phase": result["provenance"]["selected_phase_index"],
         "transaction": result["selected_transaction"],
     }
 
@@ -41,16 +37,16 @@ def checkpoint_envelope(recovery_type, recovery, model, *, boundary):
 def validate_checkpoint_envelope(payload):
     if not isinstance(payload, Mapping):
         raise ValueError("Expected a Sequifier run checkpoint envelope mapping")
-    require_contract_version(
-        "run checkpoint envelope",
-        payload.get("format_version"),
-        ContractVersions.RUN_CHECKPOINT,
-    )
     if (
         payload.get("artifact_type") != "sequifier_run_checkpoint"
         or "model" not in payload
     ):
         raise ValueError("Expected a Sequifier run checkpoint envelope")
+    require_contract_version(
+        "run checkpoint envelope",
+        payload.get("format_version"),
+        ContractVersions.RUN_CHECKPOINT,
+    )
     if payload.get("recovery_type") not in ("supervised", "policy", "learning"):
         raise ValueError(
             f"Unsupported checkpoint recovery kind {payload.get('recovery_type')!r}"
@@ -64,6 +60,7 @@ def validate_checkpoint_envelope(payload):
     recovery = payload.get("recovery")
     required = {
         "supervised": {
+            "last_weights",
             "optimization",
             "run_state",
             "loader_state",

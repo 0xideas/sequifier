@@ -6,7 +6,6 @@ import shutil
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
-from shlex import quote
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -489,13 +488,13 @@ def inference_workspace(
             raise _finished_output_error(finished[0])
         if preview:
             print(
-                f"Would run sequifier purge {quote(str(config_path))} and then run inference."
+                f"Would replace outputs owned by {config_path} and run inference, preserving checkpoint history."
             )
             yield None
             return
         from sequifier.purge import purge
 
-        purge(config_path, project_root=request.run.project_root)
+        purge(config_path, project_root=request.run.project_root, replacement=True)
         for path in finished:
             if path.is_file():
                 raise FinishedOutputExistsError(

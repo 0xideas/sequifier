@@ -11,8 +11,8 @@ from sequifier.artifacts.dependencies import (
     add_initialization,
     supervised_dependencies,
 )
+from sequifier.artifacts.run_checkpoint import checkpoint_path
 from sequifier.config.naming import supervised_phase_seed
-from sequifier.io.output_paths import phase_checkpoint_path
 
 if TYPE_CHECKING:
     from sequifier.rl.preparation import PolicyGroupPreparation
@@ -153,9 +153,7 @@ def compile_phase_group(config, phases, index, inputs):
     from sequifier.training.runtime import PreparedSupervisedGroup
 
     phase = phases[0]
-    checkpoint = phase_checkpoint_path(
-        config.project_root, config.model_name, phase.name, config.study_name
-    )
+    checkpoint = checkpoint_path(config)
     resume = config.run.recovery.resume.model_copy(
         update={"checkpoint_path": str(checkpoint), "policy": "never"}
     )

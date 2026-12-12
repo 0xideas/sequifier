@@ -95,14 +95,8 @@ def checkpoint_run_directory(project_root, model_name, study_name=None):
     ).resolve()
 
 
-def phase_checkpoint_path(project_root, model_name, phase_name, study_name=None):
-    root = checkpoint_run_directory(project_root, model_name, study_name)
-    if phase_name == "latest":
-        phase_name = "latest-checkpoint"
-    path = root / f"{model_name}-{phase_name}.pt"
-    if path.parent != root or path.is_symlink():
-        raise ValueError(f"phase checkpoint escapes checkpoints: {path}")
-    return path
+def checkpoint_history_directory(project_root, model_name, study_name=None):
+    return checkpoint_run_directory(project_root, model_name, study_name) / "runs"
 
 
 def run_manifest_path(config):
@@ -158,7 +152,6 @@ def validate_training_destinations(
     if not group:
         parent = config.parent if isinstance(config, ResolvedPolicyRun) else config
         files.extend(policy_graph_paths(parent).values())
-    from sequifier.artifacts.phase import PhaseArtifacts
 
     deferred = getattr(config, "_rollout_plan", None)
     if deferred is not None and not group:
@@ -184,25 +177,10 @@ def validate_training_destinations(
                 protected.add((root / path).resolve())
 
     for phase in phases:
-        artifacts = PhaseArtifacts.for_phase(config, phase.name, model_name=owner)
-        snapshot = phase_checkpoint_path(root, owner, phase.name, config.study_name)
-        if snapshot != checkpoint or not group:
-            files.append(snapshot)
-        # The reserved log directory already protects its phase reports.
-        require_file_destinations([artifacts.report])
-        if artifacts.report.is_symlink():
-            raise ValueError(f"phase output is a symlink: {artifacts.report}")
-        phase_files = [artifacts.model]
-        if phase.algorithm != "supervised":
-            if artifacts.best_weights.parent.is_symlink():
-                raise ValueError(
-                    f"phase output is a symlink: {artifacts.best_weights.parent}"
-                )
-            phase_files.append(artifacts.best_weights)
-        for path in phase_files:
-            if path.is_symlink():
-                raise ValueError(f"phase output is a symlink: {path}")
-        files.extend(phase_files)
+        report = directories[0] / f"{phase.name}-report.json"
+        require_file_destinations([report])
+        if report.is_symlink():
+            raise ValueError(f"phase output is a symlink: {report}")
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
             directory = collection_directory(config, phase.name)
@@ -211,6 +189,16 @@ def validate_training_destinations(
                 directory / name for name in ("batches", "commits", "prepared")
             )
     files = [Path(path).resolve() for path in files]
+    history = checkpoint_history_directory(root, owner, config.study_name)
+    require_directory_destinations([history])
+    if history.is_symlink():
+        raise ValueError(f"checkpoint history is a symlink: {history}")
+    validate_path_conflicts(
+        [*files, *directories],
+        [history],
+        label="training output",
+        check_each_other=False,
+    )
     require_file_destinations(files)
     require_directory_destinations(directories)
     validate_path_conflicts([*files, *directories], protected, label="training output")

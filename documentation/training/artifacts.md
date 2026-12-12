@@ -21,30 +21,40 @@ training retains its existing `<model>-best-<epoch>` and `<model>-last-<epoch>`
 exports. The canonical final model follows the final executed phase's
 `model_selection.handoff`.
 
-Each completed phase publishes the following artifacts. Study trials insert
-`<study>/` immediately before `<model_name>/` and use the trial name as
-`<model_name>`.
+### Recovery and handoff
 
-| Artifact | Standalone path |
+All three runners write active progress to `<model>-latest.pt`. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner's recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A policy checkpoint carries an additional best candidate only for a potential compatible successor with a different selected transaction or origin.
+
+Under `checkpoints/<model>/`, Sequifier uses the following paths. Study trials insert `<study>/` before `<model>/`.
+
+| Path | Contents |
 | --- | --- |
-| Selected phase model | `checkpoints/<model_name>/<model_name>-<phase>-final.pt` |
-| Best policy weights (when different from the selected weights) | `checkpoints/<model_name>/<phase>-commits/<model_name>-<phase>-final-best.pt` |
-| Phase recovery checkpoint | `checkpoints/<model_name>/<model_name>-<phase>.pt` |
-| Phase report | `logs/<model_name>/<phase>-report.json` |
+| `<model>-latest.pt` | Latest recovery point, including the terminal handoff when training ends |
+| `runs/<run-id>/<phase>/handoff-<session-id>.pt` | Completed intermediate phase and its selected executable model |
+| `runs/<run-id>/<phase>/epoch-000005.pt` | Retained supervised epoch 5 |
+| `runs/<run-id>/<phase>/batch-001000.pt` | Retained supervised batch 1000 |
+| `runs/<run-id>/<phase>/iteration-000025.pt` | Retained policy iteration 25 |
 
-Policy checkpoints include the active phase’s metric history. Completed phase results retain those metrics,
-plus evaluation and continuation records for PPO and GRPO, so reports can be regenerated directly.
+The writer serializes each recovery point once. A named checkpoint and the rolling name share the file through a hard link. Subsequent saves atomically replace the rolling name. Replaying a retained position preserves the first snapshot at that name. Each session that completes an intermediate phase gets its own handoff, so older checkpoints can still refer to the handoff they consumed. This layout requires hard-link support in the checkpoint directory.
 
-Every checkpoint save updates both the phase recovery file and the rolling run
-checkpoint. A phase named `latest` uses `<model_name>-latest-checkpoint.pt` for
-its phase recovery file. The phase file retains the latest recovery point for that phase, including its
-completed handoff. To resume from a phase file, set
-`run.recovery.resume.checkpoint_path` to that file. Subsequent phases write their
-own files and update the default rolling checkpoint. A separately selected
-checkpoint is recorded as a training input, including when it lives under
-`checkpoints/`.
+The final scheduled save captures the active phase after its last update. A separate commit records successful finalization. A failure during finalization can resume at the active save. Once the terminal commit succeeds, the public portable model can be regenerated directly from its embedded selection.
 
-The run checkpoint commits the selected phase model path and transaction after the model is published. Its recovery state includes optimizer, RNG, loader and metric positions. A completed training receipt records project-relative dependencies, the rolling checkpoint, exports and phase reports. Strict comparison checks their filesystem observations. Sequifier can regenerate a phase report from its recorded result or re-export a model from its saved weights.
+### Keeping specific updates
+
+Set `checkpoints.keep` on a phase. Positions start at one and reset for each phase. For example, a supervised phase can request these snapshots.
+
+```yaml
+checkpoints:
+  keep:
+    epochs: [5, 10]
+    batches: [1000, 2500]
+```
+
+Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase's batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use `checkpoints.keep.iterations`, for example `[25, 100]`, to keep completed policy transactions. Early stopping can end a phase before a requested position.
+
+Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Named checkpoints also embed the run’s committed metric rows so an earlier rewind can restore its history. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history and its associated rollout data. An explicit `sequifier purge` removes owned outputs, including retained checkpoints.
+
+Phase reports live at `logs/<model>/<phase>-report.json`. Their model and checkpoint paths identify the same committed file. The run report names the public portable model and records project-relative dependencies and outputs. Strict comparison checks their filesystem observations. Policy phase results include metric history and, for PPO and GRPO, evaluation and continuation records.
 
 The project catalog stores each training receipt and publishes a readable copy with its publication ID at `checkpoints/<model_name>.json` for a standalone run. Setting a different `run.outputs.report_path` also publishes a readable report at that path. The receipt records the report as an output.
 
@@ -122,7 +132,7 @@ name and algorithm when they start.
 Structured scalar observations use the supervised writer's `*-training.csv`,
 `*-training-full.csv`, `*-validation.csv` and `*-validation-full.csv` tables.
 Condensed and full tables identify the phase, algorithm, iteration and run-wide
-`global_step`. Full tables also include session IDs and UTC timestamps. Recovery truncates uncommitted rows using the saved run ID and byte offsets. Named scalar
+`global_step`. Full tables also include session IDs and UTC timestamps. Rolling recovery truncates uncommitted rows using the saved run ID and byte offsets. Named recovery points restore the saved rows for that run. Named scalar
 observations use `metric`, `target`, `value` and `is_primary`; aggregate observations use `target: __total__` and action-field observations name their target. Policy rows name the dataset and view in `dataset` and
 `part` when the observation can be attributed to each. Online observations leave
 both empty. Multi-source offline evaluations write each source to the full table and the pooled monitor to both tables. Per-source rows have an evaluation kind prefixed with `source_`. The phase report records the policy interface in `provenance.model_interface`. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).

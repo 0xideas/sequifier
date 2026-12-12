@@ -3,7 +3,7 @@
 
 class ContractVersions:
     # Checkpoint envelope and runner-owned payloads.
-    RUN_CHECKPOINT = 100
+    RUN_CHECKPOINT = 101
 
     # Portable artifacts and training telemetry.
     MODEL_ARTIFACT = 100

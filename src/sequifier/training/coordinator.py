@@ -21,7 +21,7 @@ from sequifier.artifacts.dependencies import (
     add_backbone_revision,
     add_initialization,
 )
-from sequifier.artifacts.model_artifact import read_execution_artifact
+from sequifier.artifacts.model_artifact import ModelArtifact, read_execution_artifact
 from sequifier.artifacts.phase import (
     CommittedPhases,
     PhaseCommit,
@@ -31,6 +31,7 @@ from sequifier.artifacts.phase import (
 from sequifier.artifacts.reports import (
     completed_run_report,
     publish_run_report,
+    publish_selected_model,
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import (
@@ -38,7 +39,7 @@ from sequifier.artifacts.run_checkpoint import (
     phase_contract,
     select_run_checkpoint,
     training_resume_settings,
-    write_checkpoint_files,
+    write_checkpoint,
 )
 from sequifier.config.components import ResumeConfig
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
@@ -339,48 +340,54 @@ def _run_learning_plan(config, prepared, environment):
         if writer:
             restore_metric_positions(
                 model_metric_tables(
-                    config.project_root, config.model_name, config.study_name
+                    config.project_root,
+                    config.model_name,
+                    config.study_name,
+                    recorded=state["metric_positions"],
                 ),
                 identity.run_id,
                 state["metric_positions"],
             )
 
-    selected_path, selected_model = None, None
+    selected_model = envelope["model"] if envelope else None
 
-    def save_boundary(phase_path=None, native=None):
-        nonlocal selected_path, selected_model
-        if not writer:
-            return
-        selected = artifact_before(len(completed))
-        if selected != selected_path:
-            selected_model = (
-                read_execution_artifact(selected) if selected is not None else None
-            )
-            selected_path = selected
-        write_checkpoint_files(
-            checkpoint_envelope(
-                "learning",
-                {
-                    **state,
-                    "native_checkpoint": native,
-                    "completed": completed.records(),
-                    "metric_positions": {
-                        path.name: path.stat().st_size
-                        for path, _ in model_metric_tables(
-                            config.project_root, config.model_name, config.study_name
-                        )
-                    },
+    def save_boundary(*, native=None, pin=None, candidate_weights=None):
+        nonlocal selected_model
+        if selected_model is None and initial:
+            selected_model = read_execution_artifact(initial).state_dict()
+        payload = checkpoint_envelope(
+            "learning",
+            {
+                **state,
+                "native_checkpoint": native,
+                "completed": completed.records(),
+                "metric_positions": {
+                    path.name: path.stat().st_size
+                    for path, _ in model_metric_tables(
+                        config.project_root, config.model_name, config.study_name
+                    )
                 },
-                selected_model,
-                boundary=boundary(native),
-            ),
-            phase_path or checkpoint,
-            checkpoint,
-            config.project_root,
+            },
+            selected_model,
+            boundary=boundary(native),
         )
+        if candidate_weights is not None:
+            payload["candidate_weights"] = candidate_weights
+        write_checkpoint(payload, checkpoint, config, pin=pin)
 
     def run_group(transition):
         group = transition.phase
+        index = group.index
+        manifest.revalidate()
+        active = state["active"]
+        if active is None:
+            active = {
+                "index": index,
+                "phase_index": index,
+                "run_id": identity.run_id,
+            }
+            state["active"] = active
+            on_writer(strategy, save_boundary)
         if isinstance(group, PendingGroup):
             group, inputs = group.compile(
                 config, completed, artifact_before(group.index), prepared, strategy
@@ -409,30 +416,25 @@ def _run_learning_plan(config, prepared, environment):
                 checkpoint_model_name=config.model_name,
                 group=True,
             )
-        index = group.index
-        manifest.revalidate()
-        active = state["active"]
-        if active is None:
-            active = {
-                "index": index,
-                "phase_index": index,
-                "run_id": identity.run_id,
-            }
-            state["active"] = active
-            save_boundary()
         native = state["native_checkpoint"]
         state["native_checkpoint"] = None
 
-        def save_progress(path, commit: PhaseCommit | None, payload):
+        def save_progress(payload, commit: PhaseCommit | None, pin):
+            nonlocal selected_model
             if commit is not None:
                 completed.append(commit)
+                selected_model = payload["model"]
             if len(completed) == index + len(group.phases) or (
                 commit is not None and commit.result["stop_scope"] == "end_plan"
             ):
                 state["active"] = None
             else:
                 active["phase_index"] = len(completed)
-            save_boundary(path, payload if state["active"] is not None else None)
+            save_boundary(
+                native=payload if state["active"] is not None else None,
+                pin=pin,
+                candidate_weights=payload.get("candidate_weights"),
+            )
 
         group_offset = progress_after(
             completed[:index],
@@ -442,7 +444,12 @@ def _run_learning_plan(config, prepared, environment):
             artifact_before(index),
             identity,
             PhasePublication(
-                save_progress, global_step_offset=group_offset, native_resume=native
+                save_progress,
+                global_step_offset=group_offset,
+                native_resume=native,
+                following_phase=phases[index + len(group.phases)]
+                if index + len(group.phases) < len(phases)
+                else None,
             ),
             revision or {},
             environment,
@@ -487,17 +494,16 @@ def _run_learning_plan(config, prepared, environment):
         finish_group,
         start=start,
         stopped=stopped and state["active"] is None,
-        replay=lambda: publish_phase_reports(completed, config.project_root)
-        if writer
-        else None,
+        replay=lambda: (
+            publish_phase_reports(completed, config.project_root) if writer else None
+        ),
     )
 
     def publish_final():
-        from sequifier.rl.checkpoint import publish_policy_model
-
-        final = read_execution_artifact(completed[-1].model_path)
+        assert selected_model is not None
+        final = ModelArtifact.from_state_dict(selected_model)
         graph_paths = policy_graph_paths(config)
-        publish_policy_model(config, final, graph_paths)
+        publish_selected_model(config, final, graphs=graph_paths)
         initialization = (
             completed[0]
             .result["provenance"]

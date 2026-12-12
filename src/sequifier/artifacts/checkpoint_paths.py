@@ -13,6 +13,8 @@ _INVENTORIES = {"dependencies", "data_identity"}
 _OPAQUE = OPAQUE_FIELDS | {
     "command_identity",
     "model_state_dict",
+    "last_weights",
+    "candidate_weights",
     "optimizer",
     "optimization",
     "random",

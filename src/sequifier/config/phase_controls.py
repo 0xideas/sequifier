@@ -1,6 +1,6 @@
 """Shared phase lifecycle declarations; algorithms only constrain capabilities."""
 
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -37,9 +37,24 @@ class EvaluationTriggers(ConfigModel):
     on_snapshot: bool = False
 
 
+CheckpointPosition = Annotated[int, Field(strict=True, gt=0)]
+
+
+class RetainedCheckpoints(ConfigModel):
+    epochs: tuple[CheckpointPosition, ...] = ()
+    batches: tuple[CheckpointPosition, ...] = ()
+    iterations: tuple[CheckpointPosition, ...] = ()
+
+    @field_validator("epochs", "batches", "iterations")
+    @classmethod
+    def ordered_positions(cls, values):
+        return tuple(sorted(set(values)))
+
+
 class PhaseCheckpoints(ConfigModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     cadence: Cadence | None = None
+    keep: RetainedCheckpoints = Field(default_factory=RetainedCheckpoints)
     snapshot_interval_minutes: float | None = Field(default=None, gt=0)
     snapshot_interval_batches: int | None = Field(default=None, gt=0)
 
@@ -74,6 +89,7 @@ class PhaseControls(ConfigModel):
         return PhaseSources.from_phase(self)
 
     if TYPE_CHECKING:
+        budget: Any
         algorithm: Any
         evaluation: Any
 
@@ -118,6 +134,16 @@ class PhaseControls(ConfigModel):
     @model_validator(mode="after")
     def validate_lifecycle(self):
         clock = "epochs" if self.algorithm == "supervised" else "iterations"
+        keep = self.checkpoints.keep
+        if self.algorithm == "supervised":
+            if keep.iterations:
+                raise ValueError(
+                    "supervised checkpoints.keep accepts epochs and batches"
+                )
+            if keep.epochs and keep.epochs[-1] > self.budget.epochs:
+                raise ValueError("checkpoints.keep.epochs exceeds the phase budget")
+        elif keep.epochs or keep.batches:
+            raise ValueError("policy checkpoints.keep accepts iterations")
         for label, cadence in (
             ("checkpoints", self.checkpoints.cadence),
             ("evaluation", self.evaluation.cadence if self.evaluation else None),

@@ -1,24 +1,14 @@
 """Comparable policy evaluations and durable best candidates."""
 
-from dataclasses import dataclass
-
-import torch
-
-from sequifier.artifacts.model_artifact import read_execution_artifact
-from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
+from sequifier.artifacts.phase import PhaseCommit
 from sequifier.artifacts.reports import HandoffCandidate
 from sequifier.config.policy_plan import (
     DPOPhaseConfig,
     GRPOPhaseConfig,
     PolicyImitationPhaseConfig,
     PolicyPhase,
+    PPOPhaseConfig,
 )
-from sequifier.io.atomic import atomic_save
-
-
-@dataclass(frozen=True)
-class PolicyCandidate(HandoffCandidate):
-    phase_index: int | None = None
 
 
 def policy_evaluation_identity(
@@ -38,7 +28,7 @@ def policy_evaluation_identity(
         "execution": execution,
         "evaluation": evaluation,
     }
-    if phase.evaluation_environment is not None:
+    if isinstance(phase, (PPOPhaseConfig, GRPOPhaseConfig)):
         # PPO and GRPO use the same rollout evaluator. Only GRPO's score monitor
         # rescales its reported return.
         contract["adapter"] = adapter
@@ -65,19 +55,25 @@ def policy_evaluation_identity(
 
 
 def load_candidate(
-    commit: PhaseCommit | None, evaluation_identity: dict
-) -> PolicyCandidate:
-    if commit is None:
-        return PolicyCandidate()
-    selection = commit.sidecars.get("policy_selection")
-    if selection is None or selection["evaluation"] != evaluation_identity:
-        return PolicyCandidate()
-    if identity := selection["weights"]:
-        weights = torch.load(identity["path"], map_location="cpu", weights_only=True)
-    else:
-        commit.verify_model()
-        weights = read_execution_artifact(commit.model_path).model_state_dict
-    return PolicyCandidate(
+    commit: PhaseCommit | None, evaluation_identity: dict, project_root, run_id
+) -> HandoffCandidate:
+    if commit is None or not commit.policy_selection:
+        return HandoffCandidate()
+    selection = commit.policy_selection
+    if selection["evaluation"] != evaluation_identity:
+        return HandoffCandidate()
+    from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+
+    payload = load_checkpoint_for_plan(commit.model_path, project_root)
+    boundary = payload["phase_boundary"]
+    if boundary["run_id"] != run_id or boundary["selected"] != commit.model_identity:
+        raise ValueError(f"Policy handoff changed: {commit.model_path}")
+    weights = (
+        payload["candidate_weights"]
+        if selection["separate_weights"]
+        else payload["model"]["model_state_dict"]
+    )
+    return HandoffCandidate(
         metric=selection["metric"],
         transaction=selection["transaction"],
         weights=weights,
@@ -85,24 +81,31 @@ def load_candidate(
     )
 
 
-def save_candidate(
-    artifacts: PhaseArtifacts,
-    candidate: PolicyCandidate,
-    evaluation_identity: dict,
-    selected_weights: dict,
-) -> dict | None:
-    if candidate.metric is None:
+def candidate_record(candidate, evaluation, result, following):
+    if (
+        candidate.metric is None
+        or following is None
+        or following.algorithm == "supervised"
+        or following.model_selection.scope != "compatible_phases"
+        or following.model_interface not in (None, result.provenance["model_interface"])
+    ):
         return None
-    weights = candidate.require_weights()
-    identity = None
-    if weights is not selected_weights:
-        path = artifacts.best_weights
-        atomic_save(path, weights)
-        identity = {"path": str(path)}
+    # Resolved data, environment and reference identities are checked at consumption.
+    expected = policy_evaluation_identity(
+        following,
+        evaluation["representation"],
+        evaluation["execution"],
+        validation=evaluation.get("validation"),
+        adapter=evaluation.get("adapter"),
+        reference=evaluation.get("reference"),
+    )
+    if expected != evaluation:
+        return None
+    selected = (result.provenance["selected_phase_index"], result.selected_transaction)
     return {
-        "evaluation": evaluation_identity,
+        "evaluation": evaluation,
         "metric": candidate.metric,
         "transaction": candidate.transaction,
         "phase_index": candidate.phase_index,
-        "weights": identity,
+        "separate_weights": (candidate.phase_index, candidate.transaction) != selected,
     }

@@ -7,6 +7,7 @@ import os
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -184,19 +185,88 @@ METRIC_SCHEMAS = {
 }
 
 
-def model_metric_tables(project_root, model_name, study_name=None):
+def model_metric_tables(project_root, model_name, study_name=None, *, recorded=()):
     directory = model_log_directory(project_root, model_name, study_name)
-    for path in directory.glob("*.csv"):
+    names = {path.name for path in directory.glob("*.csv")} | set(recorded)
+    for name in sorted(names):
+        if Path(name).name != name:
+            raise ValueError(f"Invalid metric table name: {name}")
         for suffix, fields in METRIC_SCHEMAS.items():
-            if path.name.endswith(suffix):
-                yield path, fields
+            if name.endswith(suffix):
+                yield directory / name, fields
                 break
+
+
+def _metric_rows(stream, fields):
+    rows = csv.DictReader(stream)
+    if rows.fieldnames != fields:
+        raise ValueError("Unexpected metric table header in checkpoint recovery")
+    return rows
+
+
+def retain_metric_history(envelope, tables):
+    """Freeze this run's committed rows before a later rewind can truncate them."""
+    run_id = envelope["phase_boundary"]["run_id"]
+    history = {}
+    for path, fields in tables:
+        buffer = StringIO(newline="")
+        writer = csv.DictWriter(buffer, fieldnames=fields)
+        writer.writeheader()
+        with path.open(encoding="utf-8", newline="") as source:
+            writer.writerows(
+                row for row in _metric_rows(source, fields) if row["run_id"] == run_id
+            )
+        history[path.name] = buffer.getvalue().encode()
+
+    def freeze(checkpoint):
+        recovery = dict(checkpoint["recovery"])
+
+        def rows(positions):
+            return {
+                name: history[name] if offset else b""
+                for name, offset in positions.items()
+            }
+
+        if checkpoint["recovery_type"] == "supervised":
+            state = dict(recovery["run_state"])
+            state["metric_positions"] = {
+                dataset: rows(positions)
+                for dataset, positions in state["metric_positions"].items()
+            }
+            recovery["run_state"] = state
+        else:
+            recovery["metric_positions"] = rows(recovery["metric_positions"])
+            if native := recovery.get("native_checkpoint"):
+                recovery["native_checkpoint"] = freeze(native)
+        return {**checkpoint, "recovery": recovery}
+
+    return freeze(envelope)
+
+
+def _restore_retained_rows(path, fields, run_id, saved):
+    with (
+        atomic_path(path, durable=True) as temporary,
+        temporary.open("w", encoding="utf-8", newline="") as target,
+    ):
+        writer = csv.DictWriter(target, fieldnames=fields)
+        writer.writeheader()
+        if path.is_file() and path.stat().st_size:
+            with path.open(encoding="utf-8", newline="") as source:
+                writer.writerows(
+                    row
+                    for row in _metric_rows(source, fields)
+                    if row["run_id"] != run_id
+                )
+        if saved:
+            writer.writerows(_metric_rows(StringIO(saved.decode(), newline=""), fields))
 
 
 def restore_metric_positions(tables, run_id, positions):
     tables = list(tables)
     sizes = {path.name: path.stat().st_size for path, _ in tables if path.is_file()}
     for name, offset in positions.items():
+        if isinstance(offset, bytes):
+            continue
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
             raise ValueError(f"Invalid metric checkpoint position for {name}")
         if sizes.get(name, 0) < offset:
@@ -204,6 +274,9 @@ def restore_metric_positions(tables, run_id, positions):
     for path, fields in tables:
         # A table first created after a mixed-run boundary has no committed rows.
         offset = positions.get(path.name, 0)
+        if isinstance(offset, bytes):
+            _restore_retained_rows(path, fields, run_id, offset)
+            continue
         if sizes.get(path.name, 0) == offset:
             continue
         with atomic_path(path, durable=True) as temporary:

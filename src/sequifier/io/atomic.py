@@ -11,7 +11,7 @@ from sequifier.planning.ownership import before_replace, output_directory, publi
 
 
 @contextmanager
-def atomic_path(path, *, durable=False, track=True):
+def atomic_path(path, *, durable=False, track=True, replace=True):
     path = Path(path)
     if track:
         output_directory(path.parent)
@@ -25,7 +25,16 @@ def atomic_path(path, *, durable=False, track=True):
                 os.fsync(stream.fileno())
         if track:
             before_replace(path, temporary)
-        temporary.replace(path)
+        if replace:
+            temporary.replace(path)
+        else:
+            try:
+                path.hardlink_to(temporary)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file():
+                    raise
+                # Replaying an older checkpoint keeps the first retained generation.
+                return
         if track:
             published([path])
         if durable and os.name != "nt":

@@ -18,7 +18,9 @@ def _config_root(path):
     return root or "."
 
 
-def purge(config_path: str | None, *, project_root: str | None = None) -> int:
+def purge(
+    config_path: str | None, *, project_root: str | None = None, replacement=False
+) -> int:
     if config_path is None:
         return purge_outputs(Path.cwd())
     if not Path(config_path).is_file():
@@ -26,4 +28,4 @@ def purge(config_path: str | None, *, project_root: str | None = None) -> int:
     root = Path(project_root or _config_root(config_path))
     if not root.is_dir():
         raise ValueError(f"Project directory does not exist: {root}")
-    return purge_outputs(root, config_path)
+    return purge_outputs(root, config_path, replacement=replacement)

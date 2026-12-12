@@ -3,11 +3,11 @@
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from shlex import quote
 
 from sequifier.artifacts.phase import PhaseCommit
 from sequifier.artifacts.reports import (
     publish_run_report,
+    publish_selected_model,
     report_paths,
     write_run_report,
 )
@@ -48,8 +48,6 @@ def command_identity(authored, metadata, raw):
 
         _, execution, _ = resolve_execution_settings(authored.model_copy(deep=True))
         settings["model"]["execution"] = execution.model_dump(mode="json")
-    if path := authored.run.recovery.resume.checkpoint_path:
-        settings["run"]["checkpoint_path"] = path
     from sequifier.artifacts.resume import normalize_loader_settings
     from sequifier.config.ownership import SupervisedExecution
 
@@ -231,11 +229,10 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
         config_path = str(Path(run.project_root) / identity["config_path"])
         if preview:
             print(
-                f"Would run sequifier purge {quote(config_path)} "
-                f"and then train '{run.model_name}'."
+                f"Would replace outputs owned by {config_path} and train '{run.model_name}', preserving checkpoint history."
             )
             return True
-        purge(config_path, project_root=run.project_root)
+        purge(config_path, project_root=run.project_root, replacement=True)
         if model.is_file():
             raise FinishedModelExistsError(
                 f"Finished model '{run.model_name}' still exists at {model} after "
@@ -929,8 +926,8 @@ def publication_plan(config, report, changed_auxiliary):
 
 def repair_publication(config, plan):
     from sequifier.artifacts.model_artifact import (
+        ModelArtifact,
         read_execution_artifact,
-        save_model_artifact,
     )
     from sequifier.export.policy import export_policy_graphs
 
@@ -953,43 +950,26 @@ def repair_publication(config, plan):
     if plan.phases:
         for phase in report["phases"]:
             if Path(phase["provenance"]["report_path"]) in plan.changed_publications:
-                PhaseCommit(phase, {}).publish_report(config.project_root, force=True)
+                PhaseCommit(phase).publish_report(config.project_root, force=True)
     if requested or plan.auxiliary:
         envelope = load_checkpoint_for_plan(
             Path(report["checkpoint_path"]), config.project_root
         )
-        records, _, _ = checkpoint_details(envelope)
         if plan.auxiliary:
             from sequifier.planning.training_outputs import repair_auxiliary
 
             repair_auxiliary(report, plan.auxiliary, envelope, project)
         canonical = Path(config.outputs.model_path)
         if canonical in requested:
-            selected = PhaseCommit.load(records[-1])
-            artifact = read_execution_artifact(selected.model_path)
-            if config.run_mode == "policy":
-                from dataclasses import replace
-
-                provenance = report_paths(report, project.name)
-                for field in ("computation", "settings", "outputs"):
-                    provenance.pop(field, None)
-                provenance["inputs"] = sorted(report["inputs"])
-                artifact = replace(
-                    artifact,
-                    metadata=replace(
-                        artifact.metadata,
-                        provenance={
-                            **provenance,
-                            "transfer": provenance["initialization"]["transfer"],
-                        },
-                    ),
-                )
-            save_model_artifact(artifact, canonical)
+            artifact = ModelArtifact.from_state_dict(envelope["model"])
+            publish_selected_model(
+                config, artifact, report=report if config.run_mode == "policy" else None
+            )
         if config.run_mode == "supervised":
             for kind in ("best", "last"):
                 options = ExportOptions(kind, report["source_epoch"])
                 if requested.intersection(export_paths(config, options).values()):
-                    weights = envelope["model"]["model_state_dict"]
+                    weights = envelope["recovery"]["last_weights"]
                     if kind == "best":
                         weights = (
                             envelope["recovery"]["run_state"]["selection"]["weights"]

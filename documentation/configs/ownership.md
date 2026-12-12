@@ -167,11 +167,11 @@ stopping patience. Patience counts
 scheduled finite evaluation observations; `on_trigger` explicitly ends the phase
 or the entire plan. Stopping state is persisted so resume cannot count twice.
 
-Recovery refreshes rolling resumable state at safe boundaries. Phase snapshots
-are retained checkpoints. Best-weight handoff is distinct from latest recovery;
-it does not restore older optimizer/environment state. Snapshot time intervals
-request the next safe committed boundary. Policy batch snapshots are rejected;
-use transaction cadence or time instead.
+Recovery refreshes the rolling checkpoint at safe update boundaries. Each phase owns
+its checkpoint cadence and its permanent positions in `checkpoints.keep`.
+Supervised phases can retain specific epochs and batches. Policy phases can retain
+specific iterations. The phase commit records the selected handoff weights along
+with the state required for exact recovery.
 
 ## Parameter selection
 

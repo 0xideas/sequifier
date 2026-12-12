@@ -17,18 +17,16 @@ from sequifier.artifacts.backbone_repository import (
 from sequifier.artifacts.dependencies import add_backbone_revision, add_initialization
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhasePublication
 from sequifier.artifacts.reports import (
+    HandoffCandidate,
     PhaseResult,
     completed_run_report,
     publish_run_report,
+    publish_selected_model,
     run_report,
 )
 from sequifier.helpers import configure_determinism, configure_logger
 from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
-from sequifier.rl.checkpoint import (
-    policy_model_artifact,
-    publish_policy_model,
-    validate_policy_weights,
-)
+from sequifier.rl.checkpoint import policy_model_artifact, validate_policy_weights
 from sequifier.rl.compilation import compiled_policies
 from sequifier.rl.preparation import (
     PolicyGroupPreparation,
@@ -47,11 +45,7 @@ from sequifier.rl.run_state import (
     PolicyRunResult,
     require_equal,
 )
-from sequifier.rl.selection import (
-    PolicyCandidate,
-    load_candidate,
-    policy_evaluation_identity,
-)
+from sequifier.rl.selection import load_candidate, policy_evaluation_identity
 from sequifier.runtime.plan import (
     PhaseOutcome,
     RunIdentity,
@@ -375,26 +369,38 @@ def execute_policy(
     optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
-    from sequifier.io.output_paths import phase_checkpoint_path
-
-    def phase_path(phase):
-        return phase_checkpoint_path(
-            config.project_root, config.model_name, phase.name, config.study_name
-        )
-
-    def save_checkpoint(state=None, *, commit=None):
-        phase = config.phases[
-            recovery.phase_index if commit is None else recovery.phase_index - 1
-        ]
-        destination = phase_path(phase)
+    def save_checkpoint(state=None, *, commit=None, best=None, retained=None):
         random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
         def publish():
             assert metrics is not None
             recovery.metric_positions = metrics.writer.checkpoint_positions()
-            payload = recovery.payload(state, random)
+            model = None
+            if commit is not None:
+                from sequifier.artifacts.reports import report_paths
+                from sequifier.planning.artifacts import ProjectFiles
+
+                model = policy_model_artifact(
+                    actor,
+                    weights=recovery.incoming_actor,
+                    metadata=report_paths(
+                        commit.result, ProjectFiles(config.project_root).name
+                    ),
+                )
+            payload = recovery.payload(state, random, model=model)
+            if (
+                commit
+                and commit.policy_selection
+                and commit.policy_selection["separate_weights"]
+            ):
+                assert best is not None
+                payload["candidate_weights"] = best.require_weights()
             publication.checkpoint(
-                payload, destination, checkpoint, commit, config.project_root
+                payload,
+                checkpoint,
+                config,
+                commit=commit,
+                retained=retained,
             )
 
         on_writer(strategy, publish)
@@ -451,16 +457,24 @@ def execute_policy(
             adapter=adapter_contract.get(f"{phase_index}.evaluation"),
             reference=reference_identity,
         )
-        incoming_best = PolicyCandidate()
+        incoming_best = HandoffCandidate()
         if current_state is None and phase.model_selection.scope == "compatible_phases":
             previous = recovery.completed[-1] if recovery.completed else previous_commit
-            incoming_best = load_candidate(previous, evaluation)
+            incoming_best = load_candidate(
+                previous, evaluation, config.project_root, identity.run_id
+            )
 
         def commit(state):
             representation.validate_actor(actor, f"phases.{phase.name}.actor")
-            save_checkpoint({**state, "global_step_offset": step_offset})
+            iteration = state["transaction"]
+            retained = artifacts.snapshot(
+                "iteration", iteration, phase.checkpoints.keep.iterations
+            )
+            save_checkpoint(
+                {**state, "global_step_offset": step_offset}, retained=retained
+            )
 
-        artifacts = PhaseArtifacts.for_phase(config, phase.name)
+        artifacts = PhaseArtifacts.for_phase(config, phase.name, identity.run_id)
         history = {
             key: list(current_state["history"][key]) if writer and current_state else []
             for key in ("metrics", "evaluations", "continuations")
@@ -529,8 +543,8 @@ def execute_policy(
                         phase.model_dump(mode="json"), dependencies.project
                     ),
                     "incoming_binding": incoming_binding,
+                    "session_id": identity.session_id,
                     **initialization,
-                    **artifacts.describe(),
                     "resource_accounting": prepared.accounting.snapshot(),
                 }
             }
@@ -544,14 +558,19 @@ def execute_policy(
         nonlocal actor
         execution, history, evaluation, artifacts = outcome.result
         actor = execution.actor
-        checkpoint = phase_path(transition.phase)
+        following = publication.successor(config.phases, transition.index, outcome)
+        destination = (
+            artifacts.handoff(identity.session_id)
+            if following is not None
+            else checkpoint
+        )
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, history, evaluation, checkpoint, artifacts
+                execution, history, evaluation, destination, artifacts, following
             ),
         )
-        save_checkpoint(commit=commit)
+        save_checkpoint(commit=commit, best=execution.best)
         if strategy.world_size > 1:
             continuation = strategy.broadcast(
                 (recovery.incoming_actor, recovery.continuation, recovery.stopped)
@@ -619,15 +638,14 @@ def execute_policy(
             resource_accounting=prepared.accounting.snapshot(),
         )
         results = tuple(PhaseResult.model_validate(phase) for phase in report["phases"])
-        from sequifier.artifacts.reports import report_paths
-        from sequifier.planning.artifacts import ProjectFiles
+        from sequifier.artifacts.model_artifact import read_execution_artifact
 
-        project = ProjectFiles(config.project_root)
-        provenance = report_paths(report, project.name)
-        provenance["inputs"] = sorted(project.name(path) for path in data_identity)
-        provenance.pop("input_selection")
-        artifact = policy_model_artifact(actor.eval(), metadata=provenance)
-        publish_policy_model(config.parent, artifact, graph_paths)
+        publish_selected_model(
+            config.parent,
+            read_execution_artifact(checkpoint),
+            report=report,
+            graphs=graph_paths,
+        )
         publish_run_report(report, config)
         return results
 

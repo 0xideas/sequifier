@@ -37,6 +37,11 @@ class PhaseOptimization:
     @classmethod
     def resolve(cls, phase, roles, training_size):
         budget = phase.optimizer_step_budget(training_size)
+        keep = phase.checkpoints.keep.iterations
+        if keep and keep[-1] > phase.iteration_budget(budget):
+            raise ValueError(
+                f"{phase.name}: checkpoints.keep.iterations exceeds the phase budget"
+            )
         masks = {}
         for role, module in roles.trainable.items():
             catalog = ParameterCatalog(module)

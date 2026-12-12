@@ -13,8 +13,8 @@ import torch
 from sequifier.artifacts.checkpoint_paths import checkpoint_paths
 from sequifier.artifacts.model_artifact import ModelArtifact
 from sequifier.artifacts.resume import has_folder_inputs, normalize_run
-from sequifier.io.atomic import atomic_copy, atomic_path, atomic_save
-from sequifier.io.output_paths import checkpoint_run_directory, phase_checkpoint_path
+from sequifier.io.atomic import atomic_path
+from sequifier.io.output_paths import checkpoint_run_directory
 
 
 def read_training_plan(saved: dict):
@@ -129,7 +129,11 @@ class RunCheckpoint:
             else None
         )
         return phase_boundary(
-            state["run_id"], selected=selected_model_identity(completed), active=active
+            state["run_id"],
+            selected=selected_model_identity(completed[-1]["result"])
+            if completed
+            else None,
+            active=active,
         )
 
     def state_dict(self) -> dict[str, Any]:
@@ -137,6 +141,7 @@ class RunCheckpoint:
 
         self.validate()
         recovery = {
+            "last_weights": self.model.model_state_dict,
             "optimization": asdict(self.optimization),
             "run_state": self.run_state,
             "random_state": {"states": self.random_state.states},
@@ -147,9 +152,14 @@ class RunCheckpoint:
             "command_identity": self.training_config._command_identity,
             "training_config": self.training_config.model_dump(mode="python"),
         }
-        return checkpoint_envelope(
-            "supervised", recovery, self.model, boundary=self.phase_boundary()
-        )
+        boundary = self.phase_boundary()
+        model = self.model.state_dict()
+        if (
+            boundary["active"] is None
+            and self.run_state["phase_commits"][-1]["result"]["handoff"] == "best"
+        ):
+            model["model_state_dict"] = self.run_state["selection"]["weights"]
+        return checkpoint_envelope("supervised", recovery, model, boundary=boundary)
 
     @classmethod
     def from_state_dict(cls, payload: Mapping[str, Any]) -> "RunCheckpoint":
@@ -161,7 +171,9 @@ class RunCheckpoint:
         envelope = payload
         payload = recovery_payload(envelope, "supervised")
 
-        model = ModelArtifact.from_state_dict(envelope["model"])
+        model = ModelArtifact.from_state_dict(
+            {**envelope["model"], "model_state_dict": payload["last_weights"]}
+        )
         training_config = read_training_plan(payload["training_config"])
         training_config._command_identity = payload["command_identity"]
         loader_parts = payload["loader_state"]["parts"]
@@ -186,48 +198,48 @@ class RunCheckpoint:
 
 
 class RunCheckpointStore:
-    """Resolve the rolling and per-phase checkpoint destinations."""
+    """Locate the rolling checkpoint for the run that owns this trainer."""
 
     def __init__(self, training_config: Any, model_name: str) -> None:
-        self.latest_path = checkpoint_path(training_config)
+        self.latest_path = checkpoint_path(training_config, model_name=model_name)
         self.model_name = model_name
-        self.study_name = training_config.study_name
-        self.project_root = training_config.project_root
-        self.phases = training_config.training_plan
-
-    def path_for(self, phase_index: int) -> Path:
-        return phase_checkpoint_path(
-            self.project_root,
-            self.model_name,
-            self.phases[phase_index].name,
-            self.study_name,
-        )
 
 
 def load_run_checkpoint(path: str | Path, project_root) -> RunCheckpoint:
     return RunCheckpoint.from_state_dict(load_checkpoint_for_plan(path, project_root))
 
 
-def write_checkpoint_files(
-    payload, phase_path: Path, rolling_path: Path | None, project_root
-):
-    """Serialize a single captured state to the phase and rolling destinations."""
-    payload = checkpoint_paths(payload, project_root, loading=False)
-    if rolling_path is None or rolling_path == phase_path:
-        atomic_save(phase_path, payload)
-        return
-    with atomic_path(rolling_path, durable=True) as temporary:
-        torch.save(payload, temporary)
-        atomic_copy(temporary, phase_path)
+def write_checkpoint(payload, latest, config, *, pin=None):
+    """Pin a complete generation before advancing the rolling recovery point."""
+    if pin is not None and pin != latest:
+        from sequifier.training.metrics import (
+            model_metric_tables,
+            retain_metric_history,
+        )
+
+        tables = model_metric_tables(
+            config.project_root, latest.parent.name, config.study_name
+        )
+        payload = retain_metric_history(payload, tables)
+    payload = checkpoint_paths(payload, config.project_root, loading=False)
+    with atomic_path(latest, durable=True) as generation:
+        torch.save(payload, generation)
+        if pin is not None and pin != latest:
+            if pin.is_symlink() or pin.parent.resolve() != pin.parent:
+                raise ValueError(f"checkpoint destination is a symlink: {pin}")
+            with atomic_path(pin, durable=True, replace=False) as staged:
+                staged.hardlink_to(generation)
 
 
-def checkpoint_path(training_config: Any, *, resume=None, for_read=False) -> Path:
+def checkpoint_path(
+    training_config: Any, *, resume=None, for_read=False, model_name=None
+) -> Path:
     if resume is None:
         resume = training_config.run.recovery.resume
     configured_path = resume.checkpoint_path if resume is not None else None
     study_name = training_config.study_name
     root = Path(training_config.project_root)
-    name = training_config.model_name
+    name = model_name or training_config.model_name
     if for_read and configured_path:
         from os.path import abspath
 

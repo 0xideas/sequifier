@@ -232,7 +232,17 @@ def _remove_outputs(root, targets):
         )
 
 
-def purge_outputs(root, config=None):
+def _training_history(root):
+    checkpoints = root / "checkpoints"
+    for pattern in ("*/runs", "*/*/runs"):
+        for history in checkpoints.glob(pattern):
+            if history.is_dir() and not history.is_symlink():
+                yield history
+                # A retained policy checkpoint may reference collected rollout shards.
+                yield root / "rollouts" / history.parent.relative_to(checkpoints)
+
+
+def purge_outputs(root, config=None, *, replacement=False):
     """Remove recorded files and empty output directories for the selected configs."""
     root = Path(root).resolve(strict=True)
     database = database_path(root)
@@ -240,6 +250,7 @@ def purge_outputs(root, config=None):
     with _project_lock(root, fcntl.LOCK_EX):
         if not database.is_file():
             return 0
+        preserve = tuple(_training_history(root)) if replacement else ()
         project = ProjectFiles(root)
         with connection(root, write=True) as db:
             if config:
@@ -262,17 +273,23 @@ def purge_outputs(root, config=None):
                 if row["config"] in owners or row["search"] in owners:
                     deliver_receipt(db, project, row)
             targets = {}
+            retained = []
             for name, owner, search, stamp in db.execute(
                 "SELECT path, config, search, stamp FROM artifacts UNION ALL "
                 "SELECT path, config, search, stamp FROM unfinished_models"
             ):
                 if owner in owners or search in owners:
-                    current = _stamp(project.path(name))
+                    path = project.path(name)
+                    if any(path.is_relative_to(location) for location in preserve):
+                        retained.append((name, owner, search, stamp))
+                        continue
+                    current = _stamp(path)
                     if current and current.identity == stamp:
                         targets[name] = stamp
             removed = _remove_outputs(root, targets)
             selected = [(owner, owner) for owner in owners]
             db.executemany("DELETE FROM artifacts WHERE config=? OR search=?", selected)
+            own(db, retained)
             db.executemany(
                 "DELETE FROM unfinished_models WHERE config=? OR search=?", selected
             )

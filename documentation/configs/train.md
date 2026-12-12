@@ -666,7 +666,7 @@ valid with `CyclicLR`.
 
 Batching, role-keyed optimization and trainability belong to phases. Evaluation
 uses `evaluation.cadence: {epochs: N}` for supervised phases and
-`{iterations: N}` for policy phases. Retained checkpoint cadence is
+`{iterations: N}` for policy phases. Rolling checkpoint cadence is
 `checkpoints.cadence` with the same explicit units. Final progress always
 evaluates when enabled and checkpoints.
 
@@ -887,7 +887,8 @@ evaluation:
     direction: min
 ```
 
-Phase `checkpoints.cadence` and snapshot triggers create retained checkpoints.
+Phase `checkpoints.cadence` and snapshot triggers save rolling recovery points.
+Use `checkpoints.keep.epochs` and `checkpoints.keep.batches` for permanent supervised snapshots, or `checkpoints.keep.iterations` for policy snapshots. Each accepts a list of one-based positions within the phase. Retention alone leaves evaluation and optimizer timing unchanged.
 `run.recovery.latest_checkpoint_interval_minutes` refreshes rolling recovery.
 `evaluation.on_snapshot` requests validation when a snapshot is due. During
 supervised training, a batch-count snapshot flushes partial accumulation. A timed

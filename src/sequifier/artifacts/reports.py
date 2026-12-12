@@ -21,15 +21,19 @@ class HandoffCandidate:
     transaction: int | None = None
     weights: dict[str, Tensor] | None = None
 
+    phase_index: int | None = None
+
     def observe(
         self,
         metric: float | None,
         transaction: int,
         direction: str,
         capture: Callable[[], dict[str, Tensor] | None],
+        *,
+        phase_index: int,
     ) -> "HandoffCandidate":
         if metric is not None and metric_improved(metric, self.metric, direction):
-            return HandoffCandidate(float(metric), transaction, capture())
+            return HandoffCandidate(float(metric), transaction, capture(), phase_index)
         return self
 
     def require_weights(self) -> dict[str, Tensor]:
@@ -93,14 +97,18 @@ class PhaseResult(BaseModel):
             selected_metric=selection.metric,
             selected_transaction=selection.transaction,
             clocks=clocks,
-            provenance=provenance,
+            provenance={**provenance, "selected_phase_index": selection.phase_index},
         )
 
-    def report(self, model_path, checkpoint_path):
+    def report(self, checkpoint_path, report_path):
+        result = self.model_dump(mode="json")
+        result["provenance"].update(
+            actor_path=str(checkpoint_path), report_path=str(report_path)
+        )
         return {
-            **self.model_dump(mode="json"),
+            **result,
             "artifact_type": "sequifier_phase_report",
-            "model_path": str(model_path),
+            "model_path": str(checkpoint_path),
             "checkpoint_path": str(checkpoint_path),
         }
 
@@ -137,6 +145,35 @@ def run_report(
         "format": RECEIPT_FORMAT,
         "stage": "train",
     }
+
+
+def publish_selected_model(config, artifact, *, report=None, graphs=None):
+    """Export the terminal checkpoint's executable model at the public destination."""
+    from dataclasses import replace
+
+    from sequifier.artifacts.model_artifact import save_model_artifact
+
+    if report is not None:
+        project = ProjectFiles(config.project_root)
+        provenance = report_paths(report, project.name)
+        for key in (
+            "computation",
+            "settings",
+            "outputs",
+            "input_selection",
+            "publication",
+        ):
+            provenance.pop(key, None)
+        provenance["inputs"] = sorted(project.name(path) for path in report["inputs"])
+        provenance["transfer"] = report["initialization"]["transfer"]
+        artifact = replace(
+            artifact, metadata=replace(artifact.metadata, provenance=provenance)
+        )
+    if graphs:
+        from sequifier.export.policy import export_policy_graphs
+
+        export_policy_graphs(config, artifact, graphs)
+    save_model_artifact(artifact, config.outputs.model_path)
 
 
 def completed_run_report(config, checkpoint, run_id, commits):
