@@ -31,7 +31,6 @@ PATH_FIELDS = {
     "training_config_path",
     "backbone_repository_path",
     "view_path",
-    "source_observations_path",
     "checkpoint_path",
     "actor_path",
     "weights_path",

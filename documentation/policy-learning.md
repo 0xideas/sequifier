@@ -35,8 +35,8 @@ stochastic layers are disabled while gradients remain enabled.
 
 For causal imitation learning with an end-of-history action binding, `batch_size` counts
 history windows. Each forward scores the recorded joint action at every
-executable decoded position in the window. Prepared data supplies the window
-coordinates; raw episodes use virtual windows of context length plus one.
+executable decoded position in the window. An indexed split supplies the window
+coordinates. Raw episodes use virtual windows of context length plus one.
 Overlapping windows count separately because the same action can have different
 preceding observations. If placement or decoder support skips a decision,
 one full-history example fills that gap. The optimizer averages over scored
@@ -71,7 +71,8 @@ See [continuation rules](configs/train.md#optimization-across-phases) for
 ## Offline data
 
 Sequence sources accept CSV or Parquet observation rows, a sequence
-manifest, or prepared histories. Declare the observation and static column names
+manifest, or an indexed split. To use the same prepared data for supervised and
+policy phases, set `indexed_output_path` during preprocessing. Declare the observation and static column names
 under `source.columns` when importing a table without a model. Each sequence
 starts at zero and ends with the genuine final observation. Every position
 after zero carries the complete action that produced its observation. Optional

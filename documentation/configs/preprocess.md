@@ -283,13 +283,11 @@ PT output.
 
 -----
 
-Prepared datasets retain the source observations used for environment resets and
-action feedback. Indexed views store them alongside encoded items. Materialized
-window datasets write one additional Parquet table, referenced by
-`source_observations_path` in the generated metadata, with one row per
-`sequenceId` and `itemPosition`. Keep that file with the dataset when moving
-it for rollout or offline policy learning. Static source values are stored in the
-per-sequence static table. These outputs are generated automatically.
+Materialized windows contain model inputs for supervised training, evaluation and
+prediction. To share a prepared dataset with policy workflows or environment
+rollouts, set `indexed_output_path`. The indexed store keeps physical observations
+alongside encoded items, static values per sequence, and the window coordinates
+for each split.
 
 ## Key Trade-offs and Decisions
 
@@ -563,8 +561,8 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 `operation: import_sequences` selects the explicit policy-data import operation.
 It accepts a `source`, a model-independent `policy_binding`, an `output_path`
 (dataset directory) and optional `episodes_per_shard` (episodes per intermediate checkpoint, default 64). Sources
-can be raw CSV/Parquet tables, existing scalar prepared histories with their
-metadata, or JSON rollout recordings. Import preserves domain values and missing
+can be raw CSV/Parquet item tables, indexed split manifests, or committed sequence
+datasets selected with `source.manifest_path`. Import preserves domain values and missing
 transition information; it does not fit vocabularies/statistics or create padded
 windows. Raw tables can also be used directly by policy training without this step.
 

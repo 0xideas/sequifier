@@ -102,7 +102,6 @@ def bind_indexed_input_resources(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
             "static_features_path": stored.static_features_path,
-            "source_observations_path": stored.source_observations_path,
         }
     )
 
@@ -156,6 +155,11 @@ def _metadata_layout(request, view) -> InferenceMetadataLayout:
         return "raw" if view.view["view"] == "predict" else "indexed"
     if request.input_layout == "raw":
         return "raw"
+    if request.task == "policy" or request.rollout is not None:
+        raise ValueError(
+            "Policy inference and environment rollouts require an indexed split "
+            "or fresh input with input.layout: raw and input.metadata_config_path"
+        )
     return "stored"
 
 
@@ -342,7 +346,6 @@ def _resolve_policy_inference(
     )
 
     root = Path(request.project_root)
-    metadata = None
     if request.data_path is None:
         if request.input_layout == "raw" or not request.metadata_config_path:
             raise ValueError("Select input.path or a split from preprocessing metadata")
@@ -351,56 +354,15 @@ def _resolve_policy_inference(
     config = ResolvedPolicyInferenceConfig.model_validate(authored)
     assert config.data_path is not None
     indexed = resolve_inference_view(config)
-    metadata_path = original_metadata_path(config, indexed)
-    prepared_source = None
-    storage = execution.interface_storage.get(selected)
-    if metadata_path is not None:
-        if indexed is not None or metadata is None:
-            metadata = load_dataset_metadata(str(metadata_path))
-    else:
-        metadata = interface.preprocessing_metadata(storage)
     layout = _metadata_layout(config, indexed)
-    InferenceMetadataSource(interface, storage, "policy metadata").validate(
-        metadata, layout
-    )
-    if layout == "stored":
-        from sequifier.config.policy_train_config import SequenceSourceConfig
-        from sequifier.trajectory.sources import resolve_source
-
-        path = (root / config.data_path).absolute()
-        split_paths = [(root / part).absolute() for part in metadata.split_paths]
-        split = (
-            metadata.split_names[split_paths.index(path)]
-            if metadata_path is not None and path in split_paths
-            else None
-        )
-        folder = _assert_folder_metadata_matches(
-            str(path),
-            metadata,
-            interface.feature_selection,
-            allow_wider_layout=metadata_path is None,
-        )
-        if folder is not None:
-            if split is not None and folder.split_index not in (
-                None,
-                metadata.named_split_index(split),
-            ):
-                raise ValueError("Prepared folder disagrees with the selected split")
-            metadata = folder
-            metadata_path = path / "metadata.json"
-            split = None
-        source = SequenceSourceConfig(
-            split=split,
-            paths=[] if split is not None else [str(path)],
-            metadata_config_path=str(metadata_path.absolute())
-            if metadata_path
-            else None,
-            static_data_path=config.static_data_path,
-        )
-        prepared_source = resolve_source(source, root, metadata=metadata, prepared=True)
+    metadata_path = original_metadata_path(config, indexed)
+    assert metadata_path is not None
+    metadata = load_dataset_metadata(str(metadata_path))
+    InferenceMetadataSource(
+        interface, execution.interface_storage.get(selected), "policy metadata"
+    ).validate(metadata, layout)
     config._model = model
     config._indexed_view = indexed
-    config._prepared_source = prepared_source
     return config
 
 
@@ -532,19 +494,14 @@ def _policy_training_route(values):
     if part.metadata_path is not None:
         values.setdefault("metadata_config_path", str(part.metadata_path.absolute()))
     if not values.get("data_path"):
-        if part.indexed is None and part.spec.type not in {
-            "indexed_sequence",
-            "prepared",
-        }:
+        if part.indexed is None and part.spec.type != "prepared":
             raise ValueError(
-                "A policy training route requires a prepared view or explicit input.path"
+                "A policy training route requires an indexed split or an explicit raw input"
             )
         path = sources.split_path(ref)
         if path is None:
             raise ValueError(f"{ref}: training view has no prepared data path")
         values["data_path"] = str(Path(path).absolute())
-        if hasattr(part.spec, "read_format"):
-            values.setdefault("read_format", part.spec.read_format)
 
 
 def _resolve_inference_request(public_request, skip_metadata, config_path):
@@ -884,10 +841,7 @@ def _resolve_inference_config(
     media_metadata = metadata
     if folder_metadata is not None:
         media_metadata = metadata.model_copy(
-            update={
-                **folder_metadata.select_media(selection.images, selection.use_prefix),
-                "source_observations_path": folder_metadata.source_observations_path,
-            }
+            update=folder_metadata.select_media(selection.images, selection.use_prefix)
         )
     split_index = (
         normalized_splits.index(normalized_data_path)
@@ -1032,14 +986,6 @@ class _InferenceConfigBase(
 
     def input_paths(self) -> list[str]:
         inputs = super().input_paths()
-        if (
-            self.rollout
-            and (metadata := getattr(self, "dataset_metadata", None))
-            and metadata.source_observations_path
-        ):
-            inputs.append(
-                normalize_path(metadata.source_observations_path, self.project_root)
-            )
         if self.static_features_path:
             inputs.append(normalize_path(self.static_features_path, self.project_root))
         if self.training_config_path:

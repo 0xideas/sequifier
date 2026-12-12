@@ -51,7 +51,6 @@ def window_destinations(config):
     name = window_name(config)
     yield data / f"{name}-temp"
     for suffix in (
-        "source-items.parquet",
         "static.parquet",
         "image-time-index.parquet",
         "video-indexes",
@@ -172,9 +171,8 @@ def window_outputs(config, metadata):
             yield manifest
             for shard in json.loads(manifest.read_bytes())["batch_files"]:
                 yield split / shard["path"]
-    for key in ("source_observations_path", "static_features_path"):
-        if path := values.get(key):
-            yield root / path
+    if path := values.get("static_features_path"):
+        yield root / path
     for source in values.get("image_sources", {}).values():
         if path := source.get("time_index_path"):
             yield root / path

@@ -1060,11 +1060,10 @@ class Preprocessor:
             self._process_folder(selected_columns)
         self.output.finish()
 
-    def _capture_source(self, data, columns, part):
-        captured = with_domain_record(
-            data, columns, DOMAIN_OBSERVATIONS, self.config.mask_column
-        )
-        return self.output.capture_source(data, captured, part)
+    def _with_indexed_observations(self, data, columns):
+        if self.output.indexed:
+            return with_domain_record(data, columns, DOMAIN_OBSERVATIONS)
+        return data
 
     def _process_file(self, selected_columns):
         config = self.config
@@ -1087,7 +1086,7 @@ class Preprocessor:
         configured_col_types = configured_column_types(
             self.column_data_types, data_columns
         )
-        source_rows = data
+        data = self._with_indexed_observations(data, data_columns)
         data = cast_input_columns(data, data_columns, configured_col_types)
         sequence_split_assignments = None
         if config.split_method == "between_sequence":
@@ -1150,11 +1149,10 @@ class Preprocessor:
             )
         self._export_metadata(fitted)
         data = fitted.transform(
-            self._capture_source(source_rows, data_columns, "items"),
+            data,
             self.normalize_real_columns,
             self.cardinality_config,
             config.mask_column,
-            input_types=configured_col_types,
             incoming_actions=actions,
         )
 
@@ -1517,7 +1515,8 @@ class Preprocessor:
             features.observe(fitting, columns, rules)
             maps, stats = features.finish(rules)
             fitted = FittedColumns.resolve(columns, maps, stats, static.schema)
-        static = with_domain_record(static, columns, DOMAIN_STATIC)
+        if self.output.indexed:
+            static = with_domain_record(static, columns, DOMAIN_STATIC)
         static = fitted.transform(
             static, self.normalize_real_columns, self.static_cardinality
         )
@@ -1772,9 +1771,7 @@ class Preprocessor:
                 False,
                 self.window_plan.cutoff,
             )
-            data = self._capture_source(
-                data, fit.features.data_columns, str(file_index)
-            )
+            data = self._with_indexed_observations(data, fit.features.data_columns)
             data = fit.features.transform(
                 data,
                 self.normalize_real_columns,
@@ -2091,7 +2088,6 @@ class Preprocessor:
 
         metadata = {
             "split_index": split_index,
-            "source_observations_path": str(self.output.source_path),
             **self.output_features.metadata(),
             "normalize_real_columns": self.normalize_real_columns,
             "normalize_on_all_data": self.metadata_fitted_on_all_data,
@@ -2493,16 +2489,6 @@ def _process_batches_multiple_files_inner(
                 cutoff=plan.windows.cutoff,
             )
             rows_read += data.height
-            from sequifier.io.preprocessing_output import store_source_rows
-
-            store_source_rows(
-                scratch,
-                name,
-                with_domain_record(
-                    data, features.data_columns, DOMAIN_OBSERVATIONS, config.mask_column
-                ),
-                config.mask_column,
-            )
             data = features.transform(
                 data,
                 normalize,

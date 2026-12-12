@@ -343,18 +343,11 @@ class TrainingSources:
             batches_per_selection=ref.batches_per_selection or accumulation_batches,
         )
 
-    def validate_policy_holdout(self, phase, sequences):
+    def validate_policy_holdout(self, phase, sources):
         for ref in phase.data_sources.evaluation:
             if ref.source in self.partitions:
                 continue  # Generated views are checked after partition selection.
-            part = self.parts[ref.source]
-            view = part.indexed
-            source = sequences[ref.source]
-            if view is None and source.split and part.metadata is not None:
-                index = part.metadata.named_split_index(source.split)
-                path = self.root / part.metadata.split_paths[index]
-                if is_indexed_view(path):
-                    view = self.indexed_view(path)
+            view = sources[ref.source].view
             if view is not None and view.is_fitting_split:
                 raise ValueError(
                     f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
@@ -876,6 +869,7 @@ def resolve_training_run(
             config.run.execution.offline or OfflineExecution()
         ).episode_cache_size,
     )
+    episode_sources = prepared_inputs.resolve(policy_data).sources if sequences else {}
     for phase in phases:
         if phase.algorithm == "supervised":
             continue
@@ -883,7 +877,7 @@ def resolve_training_run(
         phase.model_interface = phase_interface(config, phase)
         _resolve_phase_sources(sources, phase, sequences, preferences)
         if phase.source_kind == "sequence":
-            sources.validate_policy_holdout(phase, sequences)
+            sources.validate_policy_holdout(phase, episode_sources)
         if isinstance(phase, OnlinePhaseConfig):
             for settings in (phase.collection, phase.evaluation):
                 name = settings.environment

@@ -89,12 +89,7 @@ def select_policy_input(values, path, *, source_format=None):
     else:
         source["paths"] = [str(path)]
         if source_format == "sequifier.sequence-view":
-            from sequifier.io.indexed_sequences import IndexedView
-
             source["format"] = "prepared"
-            source.setdefault(
-                "metadata_config_path", str(IndexedView.load(location).metadata_path)
-            )
 
 
 class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):

@@ -13,7 +13,6 @@ import polars as pl
 from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.io.images import ImageStore
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -27,10 +26,10 @@ from sequifier.io.sequence import (
     source_fields,
 )
 from sequifier.io.values import domain_scalar, numeric_scalar
-from sequifier.trajectory.prepared import prepared_table
 from sequifier.trajectory.row_layout import ACTION_METADATA
 
 if TYPE_CHECKING:
+    from sequifier.io.images import ImageStore
     from sequifier.io.indexed_sequences import IndexedImageStore
     from sequifier.trajectory.sources import ResolvedSequenceSource
 
@@ -73,7 +72,7 @@ class IndexedTable:
     and sorting happen once; cache misses never filter the original source.
     """
 
-    def __init__(self, data, sequence_column, *, bounds=None, directory=None):
+    def __init__(self, data, sequence_column, *, directory=None):
         import pyarrow.parquet as pq
 
         self.directory = None
@@ -93,7 +92,6 @@ class IndexedTable:
         for i in range(table.num_row_groups):
             self.offsets.append(self.offsets[-1] + table.metadata.row_group(i).num_rows)
         self.ranges = {}
-        self.bounds = bounds
         offset = 0
         for batch in table.iter_batches(columns=[sequence_column]):
             for identity in batch.column(0).to_pylist():
@@ -127,10 +125,9 @@ class IndexedEpisodeTable:
         self.context_length = context_length
         self.view = view
         self.windows_by_width = {}
-        self.bounds = view.split_bounds()
         self.ranges = {
             identity: (low, high)
-            for identity, (low, high) in self.bounds.items()
+            for identity, (low, high) in view.split_bounds().items()
             if high > max(low, view.dataset["sequences"][str(identity)]["position"] + 1)
         }
         if not self.ranges:
@@ -318,19 +315,16 @@ class TableEpisodeReference:
     sequence_id: int
     table: IndexedTable | IndexedEpisodeTable
     metadata: DatasetMetadata | None = None
-    prepared: bool = False
     static_table: IndexedTable | None = None
     image_store: ImageStore | IndexedImageStore | None = None
     action_mapping: dict | None = None
     mask_column: str | None = None
     recorded_mask_column: str | None = None
     seed: dict | None = None
-    windows: list[tuple[int, int, int]] | None = None
 
-    def training_coordinates(self, model_view):
-        if isinstance(self.table, IndexedEpisodeTable):
-            return self.table.training_coordinates(self.sequence_id, model_view)
-        return self.windows or ()
+    @property
+    def prepared(self):
+        return isinstance(self.table, IndexedEpisodeTable)
 
     def source_columns(self, positions, columns):
         """Read auxiliary fields at the same contiguous observation coordinates."""
@@ -354,11 +348,18 @@ class TableEpisodeReference:
         if isinstance(self.table, IndexedEpisodeTable):
             view = self.table.view
             record = view.dataset["sequences"][str(self.sequence_id)]
-            seed = record.get("trajectory") or view.dataset.get("provenance", {}).get(
-                "sequence_seeds", {}
-            ).get(str(self.sequence_id), seed)
+            seed = record.get("trajectory") or seed
             if data["itemPosition"][0] != record["position"]:
                 seed = {}
+            low, high = self.table.ranges[self.sequence_id]
+            owned = data.filter(pl.col("itemPosition").is_between(low, high - 1))
+            if owned.is_empty():
+                raise ValueError("prepared episode contains no split-owned decisions")
+            owned_start = max(low - 1, data["itemPosition"][0])
+            if low > 0 and data["itemPosition"][0] >= low:
+                raise ValueError(
+                    "Split lacks the observation preceding its first target"
+                )
         context = ()
         if payload := seed.get("context"):
             if self.prepared and self.policy.input_encoding == "model":
@@ -368,19 +369,6 @@ class TableEpisodeReference:
                     payload, self.metadata, self.policy.observation_columns
                 )
             context = CONTEXT_RECORDS.validate_json(payload)
-        if self.prepared:
-            assert self.table.bounds is not None
-            low, high = self.table.bounds[self.sequence_id]
-            owned = data.filter(pl.col("itemPosition").is_between(low, high - 1))
-            if owned.is_empty():
-                raise ValueError("prepared episode contains no split-owned decisions")
-            owned_start = max(low - 1, data["itemPosition"][0])
-            if low > 0 and data["itemPosition"][0] >= low:
-                raise ValueError(
-                    "Split lacks the observation preceding its first target"
-                )
-            if not isinstance(self.table, IndexedEpisodeTable):
-                data = data.filter(pl.col("itemPosition") < high)
         static_data = rows.static
         if self.image_store is not None:
             import torch
@@ -714,16 +702,8 @@ def table_episodes(
     directory=None,
     consistent=(),
 ):
-    from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
-
-    paths = resolved.paths
+    view = resolved.view
     source = resolved.declaration
-    prepared = resolved.kind == "prepared"
-    view = (
-        IndexedView.load(paths[0])
-        if prepared and len(paths) == 1 and is_indexed_view(paths[0])
-        else None
-    )
     if set(source.columns.observations) - set(policy.observation_columns) or set(
         source.columns.static_inputs
     ) - set(policy.static_columns):
@@ -753,51 +733,26 @@ def table_episodes(
         } | source.action_columns
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
-    windows = {}
+    metadata = resolved.metadata
     if view is not None:
-        table, metadata = (
-            IndexedEpisodeTable(view, policy.context_length),
-            view.metadata(),
-        )
-        for label, configured, stored in (
-            ("metadata", resolved.metadata_path, view.metadata_path),
-            ("static data", static_path, view.static_path),
-        ):
-            if configured and (
-                not stored or Path(configured).resolve() != Path(stored).resolve()
-            ):
-                raise ValueError(f"Indexed sources resolve {label} from the view")
-        static_path = view.static_path
+        table = IndexedEpisodeTable(view, policy.context_length)
+        assert metadata is not None
         if not metadata.indexed_inline_media:
             image_store = view.image_store()
     else:
-        bounds = None
-        if prepared:
-            rows, bounds = prepared_table(resolved, windows=windows)
-            data = rows.lazy()
-        else:
-            data = scan_tables(paths, consistent=consistent)
-            if manifest.get("sequence_metadata"):
-                if static_path is None:
-                    raise ValueError("Sequence metadata requires a static table path")
-                identities = pl.scan_parquet(static_path).select(
-                    "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
-                )
-                data = data.join(identities, on="sequenceId", validate="m:1")
+        data = scan_tables(resolved.paths, consistent=consistent)
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
-            raise ValueError("policy tables require sequenceId and itemPosition")
-        table = IndexedTable(data, "sequenceId", bounds=bounds, directory=directory)
-        metadata = resolved.metadata
-        if (
-            prepared
-            and metadata
-            and (metadata.image_sources or metadata.preconditioning_image)
-        ):
-            image_store = ImageStore(
-                metadata.image_sources,
-                metadata.preconditioning_image,
-                str(resolved.project_root),
+            raise ValueError(
+                "Policy tables require sequenceId and itemPosition. "
+                "For prepared data, select an indexed split manifest."
             )
+        if manifest.get("sequence_metadata"):
+            assert static_path is not None
+            identities = pl.scan_parquet(static_path).select(
+                "sequenceId", SEQUENCE_NAME_COLUMN, GROUP_COLUMN
+            )
+            data = data.join(identities, on="sequenceId", validate="m:1")
+        table = IndexedTable(data, "sequenceId", directory=directory)
 
     static_table = None
     if static_path:
@@ -820,14 +775,12 @@ def table_episodes(
             identity,
             table,
             metadata=metadata,
-            prepared=prepared,
             static_table=static_table,
             image_store=image_store,
             action_mapping=action_mapping,
             mask_column=mask_column,
             recorded_mask_column=recorded_mask_column,
             seed=sequence_seeds.get(str(identity)),
-            windows=windows.get(identity),
         )
         for identity in table.ranges
     ]

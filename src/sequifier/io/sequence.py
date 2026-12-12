@@ -31,19 +31,9 @@ DOMAIN_OBSERVATIONS = "__sequifier_domain_observations"
 DOMAIN_STATIC = "__sequifier_domain_static"
 
 
-def with_domain_record(frame, columns, name, mask_column=None):
+def with_domain_record(frame, columns, name):
     if name in frame.columns:
         raise ValueError(f"{name} is reserved for rollout seed values")
-    if mask_column:
-        from sequifier.io.feature_fitting import mask_expression
-
-        if mask_column in columns:
-            raise ValueError("The mask cannot also be an observation feature")
-        frame = frame.with_columns(
-            mask_expression(
-                frame[mask_column], frame.schema[mask_column], mask_column
-            ).alias(mask_column)
-        )
     return frame.with_columns(pl.struct(columns).alias(name)) if columns else frame
 
 

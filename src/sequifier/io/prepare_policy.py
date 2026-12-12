@@ -60,7 +60,7 @@ def _preparation_inputs(config):
     ):
         raise ValueError("read_format: sequence requires a sequence manifest")
     if config.read_format in {"csv", "parquet"} and (
-        resolved.kind != "table"
+        resolved.view is not None
         or any(
             path.suffix.lower() != f".{config.read_format}" for path in resolved.paths
         )
@@ -198,7 +198,7 @@ def _prepare_policy(config, writer, resolved, original):
                 }
             ),
         )
-    if layouts and resolved.kind == "table":
+    if layouts and resolved.view is None:
         resolved = _prepare_depth_source(
             resolved, layouts, writer.workspace, policy, config, time_column
         )
@@ -218,7 +218,7 @@ def _prepare_policy(config, writer, resolved, original):
             raise ValueError(
                 "Use inline or external media consistently in policy preparation"
             )
-        if resolved.kind != "table":
+        if resolved.view is not None:
             raise ValueError("External policy media requires a table source")
         store = _prepare_media(resolved, images, prefix, time_column, writer.workspace)
         images, prefix = store.sources, store.preconditioning
@@ -549,8 +549,7 @@ def index_policy_split(path, *, policy: ResolvedPolicyBinding, workers):
         declaration=source,
         project_root=path.parent,
         paths=(path,),
-        kind="prepared",
-        metadata_path=view.metadata_path,
+        view=view,
         metadata=metadata,
         static_path=Path(view.static_path) if view.static_path is not None else None,
         dependencies=DependencyManifest(),

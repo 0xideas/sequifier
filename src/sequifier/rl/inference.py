@@ -2,7 +2,7 @@
 
 from collections import deque
 from contextlib import contextmanager
-from itertools import chain, islice, pairwise
+from itertools import chain, islice
 from pathlib import Path
 from typing import cast
 
@@ -132,11 +132,8 @@ def _policy_input_frames(spec, config):
             optional_passthrough=tuple(spec.actions) if uses_feedback else (),
         ) as view:
             yield _indexed_policy_frames(view, spec, config)
-    elif config._indexed_view is not None:
-        yield _indexed_policy_frames(config._indexed_view, spec, config)
     else:
-        assert config._prepared_source is not None
-        yield _stored_policy_frames(config._prepared_source, spec, config)
+        yield _indexed_policy_frames(config._indexed_view, spec, config)
 
 
 def _indexed_policy_frames(view, spec, config):
@@ -216,7 +213,7 @@ def _indexed_policy_frames(view, spec, config):
                     continue
             else:
                 owned = max(start, first)
-            read_start = max(first, _context_start(owned, spec))
+            read_start = max(first, owned - spec.context_length)
             rows = view.read(sequence, read_start, stop)
             yield _prepared_frame(
                 rows,
@@ -230,52 +227,6 @@ def _indexed_policy_frames(view, spec, config):
                 action_mapping=action_mapping,
                 trajectory=sequence_seed(key),
             )
-
-
-def _context_start(start: int, spec) -> int:
-    return max(0, start - spec.context_length)
-
-
-def _stored_policy_frames(source, spec, config):
-    from sequifier.trajectory.prepared import prepared_table
-    from sequifier.trajectory.tables import scan_tables
-
-    metadata = source.metadata
-    media = inference_image_store(config, metadata)
-    static = (
-        scan_tables((source.static_path,)).collect() if source.static_path else None
-    )
-    table, bounds = prepared_table(source)
-    # A sparse stride can leave holes inside a split. History stops at each hole.
-    boundaries = (pl.col("itemPosition").diff() != 1) | (
-        pl.col("sequenceId") != pl.col("sequenceId").shift()
-    )
-    starts = [0, *table.select(boundaries.arg_true()).to_series().to_list(), len(table)]
-    for first, stop in pairwise(starts):
-        rows = table.slice(first, stop - first)
-        sequence = rows["sequenceId"][0]
-        low, high = bounds[sequence]
-        start = max(low, rows["itemPosition"][0])
-        if config.rollout is None:
-            start = max(low - 1, rows["itemPosition"][0])
-            high = min(high, rows["itemPosition"][-1] + 1) - 1
-        if start >= high or start > rows["itemPosition"][-1]:
-            continue
-        rows = rows.filter(
-            pl.col("itemPosition").is_between(_context_start(start, spec), high - 1)
-        )
-        yield _prepared_frame(
-            rows,
-            sequence,
-            start,
-            static,
-            media,
-            metadata,
-            spec,
-            config,
-            action_mapping=config.action_columns
-            or (getattr(metadata, "provenance", None) or {}).get("action_columns"),
-        )
 
 
 def _prepared_frame(

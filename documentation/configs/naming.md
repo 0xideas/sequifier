@@ -109,7 +109,8 @@ recorded in the effective configuration. `sampler_seed` controls an independent
 search stream. Initialization and hash seeds stay scoped integer declarations.
 `enforce_determinism`, `action_selection`, and `seed` remain independent controls.
 
-Use `seed_window_index` for prepared windows and `seed_row_index` for table rows.
+Forecast rollout selects a window with `seed_window_index`. Policy rollout selects
+a row with `seed_row_index`. Both accept a physical coordinate in `rollout.seed`.
 The model declares its lagged inputs in `policy_bindings.<interface>.feedback`. Sequence tables
 use fixed column names for [recorded actions and transitions](../policy-learning.md#offline-data).
 Policy `scale` can use the model distribution or a fixed value.

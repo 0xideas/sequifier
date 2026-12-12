@@ -1,4 +1,4 @@
-"""Episode readers for resolved tables, prepared histories, and rollout logs."""
+"""Episode readers for resolved tables, indexed splits, and committed sequences."""
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.policy_inputs import PolicyEpisodeSpec

@@ -13,7 +13,7 @@ from sequifier.io.policy_dataset import EpisodeWindowSampler
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
 from sequifier.io.window_placement import WindowPlacement
-from sequifier.trajectory.tables import TableEpisodeReference
+from sequifier.trajectory.tables import IndexedEpisodeTable, TableEpisodeReference
 
 
 @dataclass(frozen=True)
@@ -57,12 +57,13 @@ class ImitationWindows:
             source = decisions.episodes.source(index)
             origin = episode.first_position
             prefix = episode.context_size
-            if isinstance(source, TableEpisodeReference) and source.prepared:
-                coordinates = source.training_coordinates(model_view)
-                if source.metadata is None:
-                    raise ValueError(
-                        "Prepared imitation learning windows require source metadata"
-                    )
+            if isinstance(source, TableEpisodeReference) and isinstance(
+                source.table, IndexedEpisodeTable
+            ):
+                coordinates = source.table.training_coordinates(
+                    source.sequence_id, model_view
+                )
+                assert source.metadata is not None
                 offset = max(1, source.metadata.max_target_offset)
             else:
                 width = context + 1

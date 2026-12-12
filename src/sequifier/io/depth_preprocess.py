@@ -1115,25 +1115,6 @@ def preprocess_depth(owner, selected_columns):
         mode = "parallel" if parallel_render else "serial"
         recorded = []
 
-    from itertools import islice
-
-    from sequifier.io.preprocessing_output import store_source_rows
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS
-
-    items = iter(selected_items())
-    for index, batch in enumerate(iter(lambda: list(islice(items, 1024)), [])):
-        rows = pl.DataFrame(
-            [
-                {
-                    "sequenceId": item.sequence_id,
-                    "itemPosition": item.position,
-                    DOMAIN_OBSERVATIONS: encoder.physical_item(item),
-                }
-                for item in batch
-            ],
-            infer_schema_length=None,
-        )
-        store_source_rows(scratch_root, str(index), rows)
     owner._export_metadata(fitted)
 
     def shard_path(split, index):

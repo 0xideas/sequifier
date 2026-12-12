@@ -9,10 +9,8 @@ from typing import Literal
 
 import polars as pl
 
-from sequifier.config.column_names import ARRIVAL_AUXILIARY_COLUMNS
-from sequifier.io.atomic import atomic_path, write_json_atomic
+from sequifier.io.atomic import write_json_atomic
 from sequifier.io.pt_payload import load_pt_payload
-from sequifier.io.sequence import DOMAIN_OBSERVATIONS
 from sequifier.preprocess import (
     SPLIT_VALUE_COLUMN,
     WindowWritePlan,
@@ -29,25 +27,12 @@ def _add_static_metadata(metadata, path, columns, fields):
         metadata[name].update(additions)
 
 
-def store_source_rows(scratch, part, rows, mask_column=None, auxiliary=()):
-    path = Path(scratch) / "source-items" / (part + ".parquet")
-    with atomic_path(path) as temporary:
-        rows.select(
-            "sequenceId",
-            "itemPosition",
-            DOMAIN_OBSERVATIONS,
-            *auxiliary,
-            *([mask_column] if mask_column else []),
-        ).write_parquet(temporary)
-
-
 class WindowOutput:
     indexed: Literal[False] = False
 
     def __init__(self, run):
         self.run = run
         self.fragments = []
-        self.source_path = Path("data") / f"{run.data_name_root}-source-items.parquet"
         self.metadata_path = (
             Path(run.config.project_root)
             / "configs"
@@ -64,37 +49,6 @@ class WindowOutput:
     def cleanup_checkpoint(self):
         scratch = Path(self.run.config.project_root) / "data" / self.run.target_dir
         return scratch / "windows-complete.json"
-
-    def capture_source(self, data, captured, part):
-        auxiliary = []
-        actions = self.run.sequence_table_provenance.get("action_columns")
-        if actions:
-            source = pl.scan_parquet(self.run.config.preprocessing_data_path)
-            fields = (
-                *actions.values(),
-                *ARRIVAL_AUXILIARY_COLUMNS,
-            )
-            auxiliary = [
-                name
-                for name in fields
-                if name in source.collect_schema() and name not in captured.columns
-            ]
-            if auxiliary:
-                coords = ["sequenceId", "itemPosition"]
-                captured = captured.join(
-                    source.select(*coords, *auxiliary).collect(),
-                    on=coords,
-                    how="left",
-                    validate="1:1",
-                )
-        store_source_rows(
-            self.cleanup_checkpoint.parent,
-            part,
-            captured,
-            self.run.config.mask_column,
-            auxiliary,
-        )
-        return data
 
     def bind_media(self, manifest):
         """Materialized media references already use project-relative paths."""
@@ -129,12 +83,6 @@ class WindowOutput:
 
     def write_metadata(self, metadata, columns):
         self.feature_columns = columns
-        metadata["source_observations_path"] = str(self.source_path)
-        if self.run.sequence_identities:
-            metadata["sequence_identities"] = {
-                str(seq): {"episode_id": episode, "group_id": group}
-                for seq, (episode, group) in self.run.sequence_identities.items()
-            }
         if self.run.sequence_manifest_path:
             metadata["provenance"] = self.run.source_provenance()
         self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,24 +139,6 @@ class WindowOutput:
 
     def finish(self):
         run = self.run
-        source_parts = self.cleanup_checkpoint.parent / "source-items"
-        if source_parts.is_dir():
-            destination = Path(run.config.project_root) / self.source_path
-            source = Path(run.config.preprocessing_data_path).resolve()
-            if (
-                destination.resolve() == source
-                or source in destination.resolve().parents
-                or (
-                    run.config.static_data_path
-                    and destination.resolve()
-                    == Path(run.config.static_data_path).resolve()
-                )
-            ):
-                raise ValueError(
-                    f"Source observation output overlaps preprocessing input: {destination}"
-                )
-            with atomic_path(destination) as temporary:
-                pl.scan_parquet(source_parts / "*.parquet").sink_parquet(temporary)
         if self.fragments:
             merge_window_outputs(
                 self.fragments, run.split_paths, run.config.write_format
@@ -255,9 +185,6 @@ class WindowOutput:
 class IndexedOutput:
     indexed: Literal[True] = True
     time_index_name = "item-times.parquet"
-
-    def capture_source(self, data, captured, part):
-        return captured
 
     def __init__(self, run, writer, *, prediction=False):
         self.prediction = prediction

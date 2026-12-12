@@ -58,25 +58,13 @@ def indexed_history(view, seed, width):
     return rows
 
 
-def forecast_action_columns(config):
-    provenance = (
-        config._indexed_view.dataset.get("provenance", {})
-        if config._indexed_view
-        else (getattr(config.dataset_metadata, "provenance", None) or {})
-    )
-    return provenance.get("action_columns", {})
-
-
-def forecast_source_seed(config, sequence, rows):
+def forecast_source_seed(config, sequence, rows, action_columns):
     width = config.window_view.context_length
     if config.static_columns:
-        path = (
-            config._indexed_view.static_path
-            if config._indexed_view
-            else Path(config.project_root) / config.static_features_path
-        )
         static = (
-            pl.scan_parquet(path).filter(pl.col("sequenceId") == sequence).collect()
+            pl.scan_parquet(config._indexed_view.static_path)
+            .filter(pl.col("sequenceId") == sequence)
+            .collect()
         )
         if len(static) != 1:
             raise ValueError(
@@ -92,16 +80,13 @@ def forecast_source_seed(config, sequence, rows):
     ).to_dicts()
     from sequifier.trajectory.tables import observation_mask
 
-    metadata = (
-        config._indexed_view.metadata()
-        if config._indexed_view
-        else config.dataset_metadata
+    metadata = config._indexed_view.metadata()
+    masks = (
+        rows.select(observation_mask(rows, metadata.raw_mask_column))
+        .to_series()
+        .to_list()
     )
-    mask_column = metadata.raw_mask_column
-    masks = rows.select(observation_mask(rows, mask_column).alias("mask")).to_series()
-    masks = masks.to_list() if len(masks) == len(rows) else [False] * len(rows)
-    mapping = forecast_action_columns(config)
-    for name in set(config.input_columns).intersection(mapping.values()):
+    for name in set(config.input_columns).intersection(action_columns.values()):
         for row in observations:
             if row[name] is None:
                 row[name] = (
@@ -110,7 +95,7 @@ def forecast_source_seed(config, sequence, rows):
                     else 0.0
                 )
     targets = config.target_columns
-    mapping = {**{field: field for field in mapping.values()}, **mapping}
+    mapping = {**{field: field for field in action_columns.values()}, **action_columns}
     actions = None
     if targets and set(targets) <= mapping.keys():
         domain = rows.schema[DOMAIN_OBSERVATIONS].to_schema()
@@ -129,81 +114,3 @@ def forecast_source_seed(config, sequence, rows):
     return SeedHistory.from_rows(
         observations, config.input_columns, width, values, masks, actions
     )
-
-
-def forecast_window_seed(config, sequence, start, stop):
-    view = config._indexed_view
-    if view is not None:
-        rows = view.read(sequence, start, stop)
-    else:
-        path = config.dataset_metadata.source_observations_path
-        if not path:
-            raise ValueError("Forecast rollout requires prepared source observations")
-        rows = (
-            pl.scan_parquet(Path(config.project_root) / path)
-            .filter(
-                (pl.col("sequenceId") == sequence)
-                & pl.col("itemPosition").is_between(start, stop - 1)
-            )
-            .sort("itemPosition")
-            .collect()
-        )
-    if rows["itemPosition"].to_list() != list(range(start, stop)):
-        raise ValueError("Source observations do not cover the rollout window")
-    return forecast_source_seed(config, sequence, rows)
-
-
-def forecast_coordinate_seed(config, dataset):
-    seed = config.rollout.seed
-    width = config.window_view.context_length
-    if config._indexed_view is not None:
-        rows = indexed_history(config._indexed_view, seed, width)
-        return forecast_source_seed(config, seed.sequenceId, rows)
-
-    # Stored windows own a bounded interval and may include preceding context.
-    # Only their coordinates are needed to select physical rows.
-    positions = set()
-    owned = False
-    for data in dataset:
-        if isinstance(data, pl.DataFrame):
-            bounds = (
-                data.filter(pl.col("sequenceId") == seed.sequenceId)
-                .select(
-                    "startItemPosition",
-                    "leftPadLength",
-                    "splitStartItemPosition",
-                    "splitEndItemPosition",
-                )
-                .unique()
-                .iter_rows()
-            )
-        else:
-            selected = data.sequence_ids == seed.sequenceId
-            bounds = zip(
-                *(
-                    values[selected].tolist()
-                    for values in (
-                        data.start_item_positions,
-                        data.left_pad_lengths,
-                        data.split_start_item_positions,
-                        data.split_end_item_positions,
-                    )
-                ),
-                strict=True,
-            )
-        for start, padding, split_start, split_end in bounds:
-            low = start + padding
-            end = start + config.storage_layout.window_length
-            owned |= max(low, split_start) <= seed.itemPosition < min(end, split_end)
-            positions.update(
-                range(
-                    max(low, seed.itemPosition - width + 1),
-                    min(end, seed.itemPosition + 1),
-                )
-            )
-    if not owned:
-        raise ValueError("Rollout seed coordinate is outside the selected split")
-    first = seed.itemPosition
-    while first - 1 in positions:
-        first -= 1
-    return forecast_window_seed(config, seed.sequenceId, first, seed.itemPosition + 1)
