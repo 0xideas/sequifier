@@ -741,7 +741,12 @@ def _encode_sequence_run(job):
     encoder, passthrough, entries, destination = job
     items = _bounded_merge([_read_sequence_run(*entry) for entry in entries])
     with closing(items):
-        _encoded_sequence(encoder, passthrough, items).write_parquet(destination)
+        from sequifier.io.indexed_sequences import ROW_GROUP_BYTES
+
+        frame = _encoded_sequence(encoder, passthrough, items)
+        if frame.estimated_size() <= ROW_GROUP_BYTES:
+            return frame
+        frame.write_parquet(destination)
     return destination
 
 
@@ -1064,11 +1069,14 @@ def preprocess_depth(owner, selected_columns):
                     )
                     for sid in sequence_counts
                 )
-                for destination in pool.imap(_encode_sequence_run, jobs):
-                    owner.output.write_sequences(
-                        pl.read_parquet(destination), assignments
-                    )
-                    destination.unlink()
+                for result in pool.imap(_encode_sequence_run, jobs):
+                    if isinstance(result, pl.DataFrame):
+                        owner.output.write_sequences(result, assignments)
+                    else:
+                        owner.output.write_sequences(
+                            pl.read_parquet(result), assignments
+                        )
+                        result.unlink()
             check_sources()
         else:
             for _, items in groupby(

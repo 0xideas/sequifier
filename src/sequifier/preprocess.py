@@ -1663,7 +1663,8 @@ class Preprocessor:
             self.config.project_root, "data", self.target_dir, "fragment-buckets"
         )
         os.makedirs(bucket_dir, exist_ok=True)
-        bucket_files: dict[int, list[str]] = {}
+        bucket_files: dict[int, list] = {}
+        remaining = MAX_WINDOW_BUFFER_BYTES
         for file_index, (_, data) in enumerate(
             self._encoded_folder_files(fit, selected_columns)
         ):
@@ -1680,10 +1681,14 @@ class Preprocessor:
                 bucket_path = os.path.join(
                     bucket_dir, f"bucket-{bucket}-{file_index}.parquet"
                 )
-                partition.drop("__fragment_bucket").write_parquet(
-                    bucket_path, compression="lz4"
-                )
-                bucket_files.setdefault(bucket, []).append(bucket_path)
+                partition = partition.drop("__fragment_bucket")
+                members = bucket_files.setdefault(bucket, [])
+                if partition.estimated_size() <= remaining:
+                    remaining -= partition.estimated_size()
+                    members.append(partition)
+                else:
+                    partition.write_parquet(bucket_path, compression="lz4")
+                    members.append(bucket_path)
 
         worker_pool = (
             _create_preprocess_pool(self.num_workers)
@@ -1693,7 +1698,12 @@ class Preprocessor:
         try:
             for bucket, paths in sorted(bucket_files.items()):
                 data = _validate_sequence_coordinates(
-                    pl.concat([pl.read_parquet(path) for path in paths]),
+                    pl.concat(
+                        [
+                            pl.read_parquet(path) if isinstance(path, str) else path
+                            for path in paths
+                        ]
+                    ),
                     f"fragment bucket {bucket}",
                 )
                 self.output.write_sequences(
@@ -1765,7 +1775,11 @@ class Preprocessor:
             with _create_preprocess_pool(worker_count) as pool:
                 results = pool.starmap(process_files, enumerate(file_sets))
 
-        if config.merge_output:
+        if not config.merge_output:
+            self.output.record_summaries(
+                [batch for worker in results for batch in worker]
+            )
+        else:
             merge_window_outputs(
                 [paths for worker in results for paths in worker],
                 plan.split_paths,
@@ -1864,20 +1878,9 @@ class Preprocessor:
 
         for file_path in files:
             try:
-                summary_path = Path(self.target_dir) / f"{file_path.name}.metadata.json"
-                if summary_path.exists():
-                    with open(summary_path, "r") as summary_file:
-                        summary = json.load(summary_file)
-                    batch_files_metadata.append(
-                        {
-                            "path": file_path.name,
-                            "samples": int(summary["samples"]),
-                            "target_valid_from_histogram": summary[
-                                "target_valid_from_histogram"
-                            ],
-                        }
-                    )
-                    total_samples += int(summary["samples"])
+                if summary := self.output.summaries.get(file_path.name):
+                    batch_files_metadata.append(summary)
+                    total_samples += summary["samples"]
                     continue
                 if write_format == "pt":
                     payload = load_pt_payload(
@@ -1959,7 +1962,12 @@ class Preprocessor:
 
         metadata = {
             "split_index": split_index,
-            **self.output_features.metadata(),
+            **{
+                name: value
+                for name, value in self.output_features.metadata().items()
+                if name not in ("id_maps", "selected_columns_statistics")
+            },
+            "shared_transforms": True,
             "normalize_real_columns": self.normalize_real_columns,
             "normalize_on_all_data": self.metadata_fitted_on_all_data,
             **self.image_manifest,
@@ -2311,8 +2319,12 @@ def _process_batches_multiple_files_inner(
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:
                 paths = file_plan.intermediate_paths
-                merge_window_outputs(shards, paths, config.write_format)
+                merge_window_outputs(
+                    cast(list[list[str]], shards), paths, config.write_format
+                )
                 outputs.append(paths)
+            else:
+                outputs.extend(shards)
     return outputs
 
 
@@ -2322,7 +2334,7 @@ def _process_batches_single_file(
     data: pl.DataFrame,
     num_workers: Optional[int],
     worker_pool: Optional[Any] = None,
-) -> list[list[str]]:
+) -> list[list[str] | list[dict]]:
     """Split one file into worker batches and preprocess them."""
     config = plan.config
     if config.split_method == "value_cutoff" and data.height > 1:
@@ -2625,7 +2637,6 @@ def _write_accumulated_windows_pt(
     )
     out_path = insert_top_folder(split_path_batch_seq, target_dir)
     process_and_write_sequence_windows_pt(windows_to_write, out_path, col_types)
-    _write_window_shard_summary(out_path, windows_to_write)
     return out_path
 
 
@@ -2649,13 +2660,6 @@ def _window_shard_summary(windows: list[SequenceWindows]) -> dict[str, Any]:
             str(value): count for value, count in target_valid_from_histogram.items()
         },
     }
-
-
-def _write_window_shard_summary(
-    output_path: str, windows: list[SequenceWindows]
-) -> None:
-    with open(f"{output_path}.metadata.json", "w") as file:
-        json.dump(_window_shard_summary(windows), file)
 
 
 @beartype
@@ -2684,7 +2688,6 @@ def _write_accumulated_windows_parquet(
     )
     out_path = insert_top_folder(split_path_batch_seq, target_dir)
     combined_df.write_parquet(out_path)
-    _write_window_shard_summary(out_path, windows_to_write)
     return out_path
 
 
@@ -2757,7 +2760,7 @@ def _schema_for_split(schema: Any, width: int) -> Any:
 @beartype
 def preprocess_batch(
     plan: WindowWritePlan, process_id: int, batch: pl.DataFrame
-) -> list[str]:
+) -> list[str] | list[dict]:
     """Extract and write all split windows for one batch."""
     config = plan.config
     batch_arrays = _batch_to_arrays(batch, plan.columns)
@@ -2830,7 +2833,9 @@ def preprocess_batch(
                     split_schemas[group],
                 )
             file_indices[group] += 1
-            shard_paths.append(path)
+            shard_paths.append(
+                {"path": Path(path).name, **_window_shard_summary(pending)}
+            )
         pending.clear()
         buffered_bytes[group] = 0
 

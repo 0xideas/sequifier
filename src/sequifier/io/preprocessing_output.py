@@ -5,7 +5,7 @@ import os
 import shutil
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import polars as pl
 
@@ -32,6 +32,7 @@ class WindowOutput:
     def __init__(self, run):
         self.run = run
         self.fragments = []
+        self.summaries = {}
         from sequifier.planning.preprocessing import destination
 
         self.directory = destination(run.config)
@@ -121,11 +122,20 @@ class WindowOutput:
         if fragment:
             plan = plan.named(f"{plan.name}-fragment-{bucket}")
         shards = _process_batches_single_file(plan, data, run.num_workers, pool)
-        if run.config.merge_output:
+        if not run.config.merge_output:
+            self.record_summaries(shards)
+        else:
             paths = plan.intermediate_paths if fragment else plan.split_paths
-            merge_window_outputs(shards, paths, run.config.write_format)
+            merge_window_outputs(
+                cast(list[list[str]], shards), paths, run.config.write_format
+            )
             if fragment:
                 self.fragments.append(paths)
+
+    def record_summaries(self, batches):
+        for batch in batches:
+            for summary in batch:
+                self.summaries[summary["path"]] = summary
 
     def write_static(self, static, fields):
         run = self.run
@@ -140,7 +150,16 @@ class WindowOutput:
         columns = list(fields["column_data_types"])
         for file in files:
             metadata = json.loads(file.read_text())
-            _add_static_metadata(metadata, self.member_name(path), columns, fields)
+            selected = (
+                fields
+                if file == self.metadata_path
+                else {
+                    name: value
+                    for name, value in fields.items()
+                    if name not in ("id_maps", "selected_columns_statistics")
+                }
+            )
+            _add_static_metadata(metadata, self.member_name(path), columns, selected)
             file.write_text(json.dumps(metadata, indent=4))
 
     def finish(self):

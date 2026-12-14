@@ -469,6 +469,10 @@ def load_dataset_metadata(
         raise ValueError(f"Metadata config '{path}' must contain a JSON object.")
     if values.get("format") == INDEXED_DATASET_FORMAT:
         values = indexed_metadata(values, manifest)
+    elif values.pop("shared_transforms", False):
+        root = json.loads((manifest.parent.parent / "metadata.json").read_bytes())
+        for field in ("id_maps", "selected_columns_statistics"):
+            values[field] = root[field]
     return resolve_dataset_metadata(values, manifest)
 
 

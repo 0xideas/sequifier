@@ -91,6 +91,39 @@ def _episode_locations(paths, sequence_column, selected):
     return locations
 
 
+EPISODE_BUFFER_BYTES = 16 * 1024**2
+
+
+def _buffered_episodes(data, column, paths):
+    """Probe only small inputs. Compressed sources may expand beyond the limit."""
+    from sequifier.io.indexed_sequences import _BufferedRows
+
+    if not paths or any(not p.is_file() for p in map(Path, paths)):
+        return None
+    if sum(Path(p).stat().st_size for p in paths) > EPISODE_BUFFER_BYTES:
+        return None
+    batches = []
+    size = 0
+    for frame in data.collect_batches(chunk_size=8192):
+        size += frame.estimated_size()
+        if size > EPISODE_BUFFER_BYTES:
+            return None
+        batches.append(frame)
+    if not batches:
+        return {}
+    rows = pl.concat(batches).sort(column)
+    ids = rows[column]
+    if ids.null_count() or not ids.dtype.is_integer():
+        raise ValueError("sequenceId must contain non-null integers")
+    reader = _BufferedRows(rows.to_arrow())
+    offset = 0
+    locations = {}
+    for count, key in ids.rle().struct.unnest().iter_rows():
+        locations[key] = [(reader, offset, offset + count)]
+        offset += count
+    return locations
+
+
 class IndexedTable:
     """Read each episode by Parquet row-group offsets, spilling interleaved input once."""
 
@@ -119,6 +152,10 @@ class IndexedTable:
         if paths and all(Path(path).suffix.lower() == ".parquet" for path in paths):
             locations = _episode_locations(paths, sequence_column, selected)
         if locations is None:
+            if selected is not None:
+                data = data.filter(pl.col(sequence_column).is_in(sorted(selected)))
+            locations = _buffered_episodes(data, sequence_column, paths)
+        if locations is None:
             if directory is None:
                 self.directory = tempfile.TemporaryDirectory(
                     prefix="sequifier-episodes-"
@@ -129,8 +166,6 @@ class IndexedTable:
             order: list[str] = [sequence_column]
             if "itemPosition" in self.schema:
                 order.append("itemPosition")
-            if selected is not None:
-                data = data.filter(pl.col(sequence_column).is_in(sorted(selected)))
             data.sort(order).sink_parquet(path, row_group_size=8192)
             locations = _episode_locations([path], sequence_column, None)
             assert locations is not None
