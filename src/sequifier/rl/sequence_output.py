@@ -1,16 +1,22 @@
 """Publish PPO and GRPO transitions and collection diagnostics in one decision table."""
 
 import json
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from sequifier.config.naming import directory_name
-from sequifier.io.atomic import publish_directory
+from sequifier.io.atomic import atomic_path, publish_directory
 from sequifier.io.output_paths import collection_directory
 from sequifier.planning.ownership import output_directory
 from sequifier.training.distributed_strategy import on_writer
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
+    BATCH_ROWS,
+    _copy_row_groups,
     action_record,
     arrival_tables,
     trajectory_coordinates,
@@ -90,18 +96,41 @@ class CollectedSequences:
         for path in self.stage.iterdir():
             if path.name not in prefix:
                 path.unlink()
-        for name in prefix:
-            path = self.stage / name
-            if not path.exists():
-                # A retained iteration can select a prefix of a completed collection.
-                path.hardlink_to(self.manifest.parent / name)
+        if not any(not (self.stage / name).exists() for name in prefix):
+            return
+        # A completed collection is packed in update/rank order. A checkpoint
+        # addresses an exact row prefix, independent of physical row groups.
+        with pq.ParquetFile(self.manifest.parent / "decisions.parquet") as source:
+            batches = iter(source.iter_batches(batch_size=BATCH_ROWS))
+            batch = None
+            for part in self.parts:
+                remaining = part["rows"]
+                with atomic_path(self.stage / part["path"]) as target:
+                    with pq.ParquetWriter(
+                        target, source.schema_arrow, compression="zstd"
+                    ) as writer:
+                        while remaining:
+                            if batch is None or not len(batch):
+                                batch = next(batches, None)
+                                if batch is None:
+                                    raise ValueError(
+                                        "Collection is shorter than its checkpoint prefix"
+                                    )
+                            count = min(remaining, len(batch))
+                            writer.write_batch(batch.slice(0, count))
+                            batch = batch.slice(count)
+                            remaining -= count
 
     def checkpoint(self):
         return (
             {
-                "sequence_parts": self.parts,
-                "sequence_positions": self.committed,
-                **({"sequence_static": self.static_rows} if self.static_rows else {}),
+                "sequence_parts": list(self.parts),
+                "sequence_positions": dict(self.committed),
+                **(
+                    {"sequence_static": dict(self.static_rows)}
+                    if self.static_rows
+                    else {}
+                ),
             }
             if self.output
             else {}
@@ -160,6 +189,7 @@ class CollectedSequences:
         shard, metadata = write_sequence_shard(
             destination, tables, self.policy.static_columns
         )
+        shard["rows"] = sum(stop - first for _, first, stop in spans.values())
         return shard, spans, metadata
 
     def record(self, buffer):
@@ -289,19 +319,40 @@ class CollectedSequences:
         return self._write(rows())
 
     def publish(self):
-        write_sequence_manifest(
-            self.stage / "manifest.json",
-            self.layout,
-            self.policy.observation_columns,
-            self.policy.static_columns,
-            self.parts,
-            self.static_rows,
-            {
-                "task": "policy",
-                "phase": self.phase,
-                "algorithm": self.algorithm,
-                "policy_binding": self.policy.task_binding.model_dump(mode="json"),
-            },
-        )
-        publish_directory(self.stage, self.manifest.parent)
+        with TemporaryDirectory(dir=self.stage.parent, prefix=".collection-") as work:
+            packed = Path(work) / "result"
+            packed.mkdir()
+            destination = packed / "decisions.parquet"
+            paths = [self.stage / part["path"] for part in self.parts]
+            if not paths:
+                raise ValueError("A rollout dataset requires at least one decision")
+            if len(paths) == 1:
+                destination.hardlink_to(paths[0])
+            else:
+                schema = pa.unify_schemas(
+                    [pq.read_schema(path) for path in paths],
+                    promote_options="permissive",
+                )
+                _copy_row_groups(paths, destination, schema)
+            shard = {
+                "path": destination.name,
+                "sequences": sorted(self.committed),
+                "decisions": sum(part["decisions"] for part in self.parts),
+            }
+            write_sequence_manifest(
+                packed / "manifest.json",
+                self.layout,
+                self.policy.observation_columns,
+                self.policy.static_columns,
+                [shard],
+                self.static_rows,
+                {
+                    "task": "policy",
+                    "phase": self.phase,
+                    "algorithm": self.algorithm,
+                    "policy_binding": self.policy.task_binding.model_dump(mode="json"),
+                },
+            )
+            publish_directory(packed, self.manifest.parent)
+        shutil.rmtree(self.stage)
         return self.manifest
