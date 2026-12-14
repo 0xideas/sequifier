@@ -320,41 +320,11 @@ class PreparePolicyConfig(
 
     @model_validator(mode="after")
     def validate_resources(self):
-        from sequifier.io.sample_order import curriculum_columns
+        from sequifier.config.splits import validate_preprocessing_columns
 
-        for field in (
-            "selected_columns",
-            "column_data_types",
-            "categorical_columns",
-            "real_columns",
-            "static_categorical_columns",
-            "static_real_columns",
-            "cardinality_config",
-            "use_precomputed_maps",
-        ):
-            validate_column_names(getattr(self, field) or (), field)
-        validate_column_names(
-            self.indexed_passthrough, "indexed_passthrough", allowed=("__collection",)
-        )
-        if self.mask_column:
-            validate_column_names([self.mask_column], "mask_column")
-        if self.split_column:
-            validate_column_names([self.split_column], "split_column")
-        if self.time_alignment_column:
-            validate_column_names([self.time_alignment_column], "time_alignment_column")
+        validate_preprocessing_columns(self)
         if any(not name.isidentifier() for name in self.image_sources):
             raise ValueError("Image view names must be identifiers")
-        curriculum = curriculum_columns(self.curriculum_column)
-        validate_column_names(curriculum, "curriculum_column")
-        if len(set(curriculum)) != len(curriculum) or set(curriculum) & {
-            "",
-            self.mask_column,
-            self.split_column,
-        }:
-            raise ValueError("curriculum_column must name distinct auxiliary columns")
-        static = self.static_categorical_columns + self.static_real_columns
-        if len(set(static)) != len(static):
-            raise ValueError("Static column roles must be disjoint and unique")
         observed = set(self.source.columns.observations)
         action_roles = {
             name: field.type
@@ -386,9 +356,6 @@ class PreparePolicyConfig(
                 raise ValueError(
                     f"column_data_types.{name} differs from its declared {role} action type"
                 )
-        from sequifier.config.splits import validate_indexed_passthrough
-
-        validate_indexed_passthrough(self)
         limited = set(self.cardinality_config)
         # Action names can also denote independent observed features. Validate
         # cardinality against resolved observation/static columns during preparation.

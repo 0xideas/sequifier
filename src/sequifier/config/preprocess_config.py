@@ -201,42 +201,15 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
     @model_validator(mode="after")
     def validate_resources(self):
-        from sequifier.io.sample_order import curriculum_columns
+        from sequifier.config.splits import validate_preprocessing_columns
 
-        for field in (
-            "selected_columns",
-            "column_data_types",
-            "categorical_columns",
-            "real_columns",
-            "cardinality_config",
-            "use_precomputed_maps",
-            "static_categorical_columns",
-            "static_real_columns",
-        ):
-            validate_column_names(getattr(self, field) or (), field)
-        validate_column_names(
-            self.indexed_passthrough,
-            "indexed_passthrough",
-            allowed=("__collection",),
-        )
-        for field in ("split_column", "time_alignment_column", "mask_column"):
-            if name := getattr(self, field):
-                validate_column_names(
-                    [name],
-                    field,
-                )
-        validate_column_names(
-            curriculum_columns(self.curriculum_column), "curriculum_column"
-        )
+        validate_preprocessing_columns(self)
         if self.storage == "indexed" and not self.output_path:
             raise ValueError("Indexed preprocessing requires output_path")
         if self.storage == "windows" and (self.embed_media or self.indexed_passthrough):
             raise ValueError(
                 "embed_media and indexed_passthrough require indexed storage"
             )
-        from sequifier.config.splits import validate_indexed_passthrough
-
-        validate_indexed_passthrough(self)
         return self
 
     @field_validator("image_sources")
@@ -267,35 +240,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
             raise ValueError(
                 "static_data_path must name an existing CSV or Parquet file"
             )
-        if set(self.static_categorical_columns) & set(self.static_real_columns):
-            raise ValueError("Static categorical and real columns must be disjoint")
-        if len(self.static_categorical_columns) != len(
-            set(self.static_categorical_columns)
-        ) or len(self.static_real_columns) != len(set(self.static_real_columns)):
-            raise ValueError("Static column roles must not contain duplicates")
-        if any(
-            not name or name == "sequenceId"
-            for name in self.static_categorical_columns + self.static_real_columns
-        ):
-            raise ValueError(
-                "Static column roles cannot name sequenceId or an empty column"
-            )
         return self
-
-    @field_validator("curriculum_column")
-    @classmethod
-    def validate_curriculum_columns(cls, value):
-        columns = [value] if isinstance(value, str) else value
-        if columns is not None and (
-            not columns
-            or any(not column for column in columns)
-            or any(
-                column.startswith("__sequifier_curriculum_value_") for column in columns
-            )
-            or len(columns) != len(set(columns))
-        ):
-            raise ValueError("curriculum_column must contain unique, non-empty names")
-        return value
 
     @field_validator("preprocessing_data_path", "static_data_path", mode="before")
     @classmethod
@@ -436,15 +381,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
         self.validate_split_method()
         if self.split_method == "value_cutoff":
-            if self.split_column == self.mask_column:
-                raise ValueError("split_column cannot also be mask_column")
-            curriculum_columns = (
-                [self.curriculum_column]
-                if isinstance(self.curriculum_column, str)
-                else self.curriculum_column or []
-            )
-            if self.split_column in curriculum_columns:
-                raise ValueError("split_column cannot also be a curriculum_column")
             temporal_columns = {
                 column
                 for column, dtype in (self.column_data_types or {}).items()
@@ -489,25 +425,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 raise ValueError(
                     "Depth position columns are coordinates, not selected features or column_data_types"
                 )
-        if self.mask_column in ("sequenceId", "itemPosition"):
-            raise ValueError("mask_column cannot be sequenceId or itemPosition")
-        curriculum_columns = (
-            [self.curriculum_column]
-            if isinstance(self.curriculum_column, str)
-            else self.curriculum_column or []
-        )
-        if set(curriculum_columns) & {"sequenceId", "itemPosition"}:
-            raise ValueError("curriculum_column cannot be sequenceId or itemPosition")
-        if curriculum_columns and (
-            self.mask_column in curriculum_columns
-            or set(curriculum_columns)
-            & {layout.position_column for _, layout in self.depth_layouts.items()}
-            or set(curriculum_columns) & set(self.depth_layouts.deep_columns)
-        ):
-            raise ValueError(
-                "curriculum_column cannot also be a mask or depth feature/position "
-                "column"
-            )
         self.validate_window_placement()
         if self.prediction_aligned_splits and self.allow_sequence_splitting:
             raise ValueError(

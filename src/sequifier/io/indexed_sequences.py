@@ -32,7 +32,12 @@ from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
-from sequifier.io.sequence import ordered_sequence_rows, select_static_rows
+from sequifier.io.sequence import (
+    INLINE_STATIC_LIMIT,
+    inline_static_records,
+    ordered_sequence_rows,
+    select_static_rows,
+)
 from sequifier.io.values import is_integer
 from sequifier.io.window_placement import PredictionAlignment, WindowRange
 
@@ -165,6 +170,7 @@ class IndexedSequenceWriter:
         self.static = _ShardBuffer(self.root, "static/part")
         self.shards = self.items.shards
         self.static_path = None
+        self.static_records = None
         self.media = None
 
     def __enter__(self):
@@ -246,9 +252,16 @@ class IndexedSequenceWriter:
                     schema={"sequenceId": pl.Int64},
                 )
             )
-        if self.transient and not self.static.shards and self.static.tables:
-            self.buffered_static = pl.DataFrame(pa.concat_tables(self.static.tables))
-        else:
+        if not self.static.shards and self.static.tables:
+            table = pa.concat_tables(self.static.tables)
+            if self.transient:
+                self.buffered_static = pl.DataFrame(table)
+            elif (
+                table.nbytes <= INLINE_STATIC_LIMIT
+                and PREFIX_IMAGE not in table.column_names
+            ):
+                self.static_records = inline_static_records(table.to_pylist())
+        if self.buffered_static is None and not self.static_records:
             self.static.flush()
         self.files.extend(self.root / name for name in self.items.shards)
         static_files = [self.root / name for name in self.static.shards]
@@ -313,6 +326,8 @@ class IndexedSequenceWriter:
                 {str(path.relative_to(self.root)) for path in self.files}
             ),
         }
+        if self.static_records:
+            manifest["static_records"] = self.static_records
         if provenance is not None:
             manifest["provenance"] = provenance
         if self.transient:
@@ -401,8 +416,27 @@ class IndexedView:
             "ranges": ranges,
             "shards": parts,
         }
+        static = None
+        if records := dataset.get("static_records"):
+            from sequifier.helpers import polars_dtype_from_name
+
+            types = dataset["metadata"]["column_data_types"]
+            static = pl.DataFrame(
+                records,
+                schema_overrides={
+                    "sequenceId": pl.Int64,
+                    **{
+                        column: polars_dtype_from_name(types[column])
+                        for column in dataset["metadata"]["static_columns"]
+                    },
+                },
+            )
         return cls(
-            manifest.with_name(f"{manifest.name}#{name}"), manifest, view, dataset
+            manifest.with_name(f"{manifest.name}#{name}"),
+            manifest,
+            view,
+            dataset,
+            buffered_static=static,
         )
 
     @property

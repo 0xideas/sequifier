@@ -173,9 +173,12 @@ class IndexedOutput:
         self.run = run
         self.writer = writer
         self.metadata = {}
-        index_dir = writer.workspace if run.config.embed_media else writer.root
-        self.time_index_name = index_dir / "item-times.parquet"
-        self.video_index_dir = index_dir / "video-indexes"
+        self.time_index_name = (
+            None if run.config.embed_media else writer.root / "item-times.parquet"
+        )
+        self.video_index_dir = (
+            None if run.config.embed_media else writer.root / "video-indexes"
+        )
         run.target_dir = str(writer.root / "scratch")
 
     def training_sequence_ids(self):

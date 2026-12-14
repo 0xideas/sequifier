@@ -251,18 +251,13 @@ def write_sequence_manifest(
             if schema != unified:
                 with atomic_path(member) as staged:
                     _copy_row_groups([member], staged, unified)
+    from sequifier.io.sequence import inline_static_records
+
     members = {}
-    if static and len(static_rows) == 1:
-        row = next(iter(static_rows.values()))
-        if (
-            all(
-                isinstance(value, (int, float, str, bool, type(None)))
-                for value in row.values()
-            )
-            and len(json.dumps(row)) <= 4096
-        ):
-            members["static_record"] = row
-    if static and "static_record" not in members:
+    records = inline_static_records(static_rows.values()) if static else None
+    if records:
+        members["static_records"] = records
+    elif static:
         metadata = directory / "sequence-metadata.parquet"
         with destination_scope(metadata) as staged:
             metadata_rows = (static_rows[seq] for seq in sorted(static_rows))
@@ -449,86 +444,71 @@ def supervised_manifest_input(
     curriculum_columns=(),
     static_fields=None,
     direct=False,
-    lazy=False,
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
-    from sequifier.io.preprocessing_workspace import window_data_name
     from sequifier.trajectory.sources import resolve_source
     from sequifier.trajectory.tables import observation_mask, scan_static, scan_tables
 
     path = Path(path).absolute()
     if dependencies is not None:
         dependencies.add(path)
-    with TemporaryDirectory() as work:
-        table = Path(work) / (window_data_name(path) + ".parquet")
-        resolved = resolve_source(
-            SequenceSourceConfig(manifest_path=str(path)),
-            dependencies.project.root if dependencies is not None else path.parent,
-            include_static=static_fields is None or bool(static_fields),
+    resolved = resolve_source(
+        SequenceSourceConfig(manifest_path=str(path)),
+        dependencies.project.root if dependencies is not None else path.parent,
+        include_static=static_fields is None or bool(static_fields),
+    )
+    manifest = resolved.manifest
+    assert manifest is not None
+    if dependencies is not None:
+        dependencies.merge(resolved.dependencies)
+    scan = scan_tables(resolved.paths)
+    action_fields = list(manifest["action_columns"].values())
+    bounds = validate_arrivals(
+        scan,
+        action_fields,
+        manifest["observation_columns"],
+        mask_column=manifest["mask_column"],
+    )
+    manifest = {
+        **manifest,
+        "empty_outcomes": {
+            name
+            for name in ("reward", "terminated", "truncated")
+            if name in bounds.columns and not bounds[name].any()
+        },
+    }
+    expressions = {
+        INCOMING_ACTION_PRESENT: pl.col(action_fields[0]).is_not_null().cast(pl.Float32)
+    }
+    static = manifest["static_columns"]
+    static_path = resolved.static_path
+    if static_path is not None and static_fields is None:
+        metadata = scan_static((static_path,), manifest)
+        auxiliary = set(curriculum_columns) | {split_column}
+        selected = [
+            "sequenceName",
+            "groupId",
+            *(s for s in static if s in auxiliary),
+        ]
+        scan = scan.join(
+            metadata.select("sequenceId", *selected),
+            on="sequenceId",
+            validate="m:1",
+            maintain_order="left",
         )
-        manifest = resolved.manifest
-        assert manifest is not None
-        if dependencies is not None:
-            dependencies.merge(resolved.dependencies)
-        scan = scan_tables(resolved.paths)
-        action_fields = list(manifest["action_columns"].values())
-        bounds = validate_arrivals(
-            scan,
-            action_fields,
-            manifest["observation_columns"],
-            mask_column=manifest["mask_column"],
-        )
-        manifest = {
-            **manifest,
-            "empty_outcomes": {
-                name
-                for name in ("reward", "terminated", "truncated")
-                if name in bounds.columns and not bounds[name].any()
-            },
-        }
-        expressions = {
-            INCOMING_ACTION_PRESENT: pl.col(action_fields[0])
-            .is_not_null()
-            .cast(pl.Float32)
-        }
-        static = manifest["static_columns"]
-        static_path = resolved.static_path
-        if static_path is not None and static_fields is None:
-            metadata = scan_static((static_path,), manifest)
-            auxiliary = set(curriculum_columns) | {split_column}
-            selected = [
-                "sequenceName",
-                "groupId",
-                *(s for s in static if s in auxiliary),
-            ]
-            scan = scan.join(
-                metadata.select("sequenceId", *selected),
-                on="sequenceId",
-                validate="m:1",
-                maintain_order="left",
-            )
-        stored_mask = manifest["mask_column"]
-        mask = observation_mask(scan, mask_column, recorded_column=stored_mask)
-        target_mask = mask_column
-        if target_mask is None and scan.select(mask.any()).collect().item():
-            target_mask = stored_mask
-        if target_mask:
-            expressions[target_mask] = mask
-        projection = ArrivalProjection(
-            tuple(resolved.paths),
-            expressions,
-            stored_mask if target_mask != stored_mask else None,
-        )
-        manifest = {**manifest, "mask_column": target_mask}
-        if direct:
-            yield projection, manifest, static_path
-            return
-        projected = projection.apply(scan)
-        if lazy:
-            yield projected, manifest, static_path
-            resolved.dependencies.revalidate()
-            return
-        projected.sink_parquet(table)
-        resolved.dependencies.revalidate()
-        yield table, manifest, static_path
+    stored_mask = manifest["mask_column"]
+    mask = observation_mask(scan, mask_column, recorded_column=stored_mask)
+    target_mask = mask_column
+    if target_mask is None and scan.select(mask.any()).collect().item():
+        target_mask = stored_mask
+    if target_mask:
+        expressions[target_mask] = mask
+    projection = ArrivalProjection(
+        tuple(resolved.paths),
+        expressions,
+        stored_mask if target_mask != stored_mask else None,
+    )
+    manifest = {**manifest, "mask_column": target_mask}
+    yield projection if direct else projection.apply(scan), manifest, static_path
+    resolved.dependencies.revalidate()

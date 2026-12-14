@@ -324,9 +324,20 @@ def matching_action_aliases(fit, fitted, transforms, cardinality):
     aliases = {}
     for alias in fit.feedback:
         action = fit.layout.actions[fit.policy.previous_action_inputs[alias]]
+        # A feedback-only reset token is stored in the sequence's initial_values.
+        source = fitted.id_maps.get(action, {})
+        feedback = fitted.id_maps.get(alias, {})
         if (
             fitted.col_types[alias] == fitted.col_types[action]
-            and fitted.id_maps.get(alias) == fitted.id_maps.get(action)
+            and source.items() <= feedback.items()
+            and (
+                feedback.keys() == source.keys()
+                or (
+                    alias in fit.policy.initial_inputs
+                    and feedback.keys() - source.keys()
+                    == {str(fit.policy.initial_inputs[alias])}
+                )
+            )
             and transforms[alias].statistics == transforms[action].statistics
             and cardinality.get(alias) == cardinality.get(action)
         ):

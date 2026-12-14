@@ -36,7 +36,7 @@ def _source_files(source, root, metadata, dependencies, include_static):
         metadata_entry = manifest.get("sequence_metadata")
         recorded = (
             manifest_path
-            if include_static and "static_record" in manifest
+            if include_static and "static_records" in manifest
             else committed_member(directory, metadata_entry["path"])
             if include_static and metadata_entry is not None
             else None

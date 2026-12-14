@@ -65,7 +65,8 @@ integer without nulls. Static feature columns must have finite,
 non-null values and must not share names with temporal columns. Categorical
 maps and real normalization are fitted using sequences represented in training
 split 0, unless `normalize_on_all_data` is enabled. The processed feature
-table has one row per sequence and is referenced by the generated metadata.
+table has one row per sequence. Indexed datasets keep small scalar tables in
+`dataset.json` and write larger or nested tables to Parquet.
 
 ### Image and video sources
 
@@ -572,8 +573,8 @@ It accepts a `source`, a model-independent `policy_binding` and an `output_path`
 for the dataset directory. The directory contains a `manifest.json` and ordered
 Parquet shards named `part-00000.parquet`, `part-00001.parquet` and so on.
 `episodes_per_shard` sets the maximum number of complete episodes per shard. By default all episodes stream into one file.
-A small scalar static record for a single episode lives in the manifest.
-Larger static inputs use `sequence-metadata.parquet` with one row per episode. Sources can be raw CSV/Parquet item tables,
+Scalar static records live in the manifest when their combined JSON fits
+within 4,096 characters. Larger or nested static inputs use `sequence-metadata.parquet` with one row per episode. Sources can be raw CSV/Parquet item tables,
 indexed split references, or published sequence datasets selected with
 `source.manifest_path`. Import preserves domain values and missing transition
 information. Policy training can also use raw tables directly.
@@ -683,7 +684,10 @@ The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
-policy training. Assignment uses sequence IDs and keeps explicit collection groups together.
+policy training. Assignment uses sequence IDs. For raw tables it keeps matching recorded rows
+(including item positions and selected static values) and explicit collection groups
+together, including transitive matches. Identity fields and `__collection` are
+excluded from the content comparison.
 Given the same records, eligible IDs, fractions and seed, each mode fits its features
 on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.

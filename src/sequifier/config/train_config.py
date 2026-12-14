@@ -761,6 +761,7 @@ def _part_features(
     if (
         selection.static
         and require_static_table
+        and not metadata.indexed_views
         and metadata.static_features_path is None
     ):
         raise ValueError(f"Metadata lacks a static table for {selection.static}")

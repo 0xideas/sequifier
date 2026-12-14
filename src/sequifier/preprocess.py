@@ -664,12 +664,6 @@ class Preprocessor:
             with supervised_manifest_input(
                 self.config.preprocessing_data_path,
                 dependencies=self.sequence_dependencies,
-                lazy=not (
-                    self.config.image_sources
-                    or self.config.preconditioning_image
-                    or self.config.depth_layouts
-                    or self.config.time_alignment_column
-                ),
                 mask_column=mask_column,
                 split_column=self.config.split_column,
                 curriculum_columns=curriculum_columns(self.config.curriculum_column),
@@ -680,13 +674,7 @@ class Preprocessor:
             ):
                 from sequifier.io.preprocessing_workspace import window_data_name
 
-                arrivals = (
-                    cast(pl.LazyFrame, table)
-                    if isinstance(table, pl.LazyFrame)
-                    else None
-                )
-                if arrivals is not None:
-                    table = Path(self.config.preprocessing_data_path)
+                arrivals = cast(pl.LazyFrame, table)
                 columns = self.config.selected_columns
                 if columns is None:
                     feedback_columns = [
@@ -704,9 +692,7 @@ class Preprocessor:
                     ]
                 passthrough = self.config.indexed_passthrough
                 if self.config.storage == "indexed":
-                    available = (
-                        arrivals if arrivals is not None else pl.scan_parquet(table)
-                    ).collect_schema()
+                    available = arrivals.collect_schema()
                     passthrough = list(
                         dict.fromkeys(
                             [
@@ -728,7 +714,6 @@ class Preprocessor:
                     )
                 config = self.config.model_copy(
                     update={
-                        "preprocessing_data_path": str(table),
                         "read_format": "parquet",
                         "mask_column": self.config.mask_column
                         or manifest.get("mask_column"),
@@ -896,7 +881,21 @@ class Preprocessor:
             for sid, (_, group) in self.sequence_identities.items()
             if sid in lengths
         }
-        return self.window_plan.assign_sequences(lengths, groups, self.config.seed)
+        content = None
+        if len(self.window_plan.ratios) > 1:
+            from sequifier.io.partitioning import sequence_signatures
+            from sequifier.trajectory.tables import scan_tables
+
+            rows = self.arrivals
+            if rows is None:
+                rows = scan_tables(tuple(map(Path, self.raw_table_files())))
+            static = self._static_source
+            content = sequence_signatures(
+                rows, static.lazy() if static is not None else None
+            )
+        return self.window_plan.assign_sequences(
+            lengths, groups, self.config.seed, content
+        )
 
     def _process(self, output, frozen) -> None:
         config = self.config
@@ -948,7 +947,9 @@ class Preprocessor:
             if selected_columns is None:
                 source_file = self.raw_table_files()[0]
                 source_columns = (
-                    pq.read_schema(source_file).names
+                    self.arrivals.collect_schema().names()
+                    if self.arrivals is not None
+                    else pq.read_schema(source_file).names
                     if config.read_format == "parquet"
                     else pl.scan_csv(source_file).collect_schema().names()
                 )
@@ -1257,7 +1258,7 @@ class Preprocessor:
         return prepare_media(
             self.config.image_sources,
             self.config.preconditioning_image,
-            self.raw_table_files(),
+            [self.arrivals] if self.arrivals is not None else self.raw_table_files(),
             self.config.project_root,
             time_column=self.config.time_alignment_column,
             time_index_path=self.output.time_index_name,

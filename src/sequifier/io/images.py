@@ -295,6 +295,9 @@ class ImageStore:
         sources: dict[str, ImageSourceConfig],
         preconditioning: PreconditioningImageConfig | None,
         project_root: str,
+        *,
+        item_times: pl.DataFrame | None = None,
+        video_records: dict | None = None,
     ) -> None:
         self.sources = sources
         if preconditioning and preconditioning.paths is None:
@@ -305,7 +308,7 @@ class ImageStore:
         self.video_index_paths: dict[Path, tuple[Path, int]] = {}
         self.video_bundles: dict[Path, dict] = {}
         self.video_starts: dict[Path, int] = {}
-        self.video_records: dict[Path, dict[str, Any]] = {}
+        self.video_records: dict[Path, dict[str, Any]] = video_records or {}
         self.item_times: dict[int, list[int]] | None = None
         for name, source in sources.items():
             if source.path is None:
@@ -349,11 +352,13 @@ class ImageStore:
                     }
                 )
                 if self.item_times is None:
-                    if source.time_index_path is None:
-                        raise ValueError(f"Image view {name!r} has no time index")
-                    data = pl.read_parquet(
-                        normalize_path(source.time_index_path, project_root)
-                    )
+                    data = item_times
+                    if data is None:
+                        if source.time_index_path is None:
+                            raise ValueError(f"Image view {name!r} has no time index")
+                        data = pl.read_parquet(
+                            normalize_path(source.time_index_path, project_root)
+                        )
                     validate_sequence_ids(data)
                     self.item_times = {}
                     for sequence_id, frame in data.partition_by(

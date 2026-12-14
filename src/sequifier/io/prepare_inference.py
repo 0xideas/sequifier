@@ -104,7 +104,6 @@ def _prepare_inference(
     transient=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
-    from sequifier.trajectory.sequence_output import ArrivalProjection
     from sequifier.trajectory.tables import scan_static, scan_tables
 
     persisted_mask = metadata.raw_mask_column
@@ -117,11 +116,7 @@ def _prepare_inference(
         with supervised_manifest_input(
             raw_path,
             mask_column=mask_column,
-            direct=not (
-                config.image_paths
-                or config.preconditioning_image_paths
-                or metadata.time_alignment_column
-            ),
+            direct=True,
             static_fields=(
                 []
                 if config.static_data_path
@@ -154,17 +149,19 @@ def _prepare_inference(
     )
     static_path = configured_static if static_fields else None
     manifest = None
+    arrivals = None
     if sequence_table is not None:
-        raw_path, manifest, recorded_static = sequence_table
+        projection, manifest, recorded_static = sequence_table
+        arrivals = projection.apply(scan_tables(projection.paths))
         static_path = static_path or recorded_static
     recorded_manifest = None if configured_static else manifest
     if static_columns and static_path is None:
         raise ValueError(
             "Raw inference with static model inputs requires a static data table"
         )
-    if isinstance(raw_path, ArrivalProjection):
-        files = []
-        schemas = [raw_path.apply(scan_tables(raw_path.paths)).collect_schema()]
+    if arrivals is not None:
+        files = [str(raw_path)]
+        schemas = [arrivals.collect_schema()]
     else:
         files = (
             [str(raw_path)]
@@ -256,10 +253,15 @@ def _prepare_inference(
             if physical in available
         }
     if sequence_table is not None and (
-        isinstance(raw_path, ArrivalProjection) or depth or inline_media
+        inline_media
+        or not (
+            config.image_paths
+            or config.preconditioning_image_paths
+            or metadata.time_alignment_column
+        )
     ):
         return _prepare_structured_rollout(
-            raw_path,
+            sequence_table[0],
             static_path,
             destination,
             metadata,
@@ -300,8 +302,8 @@ def _prepare_inference(
                 },
                 "max_target_offset": metadata.max_target_offset,
                 "normalize_real_columns": metadata.normalize_real_columns,
-                "static_data_path": str(static_path)
-                if static_path and static_columns
+                "static_data_path": str(configured_static)
+                if configured_static and static_columns
                 else None,
                 "depth_layouts": input_layouts,
                 "image_sources": image_sources,
@@ -316,7 +318,10 @@ def _prepare_inference(
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
         metadata = metadata.model_copy(update={"static_columns": static_columns})
+        if static_path and static_columns:
+            options.static_data_path = str(static_path)
         preprocessor = Preprocessor(options, input_files=files)
+        preprocessor.arrivals = arrivals
         preprocessor.arrival_manifest = recorded_manifest
         preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
     return writer.prediction_view()
@@ -379,7 +384,7 @@ def _encode_recorded_features(rows, columns, metadata):
 
 
 def _prepare_structured_rollout(
-    source,
+    projection,
     static_path,
     destination,
     metadata,
@@ -397,7 +402,6 @@ def _prepare_structured_rollout(
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import select_static_rows
-    from sequifier.trajectory.sequence_output import ArrivalProjection
     from sequifier.trajectory.tables import IndexedTable, scan_static, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
@@ -408,11 +412,6 @@ def _prepare_structured_rollout(
     extra = image_columns(metadata.image_sources) | {
         depth_mask_metadata_key(name) for name in layouts.root
     }
-    projection = (
-        source
-        if isinstance(source, ArrivalProjection)
-        else ArrivalProjection((source,), {}, None)
-    )
     scan = scan_tables(projection.paths)
     schema = projection.apply(scan).collect_schema()
     required = {*extra, *columns, *passthrough}

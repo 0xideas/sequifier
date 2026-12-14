@@ -418,11 +418,14 @@ def publication_observations(config, report, selection):
 
 
 def phase_budget(config, completed=0, progress=None):
-    phases = (
-        config._rollout_plan.ordered_phases
-        if config._rollout_plan
-        else config.training_plan
-    )
+    from sequifier.config.train_config import SequifierConfig
+
+    if isinstance(config, SequifierConfig):
+        phases = config.ordered_phases
+    elif config._rollout_plan:
+        phases = config._rollout_plan.ordered_phases
+    else:
+        phases = config.training_plan
     lines = []
     for index, phase in enumerate(phases[completed:], completed):
         limits = phase.budget.model_dump(exclude_none=True)
@@ -435,7 +438,7 @@ def phase_budget(config, completed=0, progress=None):
             from sequifier.io.output_paths import collection_directory
 
             lines.append(
-                f"Collection {collection_directory(config, phase.name)}/<run>/ "
+                f"Collection {collection_directory(config.run, phase.name)}/<run>/ "
                 "(manifest.json, decisions.parquet and optional sequence-metadata.parquet)"
             )
     return tuple(lines)
@@ -574,18 +577,16 @@ class TrainingPlan:
         if self.decision.action == "skip":
             return
         if self.report is None:
-            checkpoint = checkpoint_path(config)
             from sequifier.io.output_paths import model_export_directory
 
+            run = config.run
             paths = [
-                Path(config.outputs.model_path),
-                checkpoint,
-                run_manifest_path(config),
+                Path(run.outputs.model_path),
+                checkpoint_path(run, resume=run.recovery.resume),
+                run_manifest_path(run),
             ]
             print(f"  Training outputs {brief(paths)}")
-            publication_notice(
-                config.project_root, [*paths, model_export_directory(config)]
-            )
+            publication_notice(run.project_root, [*paths, model_export_directory(run)])
         else:
             paths = [*self.exports, *self.auxiliary, run_manifest_path(config)]
             recorded = [
@@ -645,6 +646,58 @@ def show_global_training_preview(config, lineage, replace, *, report=None):
     )
 
 
+def preview_new_training(authored):
+    """A fresh plan only needs declared budgets, destinations and source bindings."""
+    from sequifier.config.training_resolution import TrainingSources, _active_datasets
+    from sequifier.io.output_paths import resolve_training_output_paths
+    from sequifier.rl.prepared_inputs import PreparedTrainingInputs
+
+    if not any(
+        phase.algorithm != "supervised" and phase.source_kind != "none"
+        for phase in authored.ordered_phases
+    ):
+        return False
+    run = authored.run
+    resume = run.recovery.resume
+    checkpoint = checkpoint_path(run, resume=resume, for_read=True)
+    if (
+        resume.policy == "required"
+        or checkpoint.exists()
+        or run_manifest_path(run).exists()
+    ):
+        return False
+    resolve_training_output_paths(run)
+    if Path(run.outputs.model_path).exists():
+        return False
+    root = Path(run.project_root)
+    prepared = PreparedTrainingInputs(run.project_root)
+    datasets = _active_datasets(authored, authored.ordered_phases, root, prepared)
+    if not any(
+        part.type == "sequence" and part.format != "prepared"
+        for dataset in datasets.values()
+        for part in dataset.sources.values()
+    ):
+        return False
+    sources = TrainingSources(
+        authored.model_copy(update={"datasets": datasets}), root, None
+    )
+    for part in sources.physical.values():
+        if part.spec.type == "sequence":
+            prepared.source(part.spec, root)
+    reason = "fresh run requested" if run.retrain else f"no checkpoint at {checkpoint}"
+    fresh_plan(authored, reason).show_preview(authored)
+    return True
+
+
+def fresh_plan(config, reason, warnings=()):
+    start = config.initialize_from or "initial weights"
+    return TrainingPlan(
+        Decision(
+            "train", reason, (f"Start from {start}", *phase_budget(config)), warnings
+        )
+    )
+
+
 def training_plan(config, *, inspect_finished=False):
     checkpoint = checkpoint_path(config, for_read=True)
     resume = config.run.recovery.resume
@@ -689,15 +742,7 @@ def training_plan(config, *, inspect_finished=False):
             raise ValueError(
                 f"Required checkpoint {checkpoint} cannot satisfy this run: {reason}"
             )
-        start = config.initialize_from or "initial weights"
-        return TrainingPlan(
-            Decision(
-                "train",
-                reason,
-                (f"Start from {start}", *phase_budget(config)),
-                warnings,
-            )
-        )
+        return fresh_plan(config, reason, warnings)
 
     if config.run.retrain:
         return fresh("fresh run requested")

@@ -17,7 +17,12 @@ def load_indexed_dataset(path, config, shuffle):
     config = replace(config, static_features_path=view.static_path)
     reader = IndexedWindowReader(view, config)
     return LazyWindowDataset(
-        config, shuffle, reader.chunks(), reader, image_store_factory=view.image_store
+        config,
+        shuffle,
+        reader.chunks(),
+        reader,
+        static_frame=view.buffered_static,
+        image_store_factory=view.image_store,
     )
 
 

@@ -30,6 +30,8 @@ from sequifier.planning.artifacts import ProjectFiles
 class MediaBinding:
     sources: dict[str, ImageSourceConfig]
     prefix: PreconditioningImageConfig | None
+    item_times: pl.DataFrame | None = None
+    video_records: dict | None = None
 
     def stored_policy(self, policy):
         temporal = image_columns(self.sources)
@@ -112,7 +114,13 @@ class EmbeddedMedia:
 
     def __init__(self, binding, project_root):
         self.binding = binding
-        self.store = ImageStore(binding.sources, binding.prefix, str(project_root))
+        self.store = ImageStore(
+            binding.sources,
+            binding.prefix,
+            str(project_root),
+            item_times=binding.item_times,
+            video_records=binding.video_records,
+        )
 
     def frames(self, sequence, rows, record):
         if not self.binding.sources:
@@ -156,11 +164,15 @@ def _coordinates(paths, time_column, max_rows, repeated, read_format):
     remaining = max_rows
     mode = None
     parts = []
-    for path in map(Path, paths):
+    for source in paths:
         if remaining == 0:
             break
-        kind = read_format or path.suffix.lower().lstrip(".")
-        scan = pl.scan_parquet(path) if kind == "parquet" else pl.scan_csv(path)
+        if isinstance(source, pl.LazyFrame):
+            scan = source
+        else:
+            path = Path(source)
+            kind = read_format or path.suffix.lower().lstrip(".")
+            scan = pl.scan_parquet(path) if kind == "parquet" else pl.scan_csv(path)
         scan = scan.select(fields)
         if remaining is not None:
             scan = scan.head(remaining)
@@ -247,6 +259,7 @@ def prepare_media(
         tables, time_column if timed_views else None, max_rows, repeated, read_format
     )
     validated = {}
+    video_records = {}
     for view_index, (name, source) in enumerate(sources.items()):
         index, timing, filename_mode = indexes.pop(name)
         video_paths = {}
@@ -313,8 +326,11 @@ def prepare_media(
                         f"Image view {name!r}, sequence {sequence_id} starts after its first item"
                     )
             if record is not None:
-                records[sequence_id] = record
-        if records:
+                if video_index_dir is None:
+                    video_records[files[0]] = record
+                else:
+                    records[sequence_id] = record
+        if video_index_dir is not None and records:
             path = Path(video_index_dir) / f"view-{view_index}.json"
             with atomic_path(Path(project_root) / path) as temporary:
                 temporary.write_text(json.dumps(records, separators=(",", ":")))
@@ -323,7 +339,9 @@ def prepare_media(
             update={
                 "path": ProjectFiles(project_root).name(source.path),
                 "timing_mode": representation,
-                "time_index_path": str(time_index_path) if timed else None,
+                "time_index_path": str(time_index_path)
+                if timed and time_index_path
+                else None,
                 "video_index_paths": video_paths,
             }
         )
@@ -355,7 +373,8 @@ def prepare_media(
                 },
             }
         )
-    if time_index is not None:
+    if time_index is not None and time_index_path is not None:
         with atomic_path(Path(project_root) / time_index_path) as temporary:
             time_index.write_parquet(temporary)
-    return MediaBinding(validated, preconditioning)
+        time_index = None
+    return MediaBinding(validated, preconditioning, time_index, video_records or None)

@@ -96,6 +96,7 @@ class WindowDataset(IterableDataset):
         config,
         shuffle,
         *,
+        static_frame=None,
         image_store_factory: Callable[
             ..., ImageStore | IndexedImageStore | None
         ] = ImageStore,
@@ -105,7 +106,7 @@ class WindowDataset(IterableDataset):
         self.world_size = dist.get_world_size() if dist.is_initialized() else 1
         self.rank = dist.get_rank() if dist.is_initialized() else 0
         self.config = config
-        self.static_table = table_for_config(config)
+        self.static_table = table_for_config(config, static_frame)
         self.image_store = None
         if config.image_sources or config.preconditioning_image is not None:
             self.image_store = image_store_factory(
@@ -209,11 +210,17 @@ class LazyWindowDataset(WindowDataset, Generic[ChunkKey]):
         chunks: Iterable[ChunkReference[ChunkKey]],
         reader: ChunkReader[ChunkKey],
         *,
+        static_frame=None,
         image_store_factory: Callable[
             ..., ImageStore | IndexedImageStore | None
         ] = ImageStore,
     ):
-        super().__init__(config, shuffle, image_store_factory=image_store_factory)
+        super().__init__(
+            config,
+            shuffle,
+            static_frame=static_frame,
+            image_store_factory=image_store_factory,
+        )
         self.file_order = configured_file_order(config)
         self.reader = reader
         self.chunks = [chunk for chunk in chunks if chunk.samples > 0]

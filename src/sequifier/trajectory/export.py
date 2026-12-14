@@ -79,7 +79,9 @@ def build_import(config):
                 )
             }
         )
-    references = source_episodes(resolved_source, policy)
+    references = source_episodes(
+        resolved_source, policy, auxiliary=config.passthrough_columns
+    )
     if not references:
         raise ValueError("sequence import requires at least one episode")
     layout = TrajectoryRowLayout(
