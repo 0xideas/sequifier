@@ -184,3 +184,7 @@ cython_debug/
 
 # Documentation is assembled into wheels by the build command.
 src/sequifier/consolidated-docs.md
+
+# Local project state
+/.sequifier/
+/:memory:.ses
