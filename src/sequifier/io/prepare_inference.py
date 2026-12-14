@@ -286,7 +286,8 @@ def _prepare_inference(
                 "preconditioning_image": prefix,
                 "time_alignment_column": metadata.time_alignment_column,
                 "mask_column": mask_column,
-                "indexed_output_path": str(destination),
+                "storage": "indexed",
+                "output_path": str(destination),
                 "indexed_passthrough": sorted(set(passthrough_columns)),
             }
         )

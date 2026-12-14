@@ -71,7 +71,9 @@ def rollout_preprocessing_config(
         select_policy_input(values, manifest, source_format="sequifier.sequence-data")
         return PreparePolicyConfig.model_validate(values)
     values.update(
-        indexed_output_path=str(directory), preprocessing_data_path=str(manifest)
+        storage="indexed",
+        output_path=str(directory),
+        preprocessing_data_path=str(manifest),
     )
     return PreprocessorModel.model_validate(values)
 
@@ -157,7 +159,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     read_format: str = "csv"
     write_format: str = "parquet"
     output_path: str | None = Field(default=None, min_length=1)
-    indexed_output_path: str | None = Field(default=None, min_length=1)
+    storage: Literal["windows", "indexed"] = "windows"
     embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
@@ -218,14 +220,12 @@ class PreprocessorModel(SequencePreprocessingSettings):
         validate_column_names(
             curriculum_columns(self.curriculum_column), "curriculum_column"
         )
-        if self.output_path and self.indexed_output_path:
+        if self.storage == "indexed" and not self.output_path:
+            raise ValueError("Indexed preprocessing requires output_path")
+        if self.storage == "windows" and (self.embed_media or self.indexed_passthrough):
             raise ValueError(
-                "Choose output_path for windows or indexed_output_path for sequences"
+                "embed_media and indexed_passthrough require indexed storage"
             )
-        if self.embed_media and self.indexed_output_path is None:
-            raise ValueError("embed_media requires indexed_output_path")
-        if self.indexed_passthrough and self.indexed_output_path is None:
-            raise ValueError("indexed_passthrough requires indexed_output_path")
         passthrough = set(self.indexed_passthrough)
         reserved = {
             "",
@@ -342,7 +342,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @classmethod
     @beartype
     def validate_format2(cls, v: bool, info: Any):
-        if info.data.get("indexed_output_path"):
+        if info.data.get("storage") == "indexed":
             return v
         write_format = info.data.get("write_format")
 
@@ -354,7 +354,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
         if (
             write_format == "parquet"
             and v is True
-            and not info.data.get("indexed_output_path")
+            and info.data.get("storage") != "indexed"
         ):
             warnings.warn(
                 "Training on distributed data in parquet format takes significantly more CPU per GPU than with 'pt'. Inferring on distributed data in parquet is less efficient than with 'pt'"
@@ -373,7 +373,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_output_format(self):
         # Field validators do not run for an omitted, defaulted merge_output.
         if (
-            not self.indexed_output_path
+            self.storage != "indexed"
             and self.write_format == "pt"
             and self.merge_output
         ):
@@ -475,7 +475,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
             if self.mask_column is not None or (
-                not self.indexed_output_path
+                self.storage != "indexed"
                 and (self.write_format != "pt" or self.merge_output)
             ):
                 raise ValueError(

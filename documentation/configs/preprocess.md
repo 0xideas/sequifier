@@ -285,7 +285,7 @@ PT output.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment
-rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
+rollouts, set `storage: indexed` and `output_path`. The indexed store writes each selected temporal feature in model space
 and each static feature once per sequence. Each split records its item ranges.
 Readers derive window coordinates from those ranges and the window placement
 settings. They use the fitted metadata to recover input units at the precision of the stored
@@ -593,7 +593,7 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 ## Indexed sequence output
 
-Set `indexed_output_path` in a supervised preprocessing config to write a shared
+Set `storage: indexed` and `output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
 store writes each item once in shared Parquet shards. Its single `dataset.json`
 contains the fitted feature metadata, the physical spans of each sequence, and
@@ -612,7 +612,8 @@ one eligible episode in its named source.
 
 ```yaml
 preprocessing_data_path: data/events.csv
-indexed_output_path: data/events-indexed
+storage: indexed
+output_path: data/events-indexed
 split_method: between_sequence
 splits:
   train:

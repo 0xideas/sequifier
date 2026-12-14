@@ -185,6 +185,7 @@ class PreparePolicyConfig(
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
     _published_directory: Path | None = PrivateAttr(default=None)
 
+    storage: Literal["indexed"] = "indexed"
     operation: Literal["prepare_policy"]
     embed_media: bool = False
     read_format: Literal["csv", "parquet", "sequence"] | None = None

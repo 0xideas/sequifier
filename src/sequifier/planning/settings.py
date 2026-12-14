@@ -8,7 +8,6 @@ PATH_FIELDS = {
     "paths",
     "initialize_from",
     "preprocessing_data_path",
-    "indexed_output_path",
     "static_data_path",
     "metadata_config_path",
     "metadata_path",

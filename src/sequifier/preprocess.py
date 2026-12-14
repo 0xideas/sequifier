@@ -704,7 +704,7 @@ class Preprocessor:
                         ),
                     ]
                 passthrough = self.config.indexed_passthrough
-                if self.config.indexed_output_path:
+                if self.config.storage == "indexed":
                     available = (
                         arrivals if arrivals is not None else pl.scan_parquet(table)
                     ).collect_schema()
@@ -787,11 +787,12 @@ class Preprocessor:
         from sequifier.io.indexed_sequences import IndexedSequenceWriter
         from sequifier.io.preprocessing_output import IndexedOutput, WindowOutput
 
-        if authored.indexed_output_path is None:
+        if authored.storage == "windows":
             self._process(WindowOutput(self), self._read_frozen_metadata())
             return
         root = Path(authored.project_root).resolve()
-        destination = root / authored.indexed_output_path
+        assert authored.output_path is not None
+        destination = root / authored.output_path
         with IndexedSequenceWriter(destination) as writer:
             dependencies = DependencyManifest(root)
             if self.sequence_manifest_path:

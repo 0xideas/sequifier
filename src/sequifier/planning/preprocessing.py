@@ -40,15 +40,9 @@ def window_name(config):
     return window_data_name(config.preprocessing_data_path)
 
 
-def output_field(config):
-    if isinstance(config, PreprocessorModel) and config.indexed_output_path:
-        return "indexed_output_path"
-    return "output_path"
-
-
 def destination(config):
     root = Path(config.run.project_root).resolve()
-    if path := getattr(config, output_field(config)):
+    if path := config.output_path:
         return root / path
     return root / "data" / window_name(config)
 
@@ -194,13 +188,10 @@ def directory_members(path):
 
 
 def settings_for(config, project, authored=None):
-    indexed = (
-        isinstance(config, PreprocessorModel) and config.indexed_output_path is not None
-    )
+    indexed = isinstance(config, PreprocessorModel) and config.storage == "indexed"
     effective = config.model_dump(mode="json")
     if indexed:
         for field in (
-            "output_path",
             "write_format",
             "merge_output",
             "batches_per_file",
@@ -369,7 +360,7 @@ def prepare_rollout(source, config_path, seed, directory, *, reuse=False):
         effective = settings_for(config, project)["effective"]
         key = json.dumps([effective, seed, inputs], sort_keys=True).encode()
         directory = directory / hashlib.sha256(key).hexdigest()
-        config = config.model_copy(update={output_field(config): str(directory)})
+        config = config.model_copy(update={"output_path": str(directory)})
     inputs.update(project.require(config_files))
     if not reuse or not (directory / "dataset.json").is_file():
         _execute_preprocessing(config)
@@ -383,7 +374,7 @@ def replace_publication(config, execute, dest, inputs):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with publication_workspace(dest, WORKSPACE_DIR) as work:
         stage = Path(work) / dest.name
-        replacement = config.model_copy(update={output_field(config): str(stage)})
+        replacement = config.model_copy(update={"output_path": str(stage)})
         if isinstance(
             replacement,
             (PreprocessorModel, PrepareInferenceConfig, PreparePolicyConfig),
@@ -415,7 +406,7 @@ def reconcile(
         raise ValueError(f"Reserved preprocessing destination: {dest}")
     control = dest.parent / WORKSPACE_DIR
     record_path = control / f"{dest.name}.run.json"
-    windows = isinstance(config, PreprocessorModel) and not config.indexed_output_path
+    windows = isinstance(config, PreprocessorModel) and config.storage == "windows"
     directory = not isinstance(config, ExportMetadataConfig)
     with (
         nullcontext()

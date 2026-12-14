@@ -1099,6 +1099,16 @@ def resolve_supervised_datasets(
                 raise ValueError(
                     f"{phase.name}: training and evaluation select the same physical data"
                 )
+            for path in evaluation_paths:
+                from sequifier.io.indexed_sequences import is_indexed_view
+
+                if (
+                    is_indexed_view(path)
+                    and sources.indexed_view(path).is_fitting_split
+                ):
+                    raise ValueError(
+                        f"{phase.name}: the frozen metadata was fitted on held-out {path}"
+                    )
     return resolved_datasets, inputs_by_interface
 
 
