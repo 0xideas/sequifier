@@ -999,8 +999,23 @@ def repair_publication(config, plan):
     project = ProjectFiles(config.project_root)
     report = dict(plan.report)
     checkpoint = checkpoint_path(config)
+    # Later phases consume the run's own collection. Keep those dependencies
+    # for change detection, but do not flag the producer's directory as a
+    # collision with its own published manifest and trajectory files.
+    protected = set(report["inputs"])
+    if config._rollout_plan is not None:
+        protected.difference_update(
+            project.name(path)
+            for phase in report["phases"]
+            if (path := phase["provenance"].get("sequence_manifest"))
+        )
+        protected.difference_update(
+            name
+            for name, entry in report["computation"]["auxiliary"].items()
+            if entry.get("trajectory")
+        )
     validate_training_destinations(
-        config, checkpoint, set(map(project.path, report["inputs"]))
+        config, checkpoint, set(map(project.path, protected))
     )
     requested = set(plan.exports)
     if plan.decision.action == "restore":

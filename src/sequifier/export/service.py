@@ -37,6 +37,12 @@ class ExportTarget:
 
 def graph_interfaces(config):
     """Select the interfaces used by each graph's execution contract."""
+    settings = config.run.export
+    if not any(
+        item and item.onnx for item in (settings.prediction, settings.embedding)
+    ):
+        return
+
     prediction = {
         dataset.model_interface for dataset in config.dataset_training.values()
     }
@@ -45,7 +51,25 @@ def graph_interfaces(config):
         for phase in config.training_plan
         if phase.algorithm != "supervised"
     }
-    settings = config.run.export
+    # The resolved plan stops at the first rollout consumer. Publication and
+    # repair also need the remaining roles, after the temporary views are gone.
+    if plan := config._rollout_plan:
+        from sequifier.config.training_resolution import (
+            dataset_interface_name,
+            phase_interface,
+        )
+
+        for phase in plan.ordered_phases[len(config.training_plan) :]:
+            if phase.algorithm == "supervised":
+                prediction.update(
+                    dataset_interface_name(
+                        plan.datasets[ref.dataset], config.interfaces
+                    )
+                    for ref in phase.data_sources
+                )
+            else:
+                policy.add(phase_interface(plan, phase, interfaces=config.interfaces))
+
     if settings.prediction and settings.prediction.onnx:
         if settings.prediction.onnx_task != "policy":
             yield from (("prediction", name) for name in sorted(prediction))

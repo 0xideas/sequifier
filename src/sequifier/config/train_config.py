@@ -982,7 +982,14 @@ def resolve_supervised_datasets(
                 continue
             if first_metadata is None:
                 first_metadata = part_metadata
-            if record.indexed is None:
+            form = (
+                "indexed"
+                if record.indexed is not None
+                else prepared_split_form(Path(path))
+            )
+            # Indexed views derive their layout from the selected split below,
+            # including when the view was reached through prepared metadata.
+            if form != "indexed":
                 signature = part_metadata.window_contract()
                 if expected_signature is None:
                     expected_signature = signature
@@ -992,11 +999,6 @@ def resolve_supervised_datasets(
             paths = dict.fromkeys(sorted(roles), path)
             if path is None or record.metadata_path is None:
                 raise ValueError(f"{ref}: expected metadata and a split path")
-            form = (
-                "indexed"
-                if record.indexed is not None
-                else prepared_split_form(Path(path))
-            )
             if expected_form is None:
                 expected_form = form
             elif expected_form != form:

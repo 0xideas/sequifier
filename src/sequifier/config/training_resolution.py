@@ -438,17 +438,30 @@ def _resolve_phase_sources(parts, phase, sequences, preferences):
         phase.evaluation.sources = expand(refs.evaluation)
 
 
-def phase_interface(config, phase):
-    names = {config.datasets[ref.dataset].model_interface for ref in phase.data_sources}
+def dataset_interface_name(dataset, interfaces):
+    if dataset.model_interface is not None:
+        return dataset.model_interface
+    if len(interfaces) != 1:
+        raise ValueError("dataset model_interface is required when ambiguous")
+    return next(iter(interfaces))
+
+
+def phase_interface(config, phase, *, interfaces=None):
+    if interfaces is None:
+        interfaces = config.model.interfaces
+    names = {
+        dataset_interface_name(config.datasets[ref.dataset], interfaces)
+        for ref in phase.data_sources
+    }
     explicit = phase.model_interface if phase.algorithm != "supervised" else None
     if explicit is not None:
         names.add(explicit)
     if not names:
-        names = set(config.policy_bindings) or set(config.model.interfaces)
+        names = set(config.policy_bindings) or set(interfaces)
     if len(names) != 1 or None in names:
         raise ValueError(f"phases.{phase.name}: select one model_interface")
     name = next(iter(names))
-    if name not in config.model.interfaces:
+    if name not in interfaces:
         raise ValueError(f"unknown model interface {name!r}")
     return name
 
@@ -814,10 +827,9 @@ def resolve_training_run(
     )
     history_only = config.actor_initialization == "history_only"
     for dataset_name, dataset in config.datasets.items():
-        if dataset.model_interface is None:
-            if len(config.model.interfaces) != 1:
-                raise ValueError("dataset model_interface is required when ambiguous")
-            dataset.model_interface = next(iter(config.model.interfaces))
+        dataset.model_interface = dataset_interface_name(
+            dataset, config.model.interfaces
+        )
         if dataset.model_interface not in config.model.interfaces:
             raise ValueError(
                 f"Dataset {dataset_name!r} references unknown model interface "
