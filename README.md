@@ -13,7 +13,7 @@ The transformer can be causal or masked (like BERT), emit predictions, autoregre
 Scaling across CPUs and GPUs, together with a self-supervised loss, enables the training of foundation models on large amounts of data, that learn general representations of a domain and support multiple downstream applications.
 
 <p align="center">
-  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="90%">
+  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="70%">
 </p>
 
 
