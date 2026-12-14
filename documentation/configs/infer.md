@@ -450,8 +450,10 @@ manifest's action column mapping to read the incoming action at the current posi
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
 table when the selected model uses static columns. A recorded rollout can supply these
-columns and an inline preconditioning image from its own static table. Use `operation: export_metadata` when you need a policy’s frozen
-metadata as a separate JSON file for standalone preprocessing.
+columns and an inline preconditioning image from its recorded static data.
+For repeated inference, [prepare the inputs](preprocess.md) with
+`operation: prepare_inference` and `model_path`. Add `model_interface` to
+choose the actor on a multi-interface model.
 
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set

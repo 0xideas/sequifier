@@ -717,8 +717,21 @@ publication. Repeating the same request reuses the published dataset. Use
 `--strict` to detect source metadata changes at existing paths. Policy training
 computes episode eligibility for its selected policy when it first opens the corpus.
 
-To prepare fresh model inputs explicitly, reuse the JSON that was generated for
-training. Give the fresh data its own output location.
+To prepare fresh inputs, give `prepare_inference` one source of fitted transforms
+and a new output directory. With a trained model you can build the dataset directly.
+
+```yaml
+operation: prepare_inference
+preprocessing_data_path: data/fresh-control-decisions.csv
+read_format: csv
+model_path: models/policy.pt
+model_interface: actor
+passthrough_columns: [incoming_action]
+output_path: data/prediction
+```
+
+Select `model_interface` for a multi-interface policy model. If the training
+dataset metadata is already available, you can use that JSON as the source.
 
 ```yaml
 operation: prepare_inference
@@ -734,10 +747,9 @@ You can point `preprocessing_data_path` at a rollout manifest and reuse the same
 frozen metadata. Use `read_format: sequence` for a manifest without a `.json`
 suffix. Preparation includes all observation rows, including the final successor.
 
-To prepare reusable datasets from a policy’s fitted transforms, use
-`operation: export_metadata` with `model_path`, optional `model_interface`,
-and `output_path`. For direct preparation, set `model_path` and optionally `model_interface` on `operation: prepare_inference`. Omit `metadata_config_path` when using a model. Explicit metadata export remains available when the JSON itself is needed.
-Direct raw inference reads these transforms from the model.
+Direct raw inference also reads fitted transforms from the model. To save a
+policy’s metadata as a separate JSON file, use `operation: export_metadata`
+with `model_path`, optional `model_interface`, and `output_path`.
 
 ## Rollout inputs
 
