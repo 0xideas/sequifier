@@ -1418,7 +1418,10 @@ Reference `events.train` in phase `sources`. To evaluate, reference `events.vali
 in `evaluation.sources`. The default `last` handoff supports training alone. A best
 handoff, best export or validation-based stopping rule requires an evaluation monitor. Within a supervised phase, training and evaluation views
 from the same store must have disjoint target ranges. They may use different
-positions in the same sequence. For indexed offline imitation learning and IQL, select the recorded
+positions in the same sequence. Leave `normalize_on_all_data` disabled when
+preparing a store for held-out evaluation. A validation split used to fit
+transforms is ineligible even if selected through a different metadata path.
+For indexed offline imitation learning and IQL, select the recorded
 evaluation view explicitly. Use episode-group splits when policy evaluation
 measures performance on unseen episodes. For mixed plans, exclude the policy
 holdout from supervised training and feature fitting. The indexed loader builds
