@@ -1091,19 +1091,21 @@ def resolve_supervised_datasets(
     for phase in phases:
         if isinstance(phase, ResolvedTrainingPhase):
             training_paths = set()
-            evaluation_paths = set()
+            evaluation_paths = {}
             for dataset, part, role in phase.part_roles():
-                path = Path(resolved_datasets[dataset].parts[part].view_path).resolve()
-                (training_paths if role == "training" else evaluation_paths).add(path)
-            if training_paths & evaluation_paths:
+                resolved = resolved_datasets[dataset].parts[part]
+                path = Path(resolved.view_path).resolve()
+                if role == "training":
+                    training_paths.add(path)
+                else:
+                    evaluation_paths[path] = resolved.storage_form
+            if training_paths & evaluation_paths.keys():
                 raise ValueError(
                     f"{phase.name}: training and evaluation select the same physical data"
                 )
-            for path in evaluation_paths:
-                from sequifier.io.indexed_sequences import is_indexed_view
-
+            for path, storage_form in evaluation_paths.items():
                 if (
-                    is_indexed_view(path)
+                    storage_form == "indexed"
                     and sources.indexed_view(path).is_fitting_split
                 ):
                     raise ValueError(
