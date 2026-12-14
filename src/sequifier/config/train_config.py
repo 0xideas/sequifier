@@ -147,6 +147,8 @@ class EvaluationMonitorSpecModel(SourceReference):
 class EvaluationSpecModel(EvaluationTriggers):
     model_config = ConfigDict(extra="forbid")
 
+    interval_batches: int | None = Field(default=None, gt=0)
+
     batch_size: int | None = Field(default=None, gt=0)
     sources: list[TrainingSourceSpecModel] = Field(..., min_length=1)
     monitor: Optional[EvaluationMonitorSpecModel] = None
@@ -301,11 +303,10 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             phase.handoff == "best"
             or role.scheduler.name == "ReduceLROnPlateau"
             or phase.stopping is not None
-            or (evaluation is not None and evaluation.on_snapshot)
         )
         if needs_monitor and (evaluation is None or evaluation.monitor is None):
             raise ValueError(
-                f"{phase.name}: best handoff, plateau scheduling, validation saving, and early stopping require evaluation.monitor"
+                f"{phase.name}: best handoff, plateau scheduling and early stopping require evaluation.monitor"
             )
         if (
             role.scheduler.name == "ReduceLROnPlateau"
@@ -1616,13 +1617,6 @@ class SequifierConfig(ConfigModel):
             raise ValueError("run.execution.offline requires an offline policy phase")
         for name in self.environments:
             _identifier(name, "Environment")
-        terminal = active[-1]
-        if "best" in self.run.export.selections and (
-            terminal.evaluation is None or terminal.evaluation.monitor is None
-        ):
-            raise ValueError(
-                f"{terminal.name}: best export requires evaluation.monitor"
-            )
         for phase in self.phases.values():
             if isinstance(phase, (PPOPhaseConfig, GRPOPhaseConfig)):
                 environments = [phase.collection.environment]

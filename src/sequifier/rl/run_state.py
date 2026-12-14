@@ -17,7 +17,7 @@ from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
-from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoints_due
+from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoint_due
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import (
@@ -81,7 +81,7 @@ class PolicyRunResult:
     representation: ActorRepresentation
     model_path: str
     report_path: str
-    checkpoint_path: str
+    checkpoint_path: str | None
 
 
 class OptimizerContinuation(TypedDict):
@@ -131,7 +131,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     reference: Policy | None
     reference_identity: dict | None
     resume_state: dict | None
-    commit: Callable[[dict], None]
+    commit: Callable[..., None]
     optimization: PhaseOptimization
     adapter_contract: dict
     precision: PrecisionPolicy
@@ -153,7 +153,7 @@ class TransactionSchedule:
     timestamp: float
     evaluate: bool
     checkpoint: bool
-    timed_snapshot: bool
+    final: bool
 
 
 class PhaseSession:
@@ -220,6 +220,7 @@ class PhaseSession:
             )
         self.epoch: int | None = None
         self.transaction = self.state["transaction"] if self.state else 0
+        self.final_actor: dict[str, torch.Tensor] | None = None
         self.iteration_budget = context.phase.iteration_budget(
             context.optimization.step_budget
         )
@@ -229,9 +230,8 @@ class PhaseSession:
         self.initial_evaluated = (
             self.state["initial_evaluated"] if self.state else False
         )
-        self._count_stopping = True
+        self.latest = context.phase.latest_checkpoints
         self.last_checkpoint_time = time.monotonic()
-        self.last_snapshot_time = self.last_checkpoint_time
         self.monitor = (
             context.phase.evaluation.monitor if context.phase.evaluation else None
         )
@@ -341,7 +341,6 @@ class PhaseSession:
     def evaluate_initial(self, evaluate, *args, **kwargs):
         evaluation = self.context.phase.evaluation
         if evaluation and evaluation.before_phase and not self.initial_evaluated:
-            self._count_stopping = False
             with evaluation_rng(self.strategy.device):
                 evaluate(*args, initial=True, **kwargs)
             self.initial_evaluated = True
@@ -350,49 +349,39 @@ class PhaseSession:
     def transaction_schedule(self, final, *, epoch_end=False):
         phase = self.context.phase
         now = time.monotonic()
-        timed, latest = timed_checkpoints_due(
-            self.strategy,
-            now=now,
-            snapshot_minutes=phase.checkpoints.snapshot_interval_minutes,
-            latest_minutes=(
-                self.context.run.parent.run.recovery.latest_checkpoint_interval_minutes
-            ),
-            last_snapshot=self.last_snapshot_time,
-            last_latest=self.last_checkpoint_time,
-        )
-
-        def due(cadence, interval):
-            if phase.algorithm == "policy_imitation" and (
-                cadence is None or cadence.epochs is not None
-            ):
-                assert self.epoch is not None
-                return final or (
-                    epoch_end
-                    and cadence_due(
-                        self.epoch, cadence.epochs if cadence else 1, final=False
-                    )
-                )
-            return cadence_due(self.transaction, interval, final=final)
-
+        latest = self.latest
         keep = phase.checkpoints.keep
         retained = self.transaction in keep.iterations or (
             epoch_end and self.epoch in keep.epochs
         )
-        snapshot = timed or due(
-            phase.checkpoints.cadence, phase.checkpoint_interval_iterations
+        checkpoint = (
+            retained
+            or cadence_due(self.transaction, latest.iterations)
+            or (
+                epoch_end
+                and self.epoch is not None
+                and cadence_due(self.epoch, latest.epochs)
+            )
+            or timed_checkpoint_due(
+                self.strategy, now, self.last_checkpoint_time, latest.minutes
+            )
         )
         evaluation = phase.evaluation
-        scheduled_evaluation = evaluation is not None and due(
-            evaluation.cadence, phase.evaluation_interval_iterations
-        )
-        self._count_stopping = scheduled_evaluation
-        return TransactionSchedule(
-            timestamp=now,
-            evaluate=scheduled_evaluation
-            or (snapshot and evaluation is not None and evaluation.on_snapshot),
-            checkpoint=snapshot or retained or latest,
-            timed_snapshot=timed,
-        )
+        evaluate = False
+        if evaluation is not None:
+            if phase.algorithm == "policy_imitation" and (
+                evaluation.cadence is None or evaluation.cadence.epochs is not None
+            ):
+                assert self.epoch is not None
+                evaluate = final or (
+                    epoch_end
+                    and cadence_due(self.epoch, phase.evaluation_interval_epochs)
+                )
+            else:
+                evaluate = cadence_due(
+                    self.transaction, phase.evaluation_interval_iterations, final=final
+                )
+        return TransactionSchedule(now, evaluate, checkpoint, final)
 
     def observe(self, metric, *, elapsed_seconds, **record):
         assert self.monitor is not None
@@ -417,7 +406,7 @@ class PhaseSession:
             lambda: self.strategy.capture_model_state(self.context.actor.network),
             phase_index=self.context.index,
         )
-        if self._count_stopping:
+        if self.transaction > 0:
             self.stopping.observe(
                 self.context.phase.stopping,
                 metric,
@@ -580,6 +569,10 @@ class PhaseSession:
         }
 
     def capture_actor(self):
+        if self.final_actor is not None:
+            return self.final_actor
+        if self.state and self.state["transaction"] == self.transaction:
+            return self.state["networks"]["actor"]
         if (self.best.phase_index, self.best.transaction) == (
             self.context.index,
             self.transaction,
@@ -590,7 +583,17 @@ class PhaseSession:
     def checkpoint(self, schedule, payload=None):
         # A scheduled evaluation may just have triggered early stopping.
         prune = pruning_requested(self.context.run, self.strategy)
-        if not (schedule.checkpoint or self.stopping.triggered or prune):
+        terminal = (
+            (schedule.final or self.stopping.triggered)
+            and (
+                self.context.final_phase
+                or stop_scope(self.context.phase.stopping, self.stopping.triggered)
+                == "end_plan"
+            )
+            and self.context.run.parent.run.recovery.save_final_checkpoint
+            and not prune
+        )
+        if not (schedule.checkpoint or terminal or prune):
             return
         started = time.monotonic()
         extra = payload() if payload is not None else {}
@@ -601,39 +604,40 @@ class PhaseSession:
         }
         local["random"] = capture_rng_state(self.context.actor.device)
         rank_states = self.strategy.gather_for_writer(local)
-        self.context.commit(
-            {
-                **extra,
-                "rank_states": rank_states,
-                "networks": {
-                    name: self.capture_actor()
-                    if name == "actor"
-                    else self.strategy.capture_model_state(module)
-                    for name, module in self.networks.items()
-                },
-                "optimization": self.optimization_state(include_steps=True),
-                "sampler": self.sampler.get_state(),
-                "selection": {"best": vars(self.best), "last_metric": self.last_metric},
-                "stopping": asdict(self.stopping),
-                "initial_evaluated": self.initial_evaluated,
-                "trainable_parameters": self.mask_ids,
-                "transaction": self.transaction,
-                "metric_window": self.context.metrics.window
-                if self.context.metrics
-                else None,
-                "reference": self.strategy.capture_model_state(
-                    self.context.reference.network
-                )
-                if self.context.reference is not None
-                and self.context.phase.reference_config.source == "artifact"
-                else None,
-            }
-        )
-
+        state = {
+            **extra,
+            "rank_states": rank_states,
+            "networks": {
+                name: self.capture_actor()
+                if name == "actor"
+                else self.strategy.capture_model_state(module)
+                for name, module in self.networks.items()
+            },
+            "optimization": self.optimization_state(include_steps=True),
+            "sampler": self.sampler.get_state(),
+            "selection": {"best": vars(self.best), "last_metric": self.last_metric},
+            "stopping": asdict(self.stopping),
+            "initial_evaluated": self.initial_evaluated,
+            "trainable_parameters": self.mask_ids,
+            "transaction": self.transaction,
+            "metric_window": self.context.metrics.window
+            if self.context.metrics
+            else None,
+            "reference": self.strategy.capture_model_state(
+                self.context.reference.network
+            )
+            if self.context.reference is not None
+            and self.context.phase.reference_config.source == "artifact"
+            else None,
+        }
+        if schedule.final or self.stopping.triggered:
+            self.final_actor = state["networks"]["actor"]
+        if terminal:
+            self.context.commit(state, terminal=True)
+        else:
+            self.context.commit(state)
         self.checkpoint_seconds += time.monotonic() - started
         self.last_checkpoint_time = schedule.timestamp
-        if schedule.timed_snapshot:
-            self.last_snapshot_time = schedule.timestamp
         if prune:
             raise SystemExit(143)
 

@@ -185,8 +185,13 @@ class DependencyManifest:
         self.roots = {path for path in self.roots if not path.is_relative_to(directory)}
         self.merge(sources)
 
-    def validate(self, expected):
-        if changed := differences(expected, self.identity):
+    def validate(self, expected, *, extending=False):
+        actual = self.identity
+        if extending:
+            from sequifier.artifacts.extension import prefix_items
+
+            actual = prefix_items(expected, actual)
+        if changed := differences(expected, actual):
             raise ValueError(
                 f"Training dependencies differ from checkpoint: {changed[:10]}"
             )

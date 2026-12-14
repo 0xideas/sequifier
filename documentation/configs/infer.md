@@ -73,8 +73,15 @@ size and device type. A rollout from a single seed executes sequentially.
 > `run.execution.device: cuda` alone does not enable GPU inference. See the
 > [ONNX Runtime CUDA compatibility guide](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html).
 
-PT is the default training export. Supervised and policy runs can also export ONNX graphs.
-Both formats embed the selected interface’s execution contract and fitted preprocessing metadata. Select an existing dataset view with an optional training route.
+Training exports a PT model for inference. If ONNX is enabled, each graph uses
+the same model stem followed by the purpose and interface. For example, when
+`event-model.pt` holds the best weights and the last update was different,
+`event-model-last.pt` has a matching graph at
+`event-model.exports/event-model-last-prediction-main.onnx`. When the best
+and last updates coincide, only the unqualified model and its graphs exist.
+
+Both formats embed the execution contract and fitted preprocessing metadata.
+Select an existing dataset view with an optional training route.
 
 ```yaml
 task: forecast
@@ -84,7 +91,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model.exports/event-model-selected-prediction-main.onnx
+  - models/event-model.exports/event-model-prediction-main.onnx
 input:
   training_route:
     config_path: configs/train.yaml
@@ -289,7 +296,7 @@ run:
     seed: 1010
 artifact:
   paths:
-  - models/item-model.exports/item-model-selected-prediction-main.onnx
+  - models/item-model.exports/item-model-prediction-main.onnx
 input:
   path: data/raw-items/raw-items-split2
   read_format: pt

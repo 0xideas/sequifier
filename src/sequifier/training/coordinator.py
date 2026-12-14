@@ -20,7 +20,6 @@ from sequifier.artifacts.dependencies import (
     add_initialization,
 )
 from sequifier.artifacts.model_artifact import read_execution_artifact
-from sequifier.artifacts.model_selection import checkpoint_exports, retained_exports
 from sequifier.artifacts.phase import CommittedPhases, PhaseCommit, PhasePublication
 from sequifier.artifacts.reports import (
     PhaseResult,
@@ -63,7 +62,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class LearningRunResult:
     model_path: str
-    checkpoint_path: str
+    checkpoint_path: str | None
     report_path: str
     phases: tuple[PhaseResult, ...]
 
@@ -151,14 +150,13 @@ def _group_termination(result):
     return "early_stopping" if result["stop_scope"] == "end_plan" else None
 
 
-def _prepare_plan(config, groups, revision, state, completed):
+def _prepare_plan(config, groups, revision, state, completed, stopped):
     manifest = DependencyManifest(config.project_root)
     add_initialization(manifest, config)
     add_backbone_revision(
         manifest, config, revision["revision_id"] if revision else None
     )
     committed = len(completed)
-    stopped = bool(completed and _group_termination(completed[-1].result))
     last_data_phase = -1
     active = state["active"]
     for group in groups:
@@ -192,16 +190,22 @@ def _prepare_plan(config, groups, revision, state, completed):
     return manifest, last_data_phase
 
 
-def learning_resume_settings(config):
+def learning_resume_settings(config, *, prefix=None):
     from sequifier.artifacts.resume import normalize_phases, normalize_run
 
     settings = training_resume_settings(config)
-    settings["phases"] = [phase_contract(p) for p in config.training_plan]
+    settings["phases"] = [phase_contract(p) for p in config.training_plan[:prefix]]
     normalize_phases(settings["phases"])
-    if config._rollout_plan is not None:
+    if config._rollout_plan is not None and (
+        prefix is None or prefix > len(config.training_plan)
+    ):
         authored = config._rollout_plan.model_dump(
             mode="json", exclude={"run": {"recovery", "retrain"}}
         )
+        authored["plan"] = authored["plan"][:prefix]
+        authored["phases"] = {
+            name: authored["phases"][name] for name in authored["plan"]
+        }
         normalize_run(authored, folder_inputs=True)
         normalize_phases([authored["phases"][name] for name in authored["plan"]])
         settings["deferred"] = authored
@@ -262,11 +266,21 @@ def _run_learning_plan(
         checkpoint_path(config, for_read=True), resume
     )
     resuming = selected_checkpoint is not None
+    extension = 0
     if selected_checkpoint is not None:
-        from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
+        from sequifier.artifacts.extension import (
+            coordinated_prefix,
+            extension_size,
+            load_for_execution,
+        )
 
-        envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
-        state = recovery_payload(envelope, "learning")
+        envelope = load_for_execution(selected_checkpoint, config, strategy)
+        extension = extension_size(config, envelope)
+        state = (
+            coordinated_prefix(config, envelope)
+            if extension and envelope["recovery_type"] != "learning"
+            else recovery_payload(envelope, "learning")
+        )
         if integrations is not None and "supervised_integrations" in state:
             integrations.load_state_dict(state["supervised_integrations"])
     state["run_id"] = strategy.broadcast(state["run_id"])
@@ -285,8 +299,28 @@ def _run_learning_plan(
         groups.extend(PendingGroup.planned(config, len(config.training_plan)))
     phases = [phase for group in groups for phase in group.phases]
     budgets = [phase.budget.model_dump() for phase in phases]
-    if resuming:
+    if resuming and not extension:
         validate_learning_resume(config, state, resume_settings, budgets)
+    elif extension and envelope is not None:
+        if envelope["recovery_type"] == "learning":
+            from sequifier.artifacts.extension import prefix_settings
+
+            prefix = prefix_settings(
+                state["resume_settings"],
+                learning_resume_settings(config, prefix=extension),
+            )
+            validate_learning_resume(config, state, prefix, budgets[:extension])
+        # A supervised group or continued optimizer can span the former end.
+        final = state.pop("final_checkpoint")
+        for group in groups:
+            if group.index < extension < group.index + len(group.phases):
+                active = state["active"] = {
+                    "index": group.index,
+                    "phase_index": extension,
+                    "run_id": state["run_id"],
+                }
+                state["native_checkpoint"] = final
+                break
     state["command_identity"] = config._command_identity
     state["resume_settings"] = resume_settings
     state["phase_budgets"] = budgets
@@ -322,11 +356,17 @@ def _run_learning_plan(
             raise ValueError(
                 "learning run checkpoint has an invalid active phase group"
             )
+    stopped = bool(
+        not extension
+        and active is None
+        and completed
+        and _group_termination(completed[-1].result)
+    )
     manifest, last_data_phase = _prepare_plan(
-        config, groups, revision, state, completed
+        config, groups, revision, state, completed, stopped
     )
     if resuming:
-        manifest.validate(state["dependencies"])
+        manifest.validate(state["dependencies"], extending=bool(extension))
     state["dependencies"] = manifest.identity
     selection = state["input_selection"]
     current_selection = manifest.selection()
@@ -365,11 +405,19 @@ def _run_learning_plan(
             else None,
         )
 
-    if envelope is not None:
+    if envelope is not None and not extension:
         require_phase_boundary(envelope, boundary(state["native_checkpoint"]))
     selected_model = envelope["model"] if envelope else None
 
-    def save_boundary(*, native=None, pin=None, candidate_weights=None, exports=None):
+    final_models = None
+
+    def publish_models(commit, selections):
+        nonlocal final_models
+        completed.append(commit)
+        state["active"] = None
+        final_models = selections
+
+    def save_boundary(*, native=None, pin=None, candidate_weights=None):
         nonlocal selected_model
         if selected_model is None and initial:
             selected_model = read_execution_artifact(initial).state_dict()
@@ -383,8 +431,6 @@ def _run_learning_plan(
             selected_model,
             boundary=boundary(native),
         )
-        if exports is not None:
-            payload.update(exports)
         if candidate_weights is not None:
             payload["candidate_weights"] = candidate_weights
         write_checkpoint(payload, checkpoint, config, pin=pin)
@@ -406,7 +452,8 @@ def _run_learning_plan(
                 "run_id": identity.run_id,
             }
             state["active"] = active
-            on_writer(strategy, save_boundary)
+            if group.phases[0].latest_checkpoints.enabled:
+                on_writer(strategy, save_boundary)
         if isinstance(group, PendingGroup):
             group, sources, workspace = group.compile(
                 config,
@@ -459,20 +506,14 @@ def _run_learning_plan(
                     ]["values"]
             else:
                 active["phase_index"] = len(completed)
-            exports = None
             if commit is not None and (
                 len(completed) == len(phases) or _group_termination(commit.result)
             ):
-                identities, artifact_for = checkpoint_exports(payload)
-                exports = retained_exports(
-                    identities,
-                    lambda name: artifact_for(name).model_state_dict,
-                )
+                state["final_checkpoint"] = payload
             save_boundary(
                 native=payload if state["active"] is not None else None,
                 pin=pin,
                 candidate_weights=payload.get("candidate_weights"),
-                exports=exports,
             )
 
         group_offset = progress_after(
@@ -492,6 +533,7 @@ def _run_learning_plan(
             identity,
             PhasePublication(
                 save_progress,
+                publish_models=publish_models,
                 global_step_offset=group_offset,
                 native_resume=native,
                 following_phase=phases[index + len(group.phases)]
@@ -526,7 +568,6 @@ def _run_learning_plan(
         (offset for offset, group in enumerate(groups) if group.index == next_index),
         len(groups),
     )
-    stopped = bool(completed and _group_termination(completed[-1].result))
     if start == len(groups) and next_index != len(phases) and not stopped:
         raise ValueError("learning run checkpoint is between inconsistent phase groups")
     if resuming and state["active"] is None and (start == len(groups) or stopped):
@@ -536,7 +577,7 @@ def _run_learning_plan(
             else None
         )
         if report is not None:
-            return _learning_result(config, checkpoint, report)
+            return _learning_result(config, report)
     with ExitStack() as run_scope:
         completion_reason = run_phases(
             groups,
@@ -579,6 +620,7 @@ def _run_learning_plan(
                 state["backbone_revision"],
                 identity.run_id,
                 completed[-1].result,
+                selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),
         )
@@ -586,7 +628,7 @@ def _run_learning_plan(
         return manifest_report
 
     manifest_report = on_writer(strategy, publish_final)
-    return _learning_result(config, checkpoint, manifest_report)
+    return _learning_result(config, manifest_report)
 
 
 def published_training_result(config):
@@ -600,7 +642,7 @@ def published_training_result(config):
     report = load_report(config, checkpoint_path(config))
     checkpoint = report["checkpoint_path"]
     if config.run_mode == "coordinated":
-        return _learning_result(config, checkpoint, report)
+        return _learning_result(config, report)
     actor = load_policy(
         report["model_path"],
         device="cpu",
@@ -618,10 +660,10 @@ def published_training_result(config):
     )
 
 
-def _learning_result(config, checkpoint, manifest_report):
+def _learning_result(config, manifest_report):
     return LearningRunResult(
         config.outputs.model_path,
-        str(checkpoint),
+        manifest_report["checkpoint_path"],
         str(run_manifest_path(config)),
         tuple(PhaseResult.model_validate(phase) for phase in manifest_report["phases"]),
     )

@@ -74,7 +74,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 100
     evaluation:
       cadence:

@@ -122,6 +122,14 @@ class PhasePublication:
     global_step_offset: int = 0
     native_resume: dict | None = None
     following_phase: object | None = None
+    publish_models: Callable | None = None
+
+    def destination(self, config, artifacts, session_id, following, latest):
+        if following is not None:
+            return artifacts.handoff(session_id)
+        if config.run.recovery.save_final_checkpoint:
+            return latest
+        return Path(config.outputs.model_path)
 
     def successor(self, phases, index, outcome):
         if outcome.stop_scope == "end_plan" or outcome.completion_reason is not None:

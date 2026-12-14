@@ -11,7 +11,7 @@ import torch
 
 from sequifier.artifacts.backbone_repository import load_revision, select_revision
 from sequifier.artifacts.dependencies import add_backbone_revision, add_initialization
-from sequifier.artifacts.model_selection import retained_exports
+from sequifier.artifacts.model_selection import model_selections
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhasePublication
 from sequifier.artifacts.reports import (
     HandoffCandidate,
@@ -41,7 +41,6 @@ from sequifier.rl.run_state import (
     PhaseContext,
     PolicyPhaseIdentity,
     PolicyRunResult,
-    require_equal,
 )
 from sequifier.rl.selection import load_candidate, policy_evaluation_identity
 from sequifier.runtime.plan import (
@@ -228,6 +227,7 @@ def execute_policy(
         run_id=identity.run_id if identity is not None else None,
         previous_commit=previous_commit,
         envelope=publication.native_resume,
+        strategy=strategy,
     )
     resuming = recovery is not None
     terminal = recovery is not None and (
@@ -281,11 +281,9 @@ def execute_policy(
     identity = strategy.broadcast(
         identity or RunIdentity.start(recovery.run_id if recovery else None)
     )
+    data_contract = [item.contract if item is not None else None for item in data]
     if recovery is not None:
-        recovery.validate_dependencies(data_identity)
-        require_equal(
-            adapter_contract, recovery.adapter_contract, "resume.environments"
-        )
+        recovery.restore_inputs(dependencies, adapter_contract, data_contract)
         representation = recovery.representation
         actor = build_actor(config, initialize=False)
         recovery.validate_actor(actor)
@@ -309,28 +307,23 @@ def execute_policy(
             + actor.config.static_columns,
         )
     prepared.measure()
-    data_contract = [item.contract if item is not None else None for item in data]
-    if recovery is not None:
-        require_equal(data_contract, recovery.data_contract, "resume.partitions")
-        if publication.standalone and terminal:
-            report = strategy.broadcast(
-                completed_run_report(
-                    config, checkpoint, recovery.run_id, recovery.completed
-                )
-                if writer
-                else None
+    if recovery is not None and publication.standalone and terminal:
+        report = strategy.broadcast(
+            completed_run_report(
+                config, checkpoint, recovery.run_id, recovery.completed
             )
-            if report is not None:
-                return PolicyRunResult(
-                    actor.eval(),
-                    tuple(
-                        PhaseResult.model_validate(phase) for phase in report["phases"]
-                    ),
-                    representation,
-                    config.outputs.model_path,
-                    str(run_manifest_path(config)),
-                    config.checkpoint_path,
-                )
+            if writer
+            else None
+        )
+        if report is not None:
+            return PolicyRunResult(
+                actor.eval(),
+                tuple(PhaseResult.model_validate(phase) for phase in report["phases"]),
+                representation,
+                config.outputs.model_path,
+                str(run_manifest_path(config)),
+                config.checkpoint_path,
+            )
     logger = configure_logger(
         config.project_root,
         config.model_name,
@@ -372,18 +365,28 @@ def execute_policy(
     optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
+    final_models = None
+    final_state = None
+
     def save_checkpoint(
         state=None,
         *,
         commit=None,
-        best=None,
         retained=None,
-        export_candidates=None,
-        collection=None,
+        execution=None,
+        terminal=False,
     ):
-        random = strategy.gather_for_writer(capture_rng_state(strategy.device))
+        portable_only = (
+            terminal and not config.parent.run.recovery.save_final_checkpoint
+        )
+        random = (
+            None
+            if portable_only
+            else strategy.gather_for_writer(capture_rng_state(strategy.device))
+        )
 
         def publish():
+            nonlocal final_models
             assert metrics is not None
             model = None
             if commit is not None:
@@ -400,35 +403,29 @@ def execute_policy(
                         dependencies.project,
                     ),
                 )
+                assert execution is not None
+                if execution.collection is not None:
+                    execution.collection.publish()
+                if portable_only:
+                    final_models = model_selections(
+                        model.state_dict(),
+                        commit.model_identity,
+                        execution.last,
+                        execution.best,
+                    )
+                    if publication.publish_models is not None:
+                        publication.publish_models(commit, final_models)
+                    return
             payload = recovery.payload(state, random, model=model)
-            if commit is not None and export_candidates is not None:
-                last, best_candidate = export_candidates
-                selected = commit.model_identity
-                identities = {
-                    "selected": (selected["phase"], selected["transaction"]),
-                    "last": (last.phase_index, last.transaction),
-                }
-                if best_candidate.metric is not None:
-                    identities["best"] = (
-                        best_candidate.phase_index,
-                        best_candidate.transaction,
-                    )
-                candidates = {"last": last, "best": best_candidate}
-                payload.update(
-                    retained_exports(
-                        identities,
-                        lambda name: candidates[name].require_weights(),
-                    )
-                )
-            if (
+            if terminal:
+                payload["recovery"]["final_state"] = final_state
+            elif (
                 commit
                 and commit.policy_selection
                 and commit.policy_selection["separate_weights"]
             ):
-                assert best is not None
-                payload["candidate_weights"] = best.require_weights()
-            if collection is not None:
-                collection.publish()
+                assert execution is not None
+                payload["candidate_weights"] = execution.best.require_weights()
             publication.checkpoint(
                 payload,
                 checkpoint,
@@ -439,7 +436,7 @@ def execute_policy(
 
         on_writer(strategy, publish)
 
-    if not resuming:
+    if not resuming and config.phases[0].latest_checkpoints.enabled:
         # Persist the complete fitted representation before the first update.
         save_checkpoint()
 
@@ -502,7 +499,8 @@ def execute_policy(
                 previous, evaluation, config.project_root, identity.run_id
             )
 
-        def commit(state):
+        def commit(state, *, terminal=False):
+            nonlocal final_state
             representation.validate_actor(actor, f"phases.{phase.name}.actor")
             iteration = state["transaction"]
             retained = artifacts.snapshot(
@@ -514,9 +512,12 @@ def execute_policy(
                     state["batch_order"]["epoch"],
                     phase.checkpoints.keep.epochs,
                 )
-            save_checkpoint(
-                {**state, "global_step_offset": step_offset}, retained=retained
-            )
+            state = {**state, "global_step_offset": step_offset}
+            if terminal:
+                final_state = state
+                if retained is None:
+                    return
+            save_checkpoint(state, retained=retained)
 
         artifacts = PhaseArtifacts.for_phase(config, phase.name, identity.run_id)
         context = PhaseContext(
@@ -592,29 +593,30 @@ def execute_policy(
         return PhaseOutcome((execution, evaluation, artifacts), result.stop_scope)
 
     def commit_phase(transition, outcome):
-        nonlocal actor
+        nonlocal actor, final_state
         execution, evaluation, artifacts = outcome.result
         actor = execution.actor
         following = publication.successor(config.phases, transition.index, outcome)
-        destination = (
-            artifacts.handoff(identity.session_id)
-            if following is not None
-            else checkpoint
+        destination = publication.destination(
+            config.parent, artifacts, identity.session_id, following, checkpoint
         )
+        if following is None and config.parent.run.recovery.save_final_checkpoint:
+            # Resuming a retained final transaction may have no updates left.
+            if final_state is None:
+                final_state = recovery.phase_state
+            if (
+                final_state is not None
+                and transition.phase.reference_config is not None
+                and transition.phase.reference_config.source == "phase_start"
+            ):
+                final_state["reference"] = recovery.incoming_actor
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
                 execution, evaluation, destination, following
             ),
         )
-        save_checkpoint(
-            commit=commit,
-            best=execution.best,
-            collection=execution.collection,
-            export_candidates=(execution.last, execution.best)
-            if following is None
-            else None,
-        )
+        save_checkpoint(commit=commit, execution=execution, terminal=following is None)
         if strategy.world_size > 1:
             continuation = strategy.broadcast(
                 (recovery.incoming_actor, recovery.continuation, recovery.stopped)
@@ -671,6 +673,7 @@ def execute_policy(
                 parent_revision_id,
                 identity.run_id,
                 recovery.completed[-1].result,
+                selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),
         )
@@ -686,5 +689,7 @@ def execute_policy(
         representation,
         config.outputs.model_path,
         str(run_manifest_path(config)),
-        config.checkpoint_path,
+        config.checkpoint_path
+        if config.parent.run.recovery.save_final_checkpoint
+        else None,
     )

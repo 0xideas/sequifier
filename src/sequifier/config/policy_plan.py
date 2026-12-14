@@ -70,15 +70,7 @@ class PhaseConfig(PhaseControls):
     model_interface: str | None = None
     trainability: TrainabilityConfig = Field(default_factory=TrainabilityConfig)
     optimization_roles: ClassVar[tuple[str, ...]] = ("actor",)
-    default_checkpoint_interval_iterations: ClassVar[int] = 10
     optimization: dict[str, OptimizationConfig] = Field(default_factory=dict)
-
-    @property
-    def checkpoint_interval_iterations(self) -> int:
-        cadence = self.checkpoints.cadence
-        if cadence is not None and cadence.iterations is not None:
-            return cadence.iterations
-        return self.default_checkpoint_interval_iterations
 
     def optimizer_step_budget(self, training_size=None):
         raise NotImplementedError("built-in phase must declare its optimizer budget")

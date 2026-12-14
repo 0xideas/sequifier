@@ -43,23 +43,12 @@ def normalize_phases(phases, *, callbacks=False):
             or phase.get("stopping")
             or "ReduceLROnPlateau" in schedulers
         )
-        snapshots = phase["checkpoints"]
-        # Only policy runners feed snapshot evaluations into model selection.
-        coupled = (
-            not supervised
-            and evaluation
-            and evaluation["on_snapshot"]
-            and not observes_only
-        )
-        if not callbacks and not coupled:
-            snapshots.pop("cadence", None)
-            snapshots.pop("snapshot_interval_minutes", None)
-            if phase.get("accumulation_batches", 1) == 1:
-                snapshots.pop("snapshot_interval_batches", None)
+        if not callbacks:
+            phase.pop("checkpoints", None)
         if evaluation and observes_only:
             evaluation.pop("cadence", None)
         if evaluation and (observes_only or (supervised and not callbacks)):
-            evaluation.pop("on_snapshot", None)
+            evaluation.pop("interval_batches", None)
             evaluation.pop("before_phase", None)
         # Compare active-phase limits separately against committed progress. Other
         # budget fields (e.g. the GRPO environment-step cap) remain contractual.
@@ -73,7 +62,7 @@ def normalize_run(values, *, folder_inputs):
     run.pop("logging", None)
     run.pop("export", None)
     if "recovery" in run:
-        run["recovery"].pop("latest_checkpoint_interval_minutes", None)
+        run["recovery"].pop("save_final_checkpoint", None)
     normalize_loader_settings(run["execution"], folder_inputs=folder_inputs)
     if values.get("policy_data") is not None:
         values["policy_data"].pop("episode_cache_size", None)

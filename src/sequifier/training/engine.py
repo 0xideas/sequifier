@@ -38,7 +38,7 @@ from sequifier.runtime.plan import (
     cadence_due,
     run_phases,
     stop_scope,
-    timed_checkpoints_due,
+    timed_checkpoint_due,
 )
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
@@ -254,10 +254,12 @@ class TrainingEngine:
             },
             provenance={"resolved_seed": phase.seed, "session_id": state.session_id},
         )
-        checkpoint = (
-            artifacts.handoff(state.session_id)
-            if following is not None
-            else run.checkpoints.store.latest_path
+        checkpoint = run.checkpoints.publication.destination(
+            run.config,
+            artifacts,
+            state.session_id,
+            following,
+            run.checkpoints.store.latest_path,
         )
         return PhaseCommit.create(result, checkpoint)
 
@@ -280,8 +282,6 @@ class TrainingEngine:
             "integration_requested_stop" if stop_requested else NORMAL_COMPLETION
         )
         metric_windows: dict[str, dict[str, Any]] = {}
-        last_latest = time.monotonic()
-        last_snapshot = time.monotonic()
         access = run.optimization.access(run.network)
         run.integrations.emit(ModelReady(access=access))
         run.optimization.zero_grad()
@@ -362,12 +362,14 @@ class TrainingEngine:
         def run_phase(transition):
             nonlocal access, pending, last_identity
             nonlocal boundary, boundary_identity, batch_in_progress, batch_committed
-            nonlocal last_snapshot, last_latest
             nonlocal current_epoch, current_batch, current_batches_total
             nonlocal stop_requested, completion_reason
             phase_index, phase = transition.index, transition.phase
             artifacts = self._phase_artifacts(run, phase)
             keep = phase.checkpoints.keep
+            latest = phase.latest_checkpoints
+            last_checkpoint = time.monotonic()
+            batch_due = False
             if (
                 phase_index == state.phase_index
                 and state.phase_epoch_complete
@@ -399,8 +401,6 @@ class TrainingEngine:
                     state.selection = HandoffCandidate()
                 state.stopping_state = {}
                 state.last_validation_metric = None
-                last_snapshot = time.monotonic()
-                state.last_snapshot_batch_step = state.global_batch_step
             phase_stopping = StoppingState(**state.stopping_state)
             phase_stop = phase_stopping.triggered
             datasets = (
@@ -490,9 +490,6 @@ class TrainingEngine:
                         pending,
                         dataset.name,
                         last_batch=current_batch >= current_batches_total,
-                        batches_since_snapshot=state.global_batch_step
-                        + 1
-                        - state.last_snapshot_batch_step,
                     )
                     if update.flush_before:
                         flush()
@@ -618,46 +615,37 @@ class TrainingEngine:
                         )
                     if update.step_after:
                         flush()
-                    timed_snapshot, latest_due = (
-                        timed_checkpoints_due(
-                            run.distributed,
-                            now=time.monotonic(),
-                            snapshot_minutes=phase.checkpoints.snapshot_interval_minutes,
-                            latest_minutes=(
-                                config.run.recovery.latest_checkpoint_interval_minutes
-                            ),
-                            last_snapshot=last_snapshot,
-                            last_latest=last_latest,
-                        )
-                        if update.step_after
-                        else (False, False)
-                    )
                     position = (phase_epoch - 1) * current_batches_total + current_batch
                     retained_batch = artifacts.snapshot("batch", position, keep.batches)
-                    snapshot_due = update.snapshot or timed_snapshot
-                    if snapshot_due:
-                        if (
-                            phase.evaluation_sources
-                            and phase.evaluation is not None
-                            and phase.evaluation.on_snapshot
-                        ):
-                            self._evaluate(
+                    if cadence_due(position, latest.batches):
+                        batch_due = True
+                    latest_due = update.step_after and (
+                        batch_due
+                        or timed_checkpoint_due(
+                            run.distributed,
+                            time.monotonic(),
+                            last_checkpoint,
+                            latest.minutes,
+                        )
+                    )
+                    if phase.evaluation and cadence_due(
+                        position, phase.evaluation.interval_batches
+                    ):
+                        self._evaluate(
+                            run,
+                            phase,
+                            datasets,
+                            self._evaluation_context(
                                 run,
-                                phase,
-                                datasets,
-                                self._evaluation_context(
-                                    run,
-                                    kind="interval",
-                                    phase_index=phase_index,
-                                    phase_epoch=phase_epoch,
-                                    epoch=current_epoch,
-                                    batch=current_batch,
-                                    batches_total=current_batches_total,
-                                ),
-                            )
-                            run.callable_network.train()
-                        if update.snapshot:
-                            state.last_snapshot_batch_step = state.global_batch_step
+                                kind="interval",
+                                phase_index=phase_index,
+                                phase_epoch=phase_epoch,
+                                epoch=current_epoch,
+                                batch=current_batch,
+                                batches_total=current_batches_total,
+                            ),
+                        )
+                        run.callable_network.train()
                     if retained_batch:
                         for name in tuple(metric_windows):
                             flush_metrics(
@@ -666,15 +654,14 @@ class TrainingEngine:
                                 current_batch,
                                 current_batches_total,
                             )
-                    if snapshot_due or latest_due or retained_batch:
+                    if latest_due or retained_batch:
                         run.checkpoints.save(
                             run,
                             identity,
                             retained=retained_batch,
                         )
-                        last_latest = time.monotonic()
-                        if snapshot_due:
-                            last_snapshot = last_latest
+                        last_checkpoint = time.monotonic()
+                        batch_due = False
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
                         break
@@ -739,21 +726,30 @@ class TrainingEngine:
                 boundary = capture_runtime_boundary(run)
                 boundary_identity = last_identity
                 retained_epoch = artifacts.snapshot("epoch", phase_epoch, keep.epochs)
-                if (
-                    retained_epoch
-                    or stop_requested
-                    or phase_stop
-                    or cadence_due(
-                        phase_epoch,
-                        phase.checkpoint_interval_epochs,
-                        final=phase_epoch == phase.budget.epochs,
+                # A handoff already advances latest at this epoch. Only a
+                # requested pin needs the pre-handoff recovery state as well.
+                phase_ends = (
+                    stop_requested or phase_stop or phase_epoch == phase.budget.epochs
+                )
+                handoff_due = phase_ends and (
+                    config.run.recovery.save_final_checkpoint
+                    or (
+                        not stop_requested
+                        and (
+                            phase_index + 1 < len(phases)
+                            or run.checkpoints.publication.following_phase is not None
+                        )
                     )
+                )
+                if retained_epoch or (
+                    not handoff_due and cadence_due(phase_epoch, latest.epochs)
                 ):
                     run.checkpoints.save(
                         run,
                         last_identity,
                         retained=retained_epoch,
                     )
+                    last_checkpoint = time.monotonic()
                 if stop_requested or phase_stop:
                     break
             return PhaseOutcome(
@@ -789,7 +785,8 @@ class TrainingEngine:
                 optimizer_continues=lambda view: view.optimizer_state == "continue",
                 terminal_reason=(
                     "integration_requested_stop"
-                    if state.phase_commits
+                    if state.integration_stopped
+                    and state.phase_commits
                     and state.phase_commits[-1].result["completion_reason"]
                     == "integration_requested_stop"
                     else None
@@ -833,6 +830,7 @@ class TrainingEngine:
                 state.backbone_parent_revision_id,
                 state.run_id,
                 state.phase_commits[-1].result,
+                selections=run.checkpoints.final_models,
             )
             self._manifest(run, completion_reason, outputs)
             result = RunResult(

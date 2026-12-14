@@ -50,11 +50,12 @@ each decision in the preference span once, and PPO and GRPO replay collected
 decisions; none of those objectives acquire extra terms from overlapping windows.
 
 Imitation learning evaluates and checkpoints at epoch boundaries by default.
-Use `cadence: {epochs: N}` or `cadence: {iterations: N}` on its evaluation
-and checkpoint settings. Choose either epochs or iterations for retained snapshots.
-DPO, PPO, GRPO and IQL default to a rolling checkpoint every ten iterations.
-Phase completion saves the selected state even when the final
-iteration falls between cadence points. Omit `evaluation` for a phase that only
+Configure `evaluation.cadence` and `checkpoints.latest` independently with
+`{epochs: N}` or `{iterations: N}`. Choose either epochs or iterations for
+retained snapshots under `checkpoints.keep`. DPO, PPO, GRPO and IQL default to
+a rolling checkpoint every ten iterations. Intermediate phases always save
+resumable handoffs. The final phase updates the rolling checkpoint on completion
+unless `run.recovery.save_final_checkpoint` is false. Omit `evaluation` for a phase that only
 trains and hands off its last weights. When enabled, evaluation runs at its own
 cadence and on the final update. Best selection and early stopping require an
 evaluation monitor.

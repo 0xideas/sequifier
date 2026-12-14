@@ -36,7 +36,8 @@ def computation(record, destination, project):
         outputs = {**outputs, **saved["checkpoint"]}
         output_roles = dict.fromkeys(record["exports"], "model export")
         output_roles.update({p["model_path"]: "phase model" for p in record["phases"]})
-        output_roles[record["checkpoint_path"]] = "checkpoint"
+        if record["checkpoint_path"]:
+            output_roles[record["checkpoint_path"]] = "checkpoint"
     elif stage == "preprocess":
         output_roles = dict.fromkeys(record.get("splits", ()), "prepared split")
         for path, names in record.get("indexed_splits", {}).items():

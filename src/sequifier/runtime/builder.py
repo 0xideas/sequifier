@@ -213,11 +213,15 @@ class RunBuilder:
             selected = select_run_checkpoint(
                 checkpoint_path(config, for_read=True), config.run.recovery.resume
             )
-            loaded = (
-                restorer.load(selected, config.project_root)
-                if selected is not None
-                else None
-            )
+            loaded = None
+            if selected is not None:
+                from sequifier.artifacts.extension import load_for_execution
+
+                loaded = restorer.load(
+                    selected,
+                    config.project_root,
+                    envelope=load_for_execution(selected, config, strategy),
+                )
         if (
             loaded is not None
             and identity is not None
@@ -262,7 +266,10 @@ class RunBuilder:
             }
             config.execution = replace(config.execution, interfaces=interfaces)
             state = RunState.from_state_dict(loaded.checkpoint.run_state, plan.phases)
-            if skip_completed and publication.standalone and state.phase_commits:
+            if len(loaded.checkpoint.training_config.training_plan) < len(plan.phases):
+                # Stop decisions close the old plan and remain in its phase results.
+                state.plan_stopped = state.integration_stopped = False
+            elif skip_completed and publication.standalone and state.phase_commits:
                 terminal = (
                     len(state.phase_commits) == len(plan.phases)
                     or state.phase_commits[-1].result["stop_scope"] == "end_plan"
@@ -486,6 +493,6 @@ class RunBuilder:
         self._warm_up(run)
         if loaded is not None:
             restorer.restore_randomness(loaded, run)
-        elif skip_completed:
+        elif skip_completed and plan.phases[0].latest_checkpoints.enabled:
             run.checkpoints.save(run)
         return run

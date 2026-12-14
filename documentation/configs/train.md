@@ -1,6 +1,6 @@
 # Train Command Guide
 
-Training publishes the selected PT at `run.outputs.model_path`. Optional PT and ONNX exports share its sibling `<model-stem>.exports` directory. Changing only `run.export` and invoking the original train config again replaces the complete export directory from the finished checkpoint. The canonical model and training run keep their identity.
+Training publishes the selected PT at `run.outputs.model_path`. If best and last come from different updates, the other PT sits beside it with a `-best` or `-last` suffix. Configured ONNX graphs follow the same selection rule in the sibling `<model-stem>.exports` directory. Changing only `run.export` and running the original training config again refreshes the graphs without further training.
 
 
 For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
@@ -236,12 +236,11 @@ phases:
         epochs: 1
       batch_size: 64
       before_phase: true
-      on_snapshot: true
     algorithm: supervised
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         epochs: 1
     learning:
       window_stride: 1
@@ -293,12 +292,11 @@ phases:
         epochs: 1
       batch_size: 64
       before_phase: false
-      on_snapshot: true
     algorithm: supervised
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         epochs: 1
     learning:
       window_stride: 1
@@ -577,7 +575,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         epochs: 1
     learning:
       datasets:
@@ -669,17 +667,17 @@ valid with `CyclicLR`.
 
 Batching, role-keyed optimization and trainability belong to phases. Evaluation
 uses `evaluation.cadence: {epochs: N}` for supervised phases and
-`{iterations: N}` for policy phases. Rolling checkpoint cadence is
-`checkpoints.cadence` with the same explicit units. Final progress always
-evaluates when enabled and checkpoints.
+`{iterations: N}` for policy phases. Imitation also accepts epochs. Enabled
+evaluation runs at the final update. Checkpoint scheduling is independent.
 
-Evaluation owns `before_phase`, `on_snapshot` and `batch_size`. For supervised
+Evaluation owns `before_phase` and `batch_size`. Supervised phases also accept
+`evaluation.interval_batches` for diagnostic evaluation. For supervised
 phases, an omitted or null evaluation `batch_size` inherits the phase training
 batch size. An explicit positive value overrides it. Model selection
 uses `model_selection.handoff: best | last`; stopping uses
 `stopping: {patience: N, min_delta: 0, on_trigger: end_phase | end_plan}`.
 Patience counts scheduled finite observations. In supervised training, initial
-and snapshot evaluations are diagnostic: they do not select best weights or
+and batch evaluations are diagnostic. They do not select best weights or
 consume stopping patience. The initial evaluation is recorded as complete in
 checkpoints, so resuming does not repeat it. Best weights are selected from
 scheduled epoch-end evaluations, even if the initial loss was better. Adjacent supervised
@@ -704,8 +702,14 @@ the masks from the phase seed, including when `run.reproducibility.seed` is
 index. BERT evaluation recomputes its previous-input baseline from the corrupted inputs on the same selected positions. Training masks use the training random stream.
 
 Frozen normalization is an interface input contract or inherited artifact fact.
-If the finished model already exists, `sequifier train` and `sequifier plan train`
-stop and print its path. Run `sequifier train CONFIG_PATH --replace` to purge
+To extend a completed run, append uniquely named phases to `plan` in the
+original config. Keep the completed phases unchanged and retain the final
+checkpoint. The new phase receives the preceding phase's selected model.
+Use a new name to repeat a phase's settings. To train independently, choose
+a new model name and set `initialize_from` to a portable PT or checkpoint.
+
+When the finished model already exists, an ordinary rerun of the same training
+request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to purge
 the outputs owned by that config and start training again. Use
 `sequifier plan train CONFIG_PATH --replace` to preview those steps.
 
@@ -814,8 +818,8 @@ Continue preserves these states from the immediately preceding phase and require
 that phase's `model_selection.handoff: last`, identical algorithm, role configurations, parameter
 ownership and freeze selections. The first phase cannot continue. Supervised
 continuation requires the same dataset ownership; policy continuation requires
-the same interface. Mixed plans reject continuation because their artifact
-handoffs do not preserve optimizer state. Policy OneCycleLR continuation is
+the same interface. A transition between algorithms must reset the optimizer.
+Policy OneCycleLR continuation is
 also rejected. Native checkpoints restore the active lifecycle in either mode. Supervised
 `model_selection.handoff: best` requires an evaluation monitor and selects the preceding phase’s
 best weights before starting the next phase; its monitor state is phase-local.
@@ -890,15 +894,28 @@ evaluation:
     direction: min
 ```
 
-Phase `checkpoints.cadence` and snapshot triggers save rolling recovery points.
-Use `checkpoints.keep.epochs` and `checkpoints.keep.batches` for permanent supervised snapshots, or `checkpoints.keep.iterations` for policy snapshots. Imitation also accepts `checkpoints.keep.epochs` in place of iterations. Each accepts a list of one-based positions within the phase. Retention alone leaves evaluation and optimizer timing unchanged.
-`run.recovery.latest_checkpoint_interval_minutes` refreshes rolling recovery.
-`evaluation.on_snapshot` requests validation when a snapshot is due. During
-supervised training, a batch-count snapshot flushes partial accumulation. A timed
-checkpoint waits for a batch that closes an update and leaves the batch-count
-snapshot cadence in place. Policy training checkpoints at a committed transaction.
-With `on_snapshot: true`, iteration-based and timed policy snapshots both request
-evaluation. A snapshot-only evaluation leaves stopping patience unchanged.
+Each phase can independently schedule rolling recovery and permanent saves.
+For example, this supervised phase refreshes the rolling checkpoint every two
+epochs or after ten minutes at a safe update. It also retains named positions.
+
+```yaml
+checkpoints:
+  latest: {epochs: 2, minutes: 10}
+  keep: {epochs: [3, 5], batches: [1000]}
+```
+
+Supervised phases use epochs and batches. Policy phases use committed
+iterations. Imitation can also use epochs. For `keep` in imitation, choose
+one of epochs or iterations. Positions start at one in each phase. A retained
+batch must end an optimizer update. A rolling batch or minute interval waits
+for a safe boundary without changing gradient accumulation. Every retained save
+also advances the rolling checkpoint.
+
+Omitting `latest` schedules a save each supervised or imitation epoch and
+every ten iterations for other policy phases. Set `latest: {}` to turn off
+scheduled rolling saves. Intermediate handoffs are always resumable.
+`run.recovery.save_final_checkpoint` defaults to true. Set it to false to
+leave the last scheduled save or handoff in place when training finishes.
 
 ## Composable YAML files
 
@@ -926,27 +943,28 @@ Every run publishes one canonical PT for the final phase’s selected weights.
 It supports both ordinary inference and embeddings. If the run publishes a
 backbone revision, that revision uses the same weights.
 
-The terminal checkpoint stores the last weights and any evaluated best weights,
-sharing identical selections. The canonical selected PT model is always published.
-`run.export.selections` defaults to `[selected]`. Request `best` or `last` to
-publish additional files during training or in a later export.
+The last executed phase's `model_selection.handoff` chooses `best` or `last`.
+The other selection is exported automatically if it exists and has a different
+origin phase or transaction. If no evaluation produced a best, only last is
+available. Configured ONNX graphs are produced for the same distinct selections.
 
 ```yaml
 run:
+  recovery:
+    save_final_checkpoint: true
   export:
-    selections: [selected, best, last]
     prediction: {pt: {}, onnx: {}}
     embedding: {onnx: {}, layers: [backbone.final_norm]}
 ```
 
-The run manifest’s `export_paths_by_selection` lists the paths for each requested
-selection. Selections that identify the same training step share their files.
+The run manifest's `export_paths_by_selection` maps each available role to
+its files. Roles denoting the same update share their files.
 ONNX graphs are specific to their interface and purpose. Datasets using the
 same forecast interface share a prediction graph. Mixed runs export both
 forecast and policy graphs by default. To export only one purpose, set
 `run.export.prediction.onnx_task` to `forecast` or `policy` alongside `onnx`.
 This setting leaves PT and embedding exports unchanged. An embedding graph or a
-policy action graph has its own outputs and file. Optional exports live in
+policy action graph has its own outputs and file. All graphs live in
 `<model>.exports/` next to the canonical PT.
 
 The PT inference bundle contains `artifact_type`, `format_version`,

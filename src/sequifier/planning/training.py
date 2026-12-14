@@ -56,6 +56,9 @@ def command_identity(authored, metadata, raw):
     )
     settings["inline_metadata"] = inline
     settings["phases"] = {name: settings["phases"][name] for name in authored.plan}
+    # Saving at a different safe boundary does not change the training request.
+    for phase in settings["phases"].values():
+        phase.pop("checkpoints", None)
     request: dict = portable_settings(raw, project)
     request["inline_metadata"] = inline
     return settings_snapshot(
@@ -196,6 +199,12 @@ def finished_model_error(run, model):
     )
 
 
+def _appending(run, previous, identity):
+    from sequifier.artifacts.extension import extends_plan
+
+    return previous and not run.retrain and extends_plan(previous["settings"], identity)
+
+
 def completed_request(run, identity, *, preview, replace=False, lineage=None):
     """Check a completed publication before fitting policy metadata or loading tensors."""
     from sequifier.io.output_paths import resolve_training_output_paths
@@ -216,6 +225,8 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
     elif model := finished_model_path(run, identity, recover=not preview):
         if not replace:
             receipt = current_receipt(run.project_root, run_manifest_path(run), "train")
+            if _appending(run, receipt, identity):
+                return False
             reexport = bool(
                 receipt
                 and receipt["computation"]["export"]
@@ -301,7 +312,9 @@ def embedded_references(config, committed):
 
 
 def checkpoint_matches(project, path, saved):
-    return not differences(saved["checkpoint"], project.inventory([path]))
+    return path is None or not differences(
+        saved["checkpoint"], project.inventory([path])
+    )
 
 
 def changed_dependencies(dependencies, saved, project):
@@ -329,7 +342,10 @@ def load_report(config, checkpoint):
         record
         and record["status"] == "complete"
         and project.name(checkpoint)
-        in {record["checkpoint_path"], record["computation"]["selected_checkpoint"]}
+        in {
+            record["checkpoint_path"] or project.name(checkpoint_path(config)),
+            record["computation"]["selected_checkpoint"],
+        }
     ):
         return report_paths(record, lambda name: str(project.path(name)))
     return {}
@@ -386,7 +402,7 @@ def publication_observations(config, report, selection):
             path = select_run_checkpoint(project.path(resume.checkpoint_path), resume)
             if path is not None:
                 selected = project.name(path)
-                if selected != project.name(report["checkpoint_path"]):
+                if selected != project.name(checkpoint_path(config)):
                     report["inputs"].update(project.require([selected]))
     observations = project.inventory(outputs)
     if previous:
@@ -412,7 +428,9 @@ def publication_observations(config, report, selection):
         "seed": config.seed,
         "checkpoint": previous["checkpoint"]
         if previous
-        else project.inventory([report["checkpoint_path"]]),
+        else project.inventory([report["checkpoint_path"]])
+        if report["checkpoint_path"]
+        else {},
         "export": config.run.export.model_dump(mode="json"),
     }
 
@@ -577,7 +595,10 @@ class TrainingPlan:
         if self.decision.action == "skip":
             return
         if self.report is None:
-            from sequifier.io.output_paths import model_export_directory
+            from sequifier.io.output_paths import (
+                alternate_model_path,
+                model_export_directory,
+            )
 
             run = config.run
             paths = [
@@ -586,7 +607,11 @@ class TrainingPlan:
                 run_manifest_path(run),
             ]
             print(f"  Training outputs {brief(paths)}")
-            publication_notice(run.project_root, [*paths, model_export_directory(run)])
+            publication_notice(
+                run.project_root,
+                [*paths, model_export_directory(run)],
+                possible=[alternate_model_path(run, name) for name in ("best", "last")],
+            )
         else:
             paths = [*self.exports, *self.auxiliary, run_manifest_path(config)]
             recorded = [
@@ -704,15 +729,17 @@ def training_plan(config, *, inspect_finished=False):
     project = ProjectFiles(config.project_root)
     warnings = ()
     receipt = run_manifest_path(config)
+    previous = current_receipt(config.project_root, receipt, "train")
+    appending = _appending(config.run, previous, config._command_identity)
     # A queued CLI invocation can acquire the writer lock after another finishes.
     if (
         not inspect_finished
+        and not appending
         and config._command_identity
         and "config_path" in config._command_identity
     ):
         if model := finished_model_path(config.run, config._command_identity):
             raise finished_model_error(config.run, model)
-    previous = current_receipt(config.project_root, receipt, "train")
     if receipt.is_symlink():
         raise FileExistsError(f"Training receipt destination is occupied: {receipt}")
     if previous:
@@ -746,14 +773,21 @@ def training_plan(config, *, inspect_finished=False):
 
     if config.run.retrain:
         return fresh("fresh run requested")
-    if not checkpoint.is_file():
+    report = load_report(config, checkpoint)
+    if appending and previous:
+        if not previous["checkpoint_path"] or not checkpoint.is_file():
+            raise ValueError(
+                "Appending phases requires the completed run's final checkpoint"
+            )
+        # A previous attempt at the extension may have advanced latest already.
+        report = {}
+    if not checkpoint.is_file() and (not report or report["checkpoint_path"]):
         if resume.policy == "required":
             raise FileNotFoundError(
                 f"Required run checkpoint does not exist: {checkpoint}"
             )
         return fresh(f"no checkpoint at {checkpoint}")
 
-    report = load_report(config, checkpoint)
     saved = report["computation"] if report else {}
     same_checkpoint = bool(report) and checkpoint_matches(
         project, report["checkpoint_path"], saved
@@ -774,6 +808,7 @@ def training_plan(config, *, inspect_finished=False):
         envelope = load_checkpoint_for_plan(checkpoint, config.project_root)
         if (
             previous
+            and not appending
             and previous["status"] == "superseded"
             and previous["run_id"] == envelope["phase_boundary"]["run_id"]
         ):
@@ -807,6 +842,20 @@ def training_plan(config, *, inspect_finished=False):
         }
     change, warnings = compare_request(identity, config._command_identity, project)
     from sequifier.planning.artifacts import comparison
+
+    if appending and previous and envelope:
+        from sequifier.artifacts.extension import extension_size
+
+        if envelope["phase_boundary"]["run_id"] != previous["run_id"]:
+            raise ValueError("The selected checkpoint belongs to a different run")
+        if count := extension_size(config, envelope):
+            if changed := changed_dependencies(dependencies, selection, project):
+                raise ValueError(f"Training inputs changed: {brief(changed)}")
+            return TrainingPlan(
+                Decision("resume", "appended phases", phase_budget(config, count))
+            )
+        if change:
+            raise ValueError(f"Cannot resume the extended plan: {change}")
 
     if change and (
         resume.policy != "required" or warnings and comparison.get().apply_new_defaults
@@ -850,7 +899,9 @@ def training_plan(config, *, inspect_finished=False):
     lost_data = [p for p in changed_auxiliary if auxiliary[p].get("trajectory")]
     if lost_data:
         return fresh(f"collected sequence data missing or changed: {brief(lost_data)}")
-    phase_models = {project.name(phase["model_path"]) for phase in report["phases"]}
+    phase_models = {
+        project.name(phase["model_path"]) for phase in report["phases"][:-1]
+    }
     if changed_models := differences(
         {p: saved_outputs[p] for p in phase_models}, project.inventory(phase_models)
     ):
@@ -862,6 +913,33 @@ def training_plan(config, *, inspect_finished=False):
         plan.producing_settings = identity
     plan.decision = replace(plan.decision, warnings=warnings)
     return plan
+
+
+def reuse_portable_completion(config):
+    """A completed Python run may have left latest at an earlier transaction."""
+    from sequifier.artifacts.reports import resolved_settings
+
+    if config.run.retrain or config.run.recovery.resume.checkpoint_path:
+        return False
+    report = load_report(config, checkpoint_path(config))
+    if not report or report["checkpoint_path"]:
+        return False
+    saved = report["settings"]["effective"]
+    current = resolved_settings(config)["effective"]
+    if current != saved:
+        if len(current["training_plan"]) > len(
+            saved.get("training_plan", report["phases"])
+        ):
+            raise ValueError(
+                "Appending phases requires the completed run's final checkpoint"
+            )
+        raise ValueError(
+            "Completed run has different settings. Use run.retrain for a new run."
+        )
+    plan = publication_plan(config, report, ())
+    if plan.report:
+        repair_publication(config, plan)
+    return True
 
 
 def publication_plan(config, report, changed_auxiliary):
@@ -884,21 +962,16 @@ def publication_plan(config, report, changed_auxiliary):
             if differences(previous, project.inventory(files)):
                 missing.append(path)
     export_changed = saved["export"] != config.run.export.model_dump(mode="json")
-    canonical = Path(config.outputs.model_path)
     if export_changed:
         from sequifier.config.ownership import ExportSettings
 
         previous_layers = ExportSettings.model_validate(
             saved["export"]
         ).embedding_layer_names
-        if (
-            previous_layers != config.run.export.embedding_layer_names
-            and canonical not in missing
-        ):
-            missing.append(canonical)
-    if export_changed or any(path != canonical for path in missing):
-        # Rebuild the complete optional set in a sibling directory and switch it once.
-        missing = [p for p in expected if p != canonical or p in missing]
+        if previous_layers != config.run.export.embedding_layer_names:
+            missing = list(expected)
+    if export_changed or any(path.suffix == ".onnx" for path in missing):
+        missing = [p for p in expected if p.suffix == ".onnx" or p in missing]
     changed = [*missing, *changed_auxiliary]
     if changed or export_changed or set(report["exports"]) != set(map(str, expected)):
         return TrainingPlan(
@@ -936,25 +1009,46 @@ def repair_publication(config, plan):
         )
         return
     canonical = Path(config.outputs.model_path)
-    replace_exports = bool(requested - {canonical}) or (
+    replace_graphs = any(p.suffix == ".onnx" for p in requested) or (
         report["computation"]["export"] != config.run.export.model_dump(mode="json")
     )
-    if requested or plan.auxiliary or replace_exports:
-        envelope = load_checkpoint_for_plan(
-            Path(report["checkpoint_path"]), config.project_root
-        )
+    identities = report["weight_selections"]
+    if requested or plan.auxiliary or replace_graphs:
+        from functools import cache
+
+        from sequifier.artifacts.model_artifact import read_execution_artifact
+
+        @cache
+        def selections():
+            return checkpoint_exports(
+                load_checkpoint_for_plan(
+                    Path(report["checkpoint_path"]), config.project_root
+                )
+            )[1]
+
+        def artifact_for(name):
+            if report["checkpoint_path"]:
+                return selections()(name)
+            # Every available selection was published as a portable model.
+            paths = report["export_paths_by_selection"][name]
+            return read_execution_artifact(
+                next(p for p in paths if p.lower().endswith(".pt"))
+            )
+
         if plan.auxiliary:
             from sequifier.planning.training_outputs import repair_auxiliary
 
-            repair_auxiliary(report, plan.auxiliary, envelope, project)
-        if requested or replace_exports:
-            identities, artifact_for = checkpoint_exports(envelope)
+            repair_auxiliary(report, plan.auxiliary, artifact_for, project)
+        if requested or replace_graphs:
             publish_exports(
                 config,
                 identities,
                 artifact_for,
                 canonical=canonical in requested,
-                optional=replace_exports,
+                portable=any(
+                    p != canonical and p.suffix.lower() == ".pt" for p in requested
+                ),
+                optional=replace_graphs,
                 replace=True,
             )
     report.update(

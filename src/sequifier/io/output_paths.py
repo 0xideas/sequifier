@@ -96,8 +96,13 @@ def run_manifest_path(config):
     return (root / f"{config.model_name}.json").absolute()
 
 
+def alternate_model_path(config, selection):
+    model = Path(config.outputs.model_path)
+    return model.with_name(f"{model.stem}-{selection}.pt")
+
+
 def model_export_directory(config):
-    """One replaceable namespace for all optional exports of this model."""
+    """One replaceable namespace for all ONNX graphs of this model."""
     return Path(config.outputs.model_path).with_suffix(".exports")
 
 
@@ -117,6 +122,7 @@ def validate_training_destinations(
     files = [checkpoint]
     if not group:
         files.extend([config.outputs.model_path, run_manifest_path(config)])
+        files.extend(alternate_model_path(config, name) for name in ("best", "last"))
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
@@ -170,12 +176,7 @@ def validate_training_destinations(
         require_directory_destinations([exports])
         validate_path_conflicts(
             [exports],
-            [
-                *protected,
-                checkpoint,
-                config.outputs.model_path,
-                run_manifest_path(config),
-            ],
+            [*protected, *files],
             label="model export set",
         )
 

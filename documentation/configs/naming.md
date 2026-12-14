@@ -63,8 +63,10 @@ transitions; generation steps count temporal autoregressive output steps.
 | `collection.env_steps_per_iteration` |
 | `evaluation.cadence.epochs` |
 | `evaluation.cadence.iterations` |
-| `checkpoints.cadence.epochs` |
-| `checkpoints.cadence.iterations` |
+| `checkpoints.latest.epochs` |
+| `checkpoints.latest.iterations` |
+| `checkpoints.latest.batches` |
+| `checkpoints.latest.minutes` |
 | `checkpoints.keep.epochs` |
 | `checkpoints.keep.batches` |
 | `checkpoints.keep.iterations` |
@@ -94,8 +96,10 @@ source-dependent supervised masks use `phase.trainability.by_dataset`.
 `freeze`/`freeze_except` contain catalog selector objects, shared with optimizer
 routing. Explicit module selectors and semantic scopes share the same selection language.
 
-Recovery is `run.recovery`; retained positions are `phase.checkpoints.keep`;
-evaluation triggers are `phase.evaluation.before_phase` and `.on_snapshot`.
+The run owns `recovery.resume` and `recovery.save_final_checkpoint`. Phase
+checkpoint settings separate `checkpoints.latest` from `checkpoints.keep`.
+Evaluation uses `before_phase`, `cadence` and, for supervised diagnostics,
+`interval_batches` independently of checkpoint timing.
 Handoff is `phase.model_selection.handoff`; source scheduling retains `selection`.
 See [ownership](ownership.md) for the complete structure and stopping units.
 

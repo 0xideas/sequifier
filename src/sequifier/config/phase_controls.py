@@ -34,7 +34,6 @@ class Cadence(ConfigModel):
 class EvaluationTriggers(ConfigModel):
     cadence: Cadence | None = None
     before_phase: bool = False
-    on_snapshot: bool = False
 
 
 CheckpointPosition = Annotated[int, Field(strict=True, gt=0)]
@@ -51,12 +50,23 @@ class RetainedCheckpoints(ConfigModel):
         return tuple(sorted(set(values)))
 
 
+class LatestCheckpoints(ConfigModel):
+    """Refresh the rolling checkpoint at the first safe boundary due."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+    epochs: CheckpointPosition | None = None
+    iterations: CheckpointPosition | None = None
+    batches: CheckpointPosition | None = None
+    minutes: float | None = Field(default=None, strict=True, gt=0)
+
+    @property
+    def enabled(self):
+        return any((self.epochs, self.iterations, self.batches, self.minutes))
+
+
 class PhaseCheckpoints(ConfigModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    cadence: Cadence | None = None
+    latest: LatestCheckpoints | None = None
     keep: RetainedCheckpoints = Field(default_factory=RetainedCheckpoints)
-    snapshot_interval_minutes: float | None = Field(default=None, gt=0)
-    snapshot_interval_batches: int | None = Field(default=None, gt=0)
 
 
 class ModelSelection(ConfigModel):
@@ -123,8 +133,12 @@ class PhaseControls(ConfigModel):
         return cadence.epochs if cadence is not None else 1
 
     @property
-    def checkpoint_interval_epochs(self):
-        return self.checkpoints.cadence.epochs if self.checkpoints.cadence else 1
+    def latest_checkpoints(self) -> LatestCheckpoints:
+        if self.checkpoints.latest is not None:
+            return self.checkpoints.latest
+        if self.algorithm in ("supervised", "policy_imitation"):
+            return LatestCheckpoints(epochs=1)
+        return LatestCheckpoints(iterations=10)
 
     @property
     def evaluation_interval_iterations(self):
@@ -151,24 +165,27 @@ class PhaseControls(ConfigModel):
                 raise ValueError("checkpoints.keep.epochs exceeds the phase budget")
         elif keep.epochs or keep.batches:
             raise ValueError("policy checkpoints.keep accepts iterations")
-        for label, cadence in (
-            ("checkpoints", self.checkpoints.cadence),
-            ("evaluation", self.evaluation.cadence if self.evaluation else None),
+        latest = self.latest_checkpoints
+        if self.algorithm == "supervised":
+            if latest.iterations:
+                raise ValueError(
+                    "supervised checkpoints.latest accepts epochs, batches and minutes"
+                )
+        elif latest.batches:
+            raise ValueError("policy checkpoints.latest cannot use batches")
+        elif self.algorithm != "policy_imitation" and latest.epochs:
+            raise ValueError(
+                f"{self.algorithm} checkpoints.latest uses committed iterations or minutes"
+            )
+        cadence = self.evaluation.cadence if self.evaluation else None
+        if (
+            self.algorithm != "policy_imitation"
+            and cadence
+            and getattr(cadence, clock) is None
         ):
-            if (
-                self.algorithm != "policy_imitation"
-                and cadence is not None
-                and (cadence.epochs if clock == "epochs" else cadence.iterations)
-                is None
-            ):
-                raise ValueError(f"{self.algorithm} {label}.cadence requires {clock}")
+            raise ValueError(f"{self.algorithm} evaluation.cadence requires {clock}")
         if (self.stopping or self.handoff == "best") and (
             self.evaluation is None or self.evaluation.monitor is None
         ):
             raise ValueError("stopping and best handoff require evaluation.monitor")
-        if self.algorithm != "supervised":
-            if self.checkpoints.snapshot_interval_batches is not None:
-                raise ValueError(
-                    "policy snapshots use committed iterations, not batches"
-                )
         return self

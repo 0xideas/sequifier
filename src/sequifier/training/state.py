@@ -37,7 +37,6 @@ class RunState:
     iterator_positions: dict[str, int] = field(default_factory=dict)
     epoch: int = 0
     batch: int = 0
-    last_snapshot_batch_step: int = 0
     global_step_offset: int = 0
     global_batch_step: int = 0
     optimizer_step: int = 0
@@ -52,12 +51,18 @@ class RunState:
         values = {
             key: value for key, value in vars(self).items() if key != "phase_commits"
         }
-        return RunStateSnapshot(deepcopy(values), len(self.phase_commits))
+        # Observing an improvement replaces the frozen candidate and its CPU
+        # snapshot. Rollback only needs the reference to the prior candidate.
+        candidate = self.selection
+        return RunStateSnapshot(
+            deepcopy(values, {id(candidate): candidate}), len(self.phase_commits)
+        )
 
     def restore(self, snapshot: RunStateSnapshot) -> None:
         if snapshot.committed_count != len(self.phase_commits):
             raise ValueError("Cannot roll back across a committed phase boundary")
-        self.__dict__.update(deepcopy(snapshot.values))
+        candidate = snapshot.values["selection"]
+        self.__dict__.update(deepcopy(snapshot.values, {id(candidate): candidate}))
 
     def state_dict(self) -> dict[str, Any]:
         values = self.snapshot().values
