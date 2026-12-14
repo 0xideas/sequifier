@@ -16,6 +16,8 @@ Values passed on the command line override the YAML before validation.
 | :--- | :--- |
 | `--seed` | Integer run seed, or `random` to resolve a fresh seed once. Affects `between_sequence` split assignment. |
 | `--preprocessing-data-path` | Overrides `preprocessing_data_path`. For `import_sequences` and `prepare_policy`, replaces the configured source location while preserving feature bindings. A committed sequence manifest supplies its own encoding and episode boundaries. |
+| `--storage` | Select `windows` or `indexed` for supervised preparation. |
+| `--output-path` | Override the destination of the selected operation. |
 | `--selected-columns` | Overrides `selected_columns` with a space-separated list. Use `None` to process all columns. |
 
 ## Composable Configuration Files
@@ -42,7 +44,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
 | `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
 | `write_format` | `str` | No | `parquet` | Format of output data (`csv`, `parquet`, `pt`). |
-| `output_path` | `str` | No | `data/[NAME]` | Directory containing materialized splits, their metadata and any static or media indexes. Use a destination separate from the input directory. |
+| `storage` | `str` | No | `windows` | Select materialized `windows` or an `indexed` sequence store. |
+| `output_path` | `str` | For indexed storage | `data/[NAME]` for windows | Directory for the dataset, metadata and any static or media indexes. |
 | `merge_output` | `bool` | No | `true` | Whether to merge split files into single files or keep them sharded. |
 
 
@@ -158,8 +161,8 @@ item and preconditioning images once per sequence in the static table.
 
 Each source can set `resize_size` (default 256) and `crop_size` (default 224).
 Sequifier resizes images by their shorter edge and then center crops them.
-For reference-backed views, preprocessing writes a versioned index for each
-source video beside the processed data and records its path in metadata. Each index contains frame
+For reference-backed video, preprocessing writes one index per view beside
+the processed data and records its path in metadata. The index contains each sequence's frame
 timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
