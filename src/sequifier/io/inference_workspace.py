@@ -4,7 +4,6 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import atomic_path
@@ -23,7 +22,12 @@ from sequifier.planning.artifacts import (
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
-from sequifier.planning.ownership import capture_outputs, output_directory, published
+from sequifier.planning.ownership import (
+    capture_outputs,
+    output_directory,
+    publication_workspace,
+    published,
+)
 from sequifier.planning.settings import portable_settings
 
 _DIRECTORY = ".sequifier-inference"
@@ -133,13 +137,9 @@ class InferenceWorkspace:
         )
         self.record["inputs"] = observed_inputs(self.project, self.record)
 
-    def stage_table_sets(self, directories, stack):
+    def stage_table_sets(self, directories):
         for root in directories:
-            output_directory(root.parent)
-            scratch = stack.enter_context(
-                TemporaryDirectory(dir=root.parent, prefix=f".{root.name}.")
-            )
-            staged = Path(scratch) / "tables"
+            staged = self.work / "tables"
             staged.mkdir()
             self.table_sets[root] = staged
 
@@ -370,12 +370,9 @@ def inference_workspace(
     parent = primary.parent if manifest else directories[0].parent
     with capture_outputs(project.root, config_path, targets):
         output_directory(parent)
-        with ExitStack() as stage:
-            scratch = stage.enter_context(
-                TemporaryDirectory(prefix=".inference-", dir=parent)
-            )
-            work = InferenceWorkspace(Path(scratch), record, project)
-            work.stage_table_sets(directories, stage)
+        with publication_workspace(targets[0], ".inference") as scratch:
+            work = InferenceWorkspace(scratch, record, project)
+            work.stage_table_sets(directories)
             token = _active.set(work)
             try:
                 yield work

@@ -35,20 +35,10 @@ def show_inference_preview(config, decision):
         ]
         if getattr(config, "output_probabilities", False):
             details.append("Write class probabilities for categorical targets")
-    if not config.rollout and config.task == "policy" and config.shard_size:
+    if not config.rollout and config.shard_size:
         details.append(
-            f"Up to {config.shard_size} decisions per part, starting at {brief(outputs)}"
+            f"Up to {config.shard_size} rows per part, starting at {brief(outputs)}"
         )
-    elif (
-        not config.rollout
-        and config.task != "policy"
-        and (
-            getattr(config, "_indexed_view", None) is not None
-            or (source and Path(config.project_root, source).is_dir())
-            or config.input_layout == "raw"
-        )
-    ):
-        details.append(f"Outputs by input part, starting at {brief(outputs)}")
     else:
         details.append(f"Output {brief(outputs)}")
     Decision(decision.action, decision.reason, tuple(details), decision.warnings).show(

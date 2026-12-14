@@ -39,6 +39,8 @@ def computation(record, destination, project):
         output_roles[record["checkpoint_path"]] = "checkpoint"
     elif stage == "preprocess":
         output_roles = dict.fromkeys(record.get("splits", ()), "prepared split")
+        for path, names in record.get("indexed_splits", {}).items():
+            output_roles[path] = "prepared splits (" + ", ".join(names) + ")"
     elif stage == "infer":
         request = record["settings"]["effective"]
         input_roles = dict.fromkeys(request["artifact"]["paths"], "model")

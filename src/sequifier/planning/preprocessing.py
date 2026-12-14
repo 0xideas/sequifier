@@ -3,7 +3,6 @@
 import json
 from contextlib import nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
@@ -29,7 +28,11 @@ from sequifier.planning.artifacts import (
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
-from sequifier.planning.ownership import capture_outputs, published
+from sequifier.planning.ownership import (
+    capture_outputs,
+    publication_workspace,
+    published,
+)
 from sequifier.planning.settings import declaration_order, portable_settings
 
 
@@ -302,7 +305,11 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
             )
         )
     return Decision(
-        getattr(config, "operation", "prepare windows").replace("_", " "),
+        getattr(
+            config,
+            "operation",
+            "prepare windows" if windows else "prepare indexed sequences",
+        ).replace("_", " "),
         reason,
         tuple(details),
         warnings,
@@ -374,7 +381,7 @@ def prepare_rollout(source, config_path, seed, directory, *, reuse=False):
 def replace_publication(config, execute, dest, inputs):
     """Publish the completed output, then discard the previous directory as a unit."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=f"{WORKSPACE_DIR}-", dir=dest.parent) as work:
+    with publication_workspace(dest, WORKSPACE_DIR) as work:
         stage = Path(work) / dest.name
         replacement = config.model_copy(update={output_field(config): str(stage)})
         if isinstance(
@@ -511,22 +518,13 @@ def reconcile(
         if metadata.is_file():
             values = json.loads(metadata.read_bytes())
             if values.get("format") == "sequifier.indexed-sequences":
-                values = values["metadata"]
-            split_root = dest if directory and not windows else project.root
-            record["splits"] = [
-                name
-                for path in values.get("split_paths", ())
-                if (name := project.name(split_root / path)) in outputs
-            ]
-            record["fitted"] = {
-                key: values[key]
-                for key in (
-                    "column_data_types",
-                    "n_classes",
-                    "id_maps",
-                    "selected_columns_statistics",
-                    "cardinality_config",
-                )
-                if key in values
-            }
+                record["indexed_splits"] = {
+                    project.name(metadata): list(values["splits"])
+                }
+            else:
+                record["splits"] = [
+                    name
+                    for path in values.get("split_paths", ())
+                    if (name := project.name(project.root / path)) in outputs
+                ]
         publish(project.root, record_path, dest, {**record, "outputs": outputs})

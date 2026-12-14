@@ -120,6 +120,29 @@ def _project_lock(root, mode):
         os.close(descriptor)
 
 
+@contextmanager
+def publication_workspace(destination, prefix):
+    """Reuse a private staging name and discard an interrupted attempt on retry."""
+    import hashlib
+    import shutil
+
+    key = hashlib.sha256(destination.name.encode()).hexdigest()
+    private = destination.parent / f"{prefix}-{key}"
+    private.mkdir(exist_ok=True)
+    if private.is_symlink():
+        raise ValueError(f"Invalid staging directory: {private}")
+    with _project_lock(private, fcntl.LOCK_EX | fcntl.LOCK_NB):
+        work = private / "attempt"
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir()
+        try:
+            yield work
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            private.rmdir()
+
+
 def _stamp(path):
     try:
         info = path.lstat()
