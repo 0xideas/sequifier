@@ -942,7 +942,10 @@ run:
 The run manifest’s `export_paths_by_selection` lists the paths for each requested
 selection. Selections that identify the same training step share their files.
 ONNX graphs are specific to their interface and purpose. Datasets using the
-same forecast interface share a prediction graph. An embedding graph or a
+same forecast interface share a prediction graph. Mixed runs export both
+forecast and policy graphs by default. To export only one purpose, set
+`run.export.prediction.onnx_task` to `forecast` or `policy` alongside `onnx`.
+This setting leaves PT and embedding exports unchanged. An embedding graph or a
 policy action graph has its own outputs and file. Optional exports live in
 `<model>.exports/` next to the canonical PT.
 

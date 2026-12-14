@@ -19,6 +19,10 @@ def show_inference_preview(config, decision):
         outputs = [
             normalize_path(config.rollout.output.manifest_path, config.project_root)
         ]
+        details.append(
+            f"Rollout members in {outputs[0]}.parts/<generation>/ "
+            "(decisions.parquet and optional sequence-metadata.parquet)"
+        )
     else:
         purpose = "embeddings" if config.task == "embedding" else "predictions"
         outputs = [
@@ -34,7 +38,9 @@ def show_inference_preview(config, decision):
             for path in config.model_paths
         ]
         if getattr(config, "output_probabilities", False):
-            details.append("Write class probabilities for categorical targets")
+            details.append(
+                "Write one probabilities/<target>/ table per categorical target and output part"
+            )
     if not config.rollout and config.shard_size:
         details.append(
             f"Up to {config.shard_size} rows per part, starting at {brief(outputs)}"

@@ -37,15 +37,17 @@ REWARD_COLUMN = "reward"
 TRANSITION_FLAGS = ("terminated", "truncated")
 
 
+def scan_static(paths, manifest=None):
+    if manifest and "static_record" in manifest:
+        return pl.DataFrame([manifest["static_record"]]).lazy()
+    return scan_tables(paths)
+
+
 def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     scans = []
     types = {}
     for path in paths:
-        if path.suffix.lower() == ".json":
-            from sequifier.trajectory.manifest import read_sequence_manifest
-
-            scan = pl.DataFrame([read_sequence_manifest(path)["static_record"]]).lazy()
-        elif path.suffix.lower() == ".csv":
+        if path.suffix.lower() == ".csv":
             scan = pl.scan_csv(path, infer_schema_length=None)
         elif path.suffix.lower() == ".parquet" or path.is_dir():
             scan = pl.scan_parquet(path)
@@ -102,7 +104,7 @@ def _buffered_episodes(data, column, paths):
     """Probe only small inputs. Compressed sources may expand beyond the limit."""
     from sequifier.io.indexed_sequences import _BufferedRows
 
-    if not paths or any(not p.is_file() for p in map(Path, paths)):
+    if any(not p.is_file() for p in map(Path, paths)):
         return None
     if sum(Path(p).stat().st_size for p in paths) > EPISODE_BUFFER_BYTES:
         return None
@@ -720,10 +722,25 @@ def table_episodes(
             if static_path.is_dir()
             else (static_path,)
         )
-        static = scan_tables(static_files)
+        recorded = resolved.recorded_static
+        override = recorded is not None and recorded != static_path
+        static = scan_static(static_files, None if override else manifest)
         wanted = set(policy.static_columns) - excluded
-        if manifest.get("sequence_metadata") or "static_record" in manifest:
-            wanted.update((SEQUENCE_NAME_COLUMN, GROUP_COLUMN))
+        if recorded is not None:
+            identities = (SEQUENCE_NAME_COLUMN, GROUP_COLUMN)
+            if override:
+                original = scan_static((recorded,), manifest)
+                static = static.drop(identities, strict=False).join(
+                    original.select("sequenceId", *identities),
+                    on="sequenceId",
+                    how="left",
+                    validate="1:1",
+                )
+                # The joined columns do not exist at offsets in the original file.
+                static_files = ()
+            elif "static_record" in manifest:
+                static_files = ()
+            wanted.update(identities)
         static = static.select(
             "sequenceId", *[name for name in static.collect_schema() if name in wanted]
         )

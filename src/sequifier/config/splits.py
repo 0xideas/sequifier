@@ -170,6 +170,29 @@ class WindowStrideSettings(ConfigModel):
             )
 
 
+def validate_indexed_passthrough(config):
+    from sequifier.io.sample_order import curriculum_columns
+
+    names = config.indexed_passthrough
+    reserved = {
+        "",
+        "sequenceId",
+        "itemPosition",
+        config.mask_column,
+        config.split_column,
+        config.time_alignment_column,
+        *curriculum_columns(config.curriculum_column),
+        *(layout.position_column for _, layout in config.depth_layouts.items()),
+        *config.depth_layouts.deep_columns,
+    }
+    if len(set(names)) != len(names) or reserved.intersection(names):
+        raise ValueError("Indexed passthrough must name distinct auxiliary columns")
+    if conflicts := set(names).intersection(config.selected_columns or ()):
+        raise ValueError(
+            f"Columns cannot be selected features and passthrough: {sorted(conflicts)}"
+        )
+
+
 def validate_disjoint_roles(categorical, real):
     if overlap := set(categorical) & set(real):
         raise ValueError(

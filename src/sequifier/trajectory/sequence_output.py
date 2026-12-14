@@ -252,7 +252,7 @@ def write_sequence_manifest(
                 with atomic_path(member) as staged:
                     _copy_row_groups([member], staged, unified)
     members = {}
-    if static and len(static_rows) == 1 and path.suffix.lower() == ".json":
+    if static and len(static_rows) == 1:
         row = next(iter(static_rows.values()))
         if (
             all(
@@ -330,6 +330,7 @@ def validate_arrivals(scan, actions, observations=(), *, mask_column=None):
             pos.min().alias("first"),
             pos.max().alias("last"),
             (invalid | pos.is_null()).any().alias("invalid"),
+            *(pl.col(name).is_not_null().any().alias(name) for name in outcomes),
             (
                 pos.filter(pl.any_horizontal(pl.col(boundaries).fill_null(False))).min()
                 if boundaries
@@ -454,7 +455,7 @@ def supervised_manifest_input(
     from sequifier.config.policy_train_config import SequenceSourceConfig
     from sequifier.io.preprocessing_workspace import window_data_name
     from sequifier.trajectory.sources import resolve_source
-    from sequifier.trajectory.tables import observation_mask, scan_tables
+    from sequifier.trajectory.tables import observation_mask, scan_static, scan_tables
 
     path = Path(path).absolute()
     if dependencies is not None:
@@ -472,12 +473,20 @@ def supervised_manifest_input(
             dependencies.merge(resolved.dependencies)
         scan = scan_tables(resolved.paths)
         action_fields = list(manifest["action_columns"].values())
-        validate_arrivals(
+        bounds = validate_arrivals(
             scan,
             action_fields,
             manifest["observation_columns"],
             mask_column=manifest["mask_column"],
         )
+        manifest = {
+            **manifest,
+            "empty_outcomes": {
+                name
+                for name in ("reward", "terminated", "truncated")
+                if name in bounds.columns and not bounds[name].any()
+            },
+        }
         expressions = {
             INCOMING_ACTION_PRESENT: pl.col(action_fields[0])
             .is_not_null()
@@ -486,7 +495,7 @@ def supervised_manifest_input(
         static = manifest["static_columns"]
         static_path = resolved.static_path
         if static_path is not None and static_fields is None:
-            metadata = scan_tables((static_path,))
+            metadata = scan_static((static_path,), manifest)
             auxiliary = set(curriculum_columns) | {split_column}
             selected = [
                 "sequenceName",

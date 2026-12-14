@@ -43,8 +43,10 @@ def graph_interfaces(config):
     }
     settings = config.run.export
     if settings.prediction and settings.prediction.onnx:
-        yield from (("prediction", name) for name in sorted(prediction))
-        yield from (("policy", name) for name in sorted(policy))
+        if settings.prediction.onnx_task != "policy":
+            yield from (("prediction", name) for name in sorted(prediction))
+        if settings.prediction.onnx_task != "forecast":
+            yield from (("policy", name) for name in sorted(policy))
     if settings.embedding and settings.embedding.onnx:
         yield from (("embedding", name) for name in sorted(prediction | policy))
 

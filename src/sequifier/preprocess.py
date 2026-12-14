@@ -307,7 +307,6 @@ def _folder_input_files(data_path, read_format, excluded=()):
             path = parent / name
             if (
                 name.endswith("." + read_format)
-                and not name.endswith("-source-items.parquet")
                 and path.is_file()
                 and path.resolve() not in excluded
             ):
@@ -608,7 +607,7 @@ class Preprocessor:
         self.sequence_dependencies = DependencyManifest(config.project_root)
         self.sequence_manifest_path = None
         self.arrivals: pl.LazyFrame | None = None
-        self.arrival_static = []
+        self.arrival_manifest: dict | None = None
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
@@ -722,6 +721,7 @@ class Preprocessor:
                                     if name in available
                                     and name not in columns
                                     and name != "__collection"
+                                    and name not in manifest["empty_outcomes"]
                                 ),
                             ]
                         )
@@ -740,7 +740,7 @@ class Preprocessor:
                     config.static_data_path = str(static_path)
                 run = Preprocessor(config)
                 run.arrivals = arrivals
-                run.arrival_static = manifest["static_columns"]
+                run.arrival_manifest = manifest
                 run.data_name_root = window_data_name(
                     self.config.preprocessing_data_path
                 )
@@ -1273,32 +1273,40 @@ class Preprocessor:
 
         if self.config.static_data_path is None:
             return None
-        from sequifier.trajectory.tables import scan_tables
+        from sequifier.trajectory.tables import scan_static
 
         path = self.config.static_data_path
-        scan = scan_tables((Path(path),))
+        scan = scan_static(
+            (Path(path),),
+            None if self.external_static_source else self.arrival_manifest,
+        )
         if isinstance(self.output, IndexedOutput) and self.output.prediction:
             assert self._frozen_metadata is not None
             columns = self._frozen_metadata["static_columns"]
             if not columns:
                 return None
             scan = scan.select("sequenceId", *columns)
-        elif self.sequence_manifest_path and not self.external_static_source:
-            scan = scan.select("sequenceId", *self.arrival_static)
-        static = scan.collect()
-        if "sequenceId" not in static.columns:
+        elif self.arrival_manifest and not self.external_static_source:
+            scan = scan.select("sequenceId", *self.arrival_manifest["static_columns"])
+        available = scan.collect_schema().names()
+        if "sequenceId" not in available:
             raise ValueError("Static data must contain sequenceId")
-        columns = [column for column in static.columns if column != "sequenceId"]
-        if not columns:
-            raise ValueError("Static data must contain at least one feature column")
-        declared = set(
+        declared = (
             self.config.static_categorical_columns + self.config.static_real_columns
         )
-        missing_columns = declared - set(columns)
+        columns = [
+            name
+            for name in available
+            if name != "sequenceId" and (not declared or name in declared)
+        ]
+        missing_columns = set(declared) - set(columns)
         if missing_columns:
             raise ValueError(
                 f"Static column roles reference missing columns: {sorted(missing_columns)}"
             )
+        if not columns:
+            raise ValueError("Static data must contain at least one feature column")
+        static = scan.select("sequenceId", *columns).collect()
         source_files = self.raw_table_files()
         for source in source_files:
             scan = (

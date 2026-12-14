@@ -197,6 +197,16 @@ class ArtifactFormats(Settings):
         return self
 
 
+class PredictionExport(ArtifactFormats):
+    onnx_task: Literal["forecast", "policy"] | None = None
+
+    @model_validator(mode="after")
+    def require_graph(self):
+        if self.onnx_task and not self.onnx:
+            raise ValueError("onnx_task requires prediction.onnx")
+        return self
+
+
 class EmbeddingExport(ArtifactFormats):
     layers: list[str] = Field(
         default_factory=lambda: ["backbone.final_norm"], min_length=1
@@ -207,7 +217,7 @@ class ExportSettings(Settings):
     selections: list[Literal["selected", "best", "last"]] = Field(
         default_factory=lambda: ["selected"], min_length=1
     )
-    prediction: ArtifactFormats | None = None
+    prediction: PredictionExport | None = None
     embedding: EmbeddingExport | None = None
 
     @field_validator("selections")
@@ -223,7 +233,7 @@ class ExportSettings(Settings):
 
 
 def portable_export():
-    return ExportSettings(prediction=ArtifactFormats(pt=PortableExport()))
+    return ExportSettings(prediction=PredictionExport(pt=PortableExport()))
 
 
 class RunSettings(Settings):

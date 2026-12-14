@@ -431,6 +431,13 @@ def phase_budget(config, completed=0, progress=None):
             done = (progress or {}).get(unit, 0) if index == completed else 0
             budgets.append(f"{max(value - done, 0)} {unit.replace('_', ' ')}")
         lines.append(f"{phase.name} ({phase.algorithm}, up to {' / '.join(budgets)})")
+        if getattr(getattr(phase, "collection", None), "output", None):
+            from sequifier.io.output_paths import collection_directory
+
+            lines.append(
+                f"Collection {collection_directory(config, phase.name)}/<run>/ "
+                "(manifest.json, decisions.parquet and optional sequence-metadata.parquet)"
+            )
     return tuple(lines)
 
 
@@ -570,13 +577,14 @@ class TrainingPlan:
             checkpoint = checkpoint_path(config)
             from sequifier.io.output_paths import model_export_directory
 
+            paths = [
+                Path(config.outputs.model_path),
+                checkpoint,
+                run_manifest_path(config),
+            ]
+            print(f"  Training outputs {brief(paths)}")
             publication_notice(
-                config.project_root,
-                [
-                    Path(config.outputs.model_path),
-                    model_export_directory(config),
-                    checkpoint,
-                ],
+                config.project_root, [*paths, model_export_directory(config)]
             )
         else:
             paths = [*self.exports, *self.auxiliary, run_manifest_path(config)]

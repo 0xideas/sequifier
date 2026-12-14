@@ -234,24 +234,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
             raise ValueError(
                 "embed_media and indexed_passthrough require indexed storage"
             )
-        passthrough = set(self.indexed_passthrough)
-        reserved = {
-            "",
-            "sequenceId",
-            "itemPosition",
-            self.mask_column,
-            self.split_column,
-            self.time_alignment_column,
-            *curriculum_columns(self.curriculum_column),
-            *(layout.position_column for _, layout in self.depth_layouts.items()),
-            *self.depth_layouts.deep_columns,
-        }
-        if len(passthrough) != len(self.indexed_passthrough) or reserved & passthrough:
-            raise ValueError("Indexed passthrough must name distinct auxiliary columns")
-        if conflicts := passthrough.intersection(self.selected_columns or ()):
-            raise ValueError(
-                f"Columns cannot be selected features and passthrough: {sorted(conflicts)}"
-            )
+        from sequifier.config.splits import validate_indexed_passthrough
+
+        validate_indexed_passthrough(self)
         return self
 
     @field_validator("image_sources")

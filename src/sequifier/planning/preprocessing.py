@@ -286,7 +286,16 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
     if splits:
         details.append("Splits " + brief(splits))
     details.append(f"Output {dest}")
+    if isinstance(config, SequenceImportConfig):
+        details.append(
+            "manifest.json, part-*.parquet and optional sequence-metadata.parquet"
+        )
+    elif not windows and not isinstance(config, ExportMetadataConfig):
+        details.append(
+            "dataset.json, items-*.parquet and optional static or media files"
+        )
     if windows:
+        details.append("metadata.json and optional static or media files")
         details.append(
             "Split files "
             + brief(

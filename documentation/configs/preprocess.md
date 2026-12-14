@@ -56,8 +56,10 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 >   * If `write_format` is **`csv`**, `merge_output` must be **`true`**.
 > For distributed training, `merge_output` must be set to **`false`**.
 
-Static columns are read from `static_data_path`, not `selected_columns` or the
-sequence rows. The static table may reside in the sequence input folder; it is
+An explicit `static_data_path` supplies the static features and takes precedence
+over recorded features in a sequence manifest. Sequence names and groups still
+come from the recording. When either static role list is provided, the two lists
+together select the static features. Otherwise the available features are inferred. The static table may reside in the sequence input folder; it is
 excluded from sequence-file discovery. Each selected sequence needs one row. Additional sequence IDs are ignored. Its `sequenceId` column must be an
 integer without nulls. Static feature columns must have finite,
 non-null values and must not share names with temporal columns. Categorical
@@ -681,10 +683,7 @@ The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
-policy training. For table inputs, assignment compares recorded rows by item position
-and includes static data. Sequence IDs, episode names, collection groups and collection
-diagnostics are excluded from the content comparison. Matching records and explicit
-collection groups stay together, including when a group links several duplicates.
+policy training. Assignment uses sequence IDs and keeps explicit collection groups together.
 Given the same records, eligible IDs, fractions and seed, each mode fits its features
 on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.

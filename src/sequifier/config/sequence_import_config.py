@@ -386,14 +386,9 @@ class PreparePolicyConfig(
                 raise ValueError(
                     f"column_data_types.{name} differs from its declared {role} action type"
                 )
-        names = self.indexed_passthrough
-        if len(set(names)) != len(names) or set(names) & {
-            "",
-            "sequenceId",
-            "itemPosition",
-            self.mask_column,
-        }:
-            raise ValueError("Indexed passthrough must name distinct auxiliary columns")
+        from sequifier.config.splits import validate_indexed_passthrough
+
+        validate_indexed_passthrough(self)
         limited = set(self.cardinality_config)
         # Action names can also denote independent observed features. Validate
         # cardinality against resolved observation/static columns during preparation.

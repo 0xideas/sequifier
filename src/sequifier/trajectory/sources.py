@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 def _source_files(source, root, metadata, dependencies, include_static):
     manifest = None
+    recorded = None
     static_path = (
         root / source.static_data_path
         if include_static and source.static_data_path
@@ -33,16 +34,17 @@ def _source_files(source, root, metadata, dependencies, include_static):
             committed_member(directory, shard["path"]) for shard in manifest["shards"]
         ]
         metadata_entry = manifest.get("sequence_metadata")
-        static_path = (
+        recorded = (
             manifest_path
             if include_static and "static_record" in manifest
             else committed_member(directory, metadata_entry["path"])
             if include_static and metadata_entry is not None
             else None
         )
+        static_path = static_path or recorded
     if not paths or len({path.resolve() for path in paths}) != len(paths):
         raise ValueError("sources require nonempty, unique paths")
-    return paths, manifest, static_path
+    return paths, manifest, static_path, recorded
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class ResolvedSequenceSource:
     static_path: Path | None
     dependencies: DependencyManifest
     manifest: dict | None = None
+    recorded_static: Path | None = None
 
     def provenance(self):
         """Confirm the published dataset still describes the inputs we read."""
@@ -107,7 +110,7 @@ def resolve_source(
         dependencies.add(metadata_path)
         metadata = load_dataset_metadata(str(metadata_path))
     # Keep manifest-relative locations for symlink revalidation.
-    paths, manifest, static_path = _source_files(
+    paths, manifest, static_path, recorded = _source_files(
         source, root, metadata, dependencies, include_static
     )
 
@@ -146,8 +149,8 @@ def resolve_source(
             dependencies.add(path)
             if manifest is None:
                 _require_item_table(path)
-        if static_path is not None:
-            dependencies.add(static_path)
+        for table in {static_path, recorded} - {None}:
+            dependencies.add(table)
     return ResolvedSequenceSource(
         source,
         root,
@@ -157,4 +160,5 @@ def resolve_source(
         static_path,
         dependencies,
         manifest,
+        recorded,
     )
