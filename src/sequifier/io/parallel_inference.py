@@ -5,14 +5,14 @@ from sequifier.io.preprocess_pool import ordered_slot_results
 
 
 def _load_slot(config, path, device, slot):
-    from sequifier.infer import Inferer, _seed_inference, _torch_column_types
+    from sequifier.infer import Inferer, _torch_column_types, seed_inference
     from sequifier.rl.collection import stream_seed
 
     global _runtime
     config.run.execution.device = device
     config.run.execution.parallel = None
     config.run.reproducibility.seed = stream_seed(config.seed, path, slot) % (2**32)
-    _seed_inference(config)
+    seed_inference(config.seed, config.enforce_determinism)
     model = ResolvedInferenceModel.load(
         path, interface_name=config.model_interface, task=config.task
     )

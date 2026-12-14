@@ -187,15 +187,14 @@ def _execute_inference(config):
         infer_policy(config)
         return
 
-    _seed_inference(config)
     infer_worker(config)
 
 
-def _seed_inference(config):
-    configure_determinism(config.seed, config.enforce_determinism)
-    # Seed once for this CLI run, before creating any ORT sessions.
+def seed_inference(seed, strict):
+    """Initialize the process before constructing any inference sessions."""
+    configure_determinism(seed, strict)
     # ORT takes a signed int32. Preserve all 32 bits of the authored seed.
-    ort_seed = config.seed if config.seed < 2**31 else config.seed - 2**32
+    ort_seed = seed if seed < 2**31 else seed - 2**32
     onnxruntime.set_seed(ort_seed)
 
 
@@ -531,6 +530,7 @@ def infer_worker(config: ResolvedInferenceConfig):
                     tuple(config.column_data_types[c] for c in config.static_columns),
                 )
             return infer_worker(config)
+    seed_inference(config.seed, config.enforce_determinism)
     logger.info(f"Reading data from '{config.data_path}'...")
     is_folder_input = not indexed and os.path.isdir(
         normalize_path(config.data_path, config.project_root)

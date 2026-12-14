@@ -54,7 +54,9 @@ run:
 
 Each slot loads the same model. PT inference runs eagerly for every task. Forecast and embedding workers score consecutive
 input batches round-robin. The parent writes results in source order. Keep the
-device list and seed fixed to replay sampling or dropout.
+model path, device list, batch size and seed fixed to replay sampling or dropout.
+Forecast and embedding workers derive their seeds from the run seed, model path
+and slot index. Each process seeds PyTorch and ONNX Runtime before model execution.
 
 For offline policy inference, each device slot loads the selected actor. The
 coordinator builds complete decision histories and distributes consecutive batches
