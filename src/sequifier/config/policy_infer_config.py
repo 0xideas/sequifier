@@ -12,10 +12,15 @@ from sequifier.config.inference_common import (
 from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_config import PolicyConfigBase
 from sequifier.config.policy_plan import OnlineEnvironmentConfig
-from sequifier.config.rollout_config import RolloutSelection
+from sequifier.config.rollout_config import RolloutSelection, SequenceOutput
+
+
+class PolicySequenceOutput(SequenceOutput):
+    include_scores: bool = False
 
 
 class PolicyRolloutConfig(RolloutSelection):
+    output: PolicySequenceOutput
     model_config = PolicyConfigBase.model_config
     environment: OnlineEnvironmentConfig
     max_steps: int = Field(gt=0)

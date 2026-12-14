@@ -1272,12 +1272,10 @@ class Preprocessor:
 
         if self.config.static_data_path is None:
             return None
+        from sequifier.trajectory.tables import scan_tables
+
         path = self.config.static_data_path
-        scan = (
-            pl.scan_parquet(path)
-            if path.lower().endswith(".parquet")
-            else pl.scan_csv(path)
-        )
+        scan = scan_tables((Path(path),))
         if isinstance(self.output, IndexedOutput) and self.output.prediction:
             assert self._frozen_metadata is not None
             columns = self._frozen_metadata["static_columns"]

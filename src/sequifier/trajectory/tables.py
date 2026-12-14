@@ -41,7 +41,11 @@ def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     scans = []
     types = {}
     for path in paths:
-        if path.suffix.lower() == ".csv":
+        if path.suffix.lower() == ".json":
+            from sequifier.trajectory.manifest import read_sequence_manifest
+
+            scan = pl.DataFrame([read_sequence_manifest(path)["static_record"]]).lazy()
+        elif path.suffix.lower() == ".csv":
             scan = pl.scan_csv(path, infer_schema_length=None)
         elif path.suffix.lower() == ".parquet" or path.is_dir():
             scan = pl.scan_parquet(path)
@@ -718,7 +722,7 @@ def table_episodes(
         )
         static = scan_tables(static_files)
         wanted = set(policy.static_columns) - excluded
-        if manifest.get("sequence_metadata"):
+        if manifest.get("sequence_metadata") or "static_record" in manifest:
             wanted.update((SEQUENCE_NAME_COLUMN, GROUP_COLUMN))
         static = static.select(
             "sequenceId", *[name for name in static.collect_schema() if name in wanted]

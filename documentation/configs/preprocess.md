@@ -566,9 +566,9 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 It accepts a `source`, a model-independent `policy_binding` and an `output_path`
 for the dataset directory. The directory contains a `manifest.json` and ordered
 Parquet shards named `part-00000.parquet`, `part-00001.parquet` and so on.
-`episodes_per_shard` sets the maximum number of complete episodes per shard and
-defaults to 64. Datasets with static inputs also have a `sequence-metadata.parquet`
-table with one row per episode. Sources can be raw CSV/Parquet item tables,
+`episodes_per_shard` sets the maximum number of complete episodes per shard. By default all episodes stream into one file.
+A small scalar static record for a single episode lives in the manifest.
+Larger static inputs use `sequence-metadata.parquet` with one row per episode. Sources can be raw CSV/Parquet item tables,
 indexed split references, or published sequence datasets selected with
 `source.manifest_path`. Import preserves domain values and missing transition
 information. Policy training can also use raw tables directly.

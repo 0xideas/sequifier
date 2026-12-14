@@ -376,6 +376,8 @@ values throughout its valid history. A policy reset requires concrete current an
 static inputs and can retain earlier masked observations in its model context. Both accept `rollout.seed` with
 `sequenceId` and `itemPosition`. As an alternative, policies accept a zero-based
 `seed_row_index` and forecasts accept a zero-based `seed_window_index`.
+Policy rollouts store action log probabilities only when `rollout.output.include_scores` is enabled.
+
 Set `rollout.output.manifest_path` to publish the trajectory dataset. The seed origin
 records the selected coordinates. [Rollout guide](../rollout.md)
 

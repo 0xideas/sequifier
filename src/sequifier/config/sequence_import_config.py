@@ -160,7 +160,7 @@ class SequenceImportConfig(EpisodeSourceConfig[CommandRunSettings]):
     run: CommandRunSettings = Field(default_factory=CommandRunSettings)
     operation: Literal["import_sequences"]
     passthrough_columns: list[str] = Field(default_factory=list)
-    episodes_per_shard: int = Field(default=64, gt=0)
+    episodes_per_shard: int | None = Field(default=None, gt=0)
     mask_column: str | None = Field(default=None, min_length=1)
 
     @field_validator("mask_column")

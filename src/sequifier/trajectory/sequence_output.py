@@ -67,7 +67,7 @@ def trajectory_layout(trajectory, output=None, mask_column=None):
     )
 
 
-def trajectory_rows(trajectory, layout, policy=None, previous=None):
+def trajectory_rows(trajectory, layout, policy=None, previous=None, *, scores=False):
     metadata = action_record_layout(policy) if policy else None
     seed = trajectory.seed
     coordinates = trajectory_coordinates(
@@ -80,7 +80,7 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
         action=previous,
         masked=seed.observation_mask[-1],
     )
-    if policy:
+    if scores:
         initial["__collection"] = None
     yield initial
     for position, arrival in enumerate(trajectory.arrivals, 1):
@@ -103,14 +103,20 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
             terminated=arrival.terminated,
             truncated=arrival.truncated,
         )
-        if policy:
+        if scores:
             row["__collection"] = arrival.diagnostics or None
         yield row
 
 
 def arrival_table(batch, layout, policy, collection_type=None):
     columns = {key: [row[key] for row in batch] for key in batch[0]}
-    if not any(columns[ACTION_METADATA]):
+    if not any(columns[ACTION_METADATA]) and not (
+        policy
+        and any(
+            field.kind in {"latent", "component"}
+            for field in action_record_layout(policy).fields
+        )
+    ):
         del columns[ACTION_METADATA]
     return sequence_table(
         columns, layout, policy=policy, collection_type=collection_type
@@ -234,7 +240,17 @@ def write_sequence_manifest(
                 with atomic_path(member) as staged:
                     _copy_row_groups([member], staged, unified)
     members = {}
-    if static:
+    if static and len(static_rows) == 1 and path.suffix.lower() == ".json":
+        row = next(iter(static_rows.values()))
+        if (
+            all(
+                isinstance(value, (int, float, str, bool, type(None)))
+                for value in row.values()
+            )
+            and len(json.dumps(row)) <= 4096
+        ):
+            members["static_record"] = row
+    if static and "static_record" not in members:
         metadata = directory / "sequence-metadata.parquet"
         with destination_scope(metadata) as staged:
             metadata_rows = (static_rows[seq] for seq in sorted(static_rows))
@@ -350,10 +366,14 @@ def publish_inference_rollout(trajectory, config):
         trajectory.seed, trajectory.metadata.get("policy_execution", {})
     )
     static = trajectory.seed.static_inputs
+    scores = policy is not None and getattr(rollout.output, "include_scores", False)
     shard, metadata = write_sequence_shard(
         directory / "decisions.parquet",
         arrival_tables(
-            trajectory_rows(trajectory, layout, policy, previous), layout, policy
+            trajectory_rows(trajectory, layout, policy, previous, scores=scores),
+            layout,
+            policy,
+            pa.struct({"old_log_probability": pa.float64()}) if scores else None,
         ),
         static,
         destination_scope=inference_output,
@@ -454,7 +474,7 @@ def supervised_manifest_input(
         static = manifest["static_columns"]
         static_path = resolved.static_path
         if static_path is not None and static_fields is None:
-            metadata = pl.scan_parquet(static_path)
+            metadata = scan_tables((static_path,))
             auxiliary = set(curriculum_columns) | {split_column}
             selected = [
                 "sequenceName",

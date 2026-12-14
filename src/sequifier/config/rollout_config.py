@@ -67,7 +67,6 @@ class SequenceOutput(SequenceOutputColumns):
 
 class RolloutSelection(ConfigModel):
     seed: CoordinateSeed | None = None
-    output: SequenceOutput
 
     @model_validator(mode="after")
     def validate_selection(self):
@@ -80,6 +79,7 @@ class RolloutSelection(ConfigModel):
 
 
 class RolloutConfig(RolloutSelection):
+    output: SequenceOutput
     max_steps: int = Field(gt=0)
     environment: AdapterConfig
     bindings: list[InputBinding]
