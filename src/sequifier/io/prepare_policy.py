@@ -418,9 +418,7 @@ def _prepare_policy(config, writer, resolved, original):
             transforms[name] = fitted.column_transform(
                 name, dtype, normalize, cardinality
             )
-        aliases = matching_action_aliases(
-            fit, fitted, transforms, cardinality, raw_schema
-        )
+        aliases = matching_action_aliases(fit, fitted, transforms, cardinality)
         static_payload = stored_policy.static_columns
         mask_column = layout.mask_column
         retained = set(config.indexed_passthrough).union(
@@ -435,6 +433,8 @@ def _prepare_policy(config, writer, resolved, original):
             *TRANSITION_FLAGS,
             mask_column,
         } - retained
+        if "__collection" in schema.names and "__collection" not in retained:
+            omitted.add("__collection")
         encoder = EncodeEpisode(
             fit,
             schema,
@@ -444,11 +444,11 @@ def _prepare_policy(config, writer, resolved, original):
             curriculum,
             stored_curriculum,
             static_payload,
-            omitted.union(aliases),
+            omitted,
         )
         if external:
             writer.bind_media(external, config)
-        _encode_and_register(config, writer, sources, audits, encoder)
+        _encode_and_register(config, writer, sources, audits, encoder, aliases)
     has_mask = mask_column in retained
     for name in derived:
         fitted.col_types.setdefault(name, "Float32")
@@ -684,7 +684,7 @@ def _audit_episodes(config, sources, fit, workers, combined):
     return audits, schema, statistics
 
 
-def _encode_and_register(config, writer, sources, audits, encoder):
+def _encode_and_register(config, writer, sources, audits, encoder, aliases):
     jobs = [(audit.ordinal, audit) for audit in audits]
     results = episode_results(
         encoder, sources, jobs, config.run.execution.data_loading.num_workers
@@ -696,6 +696,7 @@ def _encode_and_register(config, writer, sources, audits, encoder):
             episode_id=audit.record.episode_id,
             group_id=audit.record.group_id,
             trajectory=episode.trajectory,
+            aliases=aliases,
         )
         if episode.static is not None:
             writer.add_static(episode.static)

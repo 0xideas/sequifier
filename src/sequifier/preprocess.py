@@ -718,10 +718,10 @@ class Preprocessor:
                                         *manifest["action_columns"].values(),
                                         INCOMING_ACTION_PRESENT,
                                         *ARRIVAL_AUXILIARY_COLUMNS,
-                                        "sequenceName",
-                                        "groupId",
                                     )
-                                    if name in available and name not in columns
+                                    if name in available
+                                    and name not in columns
+                                    and name != "__collection"
                                 ),
                             ]
                         )

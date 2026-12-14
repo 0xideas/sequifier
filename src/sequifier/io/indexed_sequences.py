@@ -180,7 +180,16 @@ class IndexedSequenceWriter:
 
             self.media = EmbeddedMedia(binding, config.project_root)
 
-    def add(self, items, ranges, *, episode_id=None, group_id=None, trajectory=None):
+    def add(
+        self,
+        items,
+        ranges,
+        *,
+        episode_id=None,
+        group_id=None,
+        trajectory=None,
+        aliases=None,
+    ):
         items = ordered_sequence_rows(items)
         ids = items["sequenceId"].unique()
         if len(ids) != 1 or not ids.dtype.is_integer() or ids.null_count():
@@ -188,13 +197,22 @@ class IndexedSequenceWriter:
         sequence = int(ids.item())
         if sequence in self.sequences:
             raise ValueError(f"Duplicate indexed sequence {sequence}")
-        record = {"position": int(items["itemPosition"][0]), "length": len(items)}
+        record: dict = {"position": int(items["itemPosition"][0]), "length": len(items)}
         if episode_id is not None:
             record["episode_id"] = episode_id
         if group_id is not None:
             record["group_id"] = group_id
         if trajectory:
             record["trajectory"] = trajectory
+        if aliases:
+            resets = {
+                alias: items[alias][0]
+                for alias, source in aliases.items()
+                if items[alias][0] != items[source][0]
+            }
+            if resets:
+                record["initial_values"] = resets
+            items = items.drop(list(aliases))
         self.sequences[sequence] = record
         for split, (low, high) in ranges.items():
             self.split_ranges.setdefault(str(split), []).append((sequence, low, high))
@@ -722,9 +740,21 @@ class IndexedView:
             names = self.item_shards[spans[first_span][2]].columns
             columns = ["sequenceId", *names, *aliases]
         selected = [name for name in columns if name not in exclude]
+        record = self.dataset["sequences"][str(sequence)]
+        constants = {
+            "sequenceName": record.get("episode_id"),
+            "groupId": record.get("group_id"),
+        }
+        constants = {
+            key: value
+            for key, value in constants.items()
+            if key not in self.item_shards[spans[first_span][2]].columns
+        }
         physical = list(
             dict.fromkeys(
-                aliases.get(name, name) for name in selected if name != "sequenceId"
+                aliases.get(name, name)
+                for name in selected
+                if name != "sequenceId" and name not in constants
             )
         )
         frames = []
@@ -744,11 +774,20 @@ class IndexedView:
                 frame.select(
                     pl.repeat(sequence, right - left, dtype=pl.Int64).alias(column)
                     if column == "sequenceId"
+                    else pl.repeat(
+                        constants[column], right - left, dtype=pl.String
+                    ).alias(column)
+                    if column in constants
                     else pl.col(aliases.get(column, column)).alias(column)
                     for column in selected
                 )
             )
-        return frames[0] if len(frames) == 1 else pl.concat(frames)
+        result = frames[0] if len(frames) == 1 else pl.concat(frames)
+        if low == record["position"]:
+            for key, value in record.get("initial_values", {}).items():
+                if key in selected:
+                    result[0, key] = value
+        return result
 
     def tensor_batches(
         self, metadata, columns, width, entries=None, *, partition=(0, 1)
