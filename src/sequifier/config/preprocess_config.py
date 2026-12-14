@@ -116,7 +116,9 @@ class PrepareInferenceConfig(ConfigModel):
     operation: Literal["prepare_inference"]
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
     preprocessing_data_path: str
-    metadata_config_path: str
+    metadata_config_path: str | None = None
+    model_path: str | None = None
+    model_interface: str | None = None
     output_path: str
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     static_data_path: str | None = None
@@ -127,6 +129,12 @@ class PrepareInferenceConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_column_roles(self):
+        if bool(self.model_path) == bool(self.metadata_config_path):
+            raise ValueError(
+                "Provide exactly one of metadata_config_path and model_path"
+            )
+        if self.model_interface and not self.model_path:
+            raise ValueError("model_interface requires model_path")
         validate_column_names(
             self.passthrough_columns,
             "passthrough_columns",

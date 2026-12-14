@@ -262,6 +262,8 @@ class ResolvedInferenceModel:
             graph = onnx.load(path, load_external_data=False)
             external_files = external_tensor_files(path, graph)
             properties = {item.key: item.value for item in graph.metadata_props}
+            if task is None:
+                task = "policy" if POLICY_GRAPH_KEY in properties else "forecast"
             if (task == "policy") != (POLICY_GRAPH_KEY in properties):
                 raise ValueError(
                     "ONNX artifact and requested task disagree about policy execution"

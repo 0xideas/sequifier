@@ -730,7 +730,7 @@ suffix. Preparation includes all observation rows, including the final successor
 
 To prepare reusable datasets from a policy’s fitted transforms, use
 `operation: export_metadata` with `model_path`, optional `model_interface`,
-and `output_path`. Pass the exported JSON to `operation: prepare_inference`.
+and `output_path`. For direct preparation, set `model_path` and optionally `model_interface` on `operation: prepare_inference`. Omit `metadata_config_path` when using a model. Explicit metadata export remains available when the JSON itself is needed.
 Direct raw inference reads these transforms from the model.
 
 ## Rollout inputs

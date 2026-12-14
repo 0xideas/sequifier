@@ -51,10 +51,29 @@ def prepare_inference(config):
     )
 
 
+def preparation_metadata(config):
+    """Use exactly the frozen transforms used by raw inference."""
+    from sequifier.config.inference_common import ResolvedInferenceModel
+
+    root = Path(config.run.project_root).resolve()
+    if getattr(config, "metadata_config_path", None):
+        return load_dataset_metadata(str(root / config.metadata_config_path)), ()
+    path = root / config.model_path
+    model = ResolvedInferenceModel.load(
+        str(path), interface_name=config.model_interface, task=None
+    )
+    interface = model.execution.interface(model.interface_name)
+    if config.operation == "export_metadata" and interface.policy is None:
+        raise ValueError("Expected a policy-bound model interface")
+    metadata = interface.preprocessing_metadata(
+        model.execution.interface_storage[model.interface_name], raw=True
+    )
+    return metadata, (path, *model.external_files)
+
+
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
-    metadata_path = root / config.metadata_config_path
-    metadata = load_dataset_metadata(str(metadata_path))
+    metadata, _ = preparation_metadata(config)
     return _prepare_inference(
         config,
         metadata=metadata,
@@ -520,19 +539,8 @@ def export_policy_metadata(config):
 
 def write_policy_metadata(config):
     """Export the frozen contract of a policy trained before explicit preparation."""
-    from sequifier.config.inference_common import ResolvedInferenceModel
-
     root = Path(config.run.project_root)
-    path = root / config.model_path
-    model = ResolvedInferenceModel.load(
-        str(path), interface_name=config.model_interface, task="policy"
-    )
-    interface = model.execution.interface(model.interface_name)
-    if interface.policy is None:
-        raise ValueError("Expected a policy-bound model interface")
-    metadata = interface.preprocessing_metadata(
-        model.execution.interface_storage[model.interface_name], raw=True
-    )
+    metadata, _ = preparation_metadata(config)
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:

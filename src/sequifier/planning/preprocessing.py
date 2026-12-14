@@ -74,12 +74,13 @@ def input_files(config, project, binding):
     from sequifier.io.prepare_inference import (
         is_sequence_input,
         prediction_static_fields,
+        preparation_metadata,
     )
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
     root = Path(config.run.project_root)
     if isinstance(config, ExportMetadataConfig):
-        return [root / config.model_path]
+        return list(preparation_metadata(config)[1])
     files = []
     uses_static = True
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
@@ -92,9 +93,8 @@ def input_files(config, project, binding):
             source = root / source
         sequence = is_sequence_input(source, config.read_format)
         if isinstance(config, PrepareInferenceConfig):
-            from sequifier.config.metadata import load_dataset_metadata
-
-            metadata = load_dataset_metadata(str(root / config.metadata_config_path))
+            metadata, model_files = preparation_metadata(config)
+            files.extend(model_files)
             uses_static = bool(
                 prediction_static_fields(config, metadata, recorded=sequence)
             )
