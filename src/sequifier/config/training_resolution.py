@@ -719,12 +719,17 @@ def resolve_execution_settings(
             max_concat = source.options.max_concat_tensors
     assert model is not None
     assert model.backbone is not None
-    if values.get("context_length") is None:
-        values["context_length"] = model.backbone.architecture.max_context_length
     if values.get("training_objective") is None:
-        supervised = [p for p in config.ordered_phases if p.algorithm == "supervised"]
-        values["training_objective"] = (
-            supervised[-1].learning.objective_name("causal") if supervised else "policy"
+        values["training_objective"] = config.default_prediction_view
+    if values.get("context_length") is None:
+        capacity = model.backbone.architecture.max_context_length
+        bert = values["training_objective"] == "bert"
+        values["context_length"] = min(
+            (
+                (capacity - route.backbone_length(0, bert)) // route.tokens_per_item
+                for route in model.interfaces.values()
+            ),
+            default=capacity,
         )
     if values["training_objective"] == "bert" and "target_offset" not in values:
         values["target_offset"] = 0

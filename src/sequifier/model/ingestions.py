@@ -345,35 +345,51 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
         else:
             self.output_projection_layer = None
 
-    def _position_encoding(self, col: str, batch_size: int, device: torch.device):
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=device)
-        pos = pos.repeat(batch_size, 1)
-        return self.pos_encoder[col](pos)  # type: ignore[index]
-
     @conditional_beartype
-    def _with_position(self, col: str, src_t: Tensor) -> Tensor:
+    def _with_position(
+        self, col: str, src_t: Tensor, positions: Tensor | None
+    ) -> Tensor:
         if not self.add_ingestion_position:
             return self.drop(src_t)
-        src_p = self._position_encoding(col, src_t.shape[0], src_t.device)
+        if positions is None:
+            positions = torch.arange(src_t.shape[1], device=src_t.device).repeat(
+                src_t.shape[0], 1
+            )
+        src_p = self.pos_encoder[col](positions)  # type: ignore[index]
         src_p = cast_floating_to_dtype(src_p, src_t.dtype)
         return self.drop(src_t + src_p)
 
     @conditional_beartype
-    def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
+    def forward(
+        self,
+        src: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        positions: Tensor | None = None,
+        exclude: tuple[str, ...] = (),
+    ) -> Tensor:
         srcs = []
         for col in self.categorical_columns:
             embedding = self.encoder[col]
             src_t = self._scale_embedding(
                 embedding(embedding_safe_indices(src[col])), self.embedding_dim
             )
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else self._with_position(col, src_t, positions)
+            )
 
         for col in self.real_columns:
             layer = cast(nn.Linear, self.encoder[col])
             inp = src[col][:, :, None].to(dtype=layer.weight.dtype)
             src_t = layer(inp)
 
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else self._with_position(col, src_t, positions)
+            )
 
         output = _bounded_concat(srcs, self.max_concat_tensors)
         if self.output_projection_layer is not None:
@@ -381,6 +397,28 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
                 cast_floating_to_module_dtype(output, self.output_projection_layer)
             )
         return output
+
+
+class HorizontalFeatureIngestion(BaseFeatureIngestion):
+    """Interleave group embeddings in item order, sharing them with generation."""
+
+    def __init__(self, groups: list[EmbeddingFeatureIngestion]):
+        super().__init__()
+        self.groups = nn.ModuleList(groups)
+
+    def initialization_children(self) -> Iterable[BaseFeatureIngestion]:
+        return cast(Iterable[BaseFeatureIngestion], self.groups)
+
+    def forward(
+        self, src: dict[str, Tensor], metadata: dict[str, Tensor], *, exclude=()
+    ) -> Tensor:
+        tokens = [group(src, metadata, exclude=exclude) for group in self.groups]
+        return torch.stack(tokens, dim=2).flatten(1, 2)
+
+    def embed_group(
+        self, index: int, values: dict[str, Tensor], positions: Tensor, *, exclude=()
+    ) -> Tensor:
+        return self.groups[index](values, {}, positions=positions, exclude=exclude)
 
 
 class PassthroughFeatureIngestion(BaseFeatureIngestion):

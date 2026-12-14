@@ -277,6 +277,7 @@ class DatasetRuntime:
     frozen_parameter_ids: frozenset[int]
     class_share_columns: tuple[str, ...] = ()
     generation: GenerationRequest | None = None
+    horizontal_tokens_per_sample: int = 0
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
 
 
@@ -512,6 +513,30 @@ def build_dataset_runtimes(
             and objective_view.training_objective == "next_occurrence"
             else create_objective(objective_view)
         )
+        tokens = 0
+        if interface.tokens_per_item > 1:
+            from sequifier.model.horizontal import horizontal_layout
+
+            layout = horizontal_layout(interface)
+            assert layout is not None
+            length = interface.window_view.context_length
+            slots = interface.backbone_length(length, layout.bert)
+            passes = 1
+            if generation is not None:
+                passes = generation.steps * sum(
+                    bool(group) for group in layout.target_groups
+                )
+            elif not layout.bert and (
+                not layout.contiguous
+                or objective.name in {"final_value", "next_occurrence"}
+            ):
+                passes = length - interface.decoder.support_length + 1
+            tokens = slots * passes
+            logger.info(
+                f"{name} horizontal groups {layout.groups}, {length} items, {slots} tokens per pass, "
+                f"{tokens} tokens per sample with {objective.name} "
+                f"{'generation' if generation else 'reconstruction' if layout.bert else 'teacher forcing'}"
+            )
         runtimes[name] = DatasetRuntime(
             name=name,
             config=dataset,
@@ -521,6 +546,7 @@ def build_dataset_runtimes(
             parts=parts[name],
             criteria=_criterion_modules(learning, interface, device),
             generation=generation,
+            horizontal_tokens_per_sample=tokens,
             learning=learning,
             frozen_parameter_ids=masks[name],
             class_share_columns=config.run.logging.class_share_columns(

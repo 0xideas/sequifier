@@ -314,6 +314,13 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
         ):
             raise ValueError("ReduceLROnPlateau requires evaluation_interval_epochs: 1")
 
+    context_length = settings.context_length
+    for interface in model.interfaces.values():
+        interface.validate_backbone_capacity(
+            context_length,
+            settings.training_objective == "bert",
+            model.backbone.architecture.max_context_length,
+        )
     supervised = [phase for phase in phases if phase.algorithm == "supervised"]
     if not supervised:
         return
@@ -361,21 +368,6 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
                 f"{phase.name}: BERT training requires learning.objective masking settings"
             )
 
-    context_length = settings.context_length
-    prefix_positions = int(
-        any(
-            route.static_conditioning is not None
-            or route.preconditioning_image_encoder is not None
-            for route in model.interfaces.values()
-        )
-    )
-    if (
-        context_length + prefix_positions
-        > model.backbone.architecture.max_context_length
-    ):
-        raise ValueError(
-            "context_length plus static prefix exceeds backbone max_context_length"
-        )
     for name, interface in model.interfaces.items():
         if interface.decoder.support_length > context_length:
             raise ValueError(
@@ -1580,23 +1572,12 @@ class SequifierConfig(ConfigModel):
     def ordered_phases(self):
         return [self.phases[name] for name in self.plan]
 
-    @model_validator(mode="before")
-    @classmethod
-    def default_backbone_capacity(cls, values):
-        if not isinstance(values, dict) or not isinstance(values.get("model"), dict):
-            return values
-        values = copy.deepcopy(values)
-        model = values["model"]
-        context = model.get("execution", {}).get("context_length")
-        architecture = (model.get("backbone") or {}).get("architecture")
-        if isinstance(architecture, dict) and context is not None:
-            prefix = any(
-                interface.get("static_conditioning")
-                or interface.get("preconditioning_image_encoder")
-                for interface in model.get("interfaces", {}).values()
-            )
-            architecture.setdefault("max_context_length", context + int(prefix))
-        return values
+    @property
+    def default_prediction_view(self):
+        for phase in reversed(self.ordered_phases):
+            if phase.algorithm == "supervised":
+                return phase.learning.objective_name("causal")
+        return "policy"
 
     @model_validator(mode="after")
     def validate_contract(self):
@@ -1671,6 +1652,43 @@ class SequifierConfig(ConfigModel):
                             f"{phase.name}: learning.datasets.{name}",
                         )
         return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def default_backbone_capacity(cls, values, handler):
+        if not isinstance(values, dict) or not isinstance(values.get("model"), dict):
+            return handler(values)
+        model = values["model"]
+        execution = model.get("execution")
+        backbone = model.get("backbone")
+        if not isinstance(execution, dict) or not isinstance(backbone, dict):
+            return handler(values)
+        context = execution.get("context_length")
+        architecture = backbone.get("architecture")
+        if (
+            not isinstance(architecture, dict)
+            or context is None
+            or "max_context_length" in architecture
+        ):
+            return handler(values)
+        # Supply the required architecture field before parsing, then derive its
+        # token count from the validated routes and the resolved prediction view.
+        values = copy.deepcopy(values)
+        values["model"]["backbone"]["architecture"]["max_context_length"] = context
+        config = handler(values)
+        model = config.model
+        context = model.execution.context_length
+        bert = (
+            model.execution.prediction_view or config.default_prediction_view
+        ) == "bert"
+        model.backbone.architecture.max_context_length = max(
+            (
+                route.backbone_length(context, bert)
+                for route in model.interfaces.values()
+            ),
+            default=context,
+        )
+        return config
 
     def trial_config_values(self):
         """Keep inherited execution fields unset when materializing a search trial."""

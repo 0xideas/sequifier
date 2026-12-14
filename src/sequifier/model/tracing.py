@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -65,6 +66,7 @@ class TraceContext:
         interventions: tuple[InterventionBinding, ...] = (),
         forward_context: ForwardContext | None = None,
     ) -> None:
+        self.group_prefix = ""
         self.request = request
         self.interventions = interventions
         self.forward_context = forward_context or ForwardContext(training=False)
@@ -76,10 +78,24 @@ class TraceContext:
                 binding.intervention
             )
 
+    def for_group(self, index: int) -> TraceContext:
+        """Share captures while keeping each conditional readout addressable."""
+        scoped = copy(self)
+        scoped.group_prefix = f"group.{index}."
+        return scoped
+
     @beartype
     def requires(self, site_name: str) -> bool:
         return (
-            site_name in self._capture_sites or site_name in self._interventions_by_site
+            site_name in self._capture_sites
+            or site_name in self._interventions_by_site
+            or (
+                bool(self.group_prefix)
+                and (
+                    self.group_prefix + site_name in self._capture_sites
+                    or self.group_prefix + site_name in self._interventions_by_site
+                )
+            )
         )
 
     @property
@@ -96,6 +112,16 @@ class TraceContext:
         axes: tuple[str, ...],
         width: int | None = None,
     ) -> Tensor:
+        if self.group_prefix:
+            qualified = self.group_prefix + name
+            if (
+                qualified in self._capture_sites
+                or qualified in self._interventions_by_site
+            ):
+                tensor = self.emit_qualified(qualified, tensor, axes, width)
+        return self.emit_qualified(name, tensor, axes, width)
+
+    def emit_qualified(self, name, tensor, axes, width):
         site = TraceSite(name=name, axes=axes, width=width)
         transformed = tensor
         for intervention in self._interventions_by_site.get(name, ()):
@@ -142,7 +168,10 @@ class TraceContext:
                         return gradient
 
                     transformed.register_hook(retain_derived_gradient)
-            self.captures[name] = captured
+            if self.group_prefix:
+                self.captures.setdefault(name, captured)
+            else:
+                self.captures[name] = captured
         return transformed
 
 

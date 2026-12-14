@@ -115,9 +115,9 @@ features are categorical or all are real. For mixed types, specify
 `feature_embedding_dims`. If neither option is set, categorical widths use
 the existing cardinality-based default and real features use one channel.
 The concatenated features are projected to the backbone `model_dim`.
-The model creates one prefix token at runtime
-and removes its output before decoding. Set backbone `max_context_length` to
-at least `model.execution.context_length + 1`.
+The model creates one prefix token at runtime and removes its output before
+decoding. Include one extra token in the backbone's `max_context_length`,
+even when using [horizontal groups](#horizontal-feature-groups).
 
 ## Canonical configuration
 
@@ -319,13 +319,13 @@ plan:
 ```
 
 
-For a causal objective, `target_offset` sets the target position relative to
-each input position. With `target_offset: 1`, every decoded position predicts
-its next token. A decoder `prediction_length` greater than 1 selects several
-consecutive positions for inference; it does not make one position predict
-several future tokens as in LLM multi-token prediction. Training currently
-computes loss over all valid decoded positions, regardless of
-`prediction_length`. Forward prediction phases require causal attention to keep future inputs out of these predictions.
+For a causal objective, `target_offset` sets the target item relative to
+each input item. With `target_offset: 1`, every decoded position predicts
+its next item. A decoder `prediction_length` greater than 1 selects several
+consecutive positions for inference. Each prediction uses the history ending
+at its own input position. Training computes loss over all valid decoded
+positions, regardless of `prediction_length`. Forward prediction phases
+require causal attention to keep future inputs out of these predictions.
 
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action
@@ -347,6 +347,74 @@ The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
 Different phases may select different triggers. These settings define training
 and evaluation targets; they are not needed to execute an exported model.
+
+## Horizontal feature groups
+
+Use `type: horizontal` at the root of an interface's `ingestion` to represent
+each `itemPosition` with multiple tokens. The outer list sets prediction order.
+The model concatenates the embeddings in each inner list to form one token.
+For example, with `model_dim: 16`, an interface can predict the event first,
+the two coordinates together, and then a value.
+
+```yaml
+input_columns: [event, dx, dy, value]
+target_columns: [event, dx, dy, value]
+ingestion:
+  type: horizontal
+  groups: [[event], [dx, dy], [value]]
+  feature_embedding_dims: {event: 16, dx: 6, dy: 10, value: 16}
+decoder: {type: linear, prediction_length: 1}
+```
+
+The [complete training example](../example_inputs/configs/train-horizontal.yaml)
+uses this interface. Each group must be nonempty and columns must be unique
+across groups. Each group's widths must sum to `model_dim`. Omit
+`feature_embedding_dims` to allocate widths independently for each group of
+all-real or all-categorical columns. If any group mixes types, provide explicit
+widths for every grouped column. A single group uses the ordinary embedding
+path. Horizontal ingestion accepts scalar temporal columns. Static conditioning
+uses its own prefix.
+
+With causal next-item training, the last token of item `t` predicts the event
+at `t+1`. The recorded event at `t+1` then conditions both coordinate
+predictions. The recorded coordinates condition the value prediction.
+Generation feeds back the model's earlier predictions in the same order and
+advances the window after the full item. Each temporal target uses its input
+group. An input without a prediction before a later target group needs a
+`generation_inputs` behavior. Keep the targets of each `joint_targets` or
+`autoregressive_transformer` decoder branch together in one group.
+
+Preprocessing, `context_length`, `target_offset`, decoder `support_length`,
+`prediction_length`, and generation steps all count items. Loss weights
+apply per target and the denominator counts valid items. BERT masks whole
+items and reconstructs each group at its original position.
+
+For `T` context items and `G` groups, the backbone needs `T × G + G − 1`
+tokens for forward prediction. The last `G − 1` slots hold earlier groups
+of the final predicted item. BERT needs `T × G` tokens. Add one slot if
+the interface uses static conditioning or a preconditioning image. With
+`T = 16` and the three groups above, this gives 50 tokens for causal training
+or 48 for BERT before any prefix. Omit `max_context_length` to let Sequifier
+reserve enough space for the largest interface.
+
+The training log records group order and the physical token count separately
+from scored items. Ordinary validation measures predictions with recorded
+prefixes. Generated training and validation use the model's own prefixes.
+For offset, final-value or next-occurrence labels that do not overlap the
+next input, each forecast origin gets a separate masked history.
+
+The policy equivalent orders action feedback before the next observation,
+for example `[[previous_move], [previous_size], [observation]]`. Bind the first
+two columns to the corresponding actions in the policy feedback mapping.
+Choose both fields before advancing the environment once. The critic reads
+the last complete history item. Any prefix needed before the decision must
+be available from executed actions.
+
+For analysis, `group.1.decoder.input` selects the second group's decoder
+context. A group-qualified backbone site such as `group.1.backbone.final_norm`
+selects that pass during free generation. Its batch contains the requested
+origins for each sample and its time axis counts physical tokens. Unqualified
+repeated captures select the first pass.
 
 ## Autoregressive generation during supervised training
 

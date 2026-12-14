@@ -18,6 +18,7 @@ from sequifier.model.decoders import (
 )
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
+from sequifier.model.horizontal import HorizontalLayout, group_state, predict_groups
 from sequifier.model.layers import SequifierEncoderLayer
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.model.tracing import (
@@ -98,10 +99,14 @@ class ModelInterfaceModule(nn.Module):
         input_n_classes: dict[str, int] | None = None,
         generation_inputs: Mapping[str, str] | None = None,
         image_views: tuple[str, ...] = (),
+        horizontal: HorizontalLayout | None = None,
     ) -> None:
         super().__init__()
         if decoding_support <= 0:
             raise ValueError("decoding_support must be positive.")
+        self.horizontal = horizontal
+        self.group_count = len(horizontal.groups) if horizontal else 1
+        self.tail = horizontal.tail if horizontal else 0
         self.ingestion = ingestion
         self.ingestion_adapter = ingestion_adapter
         self.decoder = decoder
@@ -183,13 +188,24 @@ class ModelInterfaceModule(nn.Module):
                 n_classes=self.input_n_classes,
                 attention_valid_mask=metadata.get("attention_valid_mask"),
             )
-        hidden = self.ingestion(features, metadata)
+        return self.adapt(self.ingestion(features, metadata))
+
+    def adapt(self, hidden):
         return self.ingestion_adapter(
             cast_floating_to_module_dtype(hidden, self.ingestion_adapter)
         )
 
     def ingest_partition(self, features, metadata, *, observed: bool):
         """Run the existing ingestion on one disjoint group of temporal inputs."""
+        if self.horizontal:
+            # Exclude complete channels, including positions and projection biases.
+            # Merge the disjoint D-wide blocks before applying the shared adapter.
+            exclude = tuple(
+                name
+                for name in self.input_columns
+                if (name in self.observed_inputs) != observed
+            )
+            return self.ingestion(features, metadata, exclude=exclude)
         features = features.copy()
         metadata = metadata.copy()
         for name in self.input_columns:
@@ -202,7 +218,15 @@ class ModelInterfaceModule(nn.Module):
 
     def observed_memory(self, features, metadata):
         tokens = self.ingest_partition(features, metadata, observed=True)
-        return tokens.masked_fill(~metadata["attention_valid_mask"][:, :, None], 0.0)
+        valid = self.token_mask(metadata["attention_valid_mask"])
+        return tokens.masked_fill(~valid[:, :, None], 0.0)
+
+    def token_mask(self, valid):
+        return (
+            valid.repeat_interleave(self.group_count, dim=1)
+            if self.horizontal
+            else valid
+        )
 
     @conditional_beartype
     def decoder_input(self, representation: Tensor) -> Tensor:
@@ -256,6 +280,10 @@ class ModelInterfaceModule(nn.Module):
         teacher_valid_mask: Tensor | None = None,
         trace: TraceContext | None = None,
     ) -> tuple[dict[str, Tensor], dict[str, tuple[Tensor, ...]]]:
+        if self.horizontal:
+            raise ValueError(
+                "Horizontal predictions require the original group history. Call the network with features and metadata."
+            )
         decoder_input = self.decoder_input(representation)
         if teacher_targets is not None:
             decoded_length = decoder_input.shape[1]
@@ -420,6 +448,29 @@ class ComposableTransformerNetwork(nn.Module):
         for branch_name, branch in decoder.branches.items():
             if isinstance(branch, AutoregressiveTransformerDecoderBranch):
                 sites.extend(branch.trace_sites(branch_name))
+        if route.horizontal:
+            base_sites = tuple(sites)
+            for index, targets in enumerate(route.horizontal.target_groups):
+                if not targets:
+                    continue
+                prefixes = tuple(
+                    f"decoder.branch.{decoder.target_to_branch[name]}."
+                    for name in targets
+                )
+                for site in base_sites:
+                    if site.name.startswith(prefixes):
+                        if (
+                            ".logits." in site.name
+                            and site.name.split(".logits.")[-1] not in targets
+                        ):
+                            continue
+                    elif site.name != "decoder.input" and (
+                        route.horizontal.bert or not site.name.startswith("backbone.")
+                    ):
+                        continue
+                    sites.append(
+                        TraceSite(f"group.{index}.{site.name}", site.axes, site.width)
+                    )
         return tuple(sites)
 
     @property
@@ -439,13 +490,19 @@ class ComposableTransformerNetwork(nn.Module):
 
     @conditional_beartype
     def _build_attention_mask(
-        self, valid_mask: Tensor, dtype: torch.dtype, prefix: bool = False
+        self,
+        valid_mask: Tensor,
+        dtype: torch.dtype,
+        prefix: bool = False,
+        *,
+        length: int | None = None,
     ) -> Tensor:
         batch_size, context_length = valid_mask.shape
-        if not torch.onnx.is_in_onnx_export() and context_length != self.context_length:
+        expected = length or self.context_length
+        if not torch.onnx.is_in_onnx_export() and context_length != expected:
             raise ValueError(
                 f"valid_mask sequence length ({context_length}) must match "
-                f"model sequence length ({self.context_length})."
+                f"model sequence length ({expected})."
             )
         if prefix:
             valid_mask = torch.cat(
@@ -457,8 +514,10 @@ class ComposableTransformerNetwork(nn.Module):
             if prefix
             else self.attention_mask_policy
         )
-        base_mask = policy.to(device=valid_mask.device, dtype=dtype).view(
-            1, 1, total_length, total_length
+        base_mask = (
+            policy[:total_length, :total_length]
+            .to(device=valid_mask.device, dtype=dtype)
+            .view(1, 1, total_length, total_length)
         )
         padding_mask = torch.zeros(
             batch_size,
@@ -472,23 +531,16 @@ class ComposableTransformerNetwork(nn.Module):
             (~valid_mask.bool())[:, None, None, :], float("-inf")
         )
 
-    @conditional_beartype
-    def backbone_inputs(
-        self,
-        features: dict[str, Tensor],
-        metadata: dict[str, Tensor],
-        *,
-        interface_name: str | None = None,
-        trace: TraceContext | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor | None]:
-        route = self.resolve_interface(interface_name)
-        valid_mask = metadata["attention_valid_mask"].bool()
+    def _history_inputs(self, route, features, metadata, trace):
+        valid_mask = route.token_mask(metadata["attention_valid_mask"].bool())
         if route.observed_inputs:
             memory = metadata.get(HISTORY_MEMORY)
             if memory is None:
                 memory = route.observed_memory(features, metadata)
             rolling = route.ingest_partition(features, metadata, observed=False)
             hidden = rolling + memory.to(rolling.dtype)
+            if route.horizontal:
+                hidden = route.adapt(hidden)
         else:
             hidden = route.ingest(features, metadata)
         if hidden.ndim != 3:
@@ -501,6 +553,9 @@ class ComposableTransformerNetwork(nn.Module):
                 f"Invalid attention_valid_mask shape {tuple(valid_mask.shape)} "
                 f"for ingestion output {tuple(hidden.shape)}."
             )
+        if route.tail:
+            hidden = torch.nn.functional.pad(hidden, (0, 0, 0, route.tail))
+            valid_mask = torch.nn.functional.pad(valid_mask, (0, route.tail))
         if trace is not None:
             hidden = trace.emit(
                 "ingestion.output",
@@ -508,12 +563,48 @@ class ComposableTransformerNetwork(nn.Module):
                 axes=("batch", "time", "channel"),
                 width=self.backbone.input_dim,
             )
-        hidden = hidden.masked_fill(~valid_mask[:, :, None], 0.0)
-        prefix = route.prefix(features)
-        attention_mask = self._build_attention_mask(
-            valid_mask, hidden.dtype, prefix=prefix is not None
+        return hidden, valid_mask, route.prefix(features)
+
+    def _attention(self, route, hidden, valid_mask, prefix):
+        return self._build_attention_mask(
+            valid_mask,
+            hidden.dtype,
+            prefix=prefix is not None,
+            length=self.context_length * route.group_count + route.tail,
         )
-        return hidden, attention_mask, valid_mask, prefix
+
+    @conditional_beartype
+    def backbone_inputs(
+        self,
+        features: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        interface_name: str | None = None,
+        trace: TraceContext | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor | None]:
+        route = self.resolve_interface(interface_name)
+        hidden, valid_mask, prefix = self._history_inputs(
+            route, features, metadata, trace
+        )
+        hidden = hidden.masked_fill(~valid_mask[:, :, None], 0.0)
+        return (
+            hidden,
+            self._attention(route, hidden, valid_mask, prefix),
+            valid_mask,
+            prefix,
+        )
+
+    def _encode_tokens(self, route, hidden, valid, prefix, trace):
+        attention = self._attention(route, hidden, valid, prefix)
+        hidden = self.backbone(
+            hidden.masked_fill(~valid[:, :, None], 0.0),
+            attention,
+            trace=trace,
+            prefix=prefix,
+        )
+        if prefix is not None:
+            hidden = hidden[:, 1:]
+        return hidden.masked_fill(~valid[:, :, None], 0.0)
 
     @conditional_beartype
     def encode(
@@ -524,13 +615,12 @@ class ComposableTransformerNetwork(nn.Module):
         interface_name: str | None = None,
         trace: TraceContext | None = None,
     ) -> Tensor:
-        hidden, attention_mask, valid_mask, prefix = self.backbone_inputs(
-            features, metadata, interface_name=interface_name, trace=trace
-        )
-        hidden = self.backbone(hidden, attention_mask, trace=trace, prefix=prefix)
-        if prefix is not None:
-            hidden = hidden[:, 1:]
-        return hidden.masked_fill(~valid_mask[:, :, None], 0.0)
+        route = self.resolve_interface(interface_name)
+        hidden, valid, prefix = self._history_inputs(route, features, metadata, trace)
+        hidden = self._encode_tokens(route, hidden, valid, prefix, trace)
+        if route.horizontal:
+            return hidden[:, route.group_count - 1 :: route.group_count]
+        return hidden
 
     @conditional_beartype
     def decode_representation(
@@ -564,6 +654,15 @@ class ComposableTransformerNetwork(nn.Module):
             trace=trace,
         )
 
+    def group_contexts(self, features, metadata, *, interface_name, rows, steps):
+        """Start independent policy decisions from complete, unlabelled histories."""
+        state = group_state(self, features, metadata, interface_name, rows, steps)
+        return state, state.context(self, 0)
+
+    def advance_group(self, state, group_index, values):
+        state = state.append(group_index, values)
+        return state, state.context(self, group_index + 1)
+
     def _generate(
         self,
         route: ModelInterfaceModule,
@@ -584,12 +683,17 @@ class ComposableTransformerNetwork(nn.Module):
         outputs = []
         auxiliary = []
         for step in range(generation.steps):
-            hidden = self.encode(
-                features, metadata, interface_name=interface_name, trace=trace
-            )
-            logits, components = route.decode_with_auxiliary(
-                hidden, request, trace=trace
-            )
+            if route.horizontal:
+                logits, components = predict_groups(
+                    self, features, metadata, interface_name, count=1, trace=trace
+                )
+            else:
+                hidden = self.encode(
+                    features, metadata, interface_name=interface_name, trace=trace
+                )
+                logits, components = route.decode_with_auxiliary(
+                    hidden, request, trace=trace
+                )
             outputs.append(logits)
             auxiliary.append(components)
             if step + 1 == generation.steps:
@@ -644,13 +748,33 @@ class ComposableTransformerNetwork(nn.Module):
         trace: TraceContext | None = None,
         include_regularization: bool = False,
         generation: GenerationRequest | None = None,
+        prediction_only: bool = False,
+        independent_targets: bool = False,
     ) -> ModelOutput:
         if trace is None:
             trace = active_trace_context()
         if trace is not None and not trace.forward_context.metadata:
             trace.forward_context.metadata.update(metadata)
         route = self.resolve_interface(interface_name)
-        if generation is None:
+        if route.horizontal and generation is None:
+            count = (
+                route.prediction_length
+                if prediction_only
+                else self.context_length - route.decoding_support + 1
+            )
+            logits, auxiliary_logits = predict_groups(
+                self,
+                features,
+                metadata,
+                interface_name,
+                count=count,
+                teacher_targets=teacher_targets,
+                teacher_valid_mask=teacher_valid_mask,
+                independent_targets=independent_targets,
+                trace=trace,
+            )
+            positions = slice(-route.prediction_length, None)
+        elif generation is None:
             representation = self.encode(
                 features, metadata, interface_name=interface_name, trace=trace
             )

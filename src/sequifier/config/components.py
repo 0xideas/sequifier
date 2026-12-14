@@ -171,6 +171,32 @@ class EmbeddingIngestionConfig(IngestionComponentBase):
         return v
 
 
+def horizontal_length(context_length: int, groups: int, bert: bool) -> int:
+    """Reserve the history and the prefix of the final next-item prediction."""
+    return context_length * groups + (0 if bert else groups - 1)
+
+
+class HorizontalIngestionConfig(IngestionComponentBase):
+    """One ordered token per group, with vertical embedding inside the group."""
+
+    type: Literal["horizontal"]
+    groups: list[Annotated[list[str], Field(min_length=1)]] = Field(min_length=1)
+    feature_embedding_dims: dict[str, StrictInt] | None = None
+
+    @model_validator(mode="after")
+    def validate_groups(self):
+        columns = [column for group in self.groups for column in group]
+        _validate_column_list_unique(columns, "horizontal ingestion groups")
+        dims = self.feature_embedding_dims
+        if dims is not None:
+            _validate_feature_embedding_dims(dims, "horizontal feature_embedding_dims")
+            if set(dims) != set(columns):
+                raise ValueError(
+                    "horizontal feature_embedding_dims must cover exactly the grouped columns"
+                )
+        return self
+
+
 class PassthroughIngestionConfig(IngestionComponentBase):
     """Pass real-valued columns through without per-feature encoders."""
 
@@ -1063,7 +1089,11 @@ class CompositeIngestionConfig(IngestionComponentBase):
     @classmethod
     @beartype
     def validate_branch_names(cls, branches):
-        for branch_name in branches:
+        for branch_name, branch in branches.items():
+            if branch.type == "horizontal":
+                raise ValueError(
+                    "horizontal ingestion must be the root of an interface"
+                )
             validate_module_dict_key(
                 branch_name, f"Composite ingestion branch {branch_name!r}"
             )
@@ -1073,6 +1103,7 @@ class CompositeIngestionConfig(IngestionComponentBase):
 IngestionComponentConfig = Annotated[
     Union[
         EmbeddingIngestionConfig,
+        HorizontalIngestionConfig,
         PassthroughIngestionConfig,
         FeaturePoolIngestionConfig,
         GroupedIngestionConfig,

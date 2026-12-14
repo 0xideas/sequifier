@@ -116,7 +116,9 @@ class Policy(ExecutablePolicy):
 
     def _resolve_actions(self):
         route = self.network.resolve_interface(self.interface_name)
-        self.action_plan = ActionExecutionPlan(self, route.require_decoder())
+        self.action_plan = ActionExecutionPlan(
+            self, route.require_decoder(), horizontal=route.horizontal
+        )
         self.action_order = self.action_plan.order
         self.autoregressive_actions = self.action_plan.has_autoregression
         if route.prediction_scales is None:

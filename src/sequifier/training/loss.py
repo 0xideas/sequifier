@@ -30,7 +30,14 @@ def supervised_forward(
     *,
     trace=None,
 ) -> ModelOutput:
-    """Run the phase objective with labels visible only to teacher-forced decoding."""
+    """Use recorded prefixes only for teacher-forced predictions."""
+    # A phase can transform labels independently of the model's prediction view.
+    options = {}
+    if (
+        dataset.objective.name in {"final_value", "next_occurrence"}
+        and dataset.interface.ingestion.type == "horizontal"
+    ):
+        options["independent_targets"] = True
     return network(
         batch.features,
         batch.metadata,
@@ -42,6 +49,7 @@ def supervised_forward(
         else None,
         include_regularization=True,
         trace=trace,
+        **options,
     )
 
 

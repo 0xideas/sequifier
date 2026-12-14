@@ -7,9 +7,11 @@ import torch
 from torch import Tensor
 
 from sequifier.config.policy_config import ActionFieldConfig
+from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import decode_action_value, inactive_action, real_action_dtype
-from sequifier.io.preprocessing import normalize_values
+from sequifier.io.policy_materialization import feedback_ids
+from sequifier.io.preprocessing import normalize_input_values, normalize_values
 from sequifier.io.values import DomainValue
 from sequifier.model.decoders import AutoregressiveTransformerDecoderBranch
 
@@ -39,13 +41,18 @@ class ActionField:
 
 
 class ActionExecutionPlan:
-    def __init__(self, actor, decoder):
+    def __init__(self, actor, decoder, *, horizontal=None):
         interface = actor.interface
         actions = actor.config.actions
         dependencies = {name: set(field.active_when) for name, field in actions.items()}
+        self.feedback = []
+        self.feedback_ids = {}
+        groups = [tuple(actor.config.action_order)]
+        if horizontal is not None:
+            groups = self._action_groups(actor, horizontal)
         self.independent = {}
         self.prefix_steps = {}
-        self.has_autoregression = False
+        self.has_autoregression = len(groups) > 1
         for branch_name, branch in decoder.branches.items():
             targets = tuple(name for name in branch.target_columns if name in actions)
             if not targets:
@@ -63,22 +70,27 @@ class ActionExecutionPlan:
                         dependencies[name].add(previous)
                     previous = name
             else:
-                self.independent[branch_name] = targets
-
-        pending = list(actor.config.action_order)
-        order = []
-        resolved = set()
-        while pending:
-            ready = next(
-                (name for name in pending if dependencies[name] <= resolved), None
-            )
-            if ready is None:
-                raise ValueError(
-                    "action activity/decoder dependencies are cyclic or unknown"
+                self.independent[branch_name] = tuple(
+                    tuple(name for name in targets if name in group) for group in groups
                 )
-            order.append(ready)
-            resolved.add(ready)
-            pending.remove(ready)
+
+        resolved = set()
+        self.groups = []
+        for group in groups:
+            pending = [name for name in actor.config.action_order if name in group]
+            order = []
+            while pending:
+                ready = next(
+                    (name for name in pending if dependencies[name] <= resolved), None
+                )
+                if ready is None:
+                    raise ValueError(
+                        "action activity/decoder dependencies are cyclic or unknown"
+                    )
+                order.append(ready)
+                resolved.add(ready)
+                pending.remove(ready)
+            self.groups.append(tuple(order))
 
         self.entropy_is_exact = not self.has_autoregression and all(
             not field.active_when
@@ -87,7 +99,7 @@ class ActionExecutionPlan:
             and not field.atoms
             for field in actions.values()
         )
-        self.order = tuple(order)
+        self.order = tuple(name for group in self.groups for name in group)
         self.position = actor.config.decision_position
         self.fields = {}
         self.record_layout = action_record_layout(actor.config)
@@ -132,6 +144,7 @@ class ActionExecutionPlan:
         self.shared_real_field = (
             first
             if len(self.order) > 1
+            and not self.has_autoregression
             and not self.prefix_steps
             and first.type == "real"
             and not first.active_when
@@ -139,6 +152,74 @@ class ActionExecutionPlan:
             else None
         )
         self._indices = {}
+
+    def _action_groups(self, actor, horizontal):
+        """Only completed actions are known before the environment returns a row."""
+        actions = actor.config.actions
+        indices = {
+            name: index
+            for index, targets in enumerate(horizontal.target_groups)
+            for name in targets
+            if name in actions
+        }
+        if missing := actions.keys() - indices.keys():
+            raise ValueError(
+                f"Horizontal policy actions need temporal groups: {sorted(missing)}"
+            )
+        for name, index in indices.items():
+            for other in actions[name].active_when:
+                if indices.get(other, index) > index:
+                    raise ValueError(
+                        f"{name}: activity depends on {other!r} in a later horizontal group"
+                    )
+        last = max(indices.values())
+        bound = actor.config.previous_action_inputs
+        for index, columns in enumerate(horizontal.groups[:last]):
+            feedback = {}
+            for column in columns:
+                name = bound.get(column)
+                if name is None or indices[name] != index:
+                    raise ValueError(
+                        f"Horizontal policy group {index} needs action feedback for "
+                        f"{column!r} before later actions can be selected"
+                    )
+                action = actions[name]
+                if (action.type == "categorical") != (
+                    column in actor.interface.categorical_columns
+                ):
+                    raise ValueError(
+                        f"{column}: feedback type differs from action {name!r}"
+                    )
+                if action.type == "categorical":
+                    self.feedback_ids[column] = feedback_ids(
+                        actor.interface,
+                        column,
+                        action.values,
+                        storage=actor.config.raw_inputs,
+                    )
+                feedback[column] = name
+            self.feedback.append(feedback)
+        return [
+            tuple(name for name in targets if name in actions)
+            for targets in horizontal.target_groups[: last + 1]
+        ]
+
+    def group_inputs(self, index, decision, interface, statistics):
+        """Encode executed values exactly as the next policy history will."""
+        result = {}
+        for column, action in self.feedback[index].items():
+            value = decision.values[action]
+            if column in self.feedback_ids:
+                ids = torch.tensor(self.feedback_ids[column], device=value.device)
+                value = ids[value.long()]
+            else:
+                dtype = interface.column_data_types[column]
+                if column in statistics:
+                    value = normalize_input_values(value, statistics[column], dtype)
+                else:
+                    value = value.to(PANDAS_TO_TORCH_TYPES[dtype])
+            result[column] = value
+        return result
 
     def from_record(self, actions: Mapping[str, Tensor]) -> ActionDecision:
         """Translate a table or trajectory batch into the internal decision."""
@@ -166,15 +247,25 @@ class ActionExecutionPlan:
         }
 
     def outputs(
-        self, decoder, context, valid, statistics, decision: ActionDecision, support
+        self,
+        decoder,
+        context,
+        valid,
+        statistics,
+        decision: ActionDecision,
+        support,
+        *,
+        group=0,
     ) -> Iterator[tuple[str, Tensor]]:
         """Yield each decoder output using the values chosen at earlier steps."""
         outputs = {}
+        names = self.groups[group]
         for branch_name, targets in self.independent.items():
-            branch = decoder.branches[branch_name]
-            outputs.update(branch.decode_targets(context, targets))
+            if targets[group]:
+                branch = decoder.branches[branch_name]
+                outputs.update(branch.decode_targets(context, targets[group]))
         prefixes = {}
-        for name in self.order:
+        for name in names:
             if name not in self.prefix_steps:
                 yield name, outputs[name]
                 continue

@@ -5,7 +5,10 @@ from typing import Any, Optional
 import torch
 from loguru import logger
 
-from sequifier.config.components import BackboneArchitectureConfig
+from sequifier.config.components import (
+    BackboneArchitectureConfig,
+    EmbeddingIngestionConfig,
+)
 from sequifier.config.model_interface import ResolvedModelInterface
 from sequifier.model.ingestions import (
     STRUCTURED_BLOCK_HANDLERS,
@@ -15,6 +18,7 @@ from sequifier.model.ingestions import (
     EmbeddingFeatureIngestion,
     FeaturePoolFeatureIngestion,
     GroupedFeatureIngestion,
+    HorizontalFeatureIngestion,
     PassthroughFeatureIngestion,
     SiameseFeatureIngestion,
     StructuredFeatureIngestion,
@@ -311,13 +315,36 @@ def resolve_ingestion_plan(
         layouts = DepthLayoutRegistryModel()
 
     def resolve(config, name, path, root=False):
-        if config.type == "composite":
-            if not root and config.output_dim is None:
-                raise ValueError(f"{path}: nested composites require output_dim")
-            children = tuple(
-                resolve(child, key, f"{path}.branches.{key}")
-                for key, child in config.branches.items()
-            )
+        if config.type in {"composite", "horizontal"}:
+            if config.type == "horizontal":
+                if hparams.window_view.objective != "bert" and not causal_attention:
+                    raise ValueError(
+                        "Horizontal forward prediction requires causal attention"
+                    )
+                width = architecture.model_dim
+                children = tuple(
+                    resolve(
+                        EmbeddingIngestionConfig(
+                            columns=columns,
+                            output_dim=width,
+                            feature_embedding_dims=_feature_dims_for_columns(
+                                config, columns
+                            ),
+                            dropout=config.dropout,
+                        ),
+                        str(index),
+                        f"{path}.groups[{index}] (model_dim={width})",
+                    )
+                    for index, columns in enumerate(config.groups)
+                )
+            else:
+                if not root and config.output_dim is None:
+                    raise ValueError(f"{path}: nested composites require output_dim")
+                width = config.output_dim or transformer_input_width
+                children = tuple(
+                    resolve(child, key, f"{path}.branches.{key}")
+                    for key, child in config.branches.items()
+                )
             consumed = set()
             for child in children:
                 overlap = consumed.intersection(child.columns)
@@ -346,7 +373,7 @@ def resolve_ingestion_plan(
                 tuple(columns),
                 tuple(categorical),
                 tuple(real),
-                config.output_dim or transformer_input_width,
+                width,
                 path,
                 children=children,
             )
@@ -423,11 +450,15 @@ def _build_embedding_handler(
     feature_embedding_dims = _feature_dims_for_columns(
         branch.config, list(branch.columns)
     )
+    context_length = context.hparams.window_view.context_length
+    if context.hparams.tokens_per_item > 1:
+        # A generated prefix may occupy item index T, just beyond the history.
+        context_length += 1
     return EmbeddingFeatureIngestion(
         categorical_columns=list(branch.categorical_columns),
         real_columns=list(branch.real_columns),
         n_classes=context.hparams.n_classes,
-        context_length=context.hparams.window_view.context_length,
+        context_length=context_length,
         total_embedding_dim=None
         if feature_embedding_dims is not None
         else branch.width,
@@ -680,7 +711,18 @@ def compile_feature_ingestion(
         if seed is not None:
             inherited_seed, path = seed, ()
         with isolated_initialization(derived_seed(inherited_seed, path, "constructor")):
-            if branch.children:
+            if branch.config.type == "horizontal":
+                if len(branch.children) == 1:
+                    # Preserve the ordinary embedding's seed and parameter names.
+                    module = _build_embedding_handler(branch.children[0], context)
+                else:
+                    module = HorizontalFeatureIngestion(
+                        [
+                            build(child, inherited_seed, path + (str(child.name),))
+                            for child in branch.children
+                        ]
+                    )
+            elif branch.children:
                 children = {
                     str(child.name): build(
                         child, inherited_seed, path + (str(child.name),)

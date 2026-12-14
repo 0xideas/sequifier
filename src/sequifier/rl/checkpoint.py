@@ -13,6 +13,7 @@ from sequifier.artifacts.model_artifact import (
 )
 from sequifier.artifacts.model_config import model_execution_from_model_config
 from sequifier.config.inference_common import ResolvedInferenceModel
+from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.rl.attachment import attachment_report, bind_policy
 from sequifier.rl.policy import Policy
@@ -75,7 +76,6 @@ def load_policy(
         execution, _ = model_execution_from_model_config(
             artifact.model_config.values, interface_name=interface_name
         )
-    network = restore_execution_network(artifact, execution, device)
     if interface_name is None:
         candidates = (
             list(execution.interface_names)
@@ -90,6 +90,15 @@ def load_policy(
             raise ValueError("Select one policy model_interface")
         interface_name = candidates[0]
     assert interface_name is not None
+    interface = execution.interface(interface_name)
+    if binding is not None and interface.ingestion.type == "horizontal":
+        # Feedback aliases determine which token precedes each action head.
+        interface.policy = (
+            binding.task_binding
+            if isinstance(binding, ResolvedPolicyBinding)
+            else binding
+        )
+    network = restore_execution_network(artifact, execution, device)
     if model is not None:
         from sequifier.artifacts.model_config import extend_prediction_distributions
 

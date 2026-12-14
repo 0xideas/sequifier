@@ -42,7 +42,13 @@ from sequifier.io.preprocessing import denormalize_values
 from sequifier.io.pt_payload import StoredTensorBatch
 from sequifier.io.static_features import table_for_config
 from sequifier.model.execution_schema import ExecutionSchema
-from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
+from sequifier.model.generation import (
+    GROUP_CHOICES,
+    GROUP_DRAWS,
+    HISTORY_MEMORY,
+    held_seed_values,
+)
+from sequifier.model.horizontal import horizontal_layout
 from sequifier.objectives import get_objective_class
 from sequifier.special_tokens import (
     ONNX_CATEGORICAL_TARGET_CODECS_KEY,
@@ -1373,11 +1379,30 @@ def _conditioned_onnx_sessions(path, providers, **options):
     )
 
 
+def _validate_group_controls(schema, length, names):
+    """Check ONNX sampling controls against the resolved feedback columns."""
+    expected = ExecutionSchema((), (), {}, {})
+    if names:
+        expected = expected.with_group_sampling(length, names)
+    draws = tuple(
+        item for item in schema.inputs if GROUP_DRAWS in (item.key, item.name)
+    )
+    choices = tuple(
+        item for item in schema.outputs if GROUP_CHOICES in (item["key"], item["name"])
+    )
+    if draws != expected.inputs or choices != expected.outputs:
+        raise ValueError(
+            f"ONNX horizontal sampling controls disagree with prediction length "
+            f"{length} and feedback columns {names!r}"
+        )
+
+
 class Inferer:
     """Inference runtime for PT/ONNX sequifier models."""
 
     execution_schema: "ExecutionSchema | None" = None
     history_session: onnxruntime.InferenceSession | None = None
+    sampled_prefix: tuple[str, ...] = ()
 
     @beartype
     def __init__(self, config: ResolvedInferenceConfig, model: ResolvedInferenceModel):
@@ -1402,6 +1427,14 @@ class Inferer:
         self.device = config.device
         self.sample_from_distribution_columns = config.sample_from_distribution_columns
         self.prediction_length = config.prediction_length
+        if config.task == "forecast":
+            layout = horizontal_layout(model.execution.interface(model.interface_name))
+            if layout is not None:
+                self.sampled_prefix = layout.sampled_prefix
+                if model.onnx_schema is not None:
+                    _validate_group_controls(
+                        model.onnx_schema, self.prediction_length, self.sampled_prefix
+                    )
         self.inference_batch_size = config.inference_batch_size
         self.inference_model_type = Path(model.path).suffix.lower()[1:]
         if self.inference_model_type == "onnx":
@@ -1524,6 +1557,16 @@ class Inferer:
     @beartype
     def forecast_outputs(self, x, metadata, column_data_types):
         size = len(next(iter(x.values())))
+        if self.sampled_prefix:
+            draws = np.full(
+                (size, self.prediction_length, len(self.sampled_prefix)),
+                -1,
+                dtype=np.float32,
+            )
+            for i, name in enumerate(self.sampled_prefix):
+                if name in (self.sample_from_distribution_columns or ()):
+                    draws[:, :, i] = np.random.random((size, self.prediction_length))
+            metadata = {**metadata, GROUP_DRAWS: draws}
         outputs = self.adjust_and_infer_generative(x, size, metadata, column_data_types)
         for name, values in outputs.items():
             if np.any(values == np.inf):
@@ -1534,6 +1577,18 @@ class Inferer:
 
     def decode_outputs(self, outputs, *, include_probabilities):
         sampled = self.sample_from_distribution_columns or ()
+        outputs = dict(outputs)
+        choices = outputs.pop(GROUP_CHOICES, None)
+        if self.sampled_prefix:
+            expected = (len(outputs[self.sampled_prefix[0]]), len(self.sampled_prefix))
+            if (
+                choices is None
+                or choices.dtype != np.int64
+                or choices.shape != expected
+            ):
+                raise ValueError(
+                    f"Expected horizontal choices of shape {expected} and dtype int64"
+                )
         decoded = dict(outputs)
         distributions = {}
         for name in self.target_columns:
@@ -1543,6 +1598,12 @@ class Inferer:
             if include_probabilities or name in sampled:
                 weights = np.exp(scores - scores.max(axis=-1, keepdims=True))
                 distributions[name] = weights / weights.sum(axis=-1, keepdims=True)
+            if name in self.sampled_prefix:
+                selected = choices[:, self.sampled_prefix.index(name)]
+                if not np.isin(selected, self.target_decoder_ids[name]).all():
+                    raise ValueError(f"Invalid horizontal choice for {name!r}")
+                decoded[name] = selected
+                continue
             indices = (
                 sample_with_cumsum(distributions[name])
                 if name in sampled
@@ -1648,6 +1709,14 @@ class Inferer:
     def _onnx_observed_memory(self, x, metadata):
         session = self.history_session
         assert session is not None
+        if self.sampled_prefix and GROUP_DRAWS not in metadata:
+            size = len(next(iter(x.values())))
+            draws = np.full(
+                (size, self.prediction_length, len(self.sampled_prefix)),
+                -1,
+                dtype=np.float32,
+            )
+            metadata = {**metadata, GROUP_DRAWS: draws}
         (memory,) = session.run(
             [HISTORY_MEMORY], self._onnx_inputs(session, x, metadata)
         )

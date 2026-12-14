@@ -7,6 +7,7 @@ from typing import cast
 
 import numpy as np
 import polars as pl
+import torch
 
 from sequifier.helpers import polars_dtype_from_name
 from sequifier.io.categorical import CategoricalCodec, validate_category_values
@@ -120,6 +121,14 @@ def normalize_input_values(
     """Use the same floating-point operations for prepared and online values."""
     precision = (column_type or "").lower()
     reciprocal = 1.0 / (statistics["std"] + NORMALIZATION_EPSILON)
+    if isinstance(values, torch.Tensor):
+        dtype = {"float16": torch.float16, "float32": torch.float32}.get(
+            precision, torch.float64
+        )
+        values = values.to(dtype)
+        if dtype == torch.float16:
+            values = values.float()
+        return ((values - statistics["mean"]) * reciprocal).to(dtype)
     if isinstance(values, pl.Expr):
         dtype = {"float16": pl.Float16, "float32": pl.Float32}.get(
             precision, pl.Float64

@@ -25,11 +25,15 @@ def _actor_methods(actor: Policy, mode: CompileMode) -> Iterator[tuple[nn.Module
         for layer in _inner_layers(actor.network):
             yield layer, "forward"
     elif mode == "outer":
-        # Joint action sampling and scoring call encode and decoder branches directly.
-        yield actor.network, "encode"
-        decoder = actor.network.resolve_interface(
-            actor.interface_name
-        ).require_decoder()
+        # Compile the same history and decoder calls as joint action scoring.
+        route = actor.network.resolve_interface(actor.interface_name)
+        if route.horizontal is None:
+            yield actor.network, "encode"
+        else:
+            yield actor.network, "group_contexts"
+            if actor.action_plan.feedback:
+                yield actor.network, "advance_group"
+        decoder = route.require_decoder()
         for name in actor.action_plan.independent:
             yield decoder.branches[name], "decode_targets"
         for name in dict.fromkeys(

@@ -10,6 +10,7 @@ from sequifier.config.depth_layout import (
 )
 from sequifier.config.image_config import image_views
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS
 
 EXECUTION_SCHEMA_KEY = "sequifier.execution_schema"
 MODEL_CONFIG_KEY = "sequifier.model_config"
@@ -235,6 +236,25 @@ class ExecutionSchema:
             values["n_classes"],
         )
 
+    def with_group_sampling(self, length, names):
+        """One external uniform draw and one executed ID per categorical prefix."""
+        draws = InputDescriptor(
+            GROUP_DRAWS,
+            GROUP_DRAWS,
+            "metadata",
+            "float32",
+            ("batch", length, len(names)),
+        )
+        choices = dict(
+            name=GROUP_CHOICES,
+            key=GROUP_CHOICES,
+            dtype="int64",
+            shape=(length, "batch", len(names)),
+        )
+        return replace(
+            self, inputs=(*self.inputs, draws), outputs=(*self.outputs, choices)
+        )
+
     def example_inputs(self, batch_size=2, device="cpu"):
         values = []
         for item in self.inputs:
@@ -244,6 +264,10 @@ class ExecutionSchema:
             if item.role == "policy_control":
                 value = torch.full(shape, 0.5, dtype=torch.float64, device=device)
                 value[0, 0] = 0.0
+            elif item.key == GROUP_DRAWS:
+                value = torch.full(shape, -1.0, device=device)
+                if batch_size > 1:
+                    value[1] = 0.5
             elif item.role == "metadata":
                 value = torch.ones(shape, dtype=torch.bool, device=device)
                 if len(shape) == 3 and batch_size > 1:

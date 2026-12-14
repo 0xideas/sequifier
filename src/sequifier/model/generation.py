@@ -4,8 +4,11 @@ import torch
 from torch import Tensor
 
 from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
+from sequifier.io.tensors import gather_tensor
 
 HISTORY_MEMORY = "__observed_history"
+GROUP_DRAWS = "__group_draws"
+GROUP_CHOICES = "__group_choices"
 
 
 def held_seed_values(
@@ -24,7 +27,7 @@ def held_seed_values(
         if key != name:
             observed = valid & metadata[mask_key].any(dim=-1)
         last = positions.masked_fill(~observed, -1).amax(dim=1).clamp_min(0)
-        values[key] = features[key][rows, last].unsqueeze(1)
+        values[key] = gather_tensor(features[key], (rows, last)).unsqueeze(1)
         if key != name:
             masks[mask_key] = (
                 metadata[mask_key][rows, last] & observed.any(dim=1, keepdim=True)

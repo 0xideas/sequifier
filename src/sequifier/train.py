@@ -19,6 +19,8 @@ from sequifier.config.train_config import (
 from sequifier.helpers import get_torch_dtype
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.embedding import embedding_layer_trace_site
+from sequifier.model.generation import GROUP_CHOICES
+from sequifier.model.horizontal import forecast_groups
 from sequifier.model.tracing import CaptureRequest
 from sequifier.training.coordinator import run_training as run_training
 from sequifier.typechecking import beartype
@@ -189,13 +191,24 @@ def infer_with_embedding_model(
         for features, metadata_values in _tensor_batches(
             model, x, metadata, device, column_data_types
         ):
+            route = model.network.resolve_interface(model.interface_name)
+            if route.horizontal:
+                from sequifier.export.embedding import EmbeddingNetwork
+
+                view = EmbeddingNetwork(
+                    model.network,
+                    model.interface_name,
+                    tuple(model.config.embedding_layer_names),
+                )
+                array = view(features, metadata_values).transpose(0, 1).cpu().numpy()
+                outputs.append(array.reshape(-1, array.shape[-1]))
+                continue
             traced = model.network.trace(
                 features,
                 metadata_values,
                 CaptureRequest(sites=sites),
                 interface_name=model.interface_name,
             )
-            route = model.network.resolve_interface(model.interface_name)
             embedding = torch.cat(
                 [
                     traced.captures[site][:, -route.prediction_length :]
@@ -237,29 +250,34 @@ def infer_with_generative_model(
         for features, metadata_values in _tensor_batches(
             model, x, metadata, device, column_data_types
         ):
-            result = model.network(
-                features,
-                metadata_values,
-                interface_name=model.interface_name,
-            )
             route = model.network.resolve_interface(model.interface_name)
-            outputs.append(
-                {
-                    target: (
-                        torch.log_softmax(
-                            value[:, result.prediction_positions].float(), dim=-1
-                        )
-                        if route.target_column_types.get(target) == "categorical"
-                        else value[:, result.prediction_positions].float()
-                    ).cpu()
-                    for target, value in result.logits.items()
+            if route.horizontal:
+                logits = forecast_groups(
+                    model.network, features, metadata_values, model.interface_name
+                )
+            else:
+                result = model.network(
+                    features, metadata_values, interface_name=model.interface_name
+                )
+                logits = {
+                    name: v[:, result.prediction_positions]
+                    for name, v in result.logits.items()
                 }
-            )
+            batch = {}
+            for name, value in logits.items():
+                if name != GROUP_CHOICES:
+                    value = value.float()
+                if route.target_column_types.get(name) == "categorical":
+                    value = torch.log_softmax(value, dim=-1)
+                batch[name] = value.cpu()
+            outputs.append(batch)
     return {
         target: np.concatenate(
             [batch[target].flatten(0, 1).numpy() for batch in outputs],
             axis=0,
         )[:size]
         for target in outputs[0]
-        if target in target_columns or target.startswith("depth_occupancy:")
+        if target in target_columns
+        or target == GROUP_CHOICES
+        or target.startswith("depth_occupancy:")
     }

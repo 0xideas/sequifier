@@ -13,6 +13,11 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         binding = interface.policy
     if binding is None:
         raise ValueError(f"Model interface {interface_name!r} has no policy alignment")
+    if interface.tokens_per_item > 1 and interface.window_view.objective == "bert":
+        raise ValueError(
+            "Horizontal policy actions require a next-item interface. "
+            "BERT predicts groups at the observed item."
+        )
     schema = ExecutionSchema.from_interface(interface, execution.options.context_length)
     if (
         -binding.decision_position

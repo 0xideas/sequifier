@@ -16,6 +16,7 @@ from sequifier.config.components import (
     FeatureLayoutRegistryModel,
     ImageEncoderConfig,
     IngestionComponentConfig,
+    horizontal_length,
 )
 from sequifier.config.identifiers import identifier as _identifier
 from sequifier.config.image_config import image_views
@@ -115,6 +116,30 @@ class ModelInterfaceSpecModel(ConfigModel):
     feature_layout: Optional[FeatureLayoutRegistryModel] = None
     ingestion: IngestionComponentConfig
     decoder: DecoderComponentConfig
+
+    @property
+    def tokens_per_item(self) -> int:
+        return len(self.ingestion.groups) if self.ingestion.type == "horizontal" else 1
+
+    def backbone_length(self, context_length: int, bert: bool) -> int:
+        prefix = (
+            self.static_conditioning is not None
+            or self.preconditioning_image_encoder is not None
+        )
+        return horizontal_length(context_length, self.tokens_per_item, bert) + int(
+            prefix
+        )
+
+    def validate_backbone_capacity(
+        self, context_length: int, bert: bool, max_context_length: int
+    ) -> None:
+        required = self.backbone_length(context_length, bert)
+        if required > max_context_length:
+            raise ValueError(
+                f"Input context and prediction prefix require {required} tokens "
+                f"including any static prefix, exceeding backbone max_context_length "
+                f"({max_context_length})"
+            )
 
     @property
     def static_target_columns(self) -> list[str]:

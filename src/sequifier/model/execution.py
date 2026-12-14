@@ -64,13 +64,20 @@ class ModelExecution:
 
     def validate(self) -> ModelExecution:
         from sequifier.model.decoders import resolve_decoding_plan
+        from sequifier.model.horizontal import horizontal_layout
         from sequifier.model.ingestion_compiler import resolve_ingestion_plan
 
         for interface in self.interfaces.values():
+            interface.validate_backbone_capacity(
+                self.options.context_length,
+                self.options.training_objective == "bert",
+                self.backbone.architecture.max_context_length,
+            )
             resolve_ingestion_plan(
                 interface,
                 self.backbone.architecture,
                 causal_attention=self.options.attention == "causal",
             )
             resolve_decoding_plan(interface)
+            horizontal_layout(interface, self.interface_storage[interface.name])
         return self
