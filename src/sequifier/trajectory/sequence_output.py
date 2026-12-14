@@ -416,6 +416,7 @@ def supervised_manifest_input(
     curriculum_columns=(),
     static_fields=None,
     direct=False,
+    lazy=False,
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
@@ -454,8 +455,6 @@ def supervised_manifest_input(
         static_path = resolved.static_path
         if static_path is not None and static_fields is None:
             metadata = pl.scan_parquet(static_path)
-            static_path = table.with_suffix(".static.parquet")
-            metadata.select("sequenceId", *static).sink_parquet(static_path)
             auxiliary = set(curriculum_columns) | {split_column}
             selected = [
                 "sequenceName",
@@ -484,6 +483,11 @@ def supervised_manifest_input(
         if direct:
             yield projection, manifest, static_path
             return
-        projection.apply(scan).sink_parquet(table)
+        projected = projection.apply(scan)
+        if lazy:
+            yield projected, manifest, static_path
+            resolved.dependencies.revalidate()
+            return
+        projected.sink_parquet(table)
         resolved.dependencies.revalidate()
         yield table, manifest, static_path

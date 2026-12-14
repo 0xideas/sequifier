@@ -307,6 +307,7 @@ def _folder_input_files(data_path, read_format, excluded=()):
             path = parent / name
             if (
                 name.endswith("." + read_format)
+                and not name.endswith("-source-items.parquet")
                 and path.is_file()
                 and path.resolve() not in excluded
             ):
@@ -606,6 +607,8 @@ class Preprocessor:
         self.sequence_identities = {}
         self.sequence_dependencies = DependencyManifest(config.project_root)
         self.sequence_manifest_path = None
+        self.arrivals: pl.LazyFrame | None = None
+        self.arrival_static = []
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
@@ -662,6 +665,12 @@ class Preprocessor:
             with supervised_manifest_input(
                 self.config.preprocessing_data_path,
                 dependencies=self.sequence_dependencies,
+                lazy=not (
+                    self.config.image_sources
+                    or self.config.preconditioning_image
+                    or self.config.depth_layouts
+                    or self.config.time_alignment_column
+                ),
                 mask_column=mask_column,
                 split_column=self.config.split_column,
                 curriculum_columns=curriculum_columns(self.config.curriculum_column),
@@ -670,6 +679,15 @@ class Preprocessor:
                 manifest,
                 static_path,
             ):
+                from sequifier.io.preprocessing_workspace import window_data_name
+
+                arrivals = (
+                    cast(pl.LazyFrame, table)
+                    if isinstance(table, pl.LazyFrame)
+                    else None
+                )
+                if arrivals is not None:
+                    table = Path(self.config.preprocessing_data_path)
                 columns = self.config.selected_columns
                 if columns is None:
                     feedback_columns = [
@@ -687,7 +705,9 @@ class Preprocessor:
                     ]
                 passthrough = self.config.indexed_passthrough
                 if self.config.indexed_output_path:
-                    available = pl.scan_parquet(table).collect_schema()
+                    available = (
+                        arrivals if arrivals is not None else pl.scan_parquet(table)
+                    ).collect_schema()
                     passthrough = list(
                         dict.fromkeys(
                             [
@@ -719,6 +739,12 @@ class Preprocessor:
                 if static_path and not config.static_data_path:
                     config.static_data_path = str(static_path)
                 run = Preprocessor(config)
+                run.arrivals = arrivals
+                run.arrival_static = manifest["static_columns"]
+                run.data_name_root = window_data_name(
+                    self.config.preprocessing_data_path
+                )
+                run.target_dir = f"{run.data_name_root}-temp"
                 run.sequence_table_provenance = {
                     **manifest.get("provenance", {}),
                     "action_columns": manifest["action_columns"],
@@ -829,7 +855,7 @@ class Preprocessor:
         reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
         sources = []
         for file in files:
-            scan = reader(file)
+            scan = self.arrivals if self.arrivals is not None else reader(file)
             schema = scan.collect_schema()
             fields = [name for name in ("sequenceName", "groupId") if name in schema]
             if fields and config.read_format == "csv":
@@ -1024,7 +1050,11 @@ class Preprocessor:
             config.curriculum_column,
             cutoff=self.window_plan.cutoff,
             nullable_actions=actions,
+            projection=self.arrivals,
+            passthrough=config.indexed_passthrough,
         )
+        extra = data.select(config.indexed_passthrough)
+        data = data.drop(config.indexed_passthrough)
         if self._static_source is not None:
             self._select_static_sequences(data["sequenceId"].unique().to_list())
         self.has_sample_positions = bool(curriculum_storage_columns(data.columns))
@@ -1103,7 +1133,7 @@ class Preprocessor:
             retain_mask=self.output.indexed,
         )
 
-        data = self._add_indexed_passthrough(data, config.preprocessing_data_path)
+        data = data.hstack(extra) if extra.width else data
         self.output.write_sequences(data, sequence_split_assignments)
 
     def _process_folder(self, selected_columns):
@@ -1254,6 +1284,8 @@ class Preprocessor:
             if not columns:
                 return None
             scan = scan.select("sequenceId", *columns)
+        elif self.sequence_manifest_path and not self.external_static_source:
+            scan = scan.select("sequenceId", *self.arrival_static)
         static = scan.collect()
         if "sequenceId" not in static.columns:
             raise ValueError("Static data must contain sequenceId")
@@ -1271,7 +1303,9 @@ class Preprocessor:
         source_files = self.raw_table_files()
         for source in source_files:
             scan = (
-                pl.scan_parquet(source)
+                self.arrivals
+                if self.arrivals is not None
+                else pl.scan_parquet(source)
                 if self.config.read_format == "parquet"
                 else pl.scan_csv(source)
             )
@@ -2074,19 +2108,29 @@ def _load_and_preprocess_data(
     sort_rows: bool = True,
     cutoff: CutoffSplit | None = None,
     nullable_actions: Optional[set[str]] = None,
+    projection: pl.LazyFrame | None = None,
+    passthrough: list[str] | None = None,
 ) -> pl.DataFrame:
     """Read, validate, column-filter, and row-limit one input file."""
     logger.info(f"Reading data from '{data_path}'...")
     split_column = cutoff.column if cutoff else None
     columns_to_read = _selected_columns_with_optional_mask(
-        data_path,
+        data_path if projection is None else "",
         read_format,
         selected_columns,
         mask_column,
         curriculum_column,
         split_column,
     )
-    data = read_data(data_path, read_format, columns=columns_to_read)
+    extra = passthrough or []
+    if columns_to_read is not None:
+        columns_to_read = _deduplicate_columns(columns_to_read + extra)
+    if projection is not None:
+        data = (
+            projection.select(columns_to_read) if columns_to_read else projection
+        ).collect()
+    else:
+        data = read_data(data_path, read_format, columns=columns_to_read)
     if SPLIT_VALUE_COLUMN in data.columns:
         raise ValueError(
             f"Input column name {SPLIT_VALUE_COLUMN!r} is reserved for "
@@ -2116,6 +2160,8 @@ def _load_and_preprocess_data(
     )
     invalid = []
     for name in data.columns:
+        if name in extra:
+            continue
         missing = pl.col(name).is_null()
         if name in actions:
             missing &= pl.col("itemPosition") != 0
@@ -2138,6 +2184,7 @@ def _load_and_preprocess_data(
         columns_to_select = list(INPUT_METADATA_COLUMNS) + selected_columns_filtered
         if mask_column is not None and mask_column in data.columns:
             columns_to_select.append(mask_column)
+        columns_to_select.extend(extra)
         columns_to_select.extend(curriculum_storage_columns(data.columns))
         if split_column is not None:
             columns_to_select.append(split_column)
@@ -2154,6 +2201,7 @@ def _load_and_preprocess_data(
         for column, dtype in data.schema.items()
         if isinstance(dtype, (pl.Date, pl.Datetime, pl.Time, pl.Duration))
         and column != split_column
+        and column not in extra
     ]
     if unsupported_temporal_columns:
         raise ValueError(
@@ -2166,7 +2214,8 @@ def _load_and_preprocess_data(
     float_columns = [
         column
         for column, dtype in data.schema.items()
-        if isinstance(dtype, (pl.Float16, pl.Float32, pl.Float64))
+        if column not in extra
+        and isinstance(dtype, (pl.Float16, pl.Float32, pl.Float64))
     ]
     non_finite_counts = (
         data.select(
@@ -2200,7 +2249,9 @@ def _load_and_preprocess_data(
     except ValueError as error:
         if "duplicate" in str(error):
             source_schema = (
-                pl.scan_csv(data_path)
+                projection
+                if projection is not None
+                else pl.scan_csv(data_path)
                 if read_format == "csv"
                 else pl.scan_parquet(data_path)
             ).collect_schema()
