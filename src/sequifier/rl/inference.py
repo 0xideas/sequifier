@@ -13,7 +13,7 @@ from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.helpers import configure_determinism
 from sequifier.io.actions import decode_action, encode_action
-from sequifier.io.inference_workspace import probability_table
+from sequifier.io.inference_workspace import probability_table, publish_inference
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -37,6 +37,7 @@ def load_inference_policy(model, device):
     return OnnxPolicy(model, device)
 
 
+@publish_inference
 def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
     configure_determinism(config.seed, config.enforce_determinism)
     if config.run.execution.parallel is None:

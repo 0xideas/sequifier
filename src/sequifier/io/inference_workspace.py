@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -241,6 +242,7 @@ def inference_workspace(
     config_files=(),
     replace=False,
     lineage=None,
+    resolved_seed=None,
 ):
     """Stage one invocation. A table directory or rollout manifest commits its result."""
     primary = _entry(_primary(request))
@@ -311,7 +313,9 @@ def inference_workspace(
             config_files or ([config_path] if config_path else [])
         ),
     }
-    if (
+    if resolved_seed is not None:
+        record["seed"] = resolved_seed
+    elif (
         not preview
         and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
     ):
@@ -393,6 +397,23 @@ def inference_workspace(
                 publish(project.root, key, primary, record)
             finally:
                 _active.reset(token)
+
+
+def publish_inference(worker):
+    """Calls using a resolved request replace their previous complete result."""
+
+    @wraps(worker)
+    def execute(config):
+        publication = getattr(config, "_publication", None)
+        if _active.get() is not None or not publication:
+            return worker(config)
+        with inference_workspace(
+            **publication, replace=True, resolved_seed=config.seed
+        ):
+            bind_inference_inputs(config)
+            return worker(config)
+
+    return execute
 
 
 @contextmanager

@@ -34,6 +34,7 @@ from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     inference_table_writer,
     probability_table,
+    publish_inference,
     table_members,
 )
 from sequifier.io.output_paths import inference_part_path
@@ -501,6 +502,7 @@ def _indexed_inference_batches(config):
 
 
 @beartype
+@publish_inference
 def infer_worker(config: ResolvedInferenceConfig):
     """Load data, instantiate models, and run the configured inference mode."""
     indexed = getattr(config, "_indexed_view", None) is not None

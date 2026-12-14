@@ -38,6 +38,7 @@ class InferenceExecutionConfig(ConfigModel):
     input_layout: Literal["auto", "raw", "indexed"] = "auto"
     static_data_path: str | None = None
     mask_column: str | None = None
+    _publication: dict | None = PrivateAttr(default=None)
     _sequence_dependencies: tuple[str, ...] | None = PrivateAttr(default=None)
 
     if TYPE_CHECKING:

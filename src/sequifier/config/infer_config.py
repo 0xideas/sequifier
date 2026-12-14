@@ -419,25 +419,30 @@ def load_inferer_config(
     public_request = REQUESTS.validate_python(
         bind_request_seed(composed, 0) if workspace_stack is not None else composed
     )
+    publication = dict(
+        request=public_request,
+        config_path=config_path,
+        config_files=config_files,
+        authored=composed,
+    )
     workspace = None
     if workspace_stack is not None:
         from sequifier.io.inference_workspace import inference_workspace
 
         workspace = workspace_stack.enter_context(
             inference_workspace(
-                public_request,
-                config_path=config_path,
-                config_files=config_files,
+                **publication,
                 preview=preview,
                 replace=replace,
                 lineage=lineage,
-                authored=composed,
             )
         )
         if workspace is None:
             return None
         public_request.run.reproducibility.seed = workspace.record["seed"]
     config = _resolve_inference_request(public_request, config_path)
+    if workspace is None:
+        config._publication = publication
     if preview and workspace is not None:
         assert workspace.decision is not None
         from sequifier.planning.inference import show_inference_preview
