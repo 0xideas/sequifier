@@ -24,20 +24,14 @@ def auxiliary_outputs(report):
     return outputs
 
 
-def repair_auxiliary(report, paths, checkpoint, project):
-    from sequifier.artifacts.model_artifact import ModelArtifact
-
+def repair_auxiliary(report, paths, artifact_for, project):
     saved = report["computation"]["auxiliary"]
     for path in paths:
         entry = saved[project.name(path)]
         if "json" in entry:
             write_json_atomic(path, entry["json"])
         elif entry.get("backbone"):
-            weights = (
-                checkpoint["recovery"]["last_weights"]
-                if checkpoint["recovery_type"] == "supervised"
-                else ModelArtifact.from_state_dict(checkpoint["model"]).model_state_dict
-            )
+            weights = artifact_for("selected").model_state_dict
             atomic_save(
                 path,
                 {

@@ -22,9 +22,13 @@ def validate_runner_settings(
     if not policy and run.logging.log_interval_iterations is not None:
         raise ValueError("Iteration logging requires a policy phase")
     export = run.export
+    task = export.prediction.onnx_task if export.prediction else None
+    if task == "forecast" and not supervised:
+        raise ValueError("Forecast ONNX export requires a supervised phase")
+    if task == "policy" and not policy:
+        raise ValueError("Policy ONNX export requires a policy phase")
     if (
-        policy
-        and not supervised
+        (task == "policy" or (policy and not supervised))
         and export.prediction
         and export.prediction.onnx
         and export.prediction.onnx.with_dropout

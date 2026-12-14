@@ -44,7 +44,7 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
     strategy = session.strategy
     distributed = strategy.world_size > 1
     state = session.state
-    sequences = CollectedSequences(context, state)
+    sequences = CollectedSequences(context, state) if phase.collection.capture else None
     env_steps = state["env_steps"] if state else 0
     if (
         env_steps
@@ -126,7 +126,7 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
             return {
                 "env_steps": env_steps,
                 "collector": collector.state_dict() if collector.reset_count else None,
-                **sequences.checkpoint(),
+                **(sequences.checkpoint() if sequences is not None else {}),
                 "environment_state": environment_state,
                 "adapter_identity": identity,
             }
@@ -177,7 +177,8 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                 ]
                 collection_seconds = perf_counter() - collection_start
                 session.collection_seconds += collection_seconds
-                sequences.record(buffer)
+                if sequences is not None:
+                    sequences.record(buffer)
                 update_start = perf_counter()
                 record = update_ppo(session, value, buffer)
                 update_seconds = perf_counter() - update_start

@@ -194,6 +194,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         session.step()
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
+            epoch_end=batches.position == 0,
             training={**metrics, "scored_decisions": count},
             evaluate=evaluate,
             checkpoint=lambda: {"batch_order": batches.state_dict()},

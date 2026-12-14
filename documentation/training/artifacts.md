@@ -16,19 +16,24 @@ All paths are relative to `run.project_root` unless absolute.
 The final model and recovery checkpoint paths use the `.pt` extension. Each runner
 publishes the canonical model selected by the final executed phase’s
 `model_selection.handoff`. The backbone repository uses that selection too.
-Set `run.export.selections` to request additional best or last weights. The run
-manifest maps selection names to their PT and ONNX files, including selections
-that refer to the same training step.
+When best and last identify different updates, Sequifier publishes the other
+model beside the selected one. For example, with `handoff: best`, a selected
+`weather.pt` is accompanied by `weather-last.pt`. With `handoff: last`, the
+alternative is `weather-best.pt`. A single update or an unavailable best needs
+only one file. Every configured graph uses the same rule, for example
+`weather.exports/weather-prediction-main.onnx` and
+`weather.exports/weather-last-prediction-main.onnx`. The manifest maps
+equivalent roles to the same files.
 
 ### Recovery and handoff
 
-All three runners write active progress to `<model>-latest.pt`. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner's recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A policy checkpoint carries an additional best candidate only for a potential compatible successor with a different selected transaction or origin.
+All three runners write active progress to `<model>-latest.pt`. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner's recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A compatible successor can carry the best candidate even across an optimizer reset. Exact recovery preserves the last update's optimizer and weights together. A historical best needs only its weights, metric and origin.
 
 Under `checkpoints/<model>/`, Sequifier uses the following paths. Study trials insert `<study>/` before `<model>/`.
 
 | Path | Contents |
 | --- | --- |
-| `<model>-latest.pt` | Latest recovery point, including the terminal handoff when training ends |
+| `<model>-latest.pt` | Rolling recovery point, including the terminal handoff when enabled |
 | `runs/<run-id>/<phase>/handoff-<session-id>.pt` | Completed intermediate phase and its selected executable model |
 | `runs/<run-id>/<phase>/epoch-000005.pt` | Retained supervised epoch 5 |
 | `runs/<run-id>/<phase>/batch-001000.pt` | Retained supervised batch 1000 |
@@ -36,7 +41,22 @@ Under `checkpoints/<model>/`, Sequifier uses the following paths. Study trials i
 
 The writer serializes each recovery point once. A named checkpoint and the rolling name share the file through a hard link. Subsequent saves atomically replace the rolling name. Replaying a retained position preserves the first snapshot at that name. Each session that completes an intermediate phase gets its own handoff, so older checkpoints can still refer to the handoff they consumed. This layout requires hard-link support in the checkpoint directory.
 
-The final scheduled save captures the active phase after its last update. A separate commit records successful finalization. A failure during finalization can resume at the active save. Once the terminal commit succeeds, the public portable model can be regenerated directly from its embedded selection.
+By default `run.recovery.save_final_checkpoint` commits the final recovery
+state to the rolling path. Set it to false to publish the portable models
+without an extra recovery save. The manifest then records a null
+`checkpoint_path`, and the final phase points to the main PT. Earlier
+retained checkpoints and handoffs stay resumable. Keep the published PT
+files for re-export if there is no final checkpoint.
+
+To append work, add new phase names to the end of the completed plan and
+run the original training configuration again. This requires the terminal
+checkpoint. Sequifier preserves that boundary as an intermediate handoff
+before advancing the rolling file. The successor receives the configured
+selection. A compatible optimizer can continue only from a last handoff.
+A stop in the last scheduled phase permits extension. If stopping skipped
+later scheduled phases, start a new run from the selected PT instead.
+A portable PT alone can initialize an independent run with fresh optimizer
+state.
 
 ### Keeping specific updates
 
@@ -44,6 +64,7 @@ Set `checkpoints.keep` on a phase. Positions start at one and reset for each pha
 
 ```yaml
 checkpoints:
+  latest: {epochs: 2, minutes: 15}
   keep:
     epochs: [5, 10]
     batches: [1000, 2500]
@@ -51,7 +72,7 @@ checkpoints:
 
 Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase's batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use `checkpoints.keep.iterations`, for example `[25, 100]`, to keep completed policy transactions. Early stopping can end a phase before a requested position.
 
-Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history and its associated rollout data. An explicit `sequifier purge` removes owned outputs, including retained checkpoints.
+Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history. A pin during collection or a handoff that can restart a consumer keeps the whole collection, including any parts needed by alternate replays. A pin before the producer starts does not by itself keep that producer’s rows. An explicit `sequifier purge` removes owned outputs, including retained checkpoints, while respecting other live users of a collection.
 
 The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.
 
@@ -78,7 +99,8 @@ recovery: <runner-owned recovery state>
 
 The recovery payload retains optimizer, scheduler, sampler, RNG, selection and
 algorithm-specific state. Exact recovery validates the runner type as well as
-the required fields and update settings of the selected runner. A checkpoint cannot resume another runner.
+the required fields and update settings of the selected runner. A completed
+native plan can become the prefix of a mixed plan when you append phases.
 Inference, initialization and analysis use the common embedded `model`, without
 having to parse recovery state or supply training YAML. Loading a checkpoint
 that precedes the first executable model raises an explicit error. A mixed-plan
@@ -91,8 +113,8 @@ and data-loader progress. The following edits are supported on an active run.
 
 | Setting | Resume rule |
 | --- | --- |
-| Logging intervals, class-share columns, rolling checkpoint interval, final export formats | The new settings govern future publications. |
-| Epoch, iteration, batch and timed snapshots | Supervised epoch saves can be rescheduled. Batch-count snapshots require unchanged timing when accumulating gradients, since a snapshot can force an optimizer step. For policy phases, cadence stays fixed when snapshot-triggered evaluation influences training or selection. Supervised integration callbacks retain checkpoint timing, including the rolling timer, because they receive checkpoint events. |
+| Logging intervals, class-share columns, rolling and retained checkpoint schedules, final export formats | The new settings govern future publications. |
+| Epoch, iteration, batch and timed saves | Scheduling does not force evaluation or change optimizer timing. Supervised integration callbacks retain checkpoint timing because they receive checkpoint events. |
 | Evaluation timing | May change for observational evaluation. Early stopping, best-model handoff (including a candidate carried into a later phase), and metric-driven scheduling retain their evaluation timing. Changing observational evaluation can change reported metrics and the best metric seen. |
 | Active phase budget | May extend an unfinished phase or shorten it to a boundary still ahead of saved progress. The applicable clock is epochs, iterations, environment steps, or groups. A OneCycleLR phase retains its budget. Completed and future phases retain theirs. |
 | Loader and cache settings | The RAM limit and offline episode cache size may change. The prepared loader treats zero and one worker as one sample partition. Other worker-count changes alter partitioning. Folder datasets retain their eager or streaming mode. Single-file and indexed datasets use the same loader when the RAM-loading flag changes. |
@@ -111,7 +133,7 @@ Standalone runs publish `checkpoints/<model_name>.json`. Study trials publish
 session, status, completion reason, model, checkpoint and exports.
 
 Each entry in `phases` identifies the phase index, name, algorithm and handoff.
-Its `model_path` locates the selected checkpoint. The entry records the monitor
+Its `model_path` locates the selected checkpoint or the final portable model. The entry records the monitor
 and direction, selected metric, `selected_phase_index`, selected transaction,
 final clocks, provenance and stop scope. Ordinary budget completion uses
 `completion_reason: normal_completion`. Unavailable measurements are null. The Python policy and mixed-run APIs expose
@@ -245,7 +267,10 @@ Every categorical probability part follows its prediction part’s row order.
 The inference batch size controls model execution independently of file boundaries.
 
 Forecast and policy rollout use the shared validated trajectory record.
-Training-time PPO and GRPO publish a sequence manifest with Parquet
-decision parts. When you enable `collection.output.include_scores`, the `__collection` struct holds algorithm-specific diagnostics.
+PPO and GRPO write a collection when a later phase consumes the rows or you
+request `collection.output`. Internal collections live under `checkpoints/`.
+Explicitly published collections live under `rollouts/` and can also serve
+later phases. Read the ordered Parquet parts through the collection manifest.
+See [Reusing rollout data](../rollout.md#reusing-rollout-data). When you enable `collection.output.include_scores`, the `__collection` struct holds algorithm-specific diagnostics.
 The manifest, supervised preprocessing and policy import share the same row
 coordinates.

@@ -2,8 +2,8 @@
 
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import atomic_path
@@ -22,7 +22,12 @@ from sequifier.planning.artifacts import (
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
-from sequifier.planning.ownership import capture_outputs, output_directory, published
+from sequifier.planning.ownership import (
+    capture_outputs,
+    output_directory,
+    publication_workspace,
+    published,
+)
 from sequifier.planning.settings import portable_settings
 
 _DIRECTORY = ".sequifier-inference"
@@ -132,13 +137,9 @@ class InferenceWorkspace:
         )
         self.record["inputs"] = observed_inputs(self.project, self.record)
 
-    def stage_table_sets(self, directories, stack):
+    def stage_table_sets(self, directories):
         for root in directories:
-            output_directory(root.parent)
-            scratch = stack.enter_context(
-                TemporaryDirectory(dir=root.parent, prefix=f".{root.name}.")
-            )
-            staged = Path(scratch) / "tables"
+            staged = self.work / "tables"
             staged.mkdir()
             self.table_sets[root] = staged
 
@@ -241,6 +242,7 @@ def inference_workspace(
     config_files=(),
     replace=False,
     lineage=None,
+    resolved_seed=None,
 ):
     """Stage one invocation. A table directory or rollout manifest commits its result."""
     primary = _entry(_primary(request))
@@ -311,7 +313,9 @@ def inference_workspace(
             config_files or ([config_path] if config_path else [])
         ),
     }
-    if (
+    if resolved_seed is not None:
+        record["seed"] = resolved_seed
+    elif (
         not preview
         and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
     ):
@@ -366,12 +370,9 @@ def inference_workspace(
     parent = primary.parent if manifest else directories[0].parent
     with capture_outputs(project.root, config_path, targets):
         output_directory(parent)
-        with ExitStack() as stage:
-            scratch = stage.enter_context(
-                TemporaryDirectory(prefix=".inference-", dir=parent)
-            )
-            work = InferenceWorkspace(Path(scratch), record, project)
-            work.stage_table_sets(directories, stage)
+        with publication_workspace(targets[0], ".inference") as scratch:
+            work = InferenceWorkspace(scratch, record, project)
+            work.stage_table_sets(directories)
             token = _active.set(work)
             try:
                 yield work
@@ -393,6 +394,23 @@ def inference_workspace(
                 publish(project.root, key, primary, record)
             finally:
                 _active.reset(token)
+
+
+def publish_inference(worker):
+    """Calls using a resolved request replace their previous complete result."""
+
+    @wraps(worker)
+    def execute(config):
+        publication = getattr(config, "_publication", None)
+        if _active.get() is not None or not publication:
+            return worker(config)
+        with inference_workspace(
+            **publication, replace=True, resolved_seed=config.seed
+        ):
+            bind_inference_inputs(config)
+            return worker(config)
+
+    return execute
 
 
 @contextmanager

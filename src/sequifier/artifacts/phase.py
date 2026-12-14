@@ -40,12 +40,21 @@ class PhaseCommit:
 
     result: dict
     policy_selection: dict | None = None
+    collection_snapshot: str | None = None
 
     @classmethod
-    def create(cls, result: PhaseResult, checkpoint, policy_selection=None):
+    def create(
+        cls,
+        result: PhaseResult,
+        checkpoint,
+        policy_selection=None,
+        *,
+        collection_snapshot=None,
+    ):
         return cls(
             {**result.model_dump(mode="json"), "model_path": str(checkpoint)},
             policy_selection,
+            str(collection_snapshot) if collection_snapshot is not None else None,
         )
 
     def as_dict(self):
@@ -122,6 +131,14 @@ class PhasePublication:
     global_step_offset: int = 0
     native_resume: dict | None = None
     following_phase: object | None = None
+    publish_models: Callable | None = None
+
+    def destination(self, config, artifacts, session_id, following, latest):
+        if following is not None:
+            return artifacts.handoff(session_id)
+        if config.run.recovery.save_final_checkpoint:
+            return latest
+        return Path(config.outputs.model_path)
 
     def successor(self, phases, index, outcome):
         if outcome.stop_scope == "end_plan" or outcome.completion_reason is not None:

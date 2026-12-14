@@ -21,6 +21,7 @@ from sequifier.artifacts.resume import (
 )
 from sequifier.artifacts.run_checkpoint import (
     IntegrationState,
+    LoaderState,
     RunCheckpoint,
     RunCheckpointStore,
     load_run_checkpoint,
@@ -50,9 +51,24 @@ class CheckpointCompatibility:
         dependencies: DependencyManifest,
     ) -> None:
         self.validate(checkpoint)
-        dependencies.validate(checkpoint.dependencies)
         state = checkpoint.run_state
         active = len(state["phase_commits"])
+        previous = checkpoint.training_config
+        extending = active == len(previous.training_plan) and active < len(
+            current_config.training_plan
+        )
+        dependencies.validate(checkpoint.dependencies, extending=extending)
+        if extending:
+            from sequifier.artifacts.extension import prefix_items
+
+            current_config = current_config.model_copy(
+                update={
+                    "training_plan": current_config.training_plan[:active],
+                    "dataset_training": prefix_items(
+                        previous.dataset_training, current_config.dataset_training
+                    ),
+                }
+            )
         progress = 0
         if active == state["phase_index"]:
             progress = max(
@@ -147,11 +163,6 @@ class CheckpointCompatibility:
                 },
             },
             "owned_execution": owned_execution,
-            "callback_checkpoint_interval": (
-                config.run.recovery.latest_checkpoint_interval_minutes
-                if callbacks
-                else None
-            ),
             "enforce_determinism": config.run.reproducibility.enforce_determinism,
             "normalization_by_interface": {
                 name: value.model_dump(mode="python")
@@ -175,6 +186,7 @@ class CheckpointService:
     ) -> None:
         self.publication = publication
         self.store = store
+        self.final_models = None
         self.distributed = distributed
         self.random_state = random_state
         self.loader_state = loader_state
@@ -191,6 +203,45 @@ class CheckpointService:
         path = retained or (
             Path(commit.model_path) if commit else self.store.latest_path
         )
+        from sequifier.artifacts.model_selection import model_selections
+        from sequifier.artifacts.reports import HandoffCandidate
+        from sequifier.training.distributed_strategy import on_writer
+
+        def model(weights):
+            return build_model_artifact(
+                run.network,
+                run.config,
+                state_dict=weights,
+                provenance={
+                    "run_id": run.state.run_id,
+                    "session_id": run.state.session_id,
+                },
+            )
+
+        if commit and path == Path(run.config.outputs.model_path):
+            # A portable-only finish has no optimizer capture or checkpoint events.
+            last = self.distributed.capture_model_state(run.network)
+
+            def finish():
+                best = run.state.selection
+                candidate = HandoffCandidate(
+                    phase_index=commit.result["index"],
+                    transaction=run.state.optimizer_step,
+                    weights=last,
+                )
+                selected = best if commit.result["handoff"] == "best" else candidate
+                self.final_models = model_selections(
+                    model(selected.require_weights()).state_dict(),
+                    commit.model_identity,
+                    candidate,
+                    best,
+                )
+                if self.publication.publish_models is not None:
+                    self.publication.publish_models(commit, self.final_models)
+
+            on_writer(self.distributed, finish)
+            return None
+
         access = run.optimization.access(run.network)
         run.integrations.emit(
             CheckpointSaving(access=access, identity=identity, path=path)
@@ -202,19 +253,10 @@ class CheckpointService:
         random_state = self.random_state.gather(self.distributed)
         loader_state = self.loader_state.state_dict(run.datasets)
         integration_state = run.integrations.checkpoint_state_dict()
-        from sequifier.training.distributed_strategy import on_writer
 
         def publish():
             checkpoint = RunCheckpoint(
-                model=build_model_artifact(
-                    run.network,
-                    run.config,
-                    state_dict=model_state,
-                    provenance={
-                        "run_id": run.state.run_id,
-                        "session_id": run.state.session_id,
-                    },
-                ),
+                model=model(model_state),
                 optimization=run.optimization.state_dict(optimizer_state),
                 run_state=run.state.state_dict(),
                 random_state=random_state,
@@ -293,9 +335,14 @@ class CheckpointRestorer:
             )
         run.optimization.optimizer_step = run.state.optimizer_step
         run.integrations.load_state_dict(loaded.checkpoint.integration_state.values)
+        loader_state = loaded.checkpoint.loader_state
+        if len(loaded.checkpoint.training_config.training_plan) < len(run.plan.phases):
+            # Newly added datasets start with their fresh loader state.
+            initial = run.loader_state.state_dict(run.datasets)
+            loader_state = LoaderState({**initial.parts, **loader_state.parts})
         run.loader_state.load_state_dict(
             run.datasets,
-            loaded.checkpoint.loader_state,
+            loader_state,
             resume_from_iterator_start=not run.state.phase_epoch_complete,
         )
 

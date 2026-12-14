@@ -95,6 +95,9 @@ def deliver_receipt(db, project, row):
     name, publication = row["path"], row["id"]
     path = project.path(name)
     record = json.loads(row["receipt"])
+    # The catalog retains recovery JSON. The public report already names
+    # every member and describes its size in outputs.
+    record.get("computation", {}).pop("auxiliary", None)
     if _revision(path) == row["pending"]:
         write_json_atomic(path, record, track=False)
     elif (

@@ -12,10 +12,8 @@ The transformer can be causal or masked (like BERT), emit predictions, autoregre
 
 Scaling across CPUs and GPUs, together with a self-supervised loss, enables the training of foundation models on large amounts of data, that learn general representations of a domain and support multiple downstream applications.
 
-Here'a a high-level overview over the sequifier architecture:
-
 <p align="center">
-  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="70%">
+  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="95%">
 </p>
 
 
@@ -65,7 +63,7 @@ You can of course develop a foundation modelling codebase from scratch with AI. 
 
 ### The 101 tutorial: modelling sleep states
 
-Data science tutorials frequently use the iris or titanic datasets to illustrate the core workflow. We have created a similar tutorial: modelling transitions in sleep phases using sequifier. It is the simplest multivariate use case, with one categorical and one continuous variable, and can be run on almost any machine.
+Data science tutorials frequently use the iris or titanic datasets to illustrate the core workflow. We have created a similar tutorial: [modelling transitions in sleep phases using sequifier](https://github.com/0xideas/sequifier-sleep). It is the simplest multivariate use case, with one categorical and one continuous variable, and can be run on almost any machine.
 
 ### Finding a reproduction of a model from the literature
 

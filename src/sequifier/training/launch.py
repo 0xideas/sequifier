@@ -115,6 +115,8 @@ def train_worker(
                 dist.broadcast_object_list(seed, src=0, group=execution.control_group)
                 if global_rank != 0:
                     config = prepare_locked_run(config, seed[0])
+            from sequifier.training.distributed_strategy import on_writer, strategy_for
+
             if command_identity:
                 from sequifier.planning.training import (
                     freeze_training,
@@ -124,10 +126,6 @@ def train_worker(
                 )
 
                 config._command_identity = command_identity
-                from sequifier.training.distributed_strategy import (
-                    on_writer,
-                    strategy_for,
-                )
 
                 def reconcile():
                     work = training_plan(config)
@@ -170,6 +168,18 @@ def train_worker(
                     and "resolved" not in config._command_identity
                 ):
                     freeze_training(config)
+            else:
+                from sequifier.planning.training import reuse_portable_completion
+
+                if on_writer(
+                    strategy_for(execution, distribution),
+                    lambda: reuse_portable_completion(config),
+                ):
+                    if config.run_mode == "supervised":
+                        return
+                    from sequifier.training.coordinator import published_training_result
+
+                    return published_training_result(config)
             if config.run_mode != "supervised":
                 from sequifier.training.coordinator import execute_policy_plan
 

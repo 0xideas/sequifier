@@ -51,10 +51,29 @@ def prepare_inference(config):
     )
 
 
+def preparation_metadata(config):
+    """Use exactly the frozen transforms used by raw inference."""
+    from sequifier.config.inference_common import ResolvedInferenceModel
+
+    root = Path(config.run.project_root).resolve()
+    if getattr(config, "metadata_config_path", None):
+        return load_dataset_metadata(str(root / config.metadata_config_path)), ()
+    path = root / config.model_path
+    model = ResolvedInferenceModel.load(
+        str(path), interface_name=config.model_interface, task=None
+    )
+    interface = model.execution.interface(model.interface_name)
+    if config.operation == "export_metadata" and interface.policy is None:
+        raise ValueError("Expected a policy-bound model interface")
+    metadata = interface.preprocessing_metadata(
+        model.execution.interface_storage[model.interface_name], raw=True
+    )
+    return metadata, (path, *model.external_files)
+
+
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
-    metadata_path = root / config.metadata_config_path
-    metadata = load_dataset_metadata(str(metadata_path))
+    metadata, _ = preparation_metadata(config)
     return _prepare_inference(
         config,
         metadata=metadata,
@@ -85,8 +104,7 @@ def _prepare_inference(
     transient=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
-    from sequifier.trajectory.sequence_output import ArrivalProjection
-    from sequifier.trajectory.tables import scan_tables
+    from sequifier.trajectory.tables import scan_static, scan_tables
 
     persisted_mask = metadata.raw_mask_column
     if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
@@ -98,11 +116,7 @@ def _prepare_inference(
         with supervised_manifest_input(
             raw_path,
             mask_column=mask_column,
-            direct=not (
-                config.image_paths
-                or config.preconditioning_image_paths
-                or metadata.time_alignment_column
-            ),
+            direct=True,
             static_fields=(
                 []
                 if config.static_data_path
@@ -135,16 +149,19 @@ def _prepare_inference(
     )
     static_path = configured_static if static_fields else None
     manifest = None
+    arrivals = None
     if sequence_table is not None:
-        raw_path, manifest, recorded_static = sequence_table
+        projection, manifest, recorded_static = sequence_table
+        arrivals = projection.apply(scan_tables(projection.paths))
         static_path = static_path or recorded_static
+    recorded_manifest = None if configured_static else manifest
     if static_columns and static_path is None:
         raise ValueError(
             "Raw inference with static model inputs requires a static data table"
         )
-    if isinstance(raw_path, ArrivalProjection):
-        files = []
-        schemas = [raw_path.apply(scan_tables(raw_path.paths)).collect_schema()]
+    if arrivals is not None:
+        files = [str(raw_path)]
+        schemas = [arrivals.collect_schema()]
     else:
         files = (
             [str(raw_path)]
@@ -224,7 +241,8 @@ def _prepare_inference(
 
         prefix_available = metadata.preconditioning_image is None or (
             static_path
-            and PREFIX_IMAGE in scan_tables((Path(static_path),)).collect_schema()
+            and PREFIX_IMAGE
+            in scan_static((Path(static_path),), recorded_manifest).collect_schema()
         )
         inline_media = bool(media_columns <= available and prefix_available)
     sequence_provenance = dict((manifest or {}).get("provenance", {}))
@@ -235,10 +253,15 @@ def _prepare_inference(
             if physical in available
         }
     if sequence_table is not None and (
-        isinstance(raw_path, ArrivalProjection) or depth or inline_media
+        inline_media
+        or not (
+            config.image_paths
+            or config.preconditioning_image_paths
+            or metadata.time_alignment_column
+        )
     ):
         return _prepare_structured_rollout(
-            raw_path,
+            sequence_table[0],
             static_path,
             destination,
             metadata,
@@ -247,6 +270,7 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
+            recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
             transient=transient,
         )
@@ -278,24 +302,28 @@ def _prepare_inference(
                 },
                 "max_target_offset": metadata.max_target_offset,
                 "normalize_real_columns": metadata.normalize_real_columns,
-                "static_data_path": str(static_path)
-                if static_path and static_columns
+                "static_data_path": str(configured_static)
+                if configured_static and static_columns
                 else None,
                 "depth_layouts": input_layouts,
                 "image_sources": image_sources,
                 "preconditioning_image": prefix,
                 "time_alignment_column": metadata.time_alignment_column,
                 "mask_column": mask_column,
-                "indexed_output_path": str(destination),
+                "storage": "indexed",
+                "output_path": str(destination),
                 "indexed_passthrough": sorted(set(passthrough_columns)),
             }
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
         metadata = metadata.model_copy(update={"static_columns": static_columns})
-        Preprocessor(options, input_files=files).prepare_prediction(
-            writer, sequence_provenance, metadata
-        )
+        if static_path and static_columns:
+            options.static_data_path = str(static_path)
+        preprocessor = Preprocessor(options, input_files=files)
+        preprocessor.arrivals = arrivals
+        preprocessor.arrival_manifest = recorded_manifest
+        preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
     return writer.prediction_view()
 
 
@@ -356,7 +384,7 @@ def _encode_recorded_features(rows, columns, metadata):
 
 
 def _prepare_structured_rollout(
-    source,
+    projection,
     static_path,
     destination,
     metadata,
@@ -366,6 +394,7 @@ def _prepare_structured_rollout(
     inline_media,
     *,
     static_columns,
+    recorded_manifest=None,
     sequence_provenance=None,
     transient=False,
 ):
@@ -373,8 +402,7 @@ def _prepare_structured_rollout(
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import select_static_rows
-    from sequifier.trajectory.sequence_output import ArrivalProjection
-    from sequifier.trajectory.tables import IndexedTable, scan_tables
+    from sequifier.trajectory.tables import IndexedTable, scan_static, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
         raise ValueError(
@@ -384,11 +412,6 @@ def _prepare_structured_rollout(
     extra = image_columns(metadata.image_sources) | {
         depth_mask_metadata_key(name) for name in layouts.root
     }
-    projection = (
-        source
-        if isinstance(source, ArrivalProjection)
-        else ArrivalProjection((source,), {}, None)
-    )
     scan = scan_tables(projection.paths)
     schema = projection.apply(scan).collect_schema()
     required = {*extra, *columns, *passthrough}
@@ -407,7 +430,7 @@ def _prepare_structured_rollout(
     if required_static:
         if static_path is None:
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
-        source = scan_tables((Path(static_path),))
+        source = scan_static((Path(static_path),), recorded_manifest)
         if set(required_static) - set(source.collect_schema().names()):
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
         static = source.select("sequenceId", *required_static).collect()
@@ -519,19 +542,8 @@ def export_policy_metadata(config):
 
 def write_policy_metadata(config):
     """Export the frozen contract of a policy trained before explicit preparation."""
-    from sequifier.config.inference_common import ResolvedInferenceModel
-
     root = Path(config.run.project_root)
-    path = root / config.model_path
-    model = ResolvedInferenceModel.load(
-        str(path), interface_name=config.model_interface, task="policy"
-    )
-    interface = model.execution.interface(model.interface_name)
-    if interface.policy is None:
-        raise ValueError("Expected a policy-bound model interface")
-    metadata = interface.preprocessing_metadata(
-        model.execution.interface_storage[model.interface_name], raw=True
-    )
+    metadata, _ = preparation_metadata(config)
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:

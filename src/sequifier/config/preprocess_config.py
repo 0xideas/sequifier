@@ -71,7 +71,9 @@ def rollout_preprocessing_config(
         select_policy_input(values, manifest, source_format="sequifier.sequence-data")
         return PreparePolicyConfig.model_validate(values)
     values.update(
-        indexed_output_path=str(directory), preprocessing_data_path=str(manifest)
+        storage="indexed",
+        output_path=str(directory),
+        preprocessing_data_path=str(manifest),
     )
     return PreprocessorModel.model_validate(values)
 
@@ -114,7 +116,9 @@ class PrepareInferenceConfig(ConfigModel):
     operation: Literal["prepare_inference"]
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
     preprocessing_data_path: str
-    metadata_config_path: str
+    metadata_config_path: str | None = None
+    model_path: str | None = None
+    model_interface: str | None = None
     output_path: str
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     static_data_path: str | None = None
@@ -125,6 +129,12 @@ class PrepareInferenceConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_column_roles(self):
+        if bool(self.model_path) == bool(self.metadata_config_path):
+            raise ValueError(
+                "Provide exactly one of metadata_config_path and model_path"
+            )
+        if self.model_interface and not self.model_path:
+            raise ValueError("model_interface requires model_path")
         validate_column_names(
             self.passthrough_columns,
             "passthrough_columns",
@@ -157,7 +167,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     read_format: str = "csv"
     write_format: str = "parquet"
     output_path: str | None = Field(default=None, min_length=1)
-    indexed_output_path: str | None = Field(default=None, min_length=1)
+    storage: Literal["windows", "indexed"] = "windows"
     embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
@@ -191,58 +201,14 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
     @model_validator(mode="after")
     def validate_resources(self):
-        from sequifier.io.sample_order import curriculum_columns
+        from sequifier.config.splits import validate_preprocessing_columns
 
-        for field in (
-            "selected_columns",
-            "column_data_types",
-            "categorical_columns",
-            "real_columns",
-            "cardinality_config",
-            "use_precomputed_maps",
-            "static_categorical_columns",
-            "static_real_columns",
-        ):
-            validate_column_names(getattr(self, field) or (), field)
-        validate_column_names(
-            self.indexed_passthrough,
-            "indexed_passthrough",
-            allowed=("__collection",),
-        )
-        for field in ("split_column", "time_alignment_column", "mask_column"):
-            if name := getattr(self, field):
-                validate_column_names(
-                    [name],
-                    field,
-                )
-        validate_column_names(
-            curriculum_columns(self.curriculum_column), "curriculum_column"
-        )
-        if self.output_path and self.indexed_output_path:
+        validate_preprocessing_columns(self)
+        if self.storage == "indexed" and not self.output_path:
+            raise ValueError("Indexed preprocessing requires output_path")
+        if self.storage == "windows" and (self.embed_media or self.indexed_passthrough):
             raise ValueError(
-                "Choose output_path for windows or indexed_output_path for sequences"
-            )
-        if self.embed_media and self.indexed_output_path is None:
-            raise ValueError("embed_media requires indexed_output_path")
-        if self.indexed_passthrough and self.indexed_output_path is None:
-            raise ValueError("indexed_passthrough requires indexed_output_path")
-        passthrough = set(self.indexed_passthrough)
-        reserved = {
-            "",
-            "sequenceId",
-            "itemPosition",
-            self.mask_column,
-            self.split_column,
-            self.time_alignment_column,
-            *curriculum_columns(self.curriculum_column),
-            *(layout.position_column for _, layout in self.depth_layouts.items()),
-            *self.depth_layouts.deep_columns,
-        }
-        if len(passthrough) != len(self.indexed_passthrough) or reserved & passthrough:
-            raise ValueError("Indexed passthrough must name distinct auxiliary columns")
-        if conflicts := passthrough.intersection(self.selected_columns or ()):
-            raise ValueError(
-                f"Columns cannot be selected features and passthrough: {sorted(conflicts)}"
+                "embed_media and indexed_passthrough require indexed storage"
             )
         return self
 
@@ -274,35 +240,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
             raise ValueError(
                 "static_data_path must name an existing CSV or Parquet file"
             )
-        if set(self.static_categorical_columns) & set(self.static_real_columns):
-            raise ValueError("Static categorical and real columns must be disjoint")
-        if len(self.static_categorical_columns) != len(
-            set(self.static_categorical_columns)
-        ) or len(self.static_real_columns) != len(set(self.static_real_columns)):
-            raise ValueError("Static column roles must not contain duplicates")
-        if any(
-            not name or name == "sequenceId"
-            for name in self.static_categorical_columns + self.static_real_columns
-        ):
-            raise ValueError(
-                "Static column roles cannot name sequenceId or an empty column"
-            )
         return self
-
-    @field_validator("curriculum_column")
-    @classmethod
-    def validate_curriculum_columns(cls, value):
-        columns = [value] if isinstance(value, str) else value
-        if columns is not None and (
-            not columns
-            or any(not column for column in columns)
-            or any(
-                column.startswith("__sequifier_curriculum_value_") for column in columns
-            )
-            or len(columns) != len(set(columns))
-        ):
-            raise ValueError("curriculum_column must contain unique, non-empty names")
-        return value
 
     @field_validator("preprocessing_data_path", "static_data_path", mode="before")
     @classmethod
@@ -342,7 +280,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @classmethod
     @beartype
     def validate_format2(cls, v: bool, info: Any):
-        if info.data.get("indexed_output_path"):
+        if info.data.get("storage") == "indexed":
             return v
         write_format = info.data.get("write_format")
 
@@ -354,7 +292,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
         if (
             write_format == "parquet"
             and v is True
-            and not info.data.get("indexed_output_path")
+            and info.data.get("storage") != "indexed"
         ):
             warnings.warn(
                 "Training on distributed data in parquet format takes significantly more CPU per GPU than with 'pt'. Inferring on distributed data in parquet is less efficient than with 'pt'"
@@ -373,7 +311,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_output_format(self):
         # Field validators do not run for an omitted, defaulted merge_output.
         if (
-            not self.indexed_output_path
+            self.storage != "indexed"
             and self.write_format == "pt"
             and self.merge_output
         ):
@@ -443,15 +381,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
         self.validate_split_method()
         if self.split_method == "value_cutoff":
-            if self.split_column == self.mask_column:
-                raise ValueError("split_column cannot also be mask_column")
-            curriculum_columns = (
-                [self.curriculum_column]
-                if isinstance(self.curriculum_column, str)
-                else self.curriculum_column or []
-            )
-            if self.split_column in curriculum_columns:
-                raise ValueError("split_column cannot also be a curriculum_column")
             temporal_columns = {
                 column
                 for column, dtype in (self.column_data_types or {}).items()
@@ -475,7 +404,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
             if self.mask_column is not None or (
-                not self.indexed_output_path
+                self.storage != "indexed"
                 and (self.write_format != "pt" or self.merge_output)
             ):
                 raise ValueError(
@@ -496,25 +425,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 raise ValueError(
                     "Depth position columns are coordinates, not selected features or column_data_types"
                 )
-        if self.mask_column in ("sequenceId", "itemPosition"):
-            raise ValueError("mask_column cannot be sequenceId or itemPosition")
-        curriculum_columns = (
-            [self.curriculum_column]
-            if isinstance(self.curriculum_column, str)
-            else self.curriculum_column or []
-        )
-        if set(curriculum_columns) & {"sequenceId", "itemPosition"}:
-            raise ValueError("curriculum_column cannot be sequenceId or itemPosition")
-        if curriculum_columns and (
-            self.mask_column in curriculum_columns
-            or set(curriculum_columns)
-            & {layout.position_column for _, layout in self.depth_layouts.items()}
-            or set(curriculum_columns) & set(self.depth_layouts.deep_columns)
-        ):
-            raise ValueError(
-                "curriculum_column cannot also be a mask or depth feature/position "
-                "column"
-            )
         self.validate_window_placement()
         if self.prediction_aligned_splits and self.allow_sequence_splitting:
             raise ValueError(

@@ -8,7 +8,7 @@ from sequifier.planning.settings import OPAQUE_FIELDS, PATH_FIELDS
 
 # Runtime configs contain both project-bound paths and paths relative to a dataset.
 # Mark the former so loading a checkpoint preserves the base of each reference.
-_PATH_VALUES = PATH_FIELDS | {"project_root"}
+_PATH_VALUES = PATH_FIELDS | {"project_root", "collection_snapshot"}
 _INVENTORIES = {"dependencies", "data_identity"}
 _OPAQUE = OPAQUE_FIELDS | {
     "command_identity",

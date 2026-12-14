@@ -38,7 +38,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
     session = PhaseSession(context)
     strategy = session.strategy
     state = session.state
-    sequences = CollectedSequences(context, state)
+    sequences = CollectedSequences(context, state) if phase.collection.capture else None
     groups, env_steps = (state["groups"], state["env_steps"]) if state else (0, 0)
     restart_stream = state["restart_stream"] if state else 0
     if (
@@ -141,7 +141,8 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 executed = int(strategy.sum(executed))
                 collection_seconds = perf_counter() - collection_start
                 update_start = perf_counter()
-                sequences.record(buffer)
+                if sequences is not None:
+                    sequences.record(buffer)
                 record = update_grpo(session, buffer)
                 if actor.device.type == "cuda":
                     torch.cuda.synchronize(actor.device)
@@ -212,7 +213,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     env_steps=env_steps,
                     adapter_identity=identity,
                     restart_stream=restart_stream,
-                    **sequences.checkpoint(),
+                    **(sequences.checkpoint() if sequences is not None else {}),
                 ),
             )
             logger.debug(

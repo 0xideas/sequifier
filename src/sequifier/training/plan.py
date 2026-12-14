@@ -31,7 +31,6 @@ class BatchUpdate:
     accumulated: int
     flush_before: bool
     step_after: bool
-    snapshot: bool
 
 
 class CompiledSupervisedPhase(ResolvedTrainingPhase):
@@ -60,21 +59,15 @@ class CompiledSupervisedPhase(ResolvedTrainingPhase):
         dataset: str,
         *,
         last_batch: bool,
-        batches_since_snapshot: int,
     ) -> BatchUpdate:
         """Plan the current batch against gradients still pending from earlier batches."""
-        interval = self.checkpoints.snapshot_interval_batches
-        snapshot = interval is not None and batches_since_snapshot >= interval
         flush_before = pending is not None and pending.dataset != dataset
         accumulated = 1 if pending is None or flush_before else pending.accumulated + 1
         return BatchUpdate(
             dataset=dataset,
             accumulated=accumulated,
             flush_before=flush_before,
-            step_after=accumulated >= self.accumulation_batches
-            or last_batch
-            or snapshot,
-            snapshot=snapshot,
+            step_after=accumulated >= self.accumulation_batches or last_batch,
         )
 
 

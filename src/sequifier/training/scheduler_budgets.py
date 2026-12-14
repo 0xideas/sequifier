@@ -22,18 +22,15 @@ def _phase_update_budget(config, parts, phase):
         raise ValueError(
             f"{phase.name}: checkpoints.keep.batches exceeds the phase budget"
         )
-    since_snapshot = 0
     updates = 0
     for epoch in range(1, phase.budget.epochs + 1):
         pending = None
         streams = [repeat(dataset, count) for dataset, count in sources]
         for batch, dataset in enumerate(scheduler.iter_epoch(epoch, streams), 1):
-            since_snapshot += 1
             update = phase.batch_update(
                 pending,
                 dataset,
                 last_batch=batch == total_batches,
-                batches_since_snapshot=since_snapshot,
             )
             position = (epoch - 1) * total_batches + batch
             if position in kept and not update.step_after:
@@ -42,8 +39,6 @@ def _phase_update_budget(config, parts, phase):
                 )
             updates += int(update.flush_before) + int(update.step_after)
             pending = None if update.step_after else update
-            if update.snapshot:
-                since_snapshot = 0
     return updates
 
 

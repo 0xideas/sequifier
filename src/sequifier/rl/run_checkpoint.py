@@ -34,6 +34,17 @@ def validate_policy_resume(config, current, saved, payload):
     from sequifier.artifacts.resume import normalize_phases, validate_budget_changes
 
     active = len(payload["completed"])
+    extending = active == len(saved["phases"]) and active < len(current["phases"])
+    if extending:
+        from sequifier.artifacts.extension import prefix_settings
+
+        current = {
+            **current,
+            "phases": current["phases"][:active],
+            "resume_settings": prefix_settings(
+                saved["resume_settings"], current["resume_settings"]
+            ),
+        }
     state = payload["phase_state"]
     if payload["stopped"] or (state is not None and state["stopping"]["triggered"]):
         active = None
@@ -60,7 +71,9 @@ def validate_policy_resume(config, current, saved, payload):
             == config.parent._command_identity["effective"]
         )
     )
-    if not same_command:
+    # The coordinator checks the parent plan for a mixed extension. Native
+    # policy checkpoints predate the added supervised execution settings.
+    if not same_command and not (extending and config.parent.run_mode != "policy"):
         require_equal(
             saved["resume_settings"],
             current["resume_settings"],
@@ -122,6 +135,7 @@ class RunCheckpoint:
         run_id=None,
         previous_commit=None,
         envelope=None,
+        strategy=None,
     ):
         if envelope is None:
             path = select_run_checkpoint(
@@ -129,9 +143,14 @@ class RunCheckpoint:
             )
             if path is None:
                 return None
+            from sequifier.artifacts.extension import load_for_execution
             from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
 
-            envelope = load_checkpoint_for_plan(path, config.project_root)
+            envelope = (
+                load_for_execution(path, config.parent, strategy)
+                if strategy is not None
+                else load_checkpoint_for_plan(path, config.project_root)
+            )
         payload = recovery_payload(envelope, "policy")
         if run_id is not None and payload["run_id"] != run_id:
             if config.resume.policy == "required":
@@ -159,8 +178,23 @@ class RunCheckpoint:
             )
             if data_identity is not None:
                 checkpoint.validate_dependencies(data_identity)
+            if len(saved_plan["phases"]) != len(checkpoint.data_contract):
+                raise ValueError("Policy recovery has inconsistent data partitions")
             checkpoint.command_identity = config.parent._command_identity
             checkpoint.plan = plan
+            if len(saved_plan["phases"]) < len(config.phases):
+                checkpoint.stopped = False
+                next_phase = config.phases[checkpoint.phase_index]
+                if next_phase.optimizer_state == "continue":
+                    final = payload["final_state"]
+                    checkpoint.continuation = {
+                        "algorithm": config.phases[
+                            checkpoint.phase_index - 1
+                        ].algorithm,
+                        "networks": final["networks"],
+                        "optimization": final["optimization"],
+                        "trainable_parameters": final["trainable_parameters"],
+                    }
             checkpoint.validate(config, previous_commit=previous_commit)
             require_phase_boundary(envelope, checkpoint.phase_boundary())
             return checkpoint
@@ -172,6 +206,29 @@ class RunCheckpoint:
 
         if changed := differences(self.data_identity, data_identity):
             raise ValueError(f"Training inputs changed: {changed}")
+
+    def restore_inputs(self, dependencies, adapters, data):
+        """Verify original phase inputs before binding any appended phases."""
+        from sequifier.artifacts.extension import prefix_items
+
+        count = len(self.data_contract)
+        if count < len(data):
+            self.validate_dependencies(
+                prefix_items(self.data_identity, dependencies.identity)
+            )
+            require_equal(
+                prefix_items(self.adapter_contract, adapters),
+                self.adapter_contract,
+                "resume.environments",
+            )
+            self.data_identity = dependencies.identity
+            self.input_selection = dependencies.selection()
+            self.adapter_contract = adapters
+        else:
+            self.validate_dependencies(dependencies.identity)
+            require_equal(adapters, self.adapter_contract, "resume.environments")
+        require_equal(data[:count], self.data_contract, "resume.partitions")
+        self.data_contract = data
 
     def validate(self, config, *, previous_commit=None):
         validate_finite_state(self.incoming_actor, "incoming_actor")
@@ -276,6 +333,8 @@ class RunCheckpoint:
         """Capture the run and its algorithm-owned recovery state."""
         self.random_by_rank = random_by_rank
         self.phase_state = state
+        if state is not None:
+            self.continuation = None
         model = model or ModelArtifact(
             ContractVersions.MODEL_ARTIFACT,
             self.representation.execution,
@@ -309,6 +368,9 @@ class RunCheckpoint:
             result,
             checkpoint,
             candidate_record(execution.best, evaluation, result, following),
+            collection_snapshot=execution.collection.snapshot
+            if execution.collection
+            else None,
         )
         self.completed.append(commit)
         self.stopped = result.stop_scope == "end_plan"

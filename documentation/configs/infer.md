@@ -54,7 +54,9 @@ run:
 
 Each slot loads the same model. PT inference runs eagerly for every task. Forecast and embedding workers score consecutive
 input batches round-robin. The parent writes results in source order. Keep the
-device list and seed fixed to replay sampling or dropout.
+model path, device list, batch size and seed fixed to replay sampling or dropout.
+Forecast and embedding workers derive their seeds from the run seed, model path
+and slot index. Each process seeds PyTorch and ONNX Runtime before model execution.
 
 For offline policy inference, each device slot loads the selected actor. The
 coordinator builds complete decision histories and distributes consecutive batches
@@ -71,8 +73,15 @@ size and device type. A rollout from a single seed executes sequentially.
 > `run.execution.device: cuda` alone does not enable GPU inference. See the
 > [ONNX Runtime CUDA compatibility guide](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html).
 
-PT is the default training export. Supervised and policy runs can also export ONNX graphs.
-Both formats embed the selected interface’s execution contract and fitted preprocessing metadata. Select an existing dataset view with an optional training route.
+Training exports a PT model for inference. If ONNX is enabled, each graph uses
+the same model stem followed by the purpose and interface. For example, when
+`event-model.pt` holds the best weights and the last update was different,
+`event-model-last.pt` has a matching graph at
+`event-model.exports/event-model-last-prediction-main.onnx`. When the best
+and last updates coincide, only the unqualified model and its graphs exist.
+
+Both formats embed the execution contract and fitted preprocessing metadata.
+Select an existing dataset view with an optional training route.
 
 ```yaml
 task: forecast
@@ -82,7 +91,7 @@ run:
     device: cuda
 artifact:
   paths:
-  - models/event-model.exports/event-model-selected-prediction-main.onnx
+  - models/event-model.exports/event-model-prediction-main.onnx
 input:
   training_route:
     config_path: configs/train.yaml
@@ -287,7 +296,7 @@ run:
     seed: 1010
 artifact:
   paths:
-  - models/item-model.exports/item-model-selected-prediction-main.onnx
+  - models/item-model.exports/item-model-prediction-main.onnx
 input:
   path: data/raw-items/raw-items-split2
   read_format: pt
@@ -376,6 +385,8 @@ values throughout its valid history. A policy reset requires concrete current an
 static inputs and can retain earlier masked observations in its model context. Both accept `rollout.seed` with
 `sequenceId` and `itemPosition`. As an alternative, policies accept a zero-based
 `seed_row_index` and forecasts accept a zero-based `seed_window_index`.
+Policy rollouts store action log probabilities only when `rollout.output.include_scores` is enabled.
+
 Set `rollout.output.manifest_path` to publish the trajectory dataset. The seed origin
 records the selected coordinates. [Rollout guide](../rollout.md)
 
@@ -446,8 +457,10 @@ manifest's action column mapping to read the incoming action at the current posi
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
 table when the selected model uses static columns. A recorded rollout can supply these
-columns and an inline preconditioning image from its own static table. Use `operation: export_metadata` when you need a policy’s frozen
-metadata as a separate JSON file for standalone preprocessing.
+columns and an inline preconditioning image from its recorded static data.
+For repeated inference, [prepare the inputs](preprocess.md) with
+`operation: prepare_inference` and `model_path`. Add `model_interface` to
+choose the actor on a multi-interface model.
 
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set

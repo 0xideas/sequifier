@@ -32,7 +32,12 @@ from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
-from sequifier.io.sequence import ordered_sequence_rows, select_static_rows
+from sequifier.io.sequence import (
+    INLINE_STATIC_LIMIT,
+    inline_static_records,
+    ordered_sequence_rows,
+    select_static_rows,
+)
 from sequifier.io.values import is_integer
 from sequifier.io.window_placement import PredictionAlignment, WindowRange
 
@@ -165,6 +170,7 @@ class IndexedSequenceWriter:
         self.static = _ShardBuffer(self.root, "static/part")
         self.shards = self.items.shards
         self.static_path = None
+        self.static_records = None
         self.media = None
 
     def __enter__(self):
@@ -180,7 +186,16 @@ class IndexedSequenceWriter:
 
             self.media = EmbeddedMedia(binding, config.project_root)
 
-    def add(self, items, ranges, *, episode_id=None, group_id=None, trajectory=None):
+    def add(
+        self,
+        items,
+        ranges,
+        *,
+        episode_id=None,
+        group_id=None,
+        trajectory=None,
+        aliases=None,
+    ):
         items = ordered_sequence_rows(items)
         ids = items["sequenceId"].unique()
         if len(ids) != 1 or not ids.dtype.is_integer() or ids.null_count():
@@ -188,13 +203,22 @@ class IndexedSequenceWriter:
         sequence = int(ids.item())
         if sequence in self.sequences:
             raise ValueError(f"Duplicate indexed sequence {sequence}")
-        record = {"position": int(items["itemPosition"][0]), "length": len(items)}
+        record: dict = {"position": int(items["itemPosition"][0]), "length": len(items)}
         if episode_id is not None:
             record["episode_id"] = episode_id
         if group_id is not None:
             record["group_id"] = group_id
         if trajectory:
             record["trajectory"] = trajectory
+        if aliases:
+            resets = {
+                alias: items[alias][0]
+                for alias, source in aliases.items()
+                if items[alias][0] != items[source][0]
+            }
+            if resets:
+                record["initial_values"] = resets
+            items = items.drop(list(aliases))
         self.sequences[sequence] = record
         for split, (low, high) in ranges.items():
             self.split_ranges.setdefault(str(split), []).append((sequence, low, high))
@@ -228,9 +252,16 @@ class IndexedSequenceWriter:
                     schema={"sequenceId": pl.Int64},
                 )
             )
-        if self.transient and not self.static.shards and self.static.tables:
-            self.buffered_static = pl.DataFrame(pa.concat_tables(self.static.tables))
-        else:
+        if not self.static.shards and self.static.tables:
+            table = pa.concat_tables(self.static.tables)
+            if self.transient:
+                self.buffered_static = pl.DataFrame(table)
+            elif (
+                table.nbytes <= INLINE_STATIC_LIMIT
+                and PREFIX_IMAGE not in table.column_names
+            ):
+                self.static_records = inline_static_records(table.to_pylist())
+        if self.buffered_static is None and not self.static_records:
             self.static.flush()
         self.files.extend(self.root / name for name in self.items.shards)
         static_files = [self.root / name for name in self.static.shards]
@@ -295,6 +326,8 @@ class IndexedSequenceWriter:
                 {str(path.relative_to(self.root)) for path in self.files}
             ),
         }
+        if self.static_records:
+            manifest["static_records"] = self.static_records
         if provenance is not None:
             manifest["provenance"] = provenance
         if self.transient:
@@ -383,8 +416,27 @@ class IndexedView:
             "ranges": ranges,
             "shards": parts,
         }
+        static = None
+        if records := dataset.get("static_records"):
+            from sequifier.helpers import polars_dtype_from_name
+
+            types = dataset["metadata"]["column_data_types"]
+            static = pl.DataFrame(
+                records,
+                schema_overrides={
+                    "sequenceId": pl.Int64,
+                    **{
+                        column: polars_dtype_from_name(types[column])
+                        for column in dataset["metadata"]["static_columns"]
+                    },
+                },
+            )
         return cls(
-            manifest.with_name(f"{manifest.name}#{name}"), manifest, view, dataset
+            manifest.with_name(f"{manifest.name}#{name}"),
+            manifest,
+            view,
+            dataset,
+            buffered_static=static,
         )
 
     @property
@@ -538,6 +590,10 @@ class IndexedView:
             if isinstance(shard, ParquetRows)
         )
         for source in metadata.image_sources.values():
+            if source.video_index_paths and not set(locations).issubset(
+                source.video_index_paths
+            ):
+                raise ValueError(f"{self.path}: incomplete video indexes")
             indexes = [source.time_index_path, *source.video_index_paths.values()]
             if metadata.indexed_inline_media == bool(source.path) or (
                 metadata.indexed_inline_media and any(indexes)
@@ -722,9 +778,21 @@ class IndexedView:
             names = self.item_shards[spans[first_span][2]].columns
             columns = ["sequenceId", *names, *aliases]
         selected = [name for name in columns if name not in exclude]
+        record = self.dataset["sequences"][str(sequence)]
+        constants = {
+            "sequenceName": record.get("episode_id"),
+            "groupId": record.get("group_id"),
+        }
+        constants = {
+            key: value
+            for key, value in constants.items()
+            if key not in self.item_shards[spans[first_span][2]].columns
+        }
         physical = list(
             dict.fromkeys(
-                aliases.get(name, name) for name in selected if name != "sequenceId"
+                aliases.get(name, name)
+                for name in selected
+                if name != "sequenceId" and name not in constants
             )
         )
         frames = []
@@ -744,11 +812,20 @@ class IndexedView:
                 frame.select(
                     pl.repeat(sequence, right - left, dtype=pl.Int64).alias(column)
                     if column == "sequenceId"
+                    else pl.repeat(
+                        constants[column], right - left, dtype=pl.String
+                    ).alias(column)
+                    if column in constants
                     else pl.col(aliases.get(column, column)).alias(column)
                     for column in selected
                 )
             )
-        return frames[0] if len(frames) == 1 else pl.concat(frames)
+        result = frames[0] if len(frames) == 1 else pl.concat(frames)
+        if low == record["position"]:
+            for key, value in record.get("initial_values", {}).items():
+                if key in selected:
+                    result[0, key] = value
+        return result
 
     def tensor_batches(
         self, metadata, columns, width, entries=None, *, partition=(0, 1)

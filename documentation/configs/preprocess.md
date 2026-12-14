@@ -16,6 +16,8 @@ Values passed on the command line override the YAML before validation.
 | :--- | :--- |
 | `--seed` | Integer run seed, or `random` to resolve a fresh seed once. Affects `between_sequence` split assignment. |
 | `--preprocessing-data-path` | Overrides `preprocessing_data_path`. For `import_sequences` and `prepare_policy`, replaces the configured source location while preserving feature bindings. A committed sequence manifest supplies its own encoding and episode boundaries. |
+| `--storage` | Select `windows` or `indexed` for supervised preparation. |
+| `--output-path` | Override the destination of the selected operation. |
 | `--selected-columns` | Overrides `selected_columns` with a space-separated list. Use `None` to process all columns. |
 
 ## Composable Configuration Files
@@ -42,7 +44,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
 | `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
 | `write_format` | `str` | No | `parquet` | Format of output data (`csv`, `parquet`, `pt`). |
-| `output_path` | `str` | No | `data/[NAME]` | Directory containing materialized splits, their metadata and any static or media indexes. Use a destination separate from the input directory. |
+| `storage` | `str` | No | `windows` | Select materialized `windows` or an `indexed` sequence store. |
+| `output_path` | `str` | For indexed storage | `data/[NAME]` for windows | Directory for the dataset, metadata and any static or media indexes. |
 | `merge_output` | `bool` | No | `true` | Whether to merge split files into single files or keep them sharded. |
 
 
@@ -53,14 +56,17 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 >   * If `write_format` is **`csv`**, `merge_output` must be **`true`**.
 > For distributed training, `merge_output` must be set to **`false`**.
 
-Static columns are read from `static_data_path`, not `selected_columns` or the
-sequence rows. The static table may reside in the sequence input folder; it is
+An explicit `static_data_path` supplies the static features and takes precedence
+over recorded features in a sequence manifest. Sequence names and groups still
+come from the recording. When either static role list is provided, the two lists
+together select the static features. Otherwise the available features are inferred. The static table may reside in the sequence input folder; it is
 excluded from sequence-file discovery. Each selected sequence needs one row. Additional sequence IDs are ignored. Its `sequenceId` column must be an
 integer without nulls. Static feature columns must have finite,
 non-null values and must not share names with temporal columns. Categorical
 maps and real normalization are fitted using sequences represented in training
 split 0, unless `normalize_on_all_data` is enabled. The processed feature
-table has one row per sequence and is referenced by the generated metadata.
+table has one row per sequence. Indexed datasets keep small scalar tables in
+`dataset.json` and write larger or nested tables to Parquet.
 
 ### Image and video sources
 
@@ -158,8 +164,8 @@ item and preconditioning images once per sequence in the static table.
 
 Each source can set `resize_size` (default 256) and `crop_size` (default 224).
 Sequifier resizes images by their shorter edge and then center crops them.
-For reference-backed views, preprocessing writes a versioned index for each
-source video beside the processed data and records its path in metadata. Each index contains frame
+For reference-backed video, preprocessing writes one index per view beside
+the processed data and records its path in metadata. The index contains each sequence's frame
 timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
@@ -285,7 +291,7 @@ PT output.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment
-rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
+rollouts, set `storage: indexed` and `output_path`. The indexed store writes each selected temporal feature in model space
 and each static feature once per sequence. Each split records its item ranges.
 Readers derive window coordinates from those ranges and the window placement
 settings. They use the fitted metadata to recover input units at the precision of the stored
@@ -456,7 +462,7 @@ To use a static vocabulary:
 After running `preprocess`, the following are generated:
 
 1.  **Data Files:** Located in `data/[NAME]/` by default, or in the configured `output_path`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
-2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`.
+2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`. Each unmerged split folder includes its own shard inventory and fitted transforms so inference can validate it independently of the parent directory.
       * **Crucial:** This file contains the integer mappings for categorical variables (`id_maps`), statistics for real variables (`selected_columns_statistics`), and whether those variables were normalized (`normalize_real_columns`).
       * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. Training embeds the fitted preprocessing metadata and available split paths in each exported model.
 
@@ -566,9 +572,9 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 It accepts a `source`, a model-independent `policy_binding` and an `output_path`
 for the dataset directory. The directory contains a `manifest.json` and ordered
 Parquet shards named `part-00000.parquet`, `part-00001.parquet` and so on.
-`episodes_per_shard` sets the maximum number of complete episodes per shard and
-defaults to 64. Datasets with static inputs also have a `sequence-metadata.parquet`
-table with one row per episode. Sources can be raw CSV/Parquet item tables,
+`episodes_per_shard` sets the maximum number of complete episodes per shard. By default all episodes stream into one file.
+Scalar static records live in the manifest when their combined JSON fits
+within 4,096 characters. Larger or nested static inputs use `sequence-metadata.parquet` with one row per episode. Sources can be raw CSV/Parquet item tables,
 indexed split references, or published sequence datasets selected with
 `source.manifest_path`. Import preserves domain values and missing transition
 information. Policy training can also use raw tables directly.
@@ -593,7 +599,7 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 ## Indexed sequence output
 
-Set `indexed_output_path` in a supervised preprocessing config to write a shared
+Set `storage: indexed` and `output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
 store writes each item once in shared Parquet shards. Its single `dataset.json`
 contains the fitted feature metadata, the physical spans of each sequence, and
@@ -612,7 +618,8 @@ one eligible episode in its named source.
 
 ```yaml
 preprocessing_data_path: data/events.csv
-indexed_output_path: data/events-indexed
+storage: indexed
+output_path: data/events-indexed
 split_method: between_sequence
 splits:
   train:
@@ -635,7 +642,10 @@ episode is stored once. The dataset manifest holds sequence identities, named
 split ranges and fitted feature metadata. Select a split through the dataset
 and split name, or use a selector such as `dataset.json#train`. Reading a
 temporal split can use earlier observations for context while targets stay
-within its range.
+within its range. For held-out evaluation in either supervised or policy training,
+use an indexed split that did not contribute to fitting. Setting
+`normalize_on_all_data: true` includes every split in the fit, so those splits
+cannot serve as held-out evaluation data.
 
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
@@ -652,8 +662,8 @@ Set `mask_column` to the raw observation mask, for example `hide`. Either that
 column or the mask declared in a sequence manifest can hide a row. Masked observations
 are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
 columns such as a timestamp. These columns keep their recorded types. Sequence
-manifests carry rewards, boundary flags and any recorded `__collection`
-diagnostics through preparation automatically.
+manifests carry rewards and boundary flags through preparation automatically.
+Include `__collection` in `indexed_passthrough` to keep recorded scores.
 Policy preparation uses `run.execution.data_loading.num_workers` for episode-level
 parallelism. Set it to 1 to run inline. An omitted or zero value uses the CPU
 count, capped by the number of episodes in each pass. Within-sequence fitting
@@ -674,10 +684,10 @@ The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
-policy training. For table inputs, assignment compares recorded rows by item position
-and includes static data. Sequence IDs, episode names, collection groups and collection
-diagnostics are excluded from the content comparison. Matching records and explicit
-collection groups stay together, including when a group links several duplicates.
+policy training. Assignment uses sequence IDs. For raw tables it keeps matching recorded rows
+(including item positions and selected static values) and explicit collection groups
+together, including transitive matches. Identity fields and `__collection` are
+excluded from the content comparison.
 Given the same records, eligible IDs, fractions and seed, each mode fits its features
 on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.
@@ -710,8 +720,21 @@ publication. Repeating the same request reuses the published dataset. Use
 `--strict` to detect source metadata changes at existing paths. Policy training
 computes episode eligibility for its selected policy when it first opens the corpus.
 
-To prepare fresh model inputs explicitly, reuse the JSON that was generated for
-training. Give the fresh data its own output location.
+To prepare fresh inputs, give `prepare_inference` one source of fitted transforms
+and a new output directory. With a trained model you can build the dataset directly.
+
+```yaml
+operation: prepare_inference
+preprocessing_data_path: data/fresh-control-decisions.csv
+read_format: csv
+model_path: models/policy.pt
+model_interface: actor
+passthrough_columns: [incoming_action]
+output_path: data/prediction
+```
+
+Select `model_interface` for a multi-interface policy model. If the training
+dataset metadata is already available, you can use that JSON as the source.
 
 ```yaml
 operation: prepare_inference
@@ -727,10 +750,9 @@ You can point `preprocessing_data_path` at a rollout manifest and reuse the same
 frozen metadata. Use `read_format: sequence` for a manifest without a `.json`
 suffix. Preparation includes all observation rows, including the final successor.
 
-To prepare reusable datasets from a policy’s fitted transforms, use
-`operation: export_metadata` with `model_path`, optional `model_interface`,
-and `output_path`. Pass the exported JSON to `operation: prepare_inference`.
-Direct raw inference reads these transforms from the model.
+Direct raw inference also reads fitted transforms from the model. To save a
+policy’s metadata as a separate JSON file, use `operation: export_metadata`
+with `model_path`, optional `model_interface`, and `output_path`.
 
 ## Rollout inputs
 

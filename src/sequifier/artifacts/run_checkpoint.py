@@ -140,10 +140,18 @@ class RunCheckpoint:
         from sequifier.artifacts.checkpoint_envelope import checkpoint_envelope
 
         self.validate()
+        state = self.run_state
+        best = state["selection"]
+        if (best["phase_index"], best["transaction"]) == (
+            state["phase_offset"] + state["phase_index"],
+            state["optimizer_step"],
+        ):
+            best = {**best, "weights": self.model.model_state_dict}
+            state = {**state, "selection": best}
         recovery = {
             "last_weights": self.model.model_state_dict,
             "optimization": asdict(self.optimization),
-            "run_state": self.run_state,
+            "run_state": state,
             "random_state": {"states": self.random_state.states},
             "loader_state": {"parts": self.loader_state.parts},
             "integration_state": {"values": self.integration_state.values},
@@ -158,7 +166,7 @@ class RunCheckpoint:
             boundary["active"] is None
             and self.run_state["phase_commits"][-1]["result"]["handoff"] == "best"
         ):
-            model["model_state_dict"] = self.run_state["selection"]["weights"]
+            model["model_state_dict"] = best["weights"]
         return checkpoint_envelope("supervised", recovery, model, boundary=boundary)
 
     @classmethod
@@ -224,7 +232,7 @@ def write_checkpoint(payload, latest, config, *, pin=None):
 def checkpoint_path(
     training_config: Any, *, resume=None, for_read=False, model_name=None
 ) -> Path:
-    if resume is None:
+    if for_read and resume is None:
         resume = training_config.run.recovery.resume
     configured_path = resume.checkpoint_path if resume is not None else None
     study_name = training_config.study_name

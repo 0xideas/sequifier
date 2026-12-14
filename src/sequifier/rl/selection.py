@@ -23,7 +23,7 @@ def policy_evaluation_identity(
     if phase.evaluation is None:
         return None
     evaluation = phase.evaluation.model_dump(
-        mode="json", exclude={"cadence", "before_phase", "on_snapshot", "sources"}
+        mode="json", exclude={"cadence", "before_phase", "sources"}
     )
     contract = {
         "representation": representation,
@@ -70,11 +70,15 @@ def load_candidate(
     boundary = payload["phase_boundary"]
     if boundary["run_id"] != run_id or boundary["selected"] != commit.model_identity:
         raise ValueError(f"Policy handoff changed: {commit.model_path}")
-    weights = (
-        payload["candidate_weights"]
-        if selection["separate_weights"]
-        else payload["model"]["model_state_dict"]
-    )
+    if not selection["separate_weights"]:
+        weights = payload["model"]["model_state_dict"]
+    elif "candidate_weights" in payload:
+        weights = payload["candidate_weights"]
+    else:
+        from sequifier.artifacts.model_selection import checkpoint_exports
+
+        _, artifact_for = checkpoint_exports(payload)
+        weights = artifact_for("best").model_state_dict
     return HandoffCandidate(
         metric=selection["metric"],
         transaction=selection["transaction"],
@@ -84,25 +88,27 @@ def load_candidate(
 
 
 def candidate_record(candidate, evaluation, result, following):
-    if (
-        candidate.metric is None
-        or following is None
-        or following.algorithm == "supervised"
-        or following.model_selection.scope != "compatible_phases"
-        or following.model_interface not in (None, result.provenance["model_interface"])
-    ):
+    if candidate.metric is None:
         return None
-    # Resolved data, environment and reference identities are checked at consumption.
-    expected = policy_evaluation_identity(
-        following,
-        evaluation["representation"],
-        evaluation["execution"],
-        validation=evaluation.get("validation"),
-        adapter=evaluation.get("adapter"),
-        reference=evaluation.get("reference"),
-    )
-    if expected != evaluation:
-        return None
+    if following is not None:
+        if (
+            following.algorithm == "supervised"
+            or following.model_selection.scope != "compatible_phases"
+            or following.model_interface
+            not in (None, result.provenance["model_interface"])
+        ):
+            return None
+        # The next phase can also be appended after this run completes.
+        expected = policy_evaluation_identity(
+            following,
+            evaluation["representation"],
+            evaluation["execution"],
+            validation=evaluation.get("validation"),
+            adapter=evaluation.get("adapter"),
+            reference=evaluation.get("reference"),
+        )
+        if expected != evaluation:
+            return None
     selected = (result.selected_phase_index, result.selected_transaction)
     return {
         "evaluation": evaluation,

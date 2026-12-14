@@ -79,7 +79,9 @@ def build_import(config):
                 )
             }
         )
-    references = source_episodes(resolved_source, policy)
+    references = source_episodes(
+        resolved_source, policy, auxiliary=config.passthrough_columns
+    )
     if not references:
         raise ValueError("sequence import requires at least one episode")
     layout = TrajectoryRowLayout(
@@ -141,7 +143,7 @@ def build_import(config):
                 yield table
 
     entries = iter(enumerate(references))
-    while group := list(islice(entries, config.episodes_per_shard)):
+    while group := list(islice(entries, config.episodes_per_shard or len(references))):
         shard, static_rows = write_sequence_shard(
             destination / f"part-{len(shards):05d}.parquet",
             tables(group),

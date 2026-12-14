@@ -170,6 +170,61 @@ class WindowStrideSettings(ConfigModel):
             )
 
 
+def validate_preprocessing_columns(config):
+    from sequifier.config.column_names import validate_column_names
+    from sequifier.io.sample_order import curriculum_columns
+
+    for field in (
+        "selected_columns",
+        "column_data_types",
+        "categorical_columns",
+        "real_columns",
+        "static_categorical_columns",
+        "static_real_columns",
+        "cardinality_config",
+        "use_precomputed_maps",
+    ):
+        validate_column_names(getattr(config, field) or (), field)
+    for field in ("split_column", "time_alignment_column", "mask_column"):
+        if (name := getattr(config, field)) is not None:
+            if not name:
+                raise ValueError(f"{field} cannot be empty")
+            validate_column_names([name], field)
+    if config.split_column and config.split_column == config.mask_column:
+        raise ValueError("split_column cannot also be mask_column")
+    static = config.static_categorical_columns + config.static_real_columns
+    if "" in static or len(static) != len(set(static)):
+        raise ValueError("Static column roles must be disjoint, unique and non-empty")
+
+    reserved = {
+        "",
+        "sequenceId",
+        "itemPosition",
+        config.mask_column,
+        config.split_column,
+        *(layout.position_column for _, layout in config.depth_layouts.items()),
+        *config.depth_layouts.deep_columns,
+    }
+    curriculum = curriculum_columns(config.curriculum_column)
+    validate_column_names(curriculum, "curriculum_column")
+    if config.curriculum_column is not None and (
+        not curriculum
+        or len(set(curriculum)) != len(curriculum)
+        or reserved.intersection(curriculum)
+    ):
+        raise ValueError("curriculum_column must name distinct auxiliary columns")
+
+    names = config.indexed_passthrough
+    validate_column_names(names, "indexed_passthrough", allowed=("__collection",))
+    reserved.update((*curriculum, config.time_alignment_column))
+    if len(set(names)) != len(names) or reserved.intersection(names):
+        raise ValueError("Indexed passthrough must name distinct auxiliary columns")
+    if conflicts := set(names).intersection(config.selected_columns or ()):
+        raise ValueError(
+            f"Columns cannot be selected features and passthrough: {sorted(conflicts)}"
+        )
+
+
 def validate_disjoint_roles(categorical, real):
     if overlap := set(categorical) & set(real):
         raise ValueError(

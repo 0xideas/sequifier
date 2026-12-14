@@ -75,10 +75,17 @@ def rollout_directory(config):
     ).resolve()
 
 
-def collection_directory(config, phase_name):
+def collection_directory(config, phase_name, *, private=False):
     from sequifier.config.naming import directory_name
 
-    return rollout_directory(config) / "collections" / directory_name(phase_name)
+    root = (
+        checkpoint_run_directory(
+            config.project_root, config.model_name, config.study_name
+        )
+        if private
+        else rollout_directory(config)
+    )
+    return root / "collections" / directory_name(phase_name)
 
 
 def checkpoint_run_directory(project_root, model_name, study_name=None):
@@ -96,8 +103,13 @@ def run_manifest_path(config):
     return (root / f"{config.model_name}.json").absolute()
 
 
+def alternate_model_path(config, selection):
+    model = Path(config.outputs.model_path)
+    return model.with_name(f"{model.stem}-{selection}.pt")
+
+
 def model_export_directory(config):
-    """One replaceable namespace for all optional exports of this model."""
+    """One replaceable namespace for all ONNX graphs of this model."""
     return Path(config.outputs.model_path).with_suffix(".exports")
 
 
@@ -117,6 +129,7 @@ def validate_training_destinations(
     files = [checkpoint]
     if not group:
         files.extend([config.outputs.model_path, run_manifest_path(config)])
+        files.extend(alternate_model_path(config, name) for name in ("best", "last"))
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
@@ -148,9 +161,13 @@ def validate_training_destinations(
                 protected.add((root / path).resolve())
 
     for phase in phases:
-        output = getattr(getattr(phase, "collection", None), "output", None)
-        if output:
-            directories.append(collection_directory(config, phase.name))
+        collection = getattr(phase, "collection", None)
+        if collection is not None and collection.capture is not None:
+            directories.append(
+                collection_directory(
+                    config, phase.name, private=collection.output is None
+                )
+            )
     files = [Path(path).resolve() for path in files]
     history = checkpoint_history_directory(root, owner, config.study_name)
     require_directory_destinations([history])
@@ -170,12 +187,7 @@ def validate_training_destinations(
         require_directory_destinations([exports])
         validate_path_conflicts(
             [exports],
-            [
-                *protected,
-                checkpoint,
-                config.outputs.model_path,
-                run_manifest_path(config),
-            ],
+            [*protected, *files],
             label="model export set",
         )
 

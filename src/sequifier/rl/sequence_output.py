@@ -1,22 +1,30 @@
-"""Publish PPO and GRPO transitions and collection diagnostics in one decision table."""
+"""Capture training rollouts in immutable, ordered sequence shards."""
 
 import json
+from contextlib import contextmanager
+from uuid import uuid4
 
 import pyarrow as pa
 
 from sequifier.config.naming import directory_name
-from sequifier.io.atomic import publish_directory
+from sequifier.io.atomic import atomic_path
 from sequifier.io.output_paths import collection_directory
-from sequifier.planning.ownership import output_directory
 from sequifier.training.distributed_strategy import on_writer
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
     action_record,
     arrival_tables,
+    collection_schema,
+    decision_table,
     trajectory_coordinates,
     write_sequence_manifest,
     write_sequence_shard,
 )
+from sequifier.trajectory.table_schema import cast_episode_table
+
+# Accumulate small updates in memory. An oversized batch is written immediately.
+PART_BYTES = 16 * 1024**2
+PART_BATCHES = 1024
 
 
 def _collection_type(algorithm, output):
@@ -55,57 +63,80 @@ class CollectedSequences:
     def __init__(self, context, state):
         self.strategy = context.strategy
         self.policy = context.actor.config
-        self.output = context.phase.collection.output
+        collection = context.phase.collection
+        self.output = collection.capture
+        self.pending = []
+        self.pending_bytes = 0
         self.phase = context.phase.name
         self.algorithm = context.phase.algorithm
-        restoring = self.output is not None and bool(state)
-        self.parts = list(state["sequence_parts"]) if restoring else []
-        self.committed = dict(state["sequence_positions"]) if restoring else {}
-        self.static_rows = dict(state.get("sequence_static", {})) if restoring else {}
-        self.part_index = len(self.parts)
+        self.parts = list(state["sequence_parts"]) if state else []
+        self.committed = dict(state["sequence_positions"]) if state else {}
+        self.static_rows = dict(state.get("sequence_static", {})) if state else {}
         self.namespace = f"{context.run_id}/{context.index}"
-        if self.output:
-            root = collection_directory(context.run, self.phase)
-            run = directory_name(context.run_id)
-            self.manifest = root / run / "manifest.json"
-            self.stage = root / f".building-{run}"
-            self.layout = TrajectoryRowLayout(
-                self.policy.observation_columns,
-                self.policy.static_columns,
-                self.policy.actions,
-                mask_column=self.output.mask_column or self.policy.raw_mask_column,
-                aliases=self.output.action_columns,
-            )
-            if "__collection" in (
-                *self.policy.observation_columns,
-                *self.policy.static_columns,
-            ):
-                raise ValueError("__collection is reserved for rollout diagnostics")
 
-            on_writer(self.strategy, self._restore_parts)
+        root = collection_directory(
+            context.run, self.phase, private=collection.output is None
+        )
+        run = directory_name(context.run_id)
+        self.manifest = root / run / "manifest.json"
+        self.layout = TrajectoryRowLayout(
+            self.policy.observation_columns,
+            self.policy.static_columns,
+            self.policy.actions,
+            mask_column=self.output.mask_column or self.policy.raw_mask_column,
+            aliases=self.output.action_columns,
+        )
+        if "__collection" in (
+            *self.policy.observation_columns,
+            *self.policy.static_columns,
+        ):
+            raise ValueError("__collection is reserved for rollout diagnostics")
 
-    def _restore_parts(self):
-        output_directory(self.stage)
-        prefix = {part["path"] for part in self.parts}
-        for path in self.stage.iterdir():
-            if path.name not in prefix:
-                path.unlink()
-        for name in prefix:
-            path = self.stage / name
-            if not path.exists():
-                # A retained iteration can select a prefix of a completed collection.
-                path.hardlink_to(self.manifest.parent / name)
+        def restore():
+            for part in self.parts:
+                collection_schema(self.manifest.parent, part)
+            if collection.reused:
+                return self.manifest.with_name(f"manifest-{uuid4().hex}.json")
+
+        self.snapshot = on_writer(self.strategy, restore)
+
+    def _clear_pending(self):
+        """Discard any uncommitted in-memory tail."""
+        self.pending.clear()
+        self.pending_bytes = 0
+
+    def _flush(self):
+        # Resolve widths in memory before writing any bytes to this immutable part.
+        schema = pa.unify_schemas(
+            [batch.schema for batch in self.pending], promote_options="permissive"
+        )
+        # Concatenate the bounded Arrow chunks before encoding so each small
+        # environment update does not carry its own Parquet row-group footer.
+        table = pa.concat_tables(
+            [cast_episode_table(batch, schema) for batch in self.pending]
+        )
+        path = self.manifest.with_name(f"part-{uuid4().hex}.parquet")
+        part, _ = write_sequence_shard(
+            path, [table], destination_scope=self._destination
+        )
+        part["rows"] = len(table)
+        self._clear_pending()
+        return part
+
+    def seal(self):
+        """Close the single-rank tail before exposing a recovery point."""
+        if self.pending:
+            self.parts.append(self._flush())
 
     def checkpoint(self):
-        return (
-            {
-                "sequence_parts": self.parts,
-                "sequence_positions": self.committed,
-                **({"sequence_static": self.static_rows} if self.static_rows else {}),
-            }
-            if self.output
-            else {}
-        )
+        self.seal()
+        state = {
+            "sequence_parts": list(self.parts),
+            "sequence_positions": dict(self.committed),
+        }
+        if self.static_rows:
+            state["sequence_static"] = dict(self.static_rows)
+        return state
 
     def row(self, frame, action, reward, terminated, truncated, group):
         record = action_record(action, self.policy)
@@ -148,40 +179,54 @@ class CollectedSequences:
                 spans[sequence] = (name, first, position + 1)
                 yield row
 
-        destination = (
-            self.stage / f"part-{self.part_index:08d}-{self.strategy.rank:04d}.parquet"
-        )
         tables = arrival_tables(
             checked_rows(),
             self.layout,
             self.policy,
             _collection_type(self.algorithm, self.output),
         )
-        shard, metadata = write_sequence_shard(
-            destination, tables, self.policy.static_columns
-        )
-        return shard, spans, metadata
+        static = {}
+        parts = []
+        try:
+            for table in tables:
+                batch = decision_table(table, self.policy.static_columns, static)
+                self.pending.append(batch)
+                self.pending_bytes += batch.nbytes
+                if (
+                    self.pending_bytes >= PART_BYTES
+                    or len(self.pending) >= PART_BATCHES
+                ):
+                    parts.append(self._flush())
+            # Rank-local tails cannot span updates without changing the order.
+            if self.strategy.world_size > 1 and self.pending:
+                parts.append(self._flush())
+        except Exception:
+            self._abort(parts)
+            raise
+        return parts, spans, static
+
+    def _abort(self, parts):
+        self._clear_pending()
+        for part in parts:
+            (self.manifest.parent / part["path"]).unlink(missing_ok=True)
 
     def record(self, buffer):
-        if not self.output:
-            return
         try:
             write = self.ppo if self.algorithm == "ppo" else self.grpo
-            packet = write(buffer) if buffer is not None else (None, {}, {})
+            packet = write(buffer) if buffer is not None else ([], {}, {})
             packet = (*packet, None)
         except Exception as error:
             if self.strategy.world_size == 1:
                 raise
-            packet = None, {}, {}, str(error)
+            packet = [], {}, {}, str(error)
         gathered = self.strategy.gather_for_writer(packet)
 
         def commit():
             new_parts, updates, static = [], {}, {}
-            for rank, (shard, spans, metadata, error) in enumerate(gathered):
+            for rank, (parts, spans, metadata, error) in enumerate(gathered):
                 if error is not None:
                     raise RuntimeError(f"Rollout writer rank {rank} failed: {error}")
-                if shard is not None:
-                    new_parts.append(shard)
+                new_parts.extend(parts)
                 for sequence, (name, first, stop) in spans.items():
                     expected = updates.get(
                         sequence, self.committed.get(sequence, (name, 0))
@@ -200,13 +245,11 @@ class CollectedSequences:
             self.parts.extend(new_parts)
             self.committed.update(updates)
             self.static_rows.update(static)
-            return len(self.parts)
 
         try:
-            self.part_index = on_writer(self.strategy, commit)
+            on_writer(self.strategy, commit)
         except Exception:
-            if packet[0] is not None:
-                (self.stage / packet[0]["path"]).unlink(missing_ok=True)
+            self._abort(packet[0])
             raise
 
     def ppo(self, buffer):
@@ -288,9 +331,20 @@ class CollectedSequences:
 
         return self._write(rows())
 
+    @contextmanager
+    def _destination(self, path):
+        with atomic_path(path, durable=True) as staged:
+            yield staged
+            if path == self.manifest and self.snapshot is not None:
+                # A deferred consumer must continue to see these exact members
+                # even after a later replay replaces the public manifest.
+                with atomic_path(self.snapshot, durable=True) as link:
+                    link.hardlink_to(staged)
+
     def publish(self):
+        self.seal()
         write_sequence_manifest(
-            self.stage / "manifest.json",
+            self.manifest,
             self.layout,
             self.policy.observation_columns,
             self.policy.static_columns,
@@ -302,6 +356,7 @@ class CollectedSequences:
                 "algorithm": self.algorithm,
                 "policy_binding": self.policy.task_binding.model_dump(mode="json"),
             },
+            immutable=True,
+            destination_scope=self._destination,
         )
-        publish_directory(self.stage, self.manifest.parent)
         return self.manifest

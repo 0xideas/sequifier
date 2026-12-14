@@ -117,7 +117,9 @@ def run_report(
     return {
         "artifact_type": "sequifier_run_manifest",
         "model_path": str(outputs.model_path),
-        "checkpoint_path": str(checkpoint),
+        "checkpoint_path": str(checkpoint)
+        if commits[-1].model_path == str(checkpoint)
+        else None,
         "phases": [commit.result for commit in commits],
         "run_id": identity.run_id,
         "session_id": identity.session_id,
@@ -136,21 +138,26 @@ def run_report(
     }
 
 
-def publish_training_outputs(config, checkpoint, parent_revision, run_id, phase):
+def publish_training_outputs(
+    config, checkpoint, parent_revision, run_id, phase, *, selections=None
+):
     from sequifier.artifacts.backbone_repository import publish_selected_backbone
     from sequifier.artifacts.model_selection import checkpoint_exports
     from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
     from sequifier.export.service import export_paths_by_selection, publish_exports
 
-    envelope = load_checkpoint_for_plan(checkpoint, config.project_root)
-    identities, artifact_for = checkpoint_exports(envelope)
+    if selections is None:
+        selections = checkpoint_exports(
+            load_checkpoint_for_plan(checkpoint, config.project_root)
+        )
+    identities, artifact_for = selections
     return {
         "exports": publish_exports(config, identities, artifact_for),
         "export_paths_by_selection": export_paths_by_selection(config, identities),
         "weight_selections": identities,
         "backbone_publication": publish_selected_backbone(
             config,
-            envelope["model"]["model_state_dict"],
+            artifact_for("selected").model_state_dict,
             parent_revision,
             run_id,
             phase,
@@ -177,6 +184,20 @@ def completed_run_report(config, checkpoint, run_id, commits):
     return report
 
 
+def resolved_settings(config):
+    """Numerical settings for direct calls with no authored command."""
+    from sequifier.planning.artifacts import settings_snapshot
+    from sequifier.planning.settings import portable_settings
+
+    values = config.model_dump(
+        mode="json",
+        exclude={"run": {"logging", "outputs", "export", "recovery", "retrain"}},
+    )
+    return settings_snapshot(
+        {}, portable_settings(values, ProjectFiles(config.project_root))
+    )
+
+
 def publish_run_report(report, config):
     """Publish the run manifest at its resolved destination."""
     report = dict(report)
@@ -185,28 +206,7 @@ def publish_run_report(report, config):
     from sequifier.planning.training import publication_observations
 
     if not report.get("settings"):
-        identity = parent._command_identity
-        if identity is None:
-            from sequifier.planning.artifacts import settings_snapshot
-            from sequifier.planning.settings import portable_settings
-
-            supplied = portable_settings(
-                parent.model_dump(
-                    mode="json",
-                    exclude={
-                        "run": {
-                            "logging",
-                            "outputs",
-                            "export",
-                            "recovery",
-                            "retrain",
-                        }
-                    },
-                ),
-                ProjectFiles(parent.project_root),
-            )
-            identity = settings_snapshot({}, supplied)
-        report["settings"] = identity
+        report["settings"] = parent._command_identity or resolved_settings(parent)
     report["computation"] = publication_observations(parent, report, selection)
     write_run_report(config, report)
 

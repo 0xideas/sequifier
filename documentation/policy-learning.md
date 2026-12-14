@@ -49,10 +49,13 @@ that one-decision history for training. IQL samples transitions, DPO scores
 each decision in the preference span once, and PPO and GRPO replay collected
 decisions; none of those objectives acquire extra terms from overlapping windows.
 
-Set `checkpoints.cadence: {iterations: N}` on a phase to retain a snapshot every
-`N` committed iterations. The default is 10 for imitation learning, DPO, PPO and GRPO,
-and 100 for IQL. Phase completion retains a snapshot even when the final
-iteration falls between cadence points. Omit `evaluation` for a phase that only
+Imitation learning evaluates and checkpoints at epoch boundaries by default.
+Configure `evaluation.cadence` and `checkpoints.latest` independently with
+`{epochs: N}` or `{iterations: N}`. Choose either epochs or iterations for
+retained snapshots under `checkpoints.keep`. DPO, PPO, GRPO and IQL default to
+a rolling checkpoint every ten iterations. Intermediate phases always save
+resumable handoffs. The final phase updates the rolling checkpoint on completion
+unless `run.recovery.save_final_checkpoint` is false. Omit `evaluation` for a phase that only
 trains and hands off its last weights. When enabled, evaluation runs at its own
 cadence and on the final update. Best selection and early stopping require an
 evaluation monitor.
@@ -75,7 +78,7 @@ See [continuation rules](configs/train.md#optimization-across-phases) for
 Sequence sources accept CSV or Parquet observation rows, a sequence
 manifest, or a prepared split. Both supervised and policy phases can use the split
 manifests from any `prepare_policy` output layout or from supervised preprocessing
-with `indexed_output_path`. Declare the observation and static column names
+with `storage: indexed` and `output_path`. Declare the observation and static column names
 under `source.columns` when importing a table without a model. Each sequence
 starts at zero and ends with the genuine final observation. Every position
 after zero carries the complete action that produced its observation. Optional
@@ -142,7 +145,7 @@ averaging, and weights actor NLL by
 `min(exp(inverse_temperature * (min(target_Q1,target_Q2)-V)), max_advantage_weight)`.
 Defaults: `batch_size: 64`, `gamma: 0.99`, `expectile: 0.7`,
 `inverse_temperature: 3`, `max_advantage_weight: 100`, `target_update_rate: 0.005`,
-and a checkpoint interval of 100 iterations. With evaluation enabled, held-out
+and a checkpoint interval of ten iterations. With evaluation enabled, held-out
 action NLL ranks actor weights. Critics are fresh per phase and are not exported.
 
 ## DPO preferences
@@ -243,7 +246,9 @@ Defaults: `optimization_epochs: 4`, `batch_size: 64`, `accumulation_batches: 1`,
 `entropy_coefficient: 0.01`, `normalize_advantages: true`, `reward_scale: 1`.
 Optional `value_clip_delta` clips V changes; `old_policy_target_kl` stops old-policy drift.
 `allow_partial_rollout: true` executes the remaining budget exactly; false requires
-divisibility. Set `collection.output: {}` to publish the decision table.
+divisibility. Set `collection.output: {}` to publish a sequence manifest and its
+Parquet parts. A later phase using `type: rollout` can also consume the rows
+privately when you omit `collection.output`.
 Set `collection.output.include_scores: true` to include PPO or GRPO scores in the
 `__collection` column.
 

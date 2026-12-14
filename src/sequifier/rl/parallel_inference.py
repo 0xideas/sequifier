@@ -4,7 +4,6 @@ from functools import partial
 from operator import itemgetter
 
 from sequifier.config.inference_common import ResolvedInferenceModel
-from sequifier.helpers import configure_determinism
 from sequifier.io.preprocess_pool import ordered_slot_results
 
 _policy = None
@@ -14,7 +13,9 @@ def _load_slot(path, interface, device, seed, strict):
     from sequifier.rl.inference import load_inference_policy
 
     global _policy
-    configure_determinism(seed, strict)
+    from sequifier.infer import seed_inference
+
+    seed_inference(seed, strict)
     model = ResolvedInferenceModel.load(path, interface_name=interface, task="policy")
     _policy = load_inference_policy(model, device)
 

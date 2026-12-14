@@ -319,28 +319,27 @@ def _action_features(rows, policy, action_columns):
     )
 
 
-def matching_action_aliases(fit, fitted, transforms, cardinality, schema):
-    """Share an incoming action column when both encodings agree, including at reset."""
-    initial = fit.policy.initial_inputs
-
-    def reset_value(name):
-        fallback = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0.0
-        if name not in initial:
-            return fallback
-        column = pl.Series(name, [None], dtype=schema[name]).fill_null(initial[name])
-        return (
-            column.to_frame().select(transforms[name].stored_expression(column)).item()
-        )
-
+def matching_action_aliases(fit, fitted, transforms, cardinality):
+    """Equal transforms share all incoming actions. The writer records reset differences."""
     aliases = {}
     for alias in fit.feedback:
         action = fit.layout.actions[fit.policy.previous_action_inputs[alias]]
+        # A feedback-only reset token is stored in the sequence's initial_values.
+        source = fitted.id_maps.get(action, {})
+        feedback = fitted.id_maps.get(alias, {})
         if (
             fitted.col_types[alias] == fitted.col_types[action]
-            and fitted.id_maps.get(alias) == fitted.id_maps.get(action)
+            and source.items() <= feedback.items()
+            and (
+                feedback.keys() == source.keys()
+                or (
+                    alias in fit.policy.initial_inputs
+                    and feedback.keys() - source.keys()
+                    == {str(fit.policy.initial_inputs[alias])}
+                )
+            )
             and transforms[alias].statistics == transforms[action].statistics
             and cardinality.get(alias) == cardinality.get(action)
-            and reset_value(alias) == reset_value(action)
         ):
             aliases[alias] = action
     return aliases

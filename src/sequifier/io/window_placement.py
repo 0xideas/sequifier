@@ -202,10 +202,12 @@ class SplitWindowPlan:
         else:
             raise ValueError(message)
 
-    def assign_sequences(self, lengths, groups, seed):
+    def assign_sequences(self, lengths, groups, seed, content=None):
         from sequifier.io.partitioning import sequence_assignments
 
-        assignments = sequence_assignments(lengths, groups, list(self.ratios), seed)
+        assignments = sequence_assignments(
+            lengths, groups, list(self.ratios), seed, content
+        )
         counts = [0] * len(self.ratios)
         for sid, length in lengths.items():
             counts[assignments[sid]] += length

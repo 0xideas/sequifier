@@ -606,6 +606,8 @@ class Preprocessor:
         self.sequence_identities = {}
         self.sequence_dependencies = DependencyManifest(config.project_root)
         self.sequence_manifest_path = None
+        self.arrivals: pl.LazyFrame | None = None
+        self.arrival_manifest: dict | None = None
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
@@ -670,6 +672,9 @@ class Preprocessor:
                 manifest,
                 static_path,
             ):
+                from sequifier.io.preprocessing_workspace import window_data_name
+
+                arrivals = cast(pl.LazyFrame, table)
                 columns = self.config.selected_columns
                 if columns is None:
                     feedback_columns = [
@@ -686,8 +691,8 @@ class Preprocessor:
                         ),
                     ]
                 passthrough = self.config.indexed_passthrough
-                if self.config.indexed_output_path:
-                    available = pl.scan_parquet(table).collect_schema()
+                if self.config.storage == "indexed":
+                    available = arrivals.collect_schema()
                     passthrough = list(
                         dict.fromkeys(
                             [
@@ -698,17 +703,17 @@ class Preprocessor:
                                         *manifest["action_columns"].values(),
                                         INCOMING_ACTION_PRESENT,
                                         *ARRIVAL_AUXILIARY_COLUMNS,
-                                        "sequenceName",
-                                        "groupId",
                                     )
-                                    if name in available and name not in columns
+                                    if name in available
+                                    and name not in columns
+                                    and name != "__collection"
+                                    and name not in manifest["empty_outcomes"]
                                 ),
                             ]
                         )
                     )
                 config = self.config.model_copy(
                     update={
-                        "preprocessing_data_path": str(table),
                         "read_format": "parquet",
                         "mask_column": self.config.mask_column
                         or manifest.get("mask_column"),
@@ -719,6 +724,12 @@ class Preprocessor:
                 if static_path and not config.static_data_path:
                     config.static_data_path = str(static_path)
                 run = Preprocessor(config)
+                run.arrivals = arrivals
+                run.arrival_manifest = manifest
+                run.data_name_root = window_data_name(
+                    self.config.preprocessing_data_path
+                )
+                run.target_dir = f"{run.data_name_root}-temp"
                 run.sequence_table_provenance = {
                     **manifest.get("provenance", {}),
                     "action_columns": manifest["action_columns"],
@@ -761,11 +772,12 @@ class Preprocessor:
         from sequifier.io.indexed_sequences import IndexedSequenceWriter
         from sequifier.io.preprocessing_output import IndexedOutput, WindowOutput
 
-        if authored.indexed_output_path is None:
+        if authored.storage == "windows":
             self._process(WindowOutput(self), self._read_frozen_metadata())
             return
         root = Path(authored.project_root).resolve()
-        destination = root / authored.indexed_output_path
+        assert authored.output_path is not None
+        destination = root / authored.output_path
         with IndexedSequenceWriter(destination) as writer:
             dependencies = DependencyManifest(root)
             if self.sequence_manifest_path:
@@ -829,7 +841,7 @@ class Preprocessor:
         reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
         sources = []
         for file in files:
-            scan = reader(file)
+            scan = self.arrivals if self.arrivals is not None else reader(file)
             schema = scan.collect_schema()
             fields = [name for name in ("sequenceName", "groupId") if name in schema]
             if fields and config.read_format == "csv":
@@ -869,7 +881,21 @@ class Preprocessor:
             for sid, (_, group) in self.sequence_identities.items()
             if sid in lengths
         }
-        return self.window_plan.assign_sequences(lengths, groups, self.config.seed)
+        content = None
+        if len(self.window_plan.ratios) > 1:
+            from sequifier.io.partitioning import sequence_signatures
+            from sequifier.trajectory.tables import scan_tables
+
+            rows = self.arrivals
+            if rows is None:
+                rows = scan_tables(tuple(map(Path, self.raw_table_files())))
+            static = self._static_source
+            content = sequence_signatures(
+                rows, static.lazy() if static is not None else None
+            )
+        return self.window_plan.assign_sequences(
+            lengths, groups, self.config.seed, content
+        )
 
     def _process(self, output, frozen) -> None:
         config = self.config
@@ -921,7 +947,9 @@ class Preprocessor:
             if selected_columns is None:
                 source_file = self.raw_table_files()[0]
                 source_columns = (
-                    pq.read_schema(source_file).names
+                    self.arrivals.collect_schema().names()
+                    if self.arrivals is not None
+                    else pq.read_schema(source_file).names
                     if config.read_format == "parquet"
                     else pl.scan_csv(source_file).collect_schema().names()
                 )
@@ -1024,7 +1052,11 @@ class Preprocessor:
             config.curriculum_column,
             cutoff=self.window_plan.cutoff,
             nullable_actions=actions,
+            projection=self.arrivals,
+            passthrough=config.indexed_passthrough,
         )
+        extra = data.select(config.indexed_passthrough)
+        data = data.drop(config.indexed_passthrough)
         if self._static_source is not None:
             self._select_static_sequences(data["sequenceId"].unique().to_list())
         self.has_sample_positions = bool(curriculum_storage_columns(data.columns))
@@ -1103,7 +1135,7 @@ class Preprocessor:
             retain_mask=self.output.indexed,
         )
 
-        data = self._add_indexed_passthrough(data, config.preprocessing_data_path)
+        data = data.hstack(extra) if extra.width else data
         self.output.write_sequences(data, sequence_split_assignments)
 
     def _process_folder(self, selected_columns):
@@ -1226,7 +1258,7 @@ class Preprocessor:
         return prepare_media(
             self.config.image_sources,
             self.config.preconditioning_image,
-            self.raw_table_files(),
+            [self.arrivals] if self.arrivals is not None else self.raw_table_files(),
             self.config.project_root,
             time_column=self.config.time_alignment_column,
             time_index_path=self.output.time_index_name,
@@ -1242,11 +1274,12 @@ class Preprocessor:
 
         if self.config.static_data_path is None:
             return None
+        from sequifier.trajectory.tables import scan_static
+
         path = self.config.static_data_path
-        scan = (
-            pl.scan_parquet(path)
-            if path.lower().endswith(".parquet")
-            else pl.scan_csv(path)
+        scan = scan_static(
+            (Path(path),),
+            None if self.external_static_source else self.arrival_manifest,
         )
         if isinstance(self.output, IndexedOutput) and self.output.prediction:
             assert self._frozen_metadata is not None
@@ -1254,24 +1287,33 @@ class Preprocessor:
             if not columns:
                 return None
             scan = scan.select("sequenceId", *columns)
-        static = scan.collect()
-        if "sequenceId" not in static.columns:
+        elif self.arrival_manifest and not self.external_static_source:
+            scan = scan.select("sequenceId", *self.arrival_manifest["static_columns"])
+        available = scan.collect_schema().names()
+        if "sequenceId" not in available:
             raise ValueError("Static data must contain sequenceId")
-        columns = [column for column in static.columns if column != "sequenceId"]
-        if not columns:
-            raise ValueError("Static data must contain at least one feature column")
-        declared = set(
+        declared = (
             self.config.static_categorical_columns + self.config.static_real_columns
         )
-        missing_columns = declared - set(columns)
+        columns = [
+            name
+            for name in available
+            if name != "sequenceId" and (not declared or name in declared)
+        ]
+        missing_columns = set(declared) - set(columns)
         if missing_columns:
             raise ValueError(
                 f"Static column roles reference missing columns: {sorted(missing_columns)}"
             )
+        if not columns:
+            raise ValueError("Static data must contain at least one feature column")
+        static = scan.select("sequenceId", *columns).collect()
         source_files = self.raw_table_files()
         for source in source_files:
             scan = (
-                pl.scan_parquet(source)
+                self.arrivals
+                if self.arrivals is not None
+                else pl.scan_parquet(source)
                 if self.config.read_format == "parquet"
                 else pl.scan_csv(source)
             )
@@ -1628,8 +1670,8 @@ class Preprocessor:
         bucket_dir = os.path.join(
             self.config.project_root, "data", self.target_dir, "fragment-buckets"
         )
-        os.makedirs(bucket_dir, exist_ok=True)
-        bucket_files: dict[int, list[str]] = {}
+        bucket_files: dict[int, list] = {}
+        remaining = MAX_WINDOW_BUFFER_BYTES
         for file_index, (_, data) in enumerate(
             self._encoded_folder_files(fit, selected_columns)
         ):
@@ -1646,10 +1688,15 @@ class Preprocessor:
                 bucket_path = os.path.join(
                     bucket_dir, f"bucket-{bucket}-{file_index}.parquet"
                 )
-                partition.drop("__fragment_bucket").write_parquet(
-                    bucket_path, compression="lz4"
-                )
-                bucket_files.setdefault(bucket, []).append(bucket_path)
+                partition = partition.drop("__fragment_bucket")
+                members = bucket_files.setdefault(bucket, [])
+                if partition.estimated_size() <= remaining:
+                    remaining -= partition.estimated_size()
+                    members.append(partition)
+                else:
+                    os.makedirs(bucket_dir, exist_ok=True)
+                    partition.write_parquet(bucket_path, compression="lz4")
+                    members.append(bucket_path)
 
         worker_pool = (
             _create_preprocess_pool(self.num_workers)
@@ -1659,7 +1706,12 @@ class Preprocessor:
         try:
             for bucket, paths in sorted(bucket_files.items()):
                 data = _validate_sequence_coordinates(
-                    pl.concat([pl.read_parquet(path) for path in paths]),
+                    pl.concat(
+                        [
+                            pl.read_parquet(path) if isinstance(path, str) else path
+                            for path in paths
+                        ]
+                    ),
                     f"fragment bucket {bucket}",
                 )
                 self.output.write_sequences(
@@ -1669,7 +1721,8 @@ class Preprocessor:
             if worker_pool is not None:
                 worker_pool.close()
                 worker_pool.join()
-            shutil.rmtree(bucket_dir)
+            if os.path.isdir(bucket_dir):
+                shutil.rmtree(bucket_dir)
 
     @beartype
     def _process_batches_multiple_files(
@@ -1731,7 +1784,11 @@ class Preprocessor:
             with _create_preprocess_pool(worker_count) as pool:
                 results = pool.starmap(process_files, enumerate(file_sets))
 
-        if config.merge_output:
+        if not config.merge_output:
+            self.output.record_summaries(
+                [batch for worker in results for batch in worker]
+            )
+        else:
             merge_window_outputs(
                 [paths for worker in results for paths in worker],
                 plan.split_paths,
@@ -1830,20 +1887,9 @@ class Preprocessor:
 
         for file_path in files:
             try:
-                summary_path = Path(self.target_dir) / f"{file_path.name}.metadata.json"
-                if summary_path.exists():
-                    with open(summary_path, "r") as summary_file:
-                        summary = json.load(summary_file)
-                    batch_files_metadata.append(
-                        {
-                            "path": file_path.name,
-                            "samples": int(summary["samples"]),
-                            "target_valid_from_histogram": summary[
-                                "target_valid_from_histogram"
-                            ],
-                        }
-                    )
-                    total_samples += int(summary["samples"])
+                if summary := self.output.summaries.get(file_path.name):
+                    batch_files_metadata.append(summary)
+                    total_samples += summary["samples"]
                     continue
                 if write_format == "pt":
                     payload = load_pt_payload(
@@ -1925,6 +1971,7 @@ class Preprocessor:
 
         metadata = {
             "split_index": split_index,
+            # A split folder can be moved and checked against a model independently.
             **self.output_features.metadata(),
             "normalize_real_columns": self.normalize_real_columns,
             "normalize_on_all_data": self.metadata_fitted_on_all_data,
@@ -1939,7 +1986,7 @@ class Preprocessor:
 
         metadata_path = directory / "metadata.json"
         with open(metadata_path, "w") as f:
-            json.dump(metadata, f, indent=4)
+            json.dump(metadata, f, separators=(",", ":"))
 
 
 @beartype
@@ -2074,19 +2121,29 @@ def _load_and_preprocess_data(
     sort_rows: bool = True,
     cutoff: CutoffSplit | None = None,
     nullable_actions: Optional[set[str]] = None,
+    projection: pl.LazyFrame | None = None,
+    passthrough: list[str] | None = None,
 ) -> pl.DataFrame:
     """Read, validate, column-filter, and row-limit one input file."""
     logger.info(f"Reading data from '{data_path}'...")
     split_column = cutoff.column if cutoff else None
     columns_to_read = _selected_columns_with_optional_mask(
-        data_path,
+        data_path if projection is None else "",
         read_format,
         selected_columns,
         mask_column,
         curriculum_column,
         split_column,
     )
-    data = read_data(data_path, read_format, columns=columns_to_read)
+    extra = passthrough or []
+    if columns_to_read is not None:
+        columns_to_read = _deduplicate_columns(columns_to_read + extra)
+    if projection is not None:
+        data = (
+            projection.select(columns_to_read) if columns_to_read else projection
+        ).collect()
+    else:
+        data = read_data(data_path, read_format, columns=columns_to_read)
     if SPLIT_VALUE_COLUMN in data.columns:
         raise ValueError(
             f"Input column name {SPLIT_VALUE_COLUMN!r} is reserved for "
@@ -2116,6 +2173,8 @@ def _load_and_preprocess_data(
     )
     invalid = []
     for name in data.columns:
+        if name in extra:
+            continue
         missing = pl.col(name).is_null()
         if name in actions:
             missing &= pl.col("itemPosition") != 0
@@ -2138,6 +2197,7 @@ def _load_and_preprocess_data(
         columns_to_select = list(INPUT_METADATA_COLUMNS) + selected_columns_filtered
         if mask_column is not None and mask_column in data.columns:
             columns_to_select.append(mask_column)
+        columns_to_select.extend(extra)
         columns_to_select.extend(curriculum_storage_columns(data.columns))
         if split_column is not None:
             columns_to_select.append(split_column)
@@ -2154,6 +2214,7 @@ def _load_and_preprocess_data(
         for column, dtype in data.schema.items()
         if isinstance(dtype, (pl.Date, pl.Datetime, pl.Time, pl.Duration))
         and column != split_column
+        and column not in extra
     ]
     if unsupported_temporal_columns:
         raise ValueError(
@@ -2166,7 +2227,8 @@ def _load_and_preprocess_data(
     float_columns = [
         column
         for column, dtype in data.schema.items()
-        if isinstance(dtype, (pl.Float16, pl.Float32, pl.Float64))
+        if column not in extra
+        and isinstance(dtype, (pl.Float16, pl.Float32, pl.Float64))
     ]
     non_finite_counts = (
         data.select(
@@ -2200,7 +2262,9 @@ def _load_and_preprocess_data(
     except ValueError as error:
         if "duplicate" in str(error):
             source_schema = (
-                pl.scan_csv(data_path)
+                projection
+                if projection is not None
+                else pl.scan_csv(data_path)
                 if read_format == "csv"
                 else pl.scan_parquet(data_path)
             ).collect_schema()
@@ -2260,8 +2324,12 @@ def _process_batches_multiple_files_inner(
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:
                 paths = file_plan.intermediate_paths
-                merge_window_outputs(shards, paths, config.write_format)
+                merge_window_outputs(
+                    cast(list[list[str]], shards), paths, config.write_format
+                )
                 outputs.append(paths)
+            else:
+                outputs.extend(shards)
     return outputs
 
 
@@ -2271,7 +2339,7 @@ def _process_batches_single_file(
     data: pl.DataFrame,
     num_workers: Optional[int],
     worker_pool: Optional[Any] = None,
-) -> list[list[str]]:
+) -> list[list[str] | list[dict]]:
     """Split one file into worker batches and preprocess them."""
     config = plan.config
     if config.split_method == "value_cutoff" and data.height > 1:
@@ -2574,7 +2642,6 @@ def _write_accumulated_windows_pt(
     )
     out_path = insert_top_folder(split_path_batch_seq, target_dir)
     process_and_write_sequence_windows_pt(windows_to_write, out_path, col_types)
-    _write_window_shard_summary(out_path, windows_to_write)
     return out_path
 
 
@@ -2598,13 +2665,6 @@ def _window_shard_summary(windows: list[SequenceWindows]) -> dict[str, Any]:
             str(value): count for value, count in target_valid_from_histogram.items()
         },
     }
-
-
-def _write_window_shard_summary(
-    output_path: str, windows: list[SequenceWindows]
-) -> None:
-    with open(f"{output_path}.metadata.json", "w") as file:
-        json.dump(_window_shard_summary(windows), file)
 
 
 @beartype
@@ -2633,7 +2693,6 @@ def _write_accumulated_windows_parquet(
     )
     out_path = insert_top_folder(split_path_batch_seq, target_dir)
     combined_df.write_parquet(out_path)
-    _write_window_shard_summary(out_path, windows_to_write)
     return out_path
 
 
@@ -2706,7 +2765,7 @@ def _schema_for_split(schema: Any, width: int) -> Any:
 @beartype
 def preprocess_batch(
     plan: WindowWritePlan, process_id: int, batch: pl.DataFrame
-) -> list[str]:
+) -> list[str] | list[dict]:
     """Extract and write all split windows for one batch."""
     config = plan.config
     batch_arrays = _batch_to_arrays(batch, plan.columns)
@@ -2779,7 +2838,9 @@ def preprocess_batch(
                     split_schemas[group],
                 )
             file_indices[group] += 1
-            shard_paths.append(path)
+            shard_paths.append(
+                {"path": Path(path).name, **_window_shard_summary(pending)}
+            )
         pending.clear()
         buffered_bytes[group] = 0
 

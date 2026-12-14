@@ -4,6 +4,7 @@ These records describe data, independently of the simulator, collection context
 length, prediction bindings, preprocessing or the algorithm that will consume it.
 """
 
+import json
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Annotated, TypeAlias
@@ -25,6 +26,25 @@ from pydantic import (
 
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.io.values import DomainValue, domain_scalar
+
+INLINE_STATIC_LIMIT = 4096
+
+
+def inline_static_records(rows):
+    """Keep small scalar tables in their owning sequence manifest."""
+    records = []
+    size = 2
+    for row in rows:
+        if not all(
+            isinstance(value, (int, float, str, bool, type(None)))
+            for value in row.values()
+        ):
+            return None
+        size += len(json.dumps(row)) + (2 if records else 0)
+        if size > INLINE_STATIC_LIMIT:
+            return None
+        records.append(row)
+    return records or None
 
 
 def episode_identity(sequence_id, label=None):

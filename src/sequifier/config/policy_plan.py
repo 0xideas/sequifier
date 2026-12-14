@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar, Generic, Literal, TypeVar, get_args
 from pydantic import (
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_serializer,
     model_validator,
@@ -70,15 +71,7 @@ class PhaseConfig(PhaseControls):
     model_interface: str | None = None
     trainability: TrainabilityConfig = Field(default_factory=TrainabilityConfig)
     optimization_roles: ClassVar[tuple[str, ...]] = ("actor",)
-    default_checkpoint_interval_iterations: ClassVar[int] = 10
     optimization: dict[str, OptimizationConfig] = Field(default_factory=dict)
-
-    @property
-    def checkpoint_interval_iterations(self) -> int:
-        cadence = self.checkpoints.cadence
-        if cadence is not None and cadence.iterations is not None:
-            return cadence.iterations
-        return self.default_checkpoint_interval_iterations
 
     def optimizer_step_budget(self, training_size=None):
         raise NotImplementedError("built-in phase must declare its optimizer budget")
@@ -205,7 +198,6 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
 
 class IQLPhaseConfig(OfflinePhaseConfig):
     optimization_roles: ClassVar[tuple[str, ...]] = ("actor", "value", "critic")
-    default_checkpoint_interval_iterations: ClassVar[int] = 100
     algorithm: Literal["iql"]
     history_initialization: Literal["random", "phase_start_actor"] = "random"
     evaluation: OfflineEvaluationConfig | None = None
@@ -252,6 +244,19 @@ class OnlineCollection(ConfigModel):
     output: CollectionOutput | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     max_buffer_bytes: int = Field(default=536870912, gt=0)
+    _reuse: CollectionOutput | None = PrivateAttr(default=None)
+
+    def require_sequences(self):
+        """A scheduled consumer needs rows even without a public export."""
+        self._reuse = self.output or CollectionOutput()
+
+    @property
+    def reused(self) -> bool:
+        return self._reuse is not None
+
+    @property
+    def capture(self) -> CollectionOutput | None:
+        return self.output or self._reuse
 
 
 class ParallelCollection(ConfigModel):

@@ -37,6 +37,12 @@ REWARD_COLUMN = "reward"
 TRANSITION_FLAGS = ("terminated", "truncated")
 
 
+def scan_static(paths, manifest=None):
+    if manifest and "static_records" in manifest:
+        return pl.DataFrame(manifest["static_records"], infer_schema_length=None).lazy()
+    return scan_tables(paths)
+
+
 def scan_tables(paths: tuple[Path, ...], *, consistent=()):
     scans = []
     types = {}
@@ -91,6 +97,35 @@ def _episode_locations(paths, sequence_column, selected):
     return locations
 
 
+EPISODE_BUFFER_BYTES = 16 * 1024**2
+
+
+def _buffered_episodes(data, column):
+    """Budget projected rows rather than the size of the source files."""
+    from sequifier.io.indexed_sequences import _BufferedRows
+
+    batches = []
+    size = 0
+    for frame in data.collect_batches(chunk_size=8192):
+        size += frame.estimated_size()
+        if size > EPISODE_BUFFER_BYTES:
+            return None
+        batches.append(frame)
+    if not batches:
+        return {}, None
+    rows = pl.concat(batches).sort(column)
+    ids = rows[column]
+    if ids.null_count() or not ids.dtype.is_integer():
+        raise ValueError("sequenceId must contain non-null integers")
+    reader = _BufferedRows(rows.to_arrow())
+    offset = 0
+    locations = {}
+    for count, key in ids.rle().struct.unnest().iter_rows():
+        locations[key] = [(reader, offset, offset + count)]
+        offset += count
+    return locations, reader
+
+
 class IndexedTable:
     """Read each episode by Parquet row-group offsets, spilling interleaved input once."""
 
@@ -103,7 +138,10 @@ class IndexedTable:
         paths=(),
         selected=None,
         depth=None,
+        recorded=None,
     ):
+        self.recorded = recorded if recorded is not None else data
+        self.buffer = None
         self.directory = None
         self.depth = depth
         self.schema = data.collect_schema()
@@ -119,6 +157,12 @@ class IndexedTable:
         if paths and all(Path(path).suffix.lower() == ".parquet" for path in paths):
             locations = _episode_locations(paths, sequence_column, selected)
         if locations is None:
+            if selected is not None:
+                data = data.filter(pl.col(sequence_column).is_in(sorted(selected)))
+            buffered = _buffered_episodes(data, sequence_column)
+            if buffered is not None:
+                locations, self.buffer = buffered
+        if locations is None:
             if directory is None:
                 self.directory = tempfile.TemporaryDirectory(
                     prefix="sequifier-episodes-"
@@ -129,9 +173,9 @@ class IndexedTable:
             order: list[str] = [sequence_column]
             if "itemPosition" in self.schema:
                 order.append("itemPosition")
-            if selected is not None:
-                data = data.filter(pl.col(sequence_column).is_in(sorted(selected)))
             data.sort(order).sink_parquet(path, row_group_size=8192)
+            if recorded is None and not depth:
+                self.recorded = pl.scan_parquet(path)
             locations = _episode_locations([path], sequence_column, None)
             assert locations is not None
         self.locations = locations
@@ -139,6 +183,11 @@ class IndexedTable:
             key: (0, sum(end - start for _, start, end in locations[key]))
             for key in sorted(locations)
         }
+
+    def signature_rows(self):
+        if self.buffer is not None and self.schema == self.recorded.collect_schema():
+            return pl.DataFrame(self.buffer.table).lazy()
+        return self.recorded
 
     def load(self, identity):
         rows = pl.concat(
@@ -607,12 +656,52 @@ def table_episode(
     )
 
 
+def episode_signatures(references):
+    """Scan each raw source once, before policy feature selection."""
+    from sequifier.io.partitioning import sequence_signatures
+
+    content = {}
+    seen = set()
+    for ref in references:
+        if isinstance(ref, SequenceEpisode):
+            from sequifier.trajectory.sequence_output import sequence_coordinate
+
+            key = (
+                ref.sequence_id
+                if ref.sequence_id is not None
+                else sequence_coordinate(ref.episode_id)
+            )
+            content[key] = sequence_coordinate(
+                ref.model_dump(
+                    mode="json",
+                    exclude={"sequence_id", "episode_id", "group_id", "collection"},
+                )
+            )
+            continue
+        if (
+            not isinstance(ref, TableEpisodeReference)
+            or not isinstance(ref.table, IndexedTable)
+            or ref.table in seen
+        ):
+            continue
+        seen.add(ref.table)
+        static = ref.static_table
+        content.update(
+            sequence_signatures(
+                ref.table.signature_rows(),
+                static.signature_rows() if static is not None else None,
+            )
+        )
+    return content
+
+
 def table_episodes(
     resolved: ResolvedSequenceSource,
     policy: PolicyEpisodeSpec,
     *,
     directory=None,
     consistent=(),
+    auxiliary=(),
     stored_policy=None,
     depth=None,
 ):
@@ -660,31 +749,79 @@ def table_episodes(
         if stored_policy is None and not metadata.indexed_inline_media:
             image_store = cast("ImageStore | None", view.image_store())
     else:
-        data = scan_tables(resolved.paths, consistent=consistent).drop(
-            excluded, strict=False
-        )
+        recorded = scan_tables(resolved.paths, consistent=consistent)
+        data = recorded.drop(excluded, strict=False)
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
             raise ValueError(
                 "Policy tables require sequenceId and itemPosition. "
                 "For prepared data, select an indexed split manifest."
             )
+        if depth is None:
+            required = {
+                "sequenceId",
+                "itemPosition",
+                SEQUENCE_NAME_COLUMN,
+                GROUP_COLUMN,
+                *policy.observation_columns,
+                *policy.static_columns,
+                *(action_mapping.values() if action_mapping else policy.action_columns),
+                INCOMING_ACTION_PRESENT,
+                ACTION_METADATA,
+                "__collection",
+                REWARD_COLUMN,
+                *TRANSITION_FLAGS,
+                mask_column,
+                recorded_mask_column,
+                policy.raw_mask_column,
+                metadata.raw_mask_column if metadata else None,
+                *auxiliary,
+            }
+            data = data.select(
+                [name for name in data.collect_schema() if name in required]
+            )
         table = IndexedTable(
-            data, "sequenceId", directory=directory, paths=resolved.paths, depth=depth
+            data,
+            "sequenceId",
+            directory=directory,
+            paths=resolved.paths,
+            depth=depth,
+            recorded=recorded,
         )
 
     static_table = None
-    if static_path:
+    if static_path or (view is not None and view.buffered_static is not None):
         from sequifier.io.sequence import validate_static_coverage
 
         static_files = (
-            tuple(sorted(static_path.glob("*.parquet")))
+            ()
+            if static_path is None
+            else tuple(sorted(static_path.glob("*.parquet")))
             if static_path.is_dir()
             else (static_path,)
         )
-        static = scan_tables(static_files)
+        recorded = resolved.recorded_static
+        override = recorded is not None and recorded != static_path
+        static = (
+            view.scan_static()
+            if view is not None
+            else scan_static(static_files, None if override else manifest)
+        )
         wanted = set(policy.static_columns) - excluded
-        if manifest.get("sequence_metadata"):
-            wanted.update((SEQUENCE_NAME_COLUMN, GROUP_COLUMN))
+        if recorded is not None:
+            identities = (SEQUENCE_NAME_COLUMN, GROUP_COLUMN)
+            if override:
+                original = scan_static((recorded,), manifest)
+                static = static.drop(identities, strict=False).join(
+                    original.select("sequenceId", *identities),
+                    on="sequenceId",
+                    how="left",
+                    validate="1:1",
+                )
+                # The joined columns do not exist at offsets in the original file.
+                static_files = ()
+            elif "static_records" in manifest:
+                static_files = ()
+            wanted.update(identities)
         static = static.select(
             "sequenceId", *[name for name in static.collect_schema() if name in wanted]
         )

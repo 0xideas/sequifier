@@ -17,7 +17,11 @@ from sequifier.artifacts.model_artifact import (
 from sequifier.artifacts.model_export import onnx_model_config
 from sequifier.export.embedding import EmbeddingModelExporter
 from sequifier.export.onnx import OnnxModelExporter
-from sequifier.io.output_paths import model_export_directory
+from sequifier.io.output_paths import (
+    alternate_model_path,
+    model_export_directory,
+    run_manifest_path,
+)
 from sequifier.model.embedding import ONNX_EMBEDDING_LAYER_NAMES_KEY
 from sequifier.model.execution_schema import MODEL_CONFIG_KEY
 from sequifier.runtime.random_state import evaluation_rng
@@ -33,6 +37,12 @@ class ExportTarget:
 
 def graph_interfaces(config):
     """Select the interfaces used by each graph's execution contract."""
+    settings = config.run.export
+    if not any(
+        item and item.onnx for item in (settings.prediction, settings.embedding)
+    ):
+        return
+
     prediction = {
         dataset.model_interface for dataset in config.dataset_training.values()
     }
@@ -41,39 +51,57 @@ def graph_interfaces(config):
         for phase in config.training_plan
         if phase.algorithm != "supervised"
     }
-    settings = config.run.export
+    # The resolved plan stops at the first rollout consumer. Publication and
+    # repair also need the remaining roles, after the temporary views are gone.
+    if plan := config._rollout_plan:
+        from sequifier.config.training_resolution import (
+            dataset_interface_name,
+            phase_interface,
+        )
+
+        for phase in plan.ordered_phases[len(config.training_plan) :]:
+            if phase.algorithm == "supervised":
+                prediction.update(
+                    dataset_interface_name(
+                        plan.datasets[ref.dataset], config.interfaces
+                    )
+                    for ref in phase.data_sources
+                )
+            else:
+                policy.add(phase_interface(plan, phase, interfaces=config.interfaces))
+
     if settings.prediction and settings.prediction.onnx:
-        yield from (("prediction", name) for name in sorted(prediction))
-        yield from (("policy", name) for name in sorted(policy))
+        if settings.prediction.onnx_task != "policy":
+            yield from (("prediction", name) for name in sorted(prediction))
+        if settings.prediction.onnx_task != "forecast":
+            yield from (("policy", name) for name in sorted(policy))
     if settings.embedding and settings.embedding.onnx:
         yield from (("embedding", name) for name in sorted(prediction | policy))
 
 
-def export_plan(config, selections):
-    """Map each requested logical output to the physical file that serves it."""
+def portable_paths(config, selections):
+    """Alias roles from the same training update to a single portable model."""
     canonical = Path(config.outputs.model_path)
-    directory = model_export_directory(config)
-    settings = config.run.export
-    portable = any(
-        formats and formats.pt for formats in (settings.prediction, settings.embedding)
-    )
-    paths = {ExportTarget("selected", "pt"): canonical}
-    owners = {tuple(selections["selected"]): "selected"}
-    graphs = list(graph_interfaces(config))
-    for selection in settings.selections:
-        if selection not in selections:
-            if selection == "best":
-                raise ValueError("Best weights require a finite evaluation")
-            raise ValueError(f"No {selection} model weights available for export")
-        owner = owners.setdefault(tuple(selections[selection]), selection)
-        stem = f"{canonical.stem}-{owner}"
-        if portable:
-            paths[ExportTarget(selection, "pt")] = (
-                canonical if owner == "selected" else directory / f"{stem}.pt"
+    owners = {tuple(selections["selected"]): canonical}
+    paths = {"selected": canonical}
+    for name in ("best", "last"):
+        if name in selections:
+            paths[name] = owners.setdefault(
+                tuple(selections[name]), alternate_model_path(config, name)
             )
+    return paths
+
+
+def export_plan(config, selections):
+    """Each available selection has a PT and the same configured set of graphs."""
+    directory = model_export_directory(config)
+    graphs = list(graph_interfaces(config))
+    paths = {}
+    for selection, model in portable_paths(config, selections).items():
+        paths[ExportTarget(selection, "pt")] = model
         for purpose, interface in graphs:
             paths[ExportTarget(selection, purpose, interface)] = (
-                directory / f"{stem}-{purpose}-{interface}.onnx"
+                directory / f"{model.stem}-{purpose}-{interface}.onnx"
             )
     return paths
 
@@ -85,29 +113,32 @@ def export_paths_by_selection(config, selections):
     return paths
 
 
+def _previous_exports(config):
+    """Only retire alternatives from the same publication owner."""
+    from sequifier.planning.artifacts import ProjectFiles
+    from sequifier.planning.catalog import current_receipt
+
+    project = ProjectFiles(config.project_root)
+    report = current_receipt(project.root, run_manifest_path(config), "train")
+    if (
+        report
+        and report["settings"].get("config_path")
+        == (config._command_identity or {}).get("config_path")
+        and project.path(report["model_path"]) == Path(config.outputs.model_path)
+    ):
+        return {project.path(name) for name in report["exports"]}
+    return set()
+
+
 @contextmanager
 def export_set(config, *, replace=False):
-    """Replace the optional export directory once all requested members are ready."""
+    """Replace the graph directory once all configured members are ready."""
     from sequifier.io.atomic import publish_directory
     from sequifier.planning.ownership import output_directory
 
     destination = model_export_directory(config)
     if destination.exists() and not replace:
-        from sequifier.io.output_paths import run_manifest_path
-        from sequifier.planning.catalog import current_receipt
-
-        report = current_receipt(
-            config.project_root, run_manifest_path(config), "train"
-        )
-        identity = config._command_identity or {}
-        replace = bool(
-            report
-            and report["settings"].get("config_path") == identity.get("config_path")
-            and (Path(config.project_root) / report["model_path"]).absolute()
-            == Path(config.outputs.model_path).absolute()
-        )
-        if not replace:
-            raise FileExistsError(destination)
+        raise FileExistsError(destination)
     output_directory(destination.parent)
     with TemporaryDirectory(
         prefix=f".{destination.name}-", dir=destination.parent
@@ -174,47 +205,67 @@ def _with_embedding_sites(artifact, layers):
 
 
 def publish_exports(
-    config, selections, artifact_for, *, canonical=True, optional=True, replace=False
+    config,
+    selections,
+    artifact_for,
+    *,
+    canonical=True,
+    portable=True,
+    optional=True,
+    replace=False,
 ):
-    """Publish requested outputs once per distinct weight selection."""
-    plan = export_plan(config, selections)
+    """Publish each distinct state once, with the canonical PT written last."""
+    destinations = {}
+    for target, path in export_plan(config, selections).items():
+        destinations.setdefault(path, target)
     model_path = Path(config.outputs.model_path)
-    destinations = tuple(dict.fromkeys(plan.values()))
+    graph_directory = model_export_directory(config)
+    alternatives = {alternate_model_path(config, name) for name in ("best", "last")}
+    previous = set()
+    if graph_directory.exists() or any(path.exists() for path in alternatives):
+        previous = _previous_exports(config)
+    if portable:
+        for path in alternatives.intersection(destinations):
+            if path.exists() and path not in previous and not replace:
+                raise FileExistsError(path)
+
     groups = {}
-    for target, path in plan.items():
-        enabled = canonical if path == model_path else optional
+    for path, target in destinations.items():
+        enabled = optional
+        if target.purpose == "pt":
+            enabled = canonical if path == model_path else portable
         if enabled:
-            groups.setdefault(tuple(selections[target.selection]), {}).setdefault(
-                path, target
-            )
-    stage_optional = optional and (
-        model_export_directory(config).exists()
-        or any(path != model_path for path in destinations)
+            groups.setdefault(target.selection, []).append((path, target))
+    stage_graphs = optional and (
+        graph_directory.exists() or any(path.suffix == ".onnx" for path in destinations)
     )
     publication = (
-        export_set(config, replace=replace) if stage_optional else nullcontext(None)
+        export_set(config, replace=replace or bool(previous))
+        if stage_graphs
+        else nullcontext(None)
     )
-    selected = None
+    models = {}
     with publication as directory:
-        for targets in groups.values():
-            selection = next(iter(targets.values())).selection
+        for selection, targets in groups.items():
             artifact = _with_embedding_sites(
                 artifact_for(selection), config.run.export.embedding_layer_names
             )
             graphs = []
-            for path, target in targets.items():
-                if path == model_path:
-                    selected = artifact
-                    continue
-                assert directory is not None
-                destination = directory / path.name
+            for path, target in targets:
                 if target.purpose == "pt":
-                    save_model_artifact(artifact, destination)
+                    models[path] = artifact
                 else:
-                    graphs.append((target, destination))
+                    assert directory is not None
+                    graphs.append((target, directory / path.name))
             if graphs:
                 with evaluation_rng(torch.device("cpu")):
                     _export_graphs(config, artifact, graphs)
+    selected = models.pop(model_path, None)
+    for path, artifact in models.items():
+        save_model_artifact(artifact, path)
     if selected is not None:
         save_model_artifact(selected, model_path)
-    return destinations
+    if portable:
+        for path in alternatives.intersection(previous).difference(destinations):
+            path.unlink(missing_ok=True)
+    return tuple(destinations)

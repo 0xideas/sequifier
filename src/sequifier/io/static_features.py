@@ -62,20 +62,22 @@ def _load(
     return StaticFeatureTable(path, columns, dtypes)
 
 
-def table_for_config(config: Any) -> StaticFeatureTable | None:
+def table_for_config(config: Any, frame=None) -> StaticFeatureTable | None:
     try:
         columns = tuple(config.static_columns)
     except AttributeError:
         return None
     if not columns:
         return None
+    dtypes = tuple(config.column_data_types[column] for column in columns)
+    if frame is not None:
+        return StaticFeatureTable(frame, columns, dtypes)
     try:
         path = config.static_features_path
     except AttributeError:
         path = None
     if path is None:
         raise ValueError("Static conditioning requires static_features_path")
-    dtypes = tuple(config.column_data_types[column] for column in columns)
     resolved_path = normalize_path(path, config.project_root)
     stat = os.stat(resolved_path)
     signature = (

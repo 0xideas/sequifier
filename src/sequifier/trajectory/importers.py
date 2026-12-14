@@ -33,6 +33,7 @@ def source_episodes(
     *,
     directory=None,
     consistent=(),
+    auxiliary=(),
     stored_policy=None,
     depth=None,
 ):
@@ -48,6 +49,7 @@ def source_episodes(
         policy,
         directory=directory,
         consistent=consistent,
+        auxiliary=auxiliary,
         stored_policy=stored_policy,
         depth=depth,
     )

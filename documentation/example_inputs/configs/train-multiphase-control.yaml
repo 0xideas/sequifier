@@ -80,7 +80,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 1
     evaluation:
       cadence:
@@ -97,7 +97,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 100
     evaluation:
       cadence:
@@ -115,7 +115,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 1
     evaluation:
       cadence:
@@ -145,7 +145,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 1
     budget:
       groups: 32
@@ -177,7 +177,7 @@ phases:
     model_selection:
       handoff: last
     checkpoints:
-      cadence:
+      latest:
         iterations: 2
     budget:
       env_steps: 8192

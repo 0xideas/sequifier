@@ -137,7 +137,6 @@ phases:
         epochs: 1
       batch_size: 64
       before_phase: false
-      on_snapshot: false
     model_selection:
       handoff: best
     stopping:
@@ -145,9 +144,11 @@ phases:
       min_delta: 0.001
       on_trigger: end_phase
     checkpoints:
-      cadence:
+      latest:
         epochs: 2
-      snapshot_interval_minutes: 30
+        minutes: 30
+      keep:
+        epochs: [5, 10]
     budget:
       epochs: 10
 plan:
@@ -159,21 +160,20 @@ scheduling still uses supervised `selection: round_robin | weighted_random`;
 `model_selection` is distinct. Curriculum is `curriculum: {column: name}` on a
 supervised phase. Sampling stride is `learning.window_stride`.
 
-All algorithms share these owners. Supervised cadence uses `{epochs: N}`;
-policy cadence uses `{iterations: N}`. A policy iteration is a complete algorithm
-transaction, possibly containing multiple optimizer steps. Final progress always
-evaluates when enabled and checkpoints. Supervised initial and snapshot evaluations
-are diagnostic: they do not select best weights or consume stopping patience.
-Policy initial and snapshot evaluations can select best weights without consuming
-stopping patience. Patience counts
-scheduled finite evaluation observations; `on_trigger` explicitly ends the phase
-or the entire plan. Stopping state is persisted so resume cannot count twice.
+Evaluation runs on its own cadence and at the final update. Supervised initial
+and batch evaluations are diagnostic. Only scheduled epoch-end evaluation
+selects best weights or consumes stopping patience. Policy initial evaluation
+can select best weights without consuming patience. Stopping state is persisted
+so resume cannot count an observation twice.
 
-Recovery refreshes the rolling checkpoint at safe update boundaries. Each phase owns
-its checkpoint cadence and its permanent positions in `checkpoints.keep`.
-Supervised phases can retain specific epochs and batches. Policy phases can retain
-specific iterations. The phase commit records the selected handoff weights along
-with the state required for exact recovery.
+Each phase refreshes its rolling checkpoint according to `checkpoints.latest`
+and retains specific positions in `checkpoints.keep`. Supervised phases use
+epochs and batches. Policy phases use iterations, each a complete algorithm
+transaction that can contain multiple optimizer steps. Imitation also supports
+epochs. All phases accept elapsed minutes in `latest`. A retained save also
+refreshes the rolling checkpoint. Neither schedule changes gradient accumulation
+or triggers evaluation. By default, `run.recovery.save_final_checkpoint`
+records the completed run in the rolling checkpoint.
 
 ## Parameter selection
 

@@ -81,6 +81,11 @@ def train(
             ),
         ):
             return
+        if preview and not lineage:
+            from sequifier.planning.training import preview_new_training
+
+            if preview_new_training(authored):
+                return
         random_request = (
             authored if authored.run.reproducibility.seed == "random" else None
         )

@@ -66,11 +66,15 @@ def _file_items(
     stop_key: tuple[int, int] | None = None,
     row_groups: list[int] | None = None,
     sequence_id: int | None = None,
+    projection: pl.LazyFrame | None = None,
 ) -> Generator[RawItem, None, None]:
     """Yield complete items, checking order even across read batch boundaries."""
 
     def source_rows():
-        if read_format == "csv":
+        if projection is not None:
+            for batch in projection.select(columns).collect_batches(chunk_size=1024):
+                yield from batch.iter_rows(named=True)
+        elif read_format == "csv":
             frame = pl.scan_csv(filename).select(columns)
             try:
                 collect_batches = frame.collect_batches
@@ -169,7 +173,13 @@ def _merged_items(
     columns: list[str],
     capacity: int,
     stop_key: tuple[int, int] | None = None,
+    projection: pl.LazyFrame | None = None,
 ) -> Generator[RawItem, None, None]:
+    if projection is not None:
+        yield from _file_items(
+            files[0], read_format, columns, capacity, stop_key, projection=projection
+        )
+        return
     streams = [
         _file_items(path, read_format, columns, capacity, stop_key) for path in files
     ]
@@ -738,10 +748,13 @@ def _encoded_sequence(encoder, passthrough, items):
 
 
 def _encode_sequence_run(job):
-    encoder, passthrough, entries, destination = job
+    encoder, passthrough, entries, destination, buffer_bytes = job
     items = _bounded_merge([_read_sequence_run(*entry) for entry in entries])
     with closing(items):
-        _encoded_sequence(encoder, passthrough, items).write_parquet(destination)
+        frame = _encoded_sequence(encoder, passthrough, items)
+        if frame.estimated_size() <= buffer_bytes:
+            return frame
+        frame.write_parquet(destination)
     return destination
 
 
@@ -801,7 +814,9 @@ def preprocess_depth(owner, selected_columns):
     required: list[str] = []
     for filename in files:
         scan = (
-            pl.scan_csv(filename)
+            owner.arrivals
+            if owner.arrivals is not None
+            else pl.scan_csv(filename)
             if config.read_format == "csv"
             else pl.scan_parquet(filename)
         )
@@ -879,6 +894,7 @@ def preprocess_depth(owner, selected_columns):
         and len(files) == 1
         and config.max_rows is None
         and owner.num_workers > 1
+        and owner.arrivals is None
         and pq.ParquetFile(files[0]).num_row_groups > 1
     ):
         (
@@ -895,6 +911,7 @@ def preprocess_depth(owner, selected_columns):
             config.read_format,
             ["sequenceId", "itemPosition"],
             layout.max_depth_length,
+            projection=owner.arrivals,
         ):
             if config.max_rows is not None and selected_count >= config.max_rows:
                 continue
@@ -915,7 +932,12 @@ def preprocess_depth(owner, selected_columns):
     def selected_items():
         check_sources()
         stream = _merged_items(
-            files, config.read_format, required, layout.max_depth_length, selected_stop
+            files,
+            config.read_format,
+            required,
+            layout.max_depth_length,
+            selected_stop,
+            projection=owner.arrivals,
         )
         try:
             for _ in range(selected_count):
@@ -1044,15 +1066,22 @@ def preprocess_depth(owner, selected_columns):
     if owner.output.indexed:
         from itertools import groupby
 
+        from sequifier.io.indexed_sequences import ROW_GROUP_BYTES
+
         owner._export_metadata(fitted)
-        if multi_file:
+        # Stream small inputs through the merge directly, without worker run files.
+        if (
+            multi_file
+            and sum(Path(path).stat().st_size for path in files) > ROW_GROUP_BYTES
+        ):
+            from itertools import islice
+
             from sequifier.preprocess import _create_preprocess_pool
 
+            workers = min(owner.num_workers, max(len(files), len(sequence_counts)))
             with (
                 tempfile.TemporaryDirectory(dir=scratch_root) as directory,
-                _create_preprocess_pool(
-                    min(owner.num_workers, max(len(files), len(sequence_counts)))
-                ) as pool,
+                _create_preprocess_pool(workers) as pool,
             ):
                 ranges = index_sources(pool, directory)
                 jobs = (
@@ -1061,14 +1090,20 @@ def preprocess_depth(owner, selected_columns):
                         config.indexed_passthrough,
                         ranges[sid],
                         Path(directory) / f"{sid}.parquet",
+                        ROW_GROUP_BYTES // workers,
                     )
                     for sid in sequence_counts
                 )
-                for destination in pool.imap(_encode_sequence_run, jobs):
-                    owner.output.write_sequences(
-                        pl.read_parquet(destination), assignments
-                    )
-                    destination.unlink()
+                # Bound queued frames even if an earlier sequence is slow.
+                while batch := list(islice(jobs, workers)):
+                    for result in pool.imap(_encode_sequence_run, batch):
+                        if isinstance(result, pl.DataFrame):
+                            owner.output.write_sequences(result, assignments)
+                        else:
+                            owner.output.write_sequences(
+                                pl.read_parquet(result), assignments
+                            )
+                            result.unlink()
             check_sources()
         else:
             for _, items in groupby(

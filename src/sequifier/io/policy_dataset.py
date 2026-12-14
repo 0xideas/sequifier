@@ -136,10 +136,10 @@ class EpisodeWindowSampler(Sampler):
                 yield offset + step
 
 
-def assign_policy_splits(sequences, groups, fractions, seed):
+def assign_policy_splits(sequences, groups, fractions, seed, content=None):
     groups_by_id = dict(zip(sequences, groups, strict=True))
     assignments = sequence_assignments(
-        groups_by_id.keys(), groups_by_id, fractions, seed
+        groups_by_id.keys(), groups_by_id, fractions, seed, content
     )
     return [assignments[seq] for seq in sequences]
 
@@ -147,11 +147,16 @@ def assign_policy_splits(sequences, groups, fractions, seed):
 def episode_partition_indices(dataset, validation_fraction=0.2, seed=1010):
     if not 0 < validation_fraction < 1:
         raise ValueError("validation_fraction must be in (0,1)")
+    from sequifier.trajectory.tables import episode_signatures
+
     assignments = assign_policy_splits(
         dataset.sequence_ids,
         dataset.group_ids,
         [1 - validation_fraction, validation_fraction],
         seed,
+        episode_signatures(
+            dataset.episodes.source(i) for i in range(len(dataset.episodes))
+        ),
     )
     return tuple(
         tuple(i for i, part in enumerate(assignments) if part == split)

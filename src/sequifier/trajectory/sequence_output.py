@@ -67,7 +67,7 @@ def trajectory_layout(trajectory, output=None, mask_column=None):
     )
 
 
-def trajectory_rows(trajectory, layout, policy=None, previous=None):
+def trajectory_rows(trajectory, layout, policy=None, previous=None, *, scores=False):
     metadata = action_record_layout(policy) if policy else None
     seed = trajectory.seed
     coordinates = trajectory_coordinates(
@@ -80,7 +80,7 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
         action=previous,
         masked=seed.observation_mask[-1],
     )
-    if policy:
+    if scores:
         initial["__collection"] = None
     yield initial
     for position, arrival in enumerate(trajectory.arrivals, 1):
@@ -103,14 +103,20 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None):
             terminated=arrival.terminated,
             truncated=arrival.truncated,
         )
-        if policy:
+        if scores:
             row["__collection"] = arrival.diagnostics or None
         yield row
 
 
 def arrival_table(batch, layout, policy, collection_type=None):
     columns = {key: [row[key] for row in batch] for key in batch[0]}
-    if not any(columns[ACTION_METADATA]):
+    if not any(columns[ACTION_METADATA]) and not (
+        policy
+        and any(
+            field.kind in {"latent", "component"}
+            for field in action_record_layout(policy).fields
+        )
+    ):
         del columns[ACTION_METADATA]
     return sequence_table(
         columns, layout, policy=policy, collection_type=collection_type
@@ -169,6 +175,19 @@ def _write_tables(staged, tables):
             _copy_row_groups(paths, staged, schema)
 
 
+def decision_table(table, static, metadata):
+    """Separate static sequence records from the decision batches."""
+    if not static:
+        return table
+    fields = ["sequenceName", "groupId", *static]
+    for row in table.select(["sequenceId", *fields]).to_pylist():
+        if metadata.setdefault(row["sequenceId"], row) != row:
+            raise ValueError(
+                "Sequence identity, group and static inputs must be constant"
+            )
+    return table.drop(fields)
+
+
 def write_sequence_shard(
     destination,
     tables,
@@ -181,7 +200,6 @@ def write_sequence_shard(
     sequences = set()
     metadata = {}
     decisions = 0
-    fields = ["sequenceName", "groupId", *static]
 
     def item_tables():
         nonlocal decisions
@@ -189,15 +207,7 @@ def write_sequence_shard(
             positions = table["itemPosition"]
             sequences.update(table["sequenceId"].unique().to_pylist())
             decisions += sum(position > 0 for position in positions.to_pylist())
-            if static:
-                records = table.select(["sequenceId", *fields]).to_pylist()
-                for row in records:
-                    if metadata.setdefault(row["sequenceId"], row) != row:
-                        raise ValueError(
-                            "Sequence identity, group and static inputs must be constant"
-                        )
-                table = table.drop(fields)
-            yield table
+            yield decision_table(table, static, metadata)
 
     with destination_scope(destination) as staged:
         _write_tables(staged, item_tables())
@@ -206,6 +216,17 @@ def write_sequence_shard(
         "decisions": decisions,
         "sequences": sorted(sequences),
     }, metadata
+
+
+def collection_schema(directory, part):
+    """Check a sealed training part using only its Parquet footer."""
+    from sequifier.trajectory.manifest import committed_member
+
+    path = committed_member(directory, part["path"])
+    metadata = pq.read_metadata(path)
+    if metadata.num_rows != part["rows"]:
+        raise ValueError(f"Collection shard disagrees with checkpoint: {path}")
+    return metadata.schema.to_arrow_schema()
 
 
 def write_sequence_manifest(
@@ -218,6 +239,7 @@ def write_sequence_manifest(
     provenance,
     *,
     members_directory=None,
+    immutable=False,
     destination_scope: DestinationScope = atomic_path,
 ):
     """Publish the manifest after all its final members have been written."""
@@ -225,7 +247,12 @@ def write_sequence_manifest(
     directory = Path(members_directory) if members_directory else path.parent
     if not shards or not any(shard["decisions"] for shard in shards):
         raise ValueError("A rollout dataset requires at least one decision")
-    if len(shards) > 1:
+    if immutable:
+        schema = collection_schema(directory, shards[0])
+        for shard in shards[1:]:
+            if collection_schema(directory, shard) != schema:
+                raise ValueError(f"Collection shard schema changed: {shard['path']}")
+    elif len(shards) > 1:
         paths = [directory / shard["path"] for shard in shards]
         schemas = [pq.read_schema(member) for member in paths]
         unified = pa.unify_schemas(schemas, promote_options="permissive")
@@ -233,9 +260,18 @@ def write_sequence_manifest(
             if schema != unified:
                 with atomic_path(member) as staged:
                     _copy_row_groups([member], staged, unified)
+    from sequifier.io.sequence import inline_static_records
+
     members = {}
-    if static:
-        metadata = directory / "sequence-metadata.parquet"
+    records = inline_static_records(static_rows.values()) if static else None
+    if records:
+        members["static_records"] = records
+    elif static:
+        metadata = directory / (
+            f"sequence-metadata-{uuid4().hex}.parquet"
+            if immutable
+            else "sequence-metadata.parquet"
+        )
         with destination_scope(metadata) as staged:
             metadata_rows = (static_rows[seq] for seq in sorted(static_rows))
             # Arrow infers a schema per batch for domain-valued static fields.
@@ -302,6 +338,7 @@ def validate_arrivals(scan, actions, observations=(), *, mask_column=None):
             pos.min().alias("first"),
             pos.max().alias("last"),
             (invalid | pos.is_null()).any().alias("invalid"),
+            *(pl.col(name).is_not_null().any().alias(name) for name in outcomes),
             (
                 pos.filter(pl.any_horizontal(pl.col(boundaries).fill_null(False))).min()
                 if boundaries
@@ -350,10 +387,14 @@ def publish_inference_rollout(trajectory, config):
         trajectory.seed, trajectory.metadata.get("policy_execution", {})
     )
     static = trajectory.seed.static_inputs
+    scores = policy is not None and getattr(rollout.output, "include_scores", False)
     shard, metadata = write_sequence_shard(
         directory / "decisions.parquet",
         arrival_tables(
-            trajectory_rows(trajectory, layout, policy, previous), layout, policy
+            trajectory_rows(trajectory, layout, policy, previous, scores=scores),
+            layout,
+            policy,
+            pa.struct({"old_log_probability": pa.float64()}) if scores else None,
         ),
         static,
         destination_scope=inference_output,
@@ -419,71 +460,68 @@ def supervised_manifest_input(
 ):
     """Feed the verified shards to ordinary file preprocessing, including split fitting."""
     from sequifier.config.policy_train_config import SequenceSourceConfig
-    from sequifier.io.preprocessing_workspace import window_data_name
     from sequifier.trajectory.sources import resolve_source
-    from sequifier.trajectory.tables import observation_mask, scan_tables
+    from sequifier.trajectory.tables import observation_mask, scan_static, scan_tables
 
     path = Path(path).absolute()
     if dependencies is not None:
         dependencies.add(path)
-    with TemporaryDirectory() as work:
-        table = Path(work) / (window_data_name(path) + ".parquet")
-        resolved = resolve_source(
-            SequenceSourceConfig(manifest_path=str(path)),
-            dependencies.project.root if dependencies is not None else path.parent,
-            include_static=static_fields is None or bool(static_fields),
+    resolved = resolve_source(
+        SequenceSourceConfig(manifest_path=str(path)),
+        dependencies.project.root if dependencies is not None else path.parent,
+        include_static=static_fields is None or bool(static_fields),
+    )
+    manifest = resolved.manifest
+    assert manifest is not None
+    if dependencies is not None:
+        dependencies.merge(resolved.dependencies)
+    scan = scan_tables(resolved.paths)
+    action_fields = list(manifest["action_columns"].values())
+    bounds = validate_arrivals(
+        scan,
+        action_fields,
+        manifest["observation_columns"],
+        mask_column=manifest["mask_column"],
+    )
+    manifest = {
+        **manifest,
+        "empty_outcomes": {
+            name
+            for name in ("reward", "terminated", "truncated")
+            if name in bounds.columns and not bounds[name].any()
+        },
+    }
+    expressions = {
+        INCOMING_ACTION_PRESENT: pl.col(action_fields[0]).is_not_null().cast(pl.Float32)
+    }
+    static = manifest["static_columns"]
+    static_path = resolved.static_path
+    if static_path is not None and static_fields is None:
+        metadata = scan_static((static_path,), manifest)
+        auxiliary = set(curriculum_columns) | {split_column}
+        selected = [
+            "sequenceName",
+            "groupId",
+            *(s for s in static if s in auxiliary),
+        ]
+        scan = scan.join(
+            metadata.select("sequenceId", *selected),
+            on="sequenceId",
+            validate="m:1",
+            maintain_order="left",
         )
-        manifest = resolved.manifest
-        assert manifest is not None
-        if dependencies is not None:
-            dependencies.merge(resolved.dependencies)
-        scan = scan_tables(resolved.paths)
-        action_fields = list(manifest["action_columns"].values())
-        validate_arrivals(
-            scan,
-            action_fields,
-            manifest["observation_columns"],
-            mask_column=manifest["mask_column"],
-        )
-        expressions = {
-            INCOMING_ACTION_PRESENT: pl.col(action_fields[0])
-            .is_not_null()
-            .cast(pl.Float32)
-        }
-        static = manifest["static_columns"]
-        static_path = resolved.static_path
-        if static_path is not None and static_fields is None:
-            metadata = pl.scan_parquet(static_path)
-            static_path = table.with_suffix(".static.parquet")
-            metadata.select("sequenceId", *static).sink_parquet(static_path)
-            auxiliary = set(curriculum_columns) | {split_column}
-            selected = [
-                "sequenceName",
-                "groupId",
-                *(s for s in static if s in auxiliary),
-            ]
-            scan = scan.join(
-                metadata.select("sequenceId", *selected),
-                on="sequenceId",
-                validate="m:1",
-                maintain_order="left",
-            )
-        stored_mask = manifest["mask_column"]
-        mask = observation_mask(scan, mask_column, recorded_column=stored_mask)
-        target_mask = mask_column
-        if target_mask is None and scan.select(mask.any()).collect().item():
-            target_mask = stored_mask
-        if target_mask:
-            expressions[target_mask] = mask
-        projection = ArrivalProjection(
-            tuple(resolved.paths),
-            expressions,
-            stored_mask if target_mask != stored_mask else None,
-        )
-        manifest = {**manifest, "mask_column": target_mask}
-        if direct:
-            yield projection, manifest, static_path
-            return
-        projection.apply(scan).sink_parquet(table)
-        resolved.dependencies.revalidate()
-        yield table, manifest, static_path
+    stored_mask = manifest["mask_column"]
+    mask = observation_mask(scan, mask_column, recorded_column=stored_mask)
+    target_mask = mask_column
+    if target_mask is None and scan.select(mask.any()).collect().item():
+        target_mask = stored_mask
+    if target_mask:
+        expressions[target_mask] = mask
+    projection = ArrivalProjection(
+        tuple(resolved.paths),
+        expressions,
+        stored_mask if target_mask != stored_mask else None,
+    )
+    manifest = {**manifest, "mask_column": target_mask}
+    yield projection if direct else projection.apply(scan), manifest, static_path
+    resolved.dependencies.revalidate()

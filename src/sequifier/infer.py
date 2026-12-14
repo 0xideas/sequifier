@@ -34,11 +34,13 @@ from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     inference_table_writer,
     probability_table,
+    publish_inference,
     table_members,
 )
 from sequifier.io.output_paths import inference_part_path
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.io.pt_payload import StoredTensorBatch
+from sequifier.io.static_features import table_for_config
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.objectives import get_objective_class
@@ -186,15 +188,14 @@ def _execute_inference(config):
         infer_policy(config)
         return
 
-    _seed_inference(config)
     infer_worker(config)
 
 
-def _seed_inference(config):
-    configure_determinism(config.seed, config.enforce_determinism)
-    # Seed once for this CLI run, before creating any ORT sessions.
+def seed_inference(seed, strict):
+    """Initialize the process before constructing any inference sessions."""
+    configure_determinism(seed, strict)
     # ORT takes a signed int32. Preserve all 32 bits of the authored seed.
-    ort_seed = config.seed if config.seed < 2**31 else config.seed - 2**32
+    ort_seed = seed if seed < 2**31 else seed - 2**32
     onnxruntime.set_seed(ort_seed)
 
 
@@ -322,7 +323,6 @@ def _windowed_inference_batch_from_storage(
     config: ResolvedInferenceConfig,
     payload: StoredTensorBatch,
 ) -> WindowedInferenceBatch:
-    from sequifier.io.static_features import table_for_config
     from sequifier.io.window_sampling import (
         gather_window_inputs,
         target_valid_from_offsets,
@@ -501,6 +501,7 @@ def _indexed_inference_batches(config):
 
 
 @beartype
+@publish_inference
 def infer_worker(config: ResolvedInferenceConfig):
     """Load data, instantiate models, and run the configured inference mode."""
     indexed = getattr(config, "_indexed_view", None) is not None
@@ -520,15 +521,12 @@ def infer_worker(config: ResolvedInferenceConfig):
                 }
             )
             config._indexed_view = view
-            if view.buffered_static is not None and config.static_columns:
-                from sequifier.io.static_features import StaticFeatureTable
-
-                config._static_table = StaticFeatureTable(
-                    view.buffered_static,
-                    tuple(config.static_columns),
-                    tuple(config.column_data_types[c] for c in config.static_columns),
-                )
             return infer_worker(config)
+    if indexed and config._indexed_view.buffered_static is not None:
+        config._static_table = table_for_config(
+            config, config._indexed_view.buffered_static
+        )
+    seed_inference(config.seed, config.enforce_determinism)
     logger.info(f"Reading data from '{config.data_path}'...")
     is_folder_input = not indexed and os.path.isdir(
         normalize_path(config.data_path, config.project_root)

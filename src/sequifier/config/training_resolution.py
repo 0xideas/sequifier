@@ -438,17 +438,30 @@ def _resolve_phase_sources(parts, phase, sequences, preferences):
         phase.evaluation.sources = expand(refs.evaluation)
 
 
-def phase_interface(config, phase):
-    names = {config.datasets[ref.dataset].model_interface for ref in phase.data_sources}
+def dataset_interface_name(dataset, interfaces):
+    if dataset.model_interface is not None:
+        return dataset.model_interface
+    if len(interfaces) != 1:
+        raise ValueError("dataset model_interface is required when ambiguous")
+    return next(iter(interfaces))
+
+
+def phase_interface(config, phase, *, interfaces=None):
+    if interfaces is None:
+        interfaces = config.model.interfaces
+    names = {
+        dataset_interface_name(config.datasets[ref.dataset], interfaces)
+        for ref in phase.data_sources
+    }
     explicit = phase.model_interface if phase.algorithm != "supervised" else None
     if explicit is not None:
         names.add(explicit)
     if not names:
-        names = set(config.policy_bindings) or set(config.model.interfaces)
+        names = set(config.policy_bindings) or set(interfaces)
     if len(names) != 1 or None in names:
         raise ValueError(f"phases.{phase.name}: select one model_interface")
     name = next(iter(names))
-    if name not in config.model.interfaces:
+    if name not in interfaces:
         raise ValueError(f"unknown model interface {name!r}")
     return name
 
@@ -737,13 +750,12 @@ def resolve_training_run(
     from sequifier.model.execution import ModelExecution
     from sequifier.model.history_transfer import validate_history_transfer
     from sequifier.rl.prepared_inputs import PreparedTrainingInputs
-    from sequifier.training.rollout_sources import first_consumer
+    from sequifier.training.rollout_sources import plan_rollouts
 
-    deferred = first_consumer(authored)
+    config = authored.model_copy(deep=True)
+    deferred = plan_rollouts(config)
     if deferred is not None:
-        prefix = authored.model_copy(
-            deep=True, update={"plan": authored.plan[:deferred]}
-        )
+        prefix = config.model_copy(deep=True, update={"plan": config.plan[:deferred]})
         supervised = [p for p in authored.ordered_phases if p.algorithm == "supervised"]
         if (
             supervised
@@ -763,14 +775,13 @@ def resolve_training_run(
             loaded_metadata=loaded_metadata,
             phase_handoff=phase_handoff,
         )
-        resolved._rollout_plan = authored.model_copy(deep=True)
+        resolved._rollout_plan = config
         resolved.run_mode = "coordinated"
         if authored.run.reproducibility.seed == "random":
             resolved._random_seed_inputs = (authored, metadata_by_part)
         return resolved
 
     prepared_inputs = PreparedTrainingInputs(authored.run.project_root)
-    config = authored.model_copy(deep=True)
     config.run.recovery.resume.policy = config.run.effective_resume_policy()
     phases = config.ordered_phases
     supervised = [phase for phase in phases if phase.algorithm == "supervised"]
@@ -814,10 +825,9 @@ def resolve_training_run(
     )
     history_only = config.actor_initialization == "history_only"
     for dataset_name, dataset in config.datasets.items():
-        if dataset.model_interface is None:
-            if len(config.model.interfaces) != 1:
-                raise ValueError("dataset model_interface is required when ambiguous")
-            dataset.model_interface = next(iter(config.model.interfaces))
+        dataset.model_interface = dataset_interface_name(
+            dataset, config.model.interfaces
+        )
         if dataset.model_interface not in config.model.interfaces:
             raise ValueError(
                 f"Dataset {dataset_name!r} references unknown model interface "

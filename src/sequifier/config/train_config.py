@@ -147,6 +147,8 @@ class EvaluationMonitorSpecModel(SourceReference):
 class EvaluationSpecModel(EvaluationTriggers):
     model_config = ConfigDict(extra="forbid")
 
+    interval_batches: int | None = Field(default=None, gt=0)
+
     batch_size: int | None = Field(default=None, gt=0)
     sources: list[TrainingSourceSpecModel] = Field(..., min_length=1)
     monitor: Optional[EvaluationMonitorSpecModel] = None
@@ -301,11 +303,10 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             phase.handoff == "best"
             or role.scheduler.name == "ReduceLROnPlateau"
             or phase.stopping is not None
-            or (evaluation is not None and evaluation.on_snapshot)
         )
         if needs_monitor and (evaluation is None or evaluation.monitor is None):
             raise ValueError(
-                f"{phase.name}: best handoff, plateau scheduling, validation saving, and early stopping require evaluation.monitor"
+                f"{phase.name}: best handoff, plateau scheduling and early stopping require evaluation.monitor"
             )
         if (
             role.scheduler.name == "ReduceLROnPlateau"
@@ -761,6 +762,7 @@ def _part_features(
     if (
         selection.static
         and require_static_table
+        and not metadata.indexed_views
         and metadata.static_features_path is None
     ):
         raise ValueError(f"Metadata lacks a static table for {selection.static}")
@@ -980,7 +982,14 @@ def resolve_supervised_datasets(
                 continue
             if first_metadata is None:
                 first_metadata = part_metadata
-            if record.indexed is None:
+            form = (
+                "indexed"
+                if record.indexed is not None
+                else prepared_split_form(Path(path))
+            )
+            # Indexed views derive their layout from the selected split below,
+            # including when the view was reached through prepared metadata.
+            if form != "indexed":
                 signature = part_metadata.window_contract()
                 if expected_signature is None:
                     expected_signature = signature
@@ -990,11 +999,6 @@ def resolve_supervised_datasets(
             paths = dict.fromkeys(sorted(roles), path)
             if path is None or record.metadata_path is None:
                 raise ValueError(f"{ref}: expected metadata and a split path")
-            form = (
-                "indexed"
-                if record.indexed is not None
-                else prepared_split_form(Path(path))
-            )
             if expected_form is None:
                 expected_form = form
             elif expected_form != form:
@@ -1091,14 +1095,26 @@ def resolve_supervised_datasets(
     for phase in phases:
         if isinstance(phase, ResolvedTrainingPhase):
             training_paths = set()
-            evaluation_paths = set()
+            evaluation_paths = {}
             for dataset, part, role in phase.part_roles():
-                path = Path(resolved_datasets[dataset].parts[part].view_path).resolve()
-                (training_paths if role == "training" else evaluation_paths).add(path)
-            if training_paths & evaluation_paths:
+                resolved = resolved_datasets[dataset].parts[part]
+                path = Path(resolved.view_path).resolve()
+                if role == "training":
+                    training_paths.add(path)
+                else:
+                    evaluation_paths[path] = resolved.storage_form
+            if training_paths & evaluation_paths.keys():
                 raise ValueError(
                     f"{phase.name}: training and evaluation select the same physical data"
                 )
+            for path, storage_form in evaluation_paths.items():
+                if (
+                    storage_form == "indexed"
+                    and sources.indexed_view(path).is_fitting_split
+                ):
+                    raise ValueError(
+                        f"{phase.name}: the frozen metadata was fitted on held-out {path}"
+                    )
     return resolved_datasets, inputs_by_interface
 
 
@@ -1603,13 +1619,6 @@ class SequifierConfig(ConfigModel):
             raise ValueError("run.execution.offline requires an offline policy phase")
         for name in self.environments:
             _identifier(name, "Environment")
-        terminal = active[-1]
-        if "best" in self.run.export.selections and (
-            terminal.evaluation is None or terminal.evaluation.monitor is None
-        ):
-            raise ValueError(
-                f"{terminal.name}: best export requires evaluation.monitor"
-            )
         for phase in self.phases.values():
             if isinstance(phase, (PPOPhaseConfig, GRPOPhaseConfig)):
                 environments = [phase.collection.environment]
