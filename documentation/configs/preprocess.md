@@ -653,8 +653,8 @@ Set `mask_column` to the raw observation mask, for example `hide`. Either that
 column or the mask declared in a sequence manifest can hide a row. Masked observations
 are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
 columns such as a timestamp. These columns keep their recorded types. Sequence
-manifests carry rewards, boundary flags and any recorded `__collection`
-diagnostics through preparation automatically.
+manifests carry rewards and boundary flags through preparation automatically.
+Include `__collection` in `indexed_passthrough` to keep recorded scores.
 Policy preparation uses `run.execution.data_loading.num_workers` for episode-level
 parallelism. Set it to 1 to run inline. An omitted or zero value uses the CPU
 count, capped by the number of episodes in each pass. Within-sequence fitting

@@ -107,11 +107,14 @@ A single run stores its rollouts under `rollouts/<model-name>/`. A search trial
 uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the project root.
 
 Each completed collection owns `collections/<phase>/<run-id>/manifest.json` and
-its decision shards. The phase report names that manifest in `sequence_manifest`.
-Shard paths resolve relative to the manifest. Collections with static inputs store
-those inputs, `sequenceName`, and `groupId` once per sequence in
-`sequence-metadata.parquet`. Other collections keep both identity fields in the
-decision shards. Action aliases and the observation mask column
+one `decisions.parquet`. The phase report names the manifest in `sequence_manifest`.
+Retained checkpoints select row prefixes of this table. A resumed run stages only
+the new rows and publishes the combined table at completion.
+
+A small scalar static record for a single sequence fits directly in the manifest.
+Larger static inputs use `sequence-metadata.parquet` with one row per sequence.
+Both forms include `sequenceName` and `groupId`. With no static inputs, identity
+fields live in the decision table. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the
 arrivals produced by its own actions.

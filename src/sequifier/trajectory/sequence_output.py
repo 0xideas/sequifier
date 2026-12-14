@@ -129,14 +129,26 @@ def arrival_tables(rows, layout, policy=None, collection_type=None):
         yield arrival_table(batch, layout, policy, collection_type)
 
 
-def _copy_row_groups(paths, destination, schema):
+def _copy_row_groups(paths, destination, schema, *, first_rows=None):
     with pq.ParquetWriter(destination, schema, compression="zstd") as writer:
-        for path in paths:
+        for index, path in enumerate(paths):
             with pq.ParquetFile(path) as source:
+                remaining = (
+                    first_rows
+                    if index == 0 and first_rows is not None
+                    else source.metadata.num_rows
+                )
+                if remaining > source.metadata.num_rows:
+                    raise ValueError("Collection is shorter than its checkpoint prefix")
                 for batch in source.iter_batches(batch_size=BATCH_ROWS):
+                    if len(batch) > remaining:
+                        batch = batch.slice(0, remaining)
                     writer.write_table(
                         cast_episode_table(pa.Table.from_batches([batch]), schema)
                     )
+                    remaining -= len(batch)
+                    if not remaining:
+                        break
 
 
 def _write_tables(staged, tables):

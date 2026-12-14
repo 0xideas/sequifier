@@ -9,13 +9,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from sequifier.config.naming import directory_name
-from sequifier.io.atomic import atomic_path, publish_directory
+from sequifier.io.atomic import publish_directory
 from sequifier.io.output_paths import collection_directory
 from sequifier.planning.ownership import output_directory
 from sequifier.training.distributed_strategy import on_writer
 from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.sequence_output import (
-    BATCH_ROWS,
     _copy_row_groups,
     action_record,
     arrival_tables,
@@ -96,30 +95,13 @@ class CollectedSequences:
         for path in self.stage.iterdir():
             if path.name not in prefix:
                 path.unlink()
-        if not any(not (self.stage / name).exists() for name in prefix):
-            return
-        # A completed collection is packed in update/rank order. A checkpoint
-        # addresses an exact row prefix, independent of physical row groups.
-        with pq.ParquetFile(self.manifest.parent / "decisions.parquet") as source:
-            batches = iter(source.iter_batches(batch_size=BATCH_ROWS))
-            batch = None
-            for part in self.parts:
-                remaining = part["rows"]
-                with atomic_path(self.stage / part["path"]) as target:
-                    with pq.ParquetWriter(
-                        target, source.schema_arrow, compression="zstd"
-                    ) as writer:
-                        while remaining:
-                            if batch is None or not len(batch):
-                                batch = next(batches, None)
-                                if batch is None:
-                                    raise ValueError(
-                                        "Collection is shorter than its checkpoint prefix"
-                                    )
-                            count = min(remaining, len(batch))
-                            writer.write_batch(batch.slice(0, count))
-                            batch = batch.slice(count)
-                            remaining -= count
+        # A retained checkpoint can address the start of an already published
+        # table. Keep that prefix in place until the replacement is committed.
+        self.packed_parts = 0
+        for part in self.parts:
+            if (self.stage / part["path"]).exists():
+                break
+            self.packed_parts += 1
 
     def checkpoint(self):
         return (
@@ -323,17 +305,24 @@ class CollectedSequences:
             packed = Path(work) / "result"
             packed.mkdir()
             destination = packed / "decisions.parquet"
-            paths = [self.stage / part["path"] for part in self.parts]
+            paths = [
+                self.stage / part["path"] for part in self.parts[self.packed_parts :]
+            ]
+            prefix_rows = sum(part["rows"] for part in self.parts[: self.packed_parts])
+            if prefix_rows:
+                paths.insert(0, self.manifest.parent / "decisions.parquet")
             if not paths:
                 raise ValueError("A rollout dataset requires at least one decision")
-            if len(paths) == 1:
+            if len(paths) == 1 and not prefix_rows:
                 destination.hardlink_to(paths[0])
             else:
                 schema = pa.unify_schemas(
                     [pq.read_schema(path) for path in paths],
                     promote_options="permissive",
                 )
-                _copy_row_groups(paths, destination, schema)
+                _copy_row_groups(
+                    paths, destination, schema, first_rows=prefix_rows or None
+                )
             shard = {
                 "path": destination.name,
                 "sequences": sorted(self.committed),
