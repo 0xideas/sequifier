@@ -1962,12 +1962,8 @@ class Preprocessor:
 
         metadata = {
             "split_index": split_index,
-            **{
-                name: value
-                for name, value in self.output_features.metadata().items()
-                if name not in ("id_maps", "selected_columns_statistics")
-            },
-            "shared_transforms": True,
+            # A split folder can be moved and checked against a model independently.
+            **self.output_features.metadata(),
             "normalize_real_columns": self.normalize_real_columns,
             "normalize_on_all_data": self.metadata_fitted_on_all_data,
             **self.image_manifest,
@@ -1981,7 +1977,7 @@ class Preprocessor:
 
         metadata_path = directory / "metadata.json"
         with open(metadata_path, "w") as f:
-            json.dump(metadata, f, indent=4)
+            json.dump(metadata, f, separators=(",", ":"))
 
 
 @beartype

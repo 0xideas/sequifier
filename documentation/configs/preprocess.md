@@ -459,7 +459,7 @@ To use a static vocabulary:
 After running `preprocess`, the following are generated:
 
 1.  **Data Files:** Located in `data/[NAME]/` by default, or in the configured `output_path`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
-2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`.
+2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`. Each unmerged split folder includes its own shard inventory and fitted transforms so inference can validate it independently of the parent directory.
       * **Crucial:** This file contains the integer mappings for categorical variables (`id_maps`), statistics for real variables (`selected_columns_statistics`), and whether those variables were normalized (`normalize_real_columns`).
       * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. Training embeds the fitted preprocessing metadata and available split paths in each exported model.
 

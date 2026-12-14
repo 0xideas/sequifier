@@ -132,8 +132,6 @@ class DependencyManifest:
             self.roots.add(path.resolve())
             metadata = self.read_json(path / "metadata.json")
             validate_persisted_metadata_versions(metadata)
-            if metadata.get("shared_transforms"):
-                self.add(path.parent / "metadata.json")
             from sequifier.io.folder_dataset import folder_shards
 
             members = [shard["path"] for shard in folder_shards(path, metadata)]

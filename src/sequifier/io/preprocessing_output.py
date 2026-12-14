@@ -150,17 +150,8 @@ class WindowOutput:
         columns = list(fields["column_data_types"])
         for file in files:
             metadata = json.loads(file.read_text())
-            selected = (
-                fields
-                if file == self.metadata_path
-                else {
-                    name: value
-                    for name, value in fields.items()
-                    if name not in ("id_maps", "selected_columns_statistics")
-                }
-            )
-            _add_static_metadata(metadata, self.member_name(path), columns, selected)
-            file.write_text(json.dumps(metadata, indent=4))
+            _add_static_metadata(metadata, self.member_name(path), columns, fields)
+            file.write_text(json.dumps(metadata, separators=(",", ":")))
 
     def finish(self):
         run = self.run
