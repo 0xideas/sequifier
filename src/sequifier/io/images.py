@@ -302,7 +302,8 @@ class ImageStore:
         self.preconditioning = preconditioning
         self.indices = {}
         self.frame_times: dict[str, dict[int, list[int]]] = {}
-        self.video_index_paths: dict[Path, Path] = {}
+        self.video_index_paths: dict[Path, tuple[Path, int]] = {}
+        self.video_bundles: dict[Path, dict] = {}
         self.video_starts: dict[Path, int] = {}
         self.video_records: dict[Path, dict[str, Any]] = {}
         self.item_times: dict[int, list[int]] | None = None
@@ -312,19 +313,20 @@ class ImageStore:
             index, timing, mode = _index(source.path, project_root, kind=source.type)
             self.indices[name] = index
             if source.type == "videos":
-                if source.video_index_paths and set(source.video_index_paths) != set(
-                    index
-                ):
+                if not set(source.video_index_paths).issubset(index):
                     raise ValueError(
                         f"Image view {name!r} has incomplete video indexes"
                     )
                 for sequence_id, files in index.items():
                     path = files[0]
                     if sequence_id in source.video_index_paths:
-                        self.video_index_paths[path] = Path(
-                            normalize_path(
-                                source.video_index_paths[sequence_id], project_root
-                            )
+                        self.video_index_paths[path] = (
+                            Path(
+                                normalize_path(
+                                    source.video_index_paths[sequence_id], project_root
+                                )
+                            ),
+                            sequence_id,
                         )
                     if source.timing_mode is not None:
                         self.video_starts[path] = _time_ms(
@@ -442,10 +444,13 @@ class ImageStore:
             if path not in self.video_index_paths or comparison.get().strict:
                 self.video_records[path] = _scan_video(path)
             else:
-                index_path = self.video_index_paths[path]
+                index_path, sequence = self.video_index_paths[path]
                 try:
-                    with index_path.open() as file:
-                        record = json.load(file)
+                    if index_path not in self.video_bundles:
+                        self.video_bundles[index_path] = json.loads(
+                            index_path.read_text()
+                        )
+                    record = self.video_bundles[index_path][str(sequence)]
                     require_contract_version(
                         "video frame index",
                         record.get("version") if isinstance(record, dict) else None,

@@ -4,7 +4,6 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from shutil import copyfile
 
 import polars as pl
 
@@ -73,22 +72,33 @@ class MediaBinding:
         root = Path(config.project_root)
         destination = config._published_directory or writer.destination
 
-        def member(source, name):
-            target = writer.root / name
-            if root / source != target and not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                copyfile(root / source, target)
-            writer.files.append(target)
-            return name
-
+        selected = set(writer.sequences)
+        times = writer.root / "item-times.parquet"
         for i, source in enumerate(metadata["image_sources"].values()):
             source["path"] = os.path.relpath(root / source["path"], destination)
             if path := source["time_index_path"]:
-                source["time_index_path"] = member(path, "item-times.parquet")
-            source["video_index_paths"] = {
-                sequence: member(path, f"video-indexes/view-{i}-{sequence}.json")
-                for sequence, path in source["video_index_paths"].items()
-            }
+                if not times.exists():
+                    pl.scan_parquet(root / path).filter(
+                        pl.col("sequenceId").is_in(sorted(selected))
+                    ).sink_parquet(times)
+                source["time_index_path"] = times.name
+                if times not in writer.files:
+                    writer.files.append(times)
+            if paths := source["video_index_paths"]:
+                name = f"video-indexes/view-{i}.json"
+                target = writer.root / name
+                original = root / next(iter(paths.values()))
+                if original != target:
+                    records = json.loads(original.read_text())
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(
+                        json.dumps(
+                            {str(s): records[str(s)] for s in sorted(selected)},
+                            separators=(",", ":"),
+                        )
+                    )
+                source["video_index_paths"] = {str(s): name for s in sorted(selected)}
+                writer.files.append(target)
         if prefix := metadata["preconditioning_image"]:
             prefix["paths"] = {
                 name: os.path.relpath(root / path, destination)
@@ -240,6 +250,7 @@ def prepare_media(
     for view_index, (name, source) in enumerate(sources.items()):
         index, timing, filename_mode = indexes.pop(name)
         video_paths = {}
+        records = {}
         timed = filename_mode != "none"
         representation = filename_mode.rsplit(":", 1)[-1] if timed else None
         if timed and representation != time_mode:
@@ -302,10 +313,12 @@ def prepare_media(
                         f"Image view {name!r}, sequence {sequence_id} starts after its first item"
                     )
             if record is not None:
-                path = Path(video_index_dir) / f"view-{view_index}-{sequence_id}.json"
-                with atomic_path(Path(project_root) / path) as temporary:
-                    temporary.write_text(json.dumps(record, separators=(",", ":")))
-                video_paths[sequence_id] = str(path)
+                records[sequence_id] = record
+        if records:
+            path = Path(video_index_dir) / f"view-{view_index}.json"
+            with atomic_path(Path(project_root) / path) as temporary:
+                temporary.write_text(json.dumps(records, separators=(",", ":")))
+            video_paths = dict.fromkeys(records, str(path))
         validated[name] = source.model_copy(
             update={
                 "path": ProjectFiles(project_root).name(source.path),

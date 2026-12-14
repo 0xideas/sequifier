@@ -556,6 +556,10 @@ class IndexedView:
             if isinstance(shard, ParquetRows)
         )
         for source in metadata.image_sources.values():
+            if source.video_index_paths and not set(locations).issubset(
+                source.video_index_paths
+            ):
+                raise ValueError(f"{self.path}: incomplete video indexes")
             indexes = [source.time_index_path, *source.video_index_paths.values()]
             if metadata.indexed_inline_media == bool(source.path) or (
                 metadata.indexed_inline_media and any(indexes)
