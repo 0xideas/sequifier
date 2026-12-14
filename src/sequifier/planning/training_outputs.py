@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.trajectory.manifest import sequence_members
 
 
 def auxiliary_outputs(report):
@@ -15,16 +16,11 @@ def auxiliary_outputs(report):
         outputs[path] = {"json": json.loads(Path(path).read_bytes())}
         outputs[backbone["weights_path"]] = {"backbone": True}
     for phase in report["phases"]:
-        provenance = phase["provenance"]
-        for field in ("sequence_manifest", "committed_sequence_manifest"):
-            path = provenance.get(field)
-            if path:
-                manifest = json.loads(Path(path).read_bytes())
-                outputs[path] = {"json": manifest}
-                for entry in [manifest["sequence_metadata"], *manifest["shards"]]:
-                    outputs[str(Path(path).parent / entry["path"])] = {
-                        "trajectory": True
-                    }
+        if path := phase["provenance"].get("sequence_manifest"):
+            manifest = json.loads(Path(path).read_bytes())
+            outputs[path] = {"json": manifest}
+            for member in sequence_members(manifest):
+                outputs[str(Path(path).parent / member)] = {"trajectory": True}
     return outputs
 
 
@@ -37,9 +33,11 @@ def repair_auxiliary(report, paths, checkpoint, project):
         if "json" in entry:
             write_json_atomic(path, entry["json"])
         elif entry.get("backbone"):
-            weights = ModelArtifact.from_state_dict(
-                checkpoint["model"]
-            ).model_state_dict
+            weights = (
+                checkpoint["recovery"]["last_weights"]
+                if checkpoint["recovery_type"] == "supervised"
+                else ModelArtifact.from_state_dict(checkpoint["model"]).model_state_dict
+            )
             atomic_save(
                 path,
                 {

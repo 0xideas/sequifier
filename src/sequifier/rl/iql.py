@@ -115,7 +115,11 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
     actor, phase = context.actor.eval(), context.phase
     data = context.data.prepare_transitions()
     session = PhaseSession(context)
-    objective = ImitationLoss(ImitationLossConfig(), actor.config.actions)
+    objective = ImitationLoss(
+        ImitationLossConfig(),
+        actor.config.actions,
+        class_share_columns=context.run.class_share_columns,
+    )
     value = session.calls["value"]
     critic = session.calls["critic"]
     q1, q2 = cast(TwinQ, session.modules["critic"])
@@ -126,9 +130,11 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         raise ValueError("IQL optimizer clocks disagree with committed updates")
 
     def evaluate(**record):
+        validation = data[1]
+        assert validation is not None
         session.evaluate_sources(
-            len(data[1]),
-            lambda indices: iql_accounting(session, data[1], indices, objective),
+            len(validation),
+            lambda indices: iql_accounting(session, validation, indices, objective),
             **record,
         )
 

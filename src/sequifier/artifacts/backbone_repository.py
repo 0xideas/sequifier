@@ -270,7 +270,7 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
         parent_revision_id,
         run_id,
         {
-            "source_phase_index": phase["index"],
+            "source_phase_index": phase["selected_phase_index"],
             "selected_transaction": phase["selected_transaction"],
         },
     )

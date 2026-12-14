@@ -1,12 +1,8 @@
-"""Prepare indexed training views from canonical policy demonstrations."""
+"""Prepare training views from canonical policy demonstrations."""
 
-import json
-from dataclasses import asdict, replace
-from functools import partial
-from itertools import pairwise
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 import polars as pl
 import pyarrow as pa
@@ -16,35 +12,41 @@ from sequifier.config.depth_layout import (
     DepthLayoutRegistryModel,
     depth_mask_metadata_key,
 )
+from sequifier.config.image_config import image_columns
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
-from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.splits import validate_disjoint_roles
-from sequifier.io.atomic import atomic_path, write_json_atomic
-from sequifier.io.feature_fitting import FeatureStatistics, FittedColumns, FittingRules
-from sequifier.io.indexed_sequences import (
-    PREFIX_IMAGE,
-    EncodedItems,
-    IndexedSequenceWriter,
+from sequifier.io.feature_fitting import (
+    FeatureStatistics,
+    FittedColumns,
+    FittingRules,
+    load_precomputed_id_maps,
+    normalize_cardinality_config,
+    precomputed_map_paths,
+    validate_cardinality_columns,
+    validate_declared_column_roles,
 )
+from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
+from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
-    EpisodeAudit,
     PolicyFit,
     _action_features,
     episode_results,
+    matching_action_aliases,
 )
-from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
-from sequifier.io.sequence import (
-    DOMAIN_OBSERVATIONS,
-    DOMAIN_STATIC,
-    register_sequence_name,
-)
+from sequifier.io.sequence import register_sequence_name
 from sequifier.io.window_placement import SplitWindowPlan
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
-from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS, scan_tables
+from sequifier.trajectory.tables import (
+    GROUP_COLUMN,
+    REWARD_COLUMN,
+    SEQUENCE_NAME_COLUMN,
+    TRANSITION_FLAGS,
+    scan_tables,
+)
 
 
 def _preparation_inputs(config):
@@ -60,7 +62,7 @@ def _preparation_inputs(config):
     ):
         raise ValueError("read_format: sequence requires a sequence manifest")
     if config.read_format in {"csv", "parquet"} and (
-        resolved.kind != "table"
+        resolved.view is not None
         or any(
             path.suffix.lower() != f".{config.read_format}" for path in resolved.paths
         )
@@ -72,10 +74,10 @@ def _preparation_inputs(config):
         resolved.dependencies.add(original)
     if config.initialize_from:
         resolved.dependencies.add(Path(config.project_root) / config.initialize_from)
-    if config.use_precomputed_maps is not None:
-        directory = Path(config.project_root) / "configs" / "id_maps"
-        for path in directory.glob("*.json"):
-            resolved.dependencies.add(path)
+    for path in precomputed_map_paths(
+        config.project_root, config.use_precomputed_maps
+    ).values():
+        resolved.dependencies.add(path)
     if config.image_sources or config.preconditioning_image:
         from sequifier.io.images import media_files
 
@@ -85,8 +87,10 @@ def _preparation_inputs(config):
         if config.preconditioning_image and config.preconditioning_image.paths:
             locations.extend(config.preconditioning_image.paths.values())
         for location in locations:
-            for path in media_files(location, config.project_root):
-                resolved.dependencies.add(path)
+            resolved.dependencies.add_media_directory(
+                resolved.project_root / location,
+                media_files(location, config.project_root),
+            )
     return resolved, original
 
 
@@ -97,26 +101,18 @@ def prepare_policy(config):
 
 
 def build_policy_dataset(config):
-    destination = Path(config.project_root) / config.indexed_output_path
-    with preprocessing_workspace(destination) as work:
-        resolved, original = _preparation_inputs(config)
-        with IndexedSequenceWriter(destination, workspace=work) as writer:
-            _prepare_policy(config, writer, resolved, original)
+    destination = (Path(config.project_root) / config.output_path).absolute()
+    resolved, original = _preparation_inputs(config)
+    with IndexedSequenceWriter(destination) as writer:
+        _prepare_policy(config, writer, resolved, original)
 
 
 def _prepare_policy(config, writer, resolved, original):
-    from sequifier.preprocess import (
-        _normalize_cardinality_config,
-        _validate_cardinality_columns,
-        _validate_declared_column_roles,
-        load_precomputed_id_maps,
-    )
-
     frozen = load_dataset_metadata(str(original)) if original is not None else None
-    authored_cardinality = _normalize_cardinality_config(config.cardinality_config)
+    authored_cardinality = normalize_cardinality_config(config.cardinality_config)
     cardinality = authored_cardinality
     if frozen is not None:
-        persisted = _normalize_cardinality_config(frozen.cardinality_config)
+        persisted = normalize_cardinality_config(frozen.cardinality_config)
         if cardinality and cardinality != persisted:
             raise ValueError("cardinality_config must match metadata_config_path")
         cardinality = persisted
@@ -125,14 +121,15 @@ def _prepare_policy(config, writer, resolved, original):
         if frozen is not None
         else config.normalize_real_columns
     )
+    media_schema = frozen or resolved.metadata
     images = config.image_sources or (
-        frozen.image_sources if frozen is not None else {}
+        media_schema.image_sources if media_schema else {}
     )
     prefix = config.preconditioning_image or (
-        frozen.preconditioning_image if frozen is not None else None
+        media_schema.preconditioning_image if media_schema else None
     )
     time_column = config.time_alignment_column or (
-        frozen.time_alignment_column if frozen is not None else None
+        media_schema.time_alignment_column if media_schema else None
     )
     if (
         config.time_alignment_column
@@ -143,9 +140,8 @@ def _prepare_policy(config, writer, resolved, original):
             "time_alignment_column differs from the original preprocessing metadata"
         )
     policy = config.resolved_policy(resolved)
-    media_inputs = {
-        key for name in images for key in (f"__image:{name}", f"__image_mask:{name}")
-    }
+    media = MediaBinding(images, prefix)
+    media_inputs = image_columns(images)
     if config.initialize_from is None and (images or prefix):
         policy = policy.model_copy(
             update={
@@ -198,31 +194,12 @@ def _prepare_policy(config, writer, resolved, original):
                 }
             ),
         )
-    if layouts and resolved.kind == "table":
-        resolved = _prepare_depth_source(
-            resolved, layouts, writer.workspace, policy, config, time_column
-        )
-    external_media = any(
-        source.path for source in config.image_sources.values()
-    ) or bool(config.preconditioning_image and config.preconditioning_image.paths)
-    if external_media:
-        if any(
-            name not in config.image_sources or not config.image_sources[name].path
-            for name in images
-        ) or (
-            prefix
-            and not (
-                config.preconditioning_image and config.preconditioning_image.paths
-            )
-        ):
-            raise ValueError(
-                "Use inline or external media consistently in policy preparation"
-            )
-        if resolved.kind != "table":
-            raise ValueError("External policy media requires a table source")
-        store = _prepare_media(resolved, images, prefix, time_column, writer.workspace)
-        images, prefix = store.sources, store.preconditioning
-        resolved = replace(resolved, image_store=store)
+    external = _external_media(config, resolved, writer, media, time_column, layouts)
+    depth = (
+        _depth_projection(resolved, layouts, policy, config)
+        if layouts and resolved.view is None
+        else None
+    )
     raw_inputs = frozen or policy.raw_inputs or resolved.metadata
     if config.mask_column:
         if raw_inputs and raw_inputs.raw_mask_column not in (None, config.mask_column):
@@ -241,8 +218,13 @@ def _prepare_policy(config, writer, resolved, original):
     split_count = len(config.splits)
     observations, static = policy.observation_columns, policy.static_columns
     static = [name for name in static if name != PREFIX_IMAGE]
-    if missing := media_inputs - set(observations):
-        raise ValueError(f"Policy preparation lacks image inputs: {sorted(missing)}")
+    declared_media = {
+        name for name in observations if name.startswith(("__image:", "__image_mask:"))
+    }
+    if missing := media_inputs ^ declared_media:
+        raise ValueError(
+            f"Policy image inputs differ from the media schema: {sorted(missing)}"
+        )
     if (prefix is not None) != (PREFIX_IMAGE in policy.static_columns):
         raise ValueError(
             "Policy preparation requires matching preconditioning image metadata and input"
@@ -311,8 +293,10 @@ def _prepare_policy(config, writer, resolved, original):
     ]
     real: list[str] = [*(config.real_columns or ()), *config.static_real_columns]
     if types:
-        categorical.extend(name for name, dtype in types.items() if dtype != "Float32")
-        real.extend(name for name, dtype in types.items() if dtype == "Float32")
+        categorical.extend(
+            name for name, dtype in types.items() if not dtype.startswith("Float")
+        )
+        real.extend(name for name, dtype in types.items() if dtype.startswith("Float"))
     for name, source_action in (
         *((name, action) for action, name in action_columns.items()),
         *policy.previous_action_inputs.items(),
@@ -321,16 +305,12 @@ def _prepare_policy(config, writer, resolved, original):
         (categorical if action.type == "categorical" else real).append(name)
     categorical, real = list(dict.fromkeys(categorical)), list(dict.fromkeys(real))
     validate_disjoint_roles(categorical, real)
-    _validate_declared_column_roles(columns, categorical, real)
+    validate_declared_column_roles(columns, categorical, real)
 
-    precomputed = (
-        load_precomputed_id_maps(
-            config.project_root, features + static, config.use_precomputed_maps
-        )
-        if config.use_precomputed_maps is not None
-        else {}
+    precomputed = load_precomputed_id_maps(
+        config.project_root, features + static, config.use_precomputed_maps
     )
-    _validate_cardinality_columns(authored_cardinality, features + static, precomputed)
+    validate_cardinality_columns(authored_cardinality, features + static, precomputed)
     if frozen is not None and any(
         frozen.id_maps.get(name) != mapping for name, mapping in precomputed.items()
     ):
@@ -364,17 +344,20 @@ def _prepare_policy(config, writer, resolved, original):
         real=real,
     )
     with TemporaryDirectory(dir=writer.workspace) as directory:
+        stored_policy = media.stored_policy(policy) if external else policy
         sources = source_episodes(
             resolved,
             policy,
             directory=Path(directory),
             consistent=(set(features + static) - types.keys()),
+            stored_policy=stored_policy if external else None,
+            depth=depth,
         )
         if not sources:
             raise ValueError("Policy preparation requires eligible episodes")
         source_types = _source_types(sources[0], features, static)
         fit = PolicyFit(
-            policy,
+            stored_policy,
             layout,
             layouts,
             features,
@@ -388,9 +371,7 @@ def _prepare_policy(config, writer, resolved, original):
             config.normalize_on_all_data,
             source_types,
         )
-        audits, schema, fitted_values = _audit_and_fit(
-            config, writer.workspace, sources, fit
-        )
+        audits, schema, fitted_values = _audit_and_fit(config, sources, fit)
         metadata = dict(frozen) if frozen is not None else {}
         for field, values in fitted_values.items():
             metadata[field] = {**metadata.get(field, {}), **values}
@@ -409,8 +390,6 @@ def _prepare_policy(config, writer, resolved, original):
             *derived,
             *schema.names,
             policy.raw_mask_column,
-            DOMAIN_STATIC,
-            DOMAIN_OBSERVATIONS,
         }
         if collisions := reserved.intersection(auxiliary):
             raise ValueError(
@@ -439,7 +418,23 @@ def _prepare_policy(config, writer, resolved, original):
             transforms[name] = fitted.column_transform(
                 name, dtype, normalize, cardinality
             )
-        static_payload = [*static, *([PREFIX_IMAGE] if prefix else [])]
+        aliases = matching_action_aliases(
+            fit, fitted, transforms, cardinality, raw_schema
+        )
+        static_payload = stored_policy.static_columns
+        mask_column = layout.mask_column
+        retained = set(config.indexed_passthrough).union(
+            *(audit.retained_fields for audit in audits)
+        )
+        if policy.raw_mask_column or resolved.declaration.mask_column:
+            retained.add(mask_column)
+        omitted = {
+            SEQUENCE_NAME_COLUMN,
+            GROUP_COLUMN,
+            REWARD_COLUMN,
+            *TRANSITION_FLAGS,
+            mask_column,
+        } - retained
         encoder = EncodeEpisode(
             fit,
             schema,
@@ -449,19 +444,16 @@ def _prepare_policy(config, writer, resolved, original):
             curriculum,
             stored_curriculum,
             static_payload,
-            writer.workspace,
+            omitted.union(aliases),
         )
-        has_mask = _encode_and_register(config, writer, sources, audits, encoder)
-    mask_column = layout.mask_column
-    has_mask = has_mask or bool(
-        policy.raw_mask_column or resolved.declaration.mask_column
-    )
+        if external:
+            writer.bind_media(external, config)
+        _encode_and_register(config, writer, sources, audits, encoder)
+    has_mask = mask_column in retained
     for name in derived:
         fitted.col_types.setdefault(name, "Float32")
         fitted.statistics.setdefault(name, {"mean": 0.0, "std": 1.0})
     metadata = dict(
-        split_paths=[f"{i}.split.json" for i in range(split_count)],
-        indexed_views=list(map(str, range(split_count))),
         **config.split_metadata(),
         fit_split_indices=(
             list(range(split_count)) if config.normalize_on_all_data else [0]
@@ -470,20 +462,6 @@ def _prepare_policy(config, writer, resolved, original):
         else [],
         depth_layouts=layouts,
         **config.window_metadata(),
-        image_sources={
-            name: image.compatibility_signature() for name, image in images.items()
-        },
-        preconditioning_image=(
-            prefix.model_copy(
-                update={
-                    "view_names": sorted(prefix.views),
-                    "paths": None,
-                }
-            )
-            if prefix
-            else None
-        ),
-        indexed_inline_media=bool(images or prefix),
         time_alignment_column=time_column,
         **fitted.metadata(),
         normalize_real_columns=normalize,
@@ -492,21 +470,21 @@ def _prepare_policy(config, writer, resolved, original):
         else config.normalize_on_all_data,
         cardinality_config=cardinality,
         raw_mask_column=mask_column if has_mask else None,
+        raw_curriculum_column=config.curriculum_column,
         static_columns=static,
         static_features_path="static.parquet" if static_payload else None,
         indexed_derived_features=derived,
+        indexed_column_aliases=aliases,
         indexed_passthrough=config.indexed_passthrough,
         indexed_curriculum_columns=stored_curriculum,
     )
+    if external:
+        metadata.update(external.publish(writer, config))
+    else:
+        metadata.update(media.metadata(inline=True))
     writer.publish(
         metadata,
         feature_columns=columns + derived,
-        original_metadata=original,
-        index_split=partial(
-            index_policy_split,
-            policy=policy,
-            workers=config.run.execution.data_loading.num_workers,
-        ),
         provenance={
             **resolved.provenance(),
             "policy_binding": policy.task_binding.model_dump(mode="json"),
@@ -515,76 +493,57 @@ def _prepare_policy(config, writer, resolved, original):
     )
 
 
-def _index_encodings(reader, _):
-    from sequifier.io.episode_corpus import episode_metadata
-
-    rows = reader.read_rows()
-    records = {}
-    for encoding in ("raw", "model"):
-        policy = reader.policy.model_copy(update={"input_encoding": encoding})
-        source = replace(reader, policy=policy)
-        records[encoding] = asdict(episode_metadata(source.load(rows), policy))
-    return records
-
-
-def index_policy_split(path, *, policy: ResolvedPolicyBinding, workers):
-    """Index the published rows, including split clipping and fitted encodings."""
-    from sequifier.artifacts.dependencies import DependencyManifest
-    from sequifier.config.policy_train_config import SequenceSourceConfig
-    from sequifier.io.episode_corpus import episode_projection
-    from sequifier.io.indexed_sequences import IndexedView, write_json
-    from sequifier.trajectory.sources import ResolvedSequenceSource
-
-    view = IndexedView.load(path)
-    if view.view["view"] == "predict" or not any(
-        high > max(low, view.dataset["sequences"][str(seq)]["position"] + 1)
-        for seq, (low, high) in view.split_bounds().items()
+def _external_media(config, resolved, writer, media, time_column, layouts):
+    """Use authored paths for raw tables and the source binding for an indexed view."""
+    images, prefix = media.sources, media.prefix
+    if any(source.path for source in config.image_sources.values()) or (
+        config.preconditioning_image and config.preconditioning_image.paths
     ):
-        return False
-    metadata = view.metadata()
-    source = SequenceSourceConfig(
-        paths=[str(path)], metadata_config_path=str(view.metadata_path)
-    )
-    resolved = ResolvedSequenceSource(
-        declaration=source,
-        project_root=path.parent,
-        paths=(path,),
-        kind="prepared",
-        metadata_path=view.metadata_path,
-        metadata=metadata,
-        static_path=Path(view.static_path) if view.static_path is not None else None,
-        dependencies=DependencyManifest(),
-    )
-    context = max(1, metadata.width_for_split(int(view.view["view"])) - 1)
-    split_policy = policy.model_copy(update={"context_length": context})
-    with TemporaryDirectory() as directory:
-        readers = source_episodes(
-            resolved,
-            split_policy,
-            directory=Path(directory),
+        if resolved.view is not None:
+            raise ValueError("An indexed policy source already binds its media")
+        index_dir = writer.workspace if config.embed_media else writer.root
+        external = prepare_media(
+            config.image_sources,
+            config.preconditioning_image,
+            resolved.paths,
+            config.project_root,
+            time_column=time_column,
+            time_index_path=index_dir / "item-times.parquet",
+            video_index_dir=index_dir / "video-indexes",
+            repeated=bool(layouts),
         )
-        keys = {
-            encoding: episode_projection(
-                readers[0],
-                split_policy.model_copy(update={"input_encoding": encoding}),
+        if set(images) != set(external.sources) or bool(prefix) != bool(
+            external.prefix
+        ):
+            raise ValueError(
+                "Use inline or external media consistently in policy preparation"
             )
-            for encoding in ("raw", "model")
-        }
-        records = {
-            encoding: {"projection": key, "rows": []} for encoding, key in keys.items()
-        }
-        jobs = [(i, None) for i in range(len(readers))]
-        for episode in episode_results(_index_encodings, readers, jobs, workers):
-            for encoding, record in episode.items():
-                records[encoding]["rows"].append(record)
-    view.view["policy_episodes"] = list(records.values())
-    write_json(path, view.view)
-    return True
+        return external
+    if resolved.view is not None and (images or prefix):
+        recorded = resolved.view.metadata()
+        for name, image in images.items():
+            source = recorded.image_sources.get(name)
+            if (
+                source is None
+                or source.compatibility_signature() != image.compatibility_signature()
+            ):
+                raise ValueError(f"Image view {name!r} differs from the indexed source")
+        if prefix and (
+            not recorded.preconditioning_image
+            or prefix.compatibility_signature()
+            != recorded.preconditioning_image.compatibility_signature()
+        ):
+            raise ValueError("Preconditioning images differ from the indexed source")
+        if not recorded.indexed_inline_media:
+            return MediaBinding(
+                {name: recorded.image_sources[name] for name in images},
+                recorded.preconditioning_image if prefix else None,
+            )
+    return None
 
 
-def _prepare_depth_source(resolved, layouts, workspace, policy, config, time_column):
-    from sequifier.io.depth_preprocess import collapse_depth_table
-    from sequifier.trajectory.tables import GROUP_COLUMN, SEQUENCE_NAME_COLUMN
+def _depth_projection(resolved, layouts, policy, config):
+    from sequifier.io.depth_preprocess import DepthProjection
 
     data = scan_tables(resolved.paths)
     schema = data.collect_schema()
@@ -594,7 +553,7 @@ def _prepare_depth_source(resolved, layouts, workspace, policy, config, time_col
         if layout.position_column in schema
     ]
     if not raw:
-        return resolved
+        return None
     if len(raw) != 1 or len(layouts.root) != 1:
         raise ValueError("Raw policy preparation accepts one repeated-row depth layout")
     name, layout = raw[0]
@@ -613,7 +572,6 @@ def _prepare_depth_source(resolved, layouts, workspace, policy, config, time_col
         *curriculum_columns(config.curriculum_column),
         config.split_column,
         config.mask_column,
-        time_column,
         GROUP_COLUMN,
         SEQUENCE_NAME_COLUMN,
         REWARD_COLUMN,
@@ -622,95 +580,16 @@ def _prepare_depth_source(resolved, layouts, workspace, policy, config, time_col
     columns = coordinates + [
         field for field in schema if field in required and field not in coordinates
     ]
-    ordered = workspace / "raw-depth.parquet"
-    destination = workspace / "decision-depth.parquet"
-    with atomic_path(ordered) as temporary:
-        data.select(columns).sort(coordinates).sink_parquet(temporary)
-    with atomic_path(destination) as temporary:
-        collapse_depth_table(ordered, temporary, name, layout)
-    return replace(resolved, paths=(destination,))
-
-
-def _prepare_media(resolved, images, prefix, time_column, workspace):
-    from sequifier.config.image_config import ImageSourceConfig
-    from sequifier.io.images import (
-        ImageStore,
-        _time_ms,
-        item_time_mode,
-        validate_sources,
-    )
-
-    fields = ["sequenceId", "itemPosition"]
-    if time_column:
-        fields.append(time_column)
-    rows = scan_tables(resolved.paths).select(fields).sort(fields[:2]).collect()
-    lengths, item_times, time_index = {}, {}, []
-    mode = None
-    for sequence_rows in rows.partition_by("sequenceId"):
-        sequence = sequence_rows["sequenceId"][0]
-        length = len(sequence_rows)
-        if sequence_rows["itemPosition"].to_list() != list(range(length)):
-            raise ValueError(
-                "Image sequences require contiguous itemPosition starting at zero"
-            )
-        lengths[sequence] = length
-        if not time_column:
-            continue
-        times = []
-        for value in sequence_rows[time_column]:
-            current = item_time_mode(value)
-            if mode not in (None, current):
-                raise ValueError(
-                    "time_alignment_column must use one time representation"
-                )
-            mode = current
-            times.append(_time_ms(value, absolute=mode == "absolute"))
-        if (mode == "relative" and times[0] != 0) or any(
-            b <= a for a, b in pairwise(times)
-        ):
-            raise ValueError(
-                "Item times must increase and relative item time must start at zero"
-            )
-        item_times[sequence] = times
-        time_index.extend((sequence, index, stamp) for index, stamp in enumerate(times))
-    time_path = str(workspace / "item-times.parquet") if time_column else None
-    manifest = validate_sources(
-        images,
-        prefix,
-        lengths,
-        str(resolved.project_root),
-        item_times=item_times if time_column else None,
-        time_mode=mode,
-        time_index_path=time_path,
-        video_index_dir=str(workspace / "video-indexes"),
-    )
-    if time_path:
-        pl.DataFrame(
-            time_index, schema=["sequenceId", "itemPosition", "timeMs"], orient="row"
-        ).write_parquet(time_path)
-    return ImageStore(
-        {
-            name: ImageSourceConfig.model_validate(
-                {**values, "path": images[name].path}
-            )
-            for name, values in manifest["image_sources"].items()
-        },
-        prefix,
-        str(resolved.project_root),
-    )
+    return DepthProjection(name, layout, columns)
 
 
 def _source_types(reference, features, static):
     """Domain-valued raw tables retain their physical types even in all-null episodes."""
-    import pyarrow.parquet as pq
-
     if reference.prepared or reference.source.encoding == "model":
         return {}
-    schema = pq.read_schema(reference.table.path)
+    schema = reference.table.arrow_schema
     static_schema = (
-        pq.read_schema(reference.static_table.path)
-        if reference.static_table
-        else schema
+        reference.static_table.arrow_schema if reference.static_table else schema
     )
     return {
         name: source.field(name).type
@@ -741,53 +620,26 @@ def _assign_splits(config, fit, audits):
     plan.validate_training_share(counts)
 
 
-def _audit_and_fit(config, workspace, sources, fit):
-    schema_path = workspace / "episode-schema.arrow"
-    audit_path = workspace / "episode-audit.json"
-    fit_path = workspace / "feature-fit.json"
+def _audit_and_fit(config, sources, fit):
     workers = config.run.execution.data_loading.num_workers
     combined = bool(fit.columns) and (
         fit.all_data or config.split_method == "within_sequence"
     )
-    saved: dict[str, Any]
-    if audit_path.is_file():
-        saved = json.loads(audit_path.read_text())
-        audits = [EpisodeAudit.from_json(entry) for entry in saved["episodes"]]
-        schema = pa.ipc.read_schema(pa.BufferReader(schema_path.read_bytes()))
-    else:
-        audits, schema, statistics = _audit_episodes(
-            config, sources, fit, workers, combined
-        )
-        with atomic_path(schema_path) as temporary:
-            temporary.write_bytes(schema.serialize().to_pybytes())
-        saved = {"episodes": [asdict(audit) for audit in audits]}
-        if combined:
-            saved["fit"] = _finish_fit(fit, schema, statistics)
-        write_json_atomic(audit_path, saved)
-
-    if combined:
-        values = saved["fit"]
-    elif not fit.columns:
-        values = {}
-    elif fit_path.is_file():
-        values = json.loads(fit_path.read_text())
-    else:
+    audits, schema, statistics = _audit_episodes(
+        config, sources, fit, workers, combined
+    )
+    if not fit.columns:
+        return audits, schema, {}
+    if not combined:
         jobs = [
             (audit.ordinal, audit)
             for audit in audits
             if audit.assigned in (None, 0)
             and (not audit.bounds or audit.bounds[0][1] > 0)
         ]
-        statistics = FeatureStatistics()
         for summary in episode_results(fit, sources, jobs, workers):
             statistics.merge(summary)
-        values = _finish_fit(fit, schema, statistics)
-        write_json_atomic(fit_path, values)
-    if values:
-        values["id_maps"] = {
-            name: dict(pairs) for name, pairs in values["id_maps"].items()
-        }
-    return audits, schema, values
+    return audits, schema, _finish_fit(fit, schema, statistics)
 
 
 def _finish_fit(fit, schema, statistics):
@@ -796,17 +648,12 @@ def _finish_fit(fit, schema, statistics):
         fit.columns,
         maps,
         stats,
-        schema,
-        types={
-            name: fit.types.get(name, "Int64" if name in maps else "Float32")
-            for name in fit.columns
-        },
+        _action_features(
+            pl.from_arrow(schema.empty_table()), fit.policy, fit.layout.actions
+        ).schema,
+        types=fit.types,
     )
-    # Preserve numeric categorical keys through a JSON round trip.
-    return {
-        **fitted.metadata(for_resume=True),
-        "id_maps": {name: list(mapping.items()) for name, mapping in maps.items()},
-    }
+    return fitted.metadata()
 
 
 def _audit_episodes(config, sources, fit, workers, combined):
@@ -838,41 +685,17 @@ def _audit_episodes(config, sources, fit, workers, combined):
 
 
 def _encode_and_register(config, writer, sources, audits, encoder):
-    workspace = writer.workspace
-    jobs = [
-        (audit.ordinal, audit)
-        for audit in audits
-        if not (workspace / f"encoded-{audit.record.sequence_id}.json").exists()
-    ]
-    for _ in episode_results(
+    jobs = [(audit.ordinal, audit) for audit in audits]
+    results = episode_results(
         encoder, sources, jobs, config.run.execution.data_loading.num_workers
-    ):
-        pass
-    has_mask = False
-    static_paths = []
-    for audit in audits:
-        record = audit.record
-        sequence = record.sequence_id
-        saved = json.loads((workspace / f"encoded-{sequence}.json").read_text())
+    )
+    for audit, episode in zip(audits, results, strict=True):
         writer.add(
-            EncodedItems(
-                sequence,
-                workspace / f"encoded-{sequence}.parquet",
-                saved["first"],
-                saved["length"],
-            ),
-            {},
-            episode_id=record.episode_id,
-            group_id=record.group_id,
-            trajectory=saved["seed"],
+            episode.rows,
+            episode.views,
+            episode_id=audit.record.episode_id,
+            group_id=audit.record.group_id,
+            trajectory=episode.trajectory,
         )
-        for split, bounds in saved["views"].items():
-            writer.split_writer(split).extend_file(
-                workspace / f"view-{sequence}-{split}.parquet", sequence, bounds
-            )
-        if encoder.static_payload:
-            static_paths.append(workspace / f"static-{sequence}.parquet")
-        has_mask |= saved["mask"]
-    if static_paths:
-        writer.write_static(pl.read_parquet(static_paths))
-    return has_mask
+        if episode.static is not None:
+            writer.add_static(episode.static)

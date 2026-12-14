@@ -65,7 +65,6 @@ run:
       policy: if_exists
   outputs:
     model_path: models/policy/actor.pt
-    report_path: outputs/policy/training-report.json
 datasets:
   demonstrations:
     model_interface: actor

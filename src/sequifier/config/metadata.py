@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Literal, TypeVar
 
 from pydantic import (
     ConfigDict,
@@ -27,6 +29,8 @@ from sequifier.helpers import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
+
+T = TypeVar("T")
 
 TensorPayloadKind = Literal["tabular", "depth"]
 
@@ -73,6 +77,9 @@ class FeatureTransforms(ConfigModel):
     """Fitted categorical and numeric transforms for model inputs."""
 
     column_data_types: dict[str, str] = Field(default_factory=dict)
+    categorical_label_types: dict[str, Literal["bool", "int", "float", "str"]] = Field(
+        default_factory=dict
+    )
     n_classes: dict[str, int] = Field(default_factory=dict)
     id_maps: dict[str, dict[str | int, int]] = Field(default_factory=dict)
     selected_columns_statistics: dict[str, dict[str, float]] = Field(
@@ -105,6 +112,13 @@ class FeatureMetadata(FeatureTransforms):
 
     def signature(self):
         values = self.feature_values()
+        # JSON dataset snapshots spell numeric labels as strings.
+        values["id_maps"] = {
+            name: {str(label): code for label, code in mapping.items()}
+            if self.categorical_label_types.get(name) in {"bool", "int", "float"}
+            else mapping
+            for name, mapping in self.id_maps.items()
+        }
         values["depth_layouts"] = self.depth_layouts.compatibility_signature(
             self.column_data_types
         )
@@ -138,7 +152,7 @@ class FeatureMetadata(FeatureTransforms):
         *,
         model_inputs: Collection[str] | None = None,
     ) -> FeatureMetadata:
-        def selected(mapping, names=columns):
+        def selected(mapping: dict[str, T], names=columns) -> dict[str, T]:
             return {name: mapping[name] for name in names if name in mapping}
 
         categorical, real = (
@@ -153,6 +167,7 @@ class FeatureMetadata(FeatureTransforms):
                 for name, dtype in selected(self.column_data_types).items()
             },
             id_maps=selected(self.id_maps, categorical),
+            categorical_label_types=selected(self.categorical_label_types, categorical),
             n_classes=selected(self.n_classes, categorical),
             selected_columns_statistics=selected(
                 self.selected_columns_statistics, real
@@ -248,10 +263,10 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     split_index: int | None = Field(default=None, ge=0)
     static_columns: list[str] = Field(default_factory=list)
     static_features_path: str | None = None
-    source_observations_path: str | None = None
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
     indexed_derived_features: list[str] = Field(default_factory=list)
+    indexed_column_aliases: dict[str, str] = Field(default_factory=dict)
     indexed_passthrough: list[str] = Field(default_factory=list)
     fit_split_indices: list[int] = Field(default_factory=list)
     normalize_on_all_data: bool = False
@@ -353,10 +368,13 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 "indexed_views",
                 "indexed_inline_media",
                 "indexed_derived_features",
+                "indexed_column_aliases",
                 "indexed_passthrough",
                 "fit_split_indices",
             ):
                 values.pop(field, None)
+        if not self.indexed_column_aliases:
+            values.pop("indexed_column_aliases", None)
         return values
 
     def feature_contract(self, columns, image_names, use_prefix, *, raw_inputs=False):
@@ -403,18 +421,60 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
         )
 
 
+INDEXED_DATASET_FORMAT = "sequifier.indexed-sequences"
+
+
+def indexed_reference(path):
+    """Separate an indexed JSON manifest from its optional named view."""
+    path = Path(path)
+    name, separator, split = path.name.partition("#")
+    if separator and name.endswith(".json"):
+        if not split:
+            raise ValueError(f"{path}: expected a named indexed split after '#'")
+        return path.with_name(name), split
+    return path, None
+
+
+def indexed_split_fields(splits, path):
+    names = list(splits)
+    return {
+        "split_names": names,
+        "split_paths": [f"{path.name}#{name}" for name in names],
+        "indexed_views": ["predict"]
+        if splits == {"predict": None}
+        else list(map(str, range(len(names)))),
+    }
+
+
+def indexed_metadata(manifest, path):
+    require_contract_version(
+        INDEXED_DATASET_FORMAT,
+        manifest.get("version"),
+        ContractVersions.INDEXED_SEQUENCES,
+    )
+    values = deepcopy(manifest["metadata"])
+    values.update(indexed_split_fields(manifest["splits"], path))
+    return values
+
+
 @beartype
-def load_dataset_metadata(path: str) -> DatasetMetadata:
+def load_dataset_metadata(
+    path: str, *, contents: bytes | None = None
+) -> DatasetMetadata:
     """Load and validate one preprocessing metadata JSON file."""
 
-    with open(path, "r") as file:
-        values: Any = json.load(file)
+    manifest, _ = indexed_reference(path)
+    values = json.loads(manifest.read_bytes() if contents is None else contents)
     if not isinstance(values, dict):
         raise ValueError(f"Metadata config '{path}' must contain a JSON object.")
+    if values.get("format") == INDEXED_DATASET_FORMAT:
+        values = indexed_metadata(values, manifest)
+    return resolve_dataset_metadata(values, manifest)
+
+
+def resolve_dataset_metadata(values, path):
     validate_persisted_metadata_versions(values)
     if values.get("indexed_views"):
-        from pathlib import Path
-
         root = Path(path).absolute().parent
         values["split_paths"] = [str(root / name) for name in values["split_paths"]]
         if values.get("static_features_path"):

@@ -173,7 +173,13 @@ def train_worker(
             if config.run_mode != "supervised":
                 from sequifier.training.coordinator import execute_policy_plan
 
-                return execute_policy_plan(config, execution)
+                return execute_policy_plan(
+                    config,
+                    execution,
+                    integration_specs=integration_specs,
+                    integration_instances=integration_instances,
+                    semantic_optimizer_grouping=semantic_optimizer_grouping,
+                )
             from sequifier.training.supervised import execute_supervised
 
             dependencies = supervised_dependencies(config)

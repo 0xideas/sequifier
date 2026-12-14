@@ -575,8 +575,7 @@ def _monitor_identity(candidate, phase, monitor):
         if phase.algorithm == "supervised":
             references = [monitor]
         else:
-            references = phase.evaluation.sources or phase.sources
-            identity["implicit_validation"] = phase.evaluation.sources is None
+            references = phase.evaluation.sources
         sources = {}
         for ref in references:
             dataset = candidate.datasets[ref.dataset]
@@ -735,6 +734,12 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
     def _validate_trial_objective(self, candidate):
         phase = candidate.ordered_phases[-1]
         if (
+            self.prune_trials or self.evaluation_script_path is None
+        ) and "full" not in candidate.run.logging.metric_tables:
+            raise ValueError(
+                "Search with a training monitor requires full metric tables"
+            )
+        if (
             self.prune_trials
             and self.pruning_warmup_iterations
             and phase.algorithm == "supervised"
@@ -866,7 +871,6 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
 
         # Trial models always use the study layout, including replays of the sampled YAML.
         outputs.pop("model_path", None)
-        scope_file(outputs, "report_path")
         recovery = values["run"].get("recovery", {}).get("resume") or {}
         if location := recovery.get("checkpoint_path"):
             path = Path(location)

@@ -12,23 +12,17 @@ from typing import Any
 
 import torch
 
-from sequifier.artifacts.backbone_repository import publish_revision
-from sequifier.artifacts.model_artifact import (
-    build_model_artifact,
-    read_execution_artifact,
-    save_model_artifact,
-)
 from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
 from sequifier.artifacts.reports import (
     HandoffCandidate,
     PhaseResult,
     publish_run_report,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import LoaderState
 from sequifier.evaluation.compatibility import compatible_supervised_phases
 from sequifier.evaluation.service import EvaluationContext, EvaluationResult
-from sequifier.export.service import ExportOptions
 from sequifier.integration.contexts import (
     BatchPrepared,
     ForwardCompleted,
@@ -200,28 +194,15 @@ class TrainingEngine:
             return weights if run.distributed.rank == 0 else None
 
         run.state.selection = run.state.selection.observe(
-            value, run.state.optimizer_step, monitor.direction, capture
+            value,
+            run.state.optimizer_step,
+            monitor.direction,
+            capture,
+            phase_index=run.state.phase_offset + phase.index,
         )
         return value
 
-    def _publish(self, run: Any, network: Any, epoch: int) -> dict[str, Any]:
-        repository = run.config.execution.backbone.repository
-        if repository is None:
-            return {"success": False, "reason": "repository_not_configured"}
-        if not repository.publish:
-            return {"success": False, "reason": "publication_disabled"}
-        return publish_revision(
-            network.backbone,
-            run.config.execution.backbone,
-            run.config.backbone_repository_path,
-            parent_revision_id=run.state.backbone_parent_revision_id,
-            source_run_id=run.state.run_id,
-            source_epoch=epoch,
-        )
-
-    def _manifest(self, run: Any, result: RunResult) -> None:
-        if run.distributed.rank != 0:
-            return
+    def _manifest(self, run, completion_reason, outputs):
         publish_run_report(
             run_report(
                 run.config.outputs,
@@ -231,61 +212,54 @@ class TrainingEngine:
                 resume=run.config.run.recovery.resume,
                 input_selection=run.dependencies.selection(),
                 source_provenance=run.dependencies.identity,
-                completion_reason=result.completion_reason,
+                completion_reason=completion_reason,
                 source_epoch=run.state.epoch,
-                additional_exports=result.exports,
                 backbone_parent_revision_id=run.state.backbone_parent_revision_id,
-                backbone_publication=result.publication,
+                **outputs,
             ),
             run.config,
         )
 
+    def _phase_artifacts(self, run, phase):
+        return PhaseArtifacts.for_phase(
+            run.config,
+            phase.name,
+            run.state.run_id,
+            model_name=run.checkpoints.store.model_name,
+        )
+
     def _stage_phase(self, run, index, phase, outcome):
-        """Stage the selected model for the next checkpoint publication."""
         state = run.state
         selected = state.selection.select(
             phase,
             lambda: HandoffCandidate(
-                state.last_validation_metric,
-                state.optimizer_step,
-                run.distributed.capture_model_state(run.network),
+                state.last_validation_metric, state.optimizer_step, phase_index=index
             ),
         )
-        from sequifier.training.distributed_strategy import on_writer
-
-        def save_selected_model():
-            artifacts = PhaseArtifacts.for_phase(
-                run.config,
-                phase.name,
-                model_name=run.checkpoints.store.model_name,
-            )
-            result = PhaseResult.from_phase(
-                index,
-                phase,
-                phase.evaluation_monitor,
-                stop_scope=outcome.stop_scope,
-                completion_reason=outcome.completion_reason,
-                selection=selected,
-                clocks={
-                    "epochs": run.state.phase_epoch,
-                    "global_step": state.global_step,
-                    "optimizer_steps": run.state.optimizer_step,
-                },
-                provenance={
-                    "resolved_seed": phase.seed,
-                    **artifacts.describe(),
-                },
-            )
-            return PhaseCommit.save_model(
-                artifacts,
-                result,
-                checkpoint_path=run.checkpoints.store.path_for(state.phase_index),
-                model=build_model_artifact(
-                    run.network, run.config, state_dict=selected.require_weights()
-                ),
-            )
-
-        return on_writer(run.distributed, save_selected_model)
+        artifacts = self._phase_artifacts(run, phase)
+        following = run.checkpoints.publication.successor(
+            run.plan.phases, state.phase_index, outcome
+        )
+        result = PhaseResult.from_phase(
+            index,
+            phase,
+            phase.evaluation_monitor,
+            stop_scope=outcome.stop_scope,
+            completion_reason=outcome.completion_reason,
+            selection=selected,
+            clocks={
+                "epochs": state.phase_epoch,
+                "global_step": state.global_step,
+                "optimizer_steps": state.optimizer_step,
+            },
+            provenance={"resolved_seed": phase.seed, "session_id": state.session_id},
+        )
+        checkpoint = (
+            artifacts.handoff(state.session_id)
+            if following is not None
+            else run.checkpoints.store.latest_path
+        )
+        return PhaseCommit.create(result, checkpoint)
 
     def run(self, run: Any) -> RunResult:
         config = run.config
@@ -301,9 +275,10 @@ class TrainingEngine:
         pending: BatchUpdate | None = None
         weights = TokenAccumulation()
         last_identity: StepIdentity | None = None
-        stop_requested = False
-        completion_reason = NORMAL_COMPLETION
-        pending_metric_positions = {}
+        stop_requested = state.integration_stopped
+        completion_reason = (
+            "integration_requested_stop" if stop_requested else NORMAL_COMPLETION
+        )
         metric_windows: dict[str, dict[str, Any]] = {}
         last_latest = time.monotonic()
         last_snapshot = time.monotonic()
@@ -340,10 +315,10 @@ class TrainingEngine:
                 state.accumulation_index = 0
                 pending = None
                 weights = TokenAccumulation()
-                stop_requested = stop_requested or result.stop_requested
+                state.integration_stopped |= bool(result.stop_requested)
+                stop_requested = stop_requested or state.integration_stopped
                 boundary = capture_runtime_boundary(run)
                 boundary_identity = last_identity
-                pending_metric_positions.clear()
             except BaseException:
                 update_failed = True
                 raise
@@ -358,13 +333,6 @@ class TrainingEngine:
             total, targets = run.loss.finalize_accounting(
                 window["sums"], window["count"], dataset, allow_empty=True
             )
-            # These batches can still roll back if accumulation is interrupted.
-            if pending is not None and dataset_name not in pending_metric_positions:
-                writer = run.metrics.writers.get(dataset_name)
-                if writer is not None:
-                    pending_metric_positions[dataset_name] = (
-                        writer.checkpoint_positions()
-                    )
             run.metrics.record_training(
                 TrainingMetrics(
                     dataset=dataset_name,
@@ -398,17 +366,21 @@ class TrainingEngine:
             nonlocal current_epoch, current_batch, current_batches_total
             nonlocal stop_requested, completion_reason
             phase_index, phase = transition.index, transition.phase
+            artifacts = self._phase_artifacts(run, phase)
+            keep = phase.checkpoints.keep
             if (
                 phase_index == state.phase_index
                 and state.phase_epoch_complete
                 and (
-                    state.phase_epoch >= phase.budget.epochs
+                    state.integration_stopped
+                    or state.phase_epoch >= phase.budget.epochs
                     or state.stopping_state.get("triggered")
                 )
             ):
                 return PhaseOutcome(
                     None,
                     stop_scope(phase.stopping, state.stopping_state.get("triggered")),
+                    completion_reason if stop_requested else None,
                 )
             run.dependencies.revalidate()
             run.metrics.set_phase(phase)
@@ -503,7 +475,12 @@ class TrainingEngine:
                 for source in sources:
                     source.set_epoch(phase_epoch, "training")
                 streams = [source.iter_batches("training") for source in sources]
-                for runtime_batch in scheduler.iter_epoch(phase_epoch, streams):
+                batches = (
+                    ()
+                    if state.integration_stopped
+                    else scheduler.iter_epoch(phase_epoch, streams)
+                )
+                for runtime_batch in batches:
                     batch_in_progress = True
                     batch_committed = False
                     self._check_pruning(run)
@@ -655,7 +632,10 @@ class TrainingEngine:
                         if update.step_after
                         else (False, False)
                     )
-                    if update.snapshot or timed_snapshot:
+                    position = (phase_epoch - 1) * current_batches_total + current_batch
+                    retained_batch = artifacts.snapshot("batch", position, keep.batches)
+                    snapshot_due = update.snapshot or timed_snapshot
+                    if snapshot_due:
                         if (
                             phase.evaluation_sources
                             and phase.evaluation is not None
@@ -678,12 +658,23 @@ class TrainingEngine:
                             run.callable_network.train()
                         if update.snapshot:
                             state.last_snapshot_batch_step = state.global_batch_step
-                        run.checkpoints.save(run, identity)
-                        last_snapshot = time.monotonic()
-                        last_latest = last_snapshot
-                    elif latest_due:
-                        run.checkpoints.save(run, identity)
+                    if retained_batch:
+                        for name in tuple(metric_windows):
+                            flush_metrics(
+                                name,
+                                current_epoch,
+                                current_batch,
+                                current_batches_total,
+                            )
+                    if snapshot_due or latest_due or retained_batch:
+                        run.checkpoints.save(
+                            run,
+                            identity,
+                            retained=retained_batch,
+                        )
                         last_latest = time.monotonic()
+                        if snapshot_due:
+                            last_snapshot = last_latest
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
                         break
@@ -747,12 +738,22 @@ class TrainingEngine:
                     completion_reason = "early_stopping"
                 boundary = capture_runtime_boundary(run)
                 boundary_identity = last_identity
-                if phase_stop or cadence_due(
-                    phase_epoch,
-                    phase.checkpoint_interval_epochs,
-                    final=phase_epoch == phase.budget.epochs,
+                retained_epoch = artifacts.snapshot("epoch", phase_epoch, keep.epochs)
+                if (
+                    retained_epoch
+                    or stop_requested
+                    or phase_stop
+                    or cadence_due(
+                        phase_epoch,
+                        phase.checkpoint_interval_epochs,
+                        final=phase_epoch == phase.budget.epochs,
+                    )
                 ):
-                    run.checkpoints.save(run, last_identity)
+                    run.checkpoints.save(
+                        run,
+                        last_identity,
+                        retained=retained_epoch,
+                    )
                 if stop_requested or phase_stop:
                     break
             return PhaseOutcome(
@@ -762,12 +763,6 @@ class TrainingEngine:
             )
 
         committing = False
-
-        def replay():
-            if run.distributed.rank == 0:
-                run.checkpoints.publication.replay_native(
-                    state.phase_commits, run.config.project_root
-                )
 
         def commit_phase(transition, outcome):
             nonlocal committing, boundary
@@ -791,7 +786,6 @@ class TrainingEngine:
                 start=len(state.phase_commits),
                 stopped=state.plan_stopped
                 and len(state.phase_commits) > state.phase_index,
-                replay=replay,
                 optimizer_continues=lambda view: view.optimizer_state == "continue",
                 terminal_reason=(
                     "integration_requested_stop"
@@ -810,8 +804,6 @@ class TrainingEngine:
                 pending = None
             else:
                 flush()
-            for name, positions in pending_metric_positions.items():
-                run.metrics.writers[name].restore_positions(state.run_id, positions)
             restore_runtime_boundary(run, boundary)
             run.optimization.zero_grad()
             if run.distributed.world_size == 1:
@@ -819,42 +811,33 @@ class TrainingEngine:
             raise
 
         if not run.checkpoints.publication.standalone:
-            return RunResult(
+            reason = (
                 "early_stopping"
                 if state.stopping_state.get("triggered")
-                else completion_reason,
+                else completion_reason
+            )
+            run.integrations.emit(RunCompleted(access=access, completion_reason=reason))
+            return RunResult(
+                reason,
                 (),
                 {},
             )
         run.distributed.barrier()
-        last_state = run.distributed.capture_model_state(run.network)
-        best_state = state.selection.weights or last_state
-        last_export = run.exporting.export(
-            run.network, last_state, ExportOptions("last", state.epoch)
-        )
-        best_export = run.exporting.export(
-            run.network,
-            best_state,
-            ExportOptions("best", state.epoch),
-        )
-        publication = (
-            self._publish(run, last_export.network, state.epoch)
-            if run.distributed.rank == 0
-            else {"success": False, "reason": "nonzero_rank"}
-        )
         result = RunResult(
-            completion_reason,
-            best_export.paths + last_export.paths,
-            publication,
+            completion_reason, (), {"success": False, "reason": "nonzero_rank"}
         )
         if run.distributed.rank == 0:
-            commit = state.phase_commits[-1]
-            commit.verify_model()
-            save_model_artifact(
-                read_execution_artifact(commit.model_path),
-                config.outputs.model_path,
+            outputs = publish_training_outputs(
+                config,
+                run.checkpoints.store.latest_path,
+                state.backbone_parent_revision_id,
+                state.run_id,
+                state.phase_commits[-1].result,
             )
-        self._manifest(run, result)
+            self._manifest(run, completion_reason, outputs)
+            result = RunResult(
+                completion_reason, outputs["exports"], outputs["backbone_publication"]
+            )
         run.integrations.emit(
             RunCompleted(access=access, completion_reason=completion_reason)
         )

@@ -1,6 +1,6 @@
 """Internal policy feature layout shared by fitting and model attachment."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.metadata import RawInputMetadata
@@ -28,6 +28,7 @@ class PolicyFittingSpec:
     raw_mask_column: str | None = None
     categorical_columns: list[str]
     categorical_n_classes: dict[str, int]
+    categorical_label_types: dict[str, str] = field(default_factory=dict)
     id_maps: dict[str, dict[str | int, int]]
 
     @classmethod
@@ -50,6 +51,7 @@ class PolicyFittingSpec:
             categorical_n_classes={
                 k: metadata.n_classes[k] for k in features if k in metadata.n_classes
             },
+            categorical_label_types=dict(metadata.categorical_label_types),
             id_maps={k: metadata.id_maps[k] for k in features if k in metadata.id_maps},
         )
 

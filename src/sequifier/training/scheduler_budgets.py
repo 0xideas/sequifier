@@ -17,6 +17,11 @@ def _phase_update_budget(config, parts, phase):
         sources.append((source.dataset, batches))
     scheduler = SourceScheduler(phase, config.dataset_training)
     total_batches = sum(count for _, count in sources)
+    kept = set(phase.checkpoints.keep.batches)
+    if kept and max(kept) > total_batches * phase.budget.epochs:
+        raise ValueError(
+            f"{phase.name}: checkpoints.keep.batches exceeds the phase budget"
+        )
     since_snapshot = 0
     updates = 0
     for epoch in range(1, phase.budget.epochs + 1):
@@ -30,6 +35,11 @@ def _phase_update_budget(config, parts, phase):
                 last_batch=batch == total_batches,
                 batches_since_snapshot=since_snapshot,
             )
+            position = (epoch - 1) * total_batches + batch
+            if position in kept and not update.step_after:
+                raise ValueError(
+                    f"{phase.name}: retained batch {position} falls inside gradient accumulation"
+                )
             updates += int(update.flush_before) + int(update.step_after)
             pending = None if update.step_after else update
             if update.snapshot:
@@ -41,19 +51,22 @@ def resolve_scheduler_budgets(plan, config, parts):
     """Resolve applied-update budgets, including dataset-boundary flushes."""
     views = list(plan.phases)
     for start, group in continuation_groups(views):
-        budget = None
-        for index, phase in enumerate(group, start):
-            role = phase.optimization["model"]
-            if (
-                role.scheduler.name != "OneCycleLR"
-                or role.scheduler_step_on != "optimizer_step"
-                or role.has_update_budget_override
-            ):
+        needs_budget = [
+            phase.optimization["model"].scheduler.name == "OneCycleLR"
+            and phase.optimization["model"].scheduler_step_on == "optimizer_step"
+            and not phase.optimization["model"].has_update_budget_override
+            for phase in group
+        ]
+        count_updates = any(needs_budget)
+        budget = sum(
+            _phase_update_budget(config, parts, phase)
+            for phase in group
+            if count_updates or phase.checkpoints.keep.batches
+        )
+        for index, (phase, resolve) in enumerate(zip(group, needs_budget), start):
+            if not resolve:
                 continue
-            if budget is None:
-                budget = sum(
-                    _phase_update_budget(config, parts, item) for item in group
-                )
+            role = phase.optimization["model"]
             optimization = {**phase.optimization, "model": role.resolve_budget(budget)}
             views[index] = phase.model_copy(update={"optimization": optimization})
         if len(group) > 1:

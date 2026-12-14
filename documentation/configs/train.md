@@ -1,5 +1,8 @@
 # Train Command Guide
 
+Training publishes the selected PT at `run.outputs.model_path`. Optional PT and ONNX exports share its sibling `<model-stem>.exports` directory. Changing only `run.export` and invoking the original train config again replaces the complete export directory from the finished checkpoint. The canonical model and training run keep their identity.
+
+
 For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
 IQL and online PPO through the same commands, see [policy learning](../policy-learning.md).
 
@@ -52,7 +55,7 @@ datasets:
   events:
     sources:
       original:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         type: prepared
 phases:
   train_events:
@@ -188,11 +191,11 @@ datasets:
     model_interface: event_prediction
     sources:
       original:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         read_format: parquet
         type: prepared
       increment:
-        metadata_config_path: configs/metadata_configs/events-increment.json
+        metadata_config_path: data/events-increment/metadata.json
         read_format: parquet
         type: prepared
     views:
@@ -493,7 +496,7 @@ datasets:
   default:
     model_interface: default
     sources:
-      observations: {type: prepared, metadata_config_path: configs/metadata_configs/events.json}
+      observations: {type: prepared, metadata_config_path: data/events/metadata.json}
 ```
 
 Here `accountId` uses both hashed input embeddings and hashed target heads;
@@ -563,7 +566,7 @@ datasets:
   default:
     sources:
       default:
-        metadata_config_path: configs/metadata_configs/events.json
+        metadata_config_path: data/events/metadata.json
         file_order: name
         read_format: parquet
         type: prepared
@@ -666,7 +669,7 @@ valid with `CyclicLR`.
 
 Batching, role-keyed optimization and trainability belong to phases. Evaluation
 uses `evaluation.cadence: {epochs: N}` for supervised phases and
-`{iterations: N}` for policy phases. Retained checkpoint cadence is
+`{iterations: N}` for policy phases. Rolling checkpoint cadence is
 `checkpoints.cadence` with the same explicit units. Final progress always
 evaluates when enabled and checkpoints.
 
@@ -887,7 +890,8 @@ evaluation:
     direction: min
 ```
 
-Phase `checkpoints.cadence` and snapshot triggers create retained checkpoints.
+Phase `checkpoints.cadence` and snapshot triggers save rolling recovery points.
+Use `checkpoints.keep.epochs` and `checkpoints.keep.batches` for permanent supervised snapshots, or `checkpoints.keep.iterations` for policy snapshots. Each accepts a list of one-based positions within the phase. Retention alone leaves evaluation and optimizer timing unchanged.
 `run.recovery.latest_checkpoint_interval_minutes` refreshes rolling recovery.
 `evaluation.on_snapshot` requests validation when a snapshot is due. During
 supervised training, a batch-count snapshot flushes partial accumulation. A timed
@@ -918,17 +922,27 @@ selection must use their canonical YAML locations.
 See [Training artifacts](../training/artifacts.md) for the shared output paths,
 checkpoint envelopes, reports, logging and collection schemas across algorithms.
 
-PT is the default training export; supervised ONNX exports are opt-in. All
-training routes also publish the canonical final PT model configured by
-`run.outputs.model_path`. ONNX favors a
-portable deployment runtime, while PT embeds its execution contract and retains
-PyTorch behavior. See the "ONNX or PT?" section of the inference guide for the
-trade-offs.
+Every run publishes one canonical PT for the final phase’s selected weights.
+It supports both ordinary inference and embeddings. If the run publishes a
+backbone revision, that revision uses the same weights.
 
-Single-dataset filenames use `<model>`, while multi-dataset logs, metrics, and
-ONNX files use `<model>-<dataset>`. Part names are metric-row fields, not
-filename components. PT inference bundles and exact-resume checkpoints remain
-run-wide. Generated filenames do not use a `sequifier-` prefix.
+`run.export.selections` defaults to `[selected]`. To retain additional final-phase
+weights, request `best` or `last` when training. For example:
+
+```yaml
+run:
+  export:
+    selections: [selected, best, last]
+    prediction: {pt: {}, onnx: {}}
+    embedding: {onnx: {}, layers: [backbone.final_norm]}
+```
+
+The run manifest’s `export_paths_by_selection` lists the paths for each requested
+selection. Selections that identify the same training step share their files.
+ONNX graphs are specific to their interface and purpose. Datasets using the
+same forecast interface share a prediction graph. An embedding graph or a
+policy action graph has its own outputs and file. Optional exports live in
+`<model>.exports/` next to the canonical PT.
 
 The PT inference bundle contains `artifact_type`, `format_version`,
 `model_state_dict`, an execution-only `model_config`, and export metadata
@@ -1004,7 +1018,7 @@ datasets:
     model_interface: prediction
     sources:
       main:
-        metadata_config_path: configs/metadata_configs/camera_data.json
+        metadata_config_path: data/camera_data/metadata.json
         image_paths:
           front: data/front_images
           side: data/side_videos
@@ -1354,6 +1368,7 @@ All algorithms use `phases`. Declare policy sequence/preference
 parts in `datasets`, and attach actions with `policy_bindings` keyed by interface. Run-wide settings remain in
 `run` and `model.execution`; no alternate run discriminator is needed.
 
+Supervised and policy phases both default to eager execution (`none`).
 Set `run.execution.policy.compilation.torch_compile` for policy phases, including
 online collection and offline updates. In a mixed plan, supervised phases use
 their own `run.execution.supervised.compilation.torch_compile` setting.
@@ -1391,14 +1406,15 @@ datasets:
     sources:
       train:
         type: indexed_sequence
-        path: data/events-indexed/0.split.json
+        path: data/events-indexed/dataset.json#train
       validation:
         type: indexed_sequence
-        path: data/events-indexed/1.split.json
+        path: data/events-indexed/dataset.json#validation
 ```
 
-Reference `events.train` in phase `sources` and `events.validation` in
-`evaluation.sources`. Within a supervised phase, training and evaluation views
+Reference `events.train` in phase `sources`. To evaluate, reference `events.validation`
+in `evaluation.sources`. The default `last` handoff supports training alone. A best
+handoff, best export or validation-based stopping rule requires an evaluation monitor. Within a supervised phase, training and evaluation views
 from the same store must have disjoint target ranges. They may use different
 positions in the same sequence. For indexed offline imitation learning and IQL, select the recorded
 evaluation view explicitly. Use episode-group splits when policy evaluation

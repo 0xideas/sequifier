@@ -5,7 +5,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from itertools import accumulate, pairwise
+from itertools import accumulate, chain, pairwise
 
 import numpy as np
 import polars as pl
@@ -225,13 +225,12 @@ class SplitWindowPlan:
         split, (_, stop) = self.intervals(count, assigned, bounds)[0]
         return stop if split == 0 else 0
 
-    def placements(self, first, count, *, assigned=None, bounds=None):
-        intervals = self.intervals(count, assigned, bounds)
-        for split, (low, high) in intervals:
+    def ranges(self, first, count, *, assigned=None, bounds=None):
+        for split, (low, high) in self.intervals(count, assigned, bounds):
             if low < high:
                 yield (
                     split,
-                    WindowPlacement.for_split(
+                    WindowRange(
                         first,
                         first + low,
                         first + high,
@@ -240,19 +239,82 @@ class SplitWindowPlan:
                         self.alignment
                         if self.alignment and split in self.alignment.splits
                         else None,
-                        arrivals=self.arrivals,
+                        self.arrivals,
                     ),
                 )
 
 
-def window_count(
-    span: int, width: int, stride: int, alignment: PredictionAlignment | None = None
-) -> int:
-    if span <= 0:
-        return 0
-    if alignment is not None:
-        return (span + alignment.spacing - 1) // alignment.spacing
-    return 1 + (max(0, span - width) + stride - 1) // stride
+def indexed_ranges(ranges, sequence, curriculum):
+    """Validate the configured windows and retain just their split bounds."""
+    result = {}
+    for split, interval in ranges:
+        # The earliest padded start must fit in Int64 even without curriculum.
+        placement = interval.placement(end=None if curriculum else 1)
+        if curriculum:
+            placement.curriculum(curriculum, interval.first, sequence)
+        result[split] = (interval.low, interval.high)
+    return result
+
+
+@dataclass(frozen=True)
+class WindowRange:
+    """A split's target interval and the rules for placing windows over it."""
+
+    first: int
+    low: int
+    high: int
+    width: int
+    stride: int
+    alignment: PredictionAlignment | None = None
+    arrivals: bool = False
+
+    @property
+    def context_start(self):
+        if self.arrivals and self.alignment is None:
+            return max(self.first, self.low - self.width + 1)
+        return self.low
+
+    @property
+    def count(self):
+        span = self.high - self.context_start
+        if span <= 0:
+            return 0
+        if self.alignment is not None:
+            spacing = self.alignment.spacing
+            return (span + spacing - 1) // spacing
+        return 1 + (max(0, span - self.width) + self.stride - 1) // self.stride
+
+    def placement(self, begin=0, end=None):
+        """Place all or a slice of the windows in this target interval."""
+        first, high, width = self.first, self.high, self.width
+        if high > np.iinfo(np.int64).max:
+            raise ValueError("splitEndItemPosition falls outside signed Int64.")
+        count = self.count
+        end = count if end is None else end
+        if not 0 <= begin <= end <= count:
+            raise ValueError(f"Window slice [{begin}, {end}) is outside [0, {count})")
+        indices = np.arange(begin, end, dtype=np.int64)
+        if self.alignment is None:
+            first = self.context_start
+            distance = high - first - width
+            if count <= 1:
+                offsets = np.full(len(indices), distance, dtype=np.int64)
+            else:
+                # Match linspace's evenly spaced starts and exact final endpoint.
+                offsets = np.floor(indices * (distance / (count - 1))).astype(np.int64)
+                if len(indices) and end == count:
+                    offsets[-1] = distance
+        else:
+            offsets = (
+                high - first - width - (count - 1 - indices) * self.alignment.spacing
+            )
+        if len(offsets) and first + int(offsets[0]) < np.iinfo(np.int64).min:
+            raise ValueError(
+                "startItemPosition falls outside signed Int64 after applying left padding."
+            )
+        return WindowPlacement(
+            width, first, self.low, high, first + offsets, np.maximum(0, -offsets)
+        )
 
 
 @dataclass(frozen=True)
@@ -263,49 +325,6 @@ class WindowPlacement:
     high: int
     starts: np.ndarray
     padding: np.ndarray
-
-    @classmethod
-    def for_split(
-        cls,
-        first,
-        low,
-        high,
-        width,
-        stride,
-        alignment=None,
-        *,
-        begin=0,
-        end=None,
-        arrivals=False,
-    ):
-        """Place all or a slice of the windows in a nonempty target interval."""
-        if high > np.iinfo(np.int64).max:
-            raise ValueError("splitEndItemPosition falls outside signed Int64.")
-        context_start = (
-            max(first, low - width + 1) if arrivals and alignment is None else low
-        )
-        count = window_count(high - context_start, width, stride, alignment)
-        end = count if end is None else end
-        if not 0 <= begin <= end <= count:
-            raise ValueError(f"Window slice [{begin}, {end}) is outside [0, {count})")
-        indices = np.arange(begin, end, dtype=np.int64)
-        if alignment is None:
-            first = context_start
-            distance = high - first - width
-            if count <= 1:
-                offsets = np.full(len(indices), distance, dtype=np.int64)
-            else:
-                # Match linspace's evenly spaced starts and exact final endpoint.
-                offsets = np.floor(indices * (distance / (count - 1))).astype(np.int64)
-                if len(indices) and end == count:
-                    offsets[-1] = distance
-        else:
-            offsets = high - first - width - (count - 1 - indices) * alignment.spacing
-        if len(offsets) and first + int(offsets[0]) < np.iinfo(np.int64).min:
-            raise ValueError(
-                "startItemPosition falls outside signed Int64 after applying left padding."
-            )
-        return cls(width, first, low, high, first + offsets, np.maximum(0, -offsets))
 
     def __iter__(self):
         return zip(map(int, self.starts), map(int, self.padding))
@@ -319,15 +338,25 @@ class WindowPlacement:
         windows = np.lib.stride_tricks.sliding_window_view(values, self.width)
         return np.ascontiguousarray(windows[self.starts - self.context_start + pad])
 
-    def curriculum(self, columns, first, sequence):
-        if not columns:
-            return None
-        offsets = self.starts - self.context_start
-        starts = np.maximum(offsets, 0)
-        stops = offsets + self.width
+    def coverage(self):
+        """Yield window slices and the contiguous item interval each slice covers."""
+        starts = self.starts + self.padding
+        stops = self.starts + self.width
+        gaps = np.flatnonzero(starts[1:] > stops[:-1]) + 1
+        begin = 0
+        for end in chain(gaps, [len(starts)]):
+            yield slice(begin, end), int(starts[begin]), int(stops[end - 1])
+            begin = end
+
+    def curriculum(self, columns, first, sequence, windows=slice(None), first_id=0):
+        starts = self.starts[windows] + self.padding[windows]
+        stops = self.starts[windows] + self.width
+        low, high = int(starts[0]), int(stops[-1])
+        starts -= low
+        stops -= low
         samples = []
         for values in columns.values():
-            values = values[self.context_start - first : self.high - first]
+            values = values[low - first : high - first]
             changes = np.concatenate(
                 ([0], np.cumsum(values[1:] != values[:-1], dtype=np.int64))
             )
@@ -335,7 +364,7 @@ class WindowPlacement:
             if len(invalid):
                 raise ValueError(
                     "Curriculum columns must be identical within each generated "
-                    f"subsequence; sequenceId={sequence}, subsequenceId={int(invalid[0])}"
+                    f"subsequence; sequenceId={sequence}, subsequenceId={first_id + int(invalid[0])}"
                 )
             samples.append(values[starts].astype(np.int64))
         return np.column_stack(samples)

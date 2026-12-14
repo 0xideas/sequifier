@@ -1,62 +1,52 @@
-"""Selected models and sidecar identities at committed phase boundaries."""
+"""Phase handoffs and retained recovery points."""
 
-import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from sequifier.artifacts.reports import PhaseResult
-from sequifier.io.atomic import write_json_atomic
 
 
 @dataclass(frozen=True)
 class PhaseArtifacts:
-    project_root: Path
-    model: Path
-    report: Path
-    best_weights: Path
+    directory: Path
 
     @classmethod
-    def for_phase(cls, config, name, *, model_name=None):
-        from sequifier.logging_paths import artifact_directory
+    def for_phase(cls, config, name, run_id, *, model_name=None):
+        from sequifier.config.naming import directory_name
+        from sequifier.io.output_paths import checkpoint_history_directory
 
         owner = model_name or config.model_name
-
-        def directory(category):
-            return artifact_directory(
-                config.project_root, category, config.study_name, owner
-            ).resolve()
-
-        checkpoints = directory("checkpoints")
-        prefix = f"{owner}-{name}"
-        return cls(
-            Path(config.project_root),
-            checkpoints / f"{prefix}-final.pt",
-            directory("logs") / f"{name}-report.json",
-            checkpoints / f"{name}-commits" / f"{prefix}-final-best.pt",
+        history = checkpoint_history_directory(
+            config.project_root, owner, config.study_name
         )
+        folder = history / directory_name(run_id) / directory_name(name)
+        return cls(folder)
 
-    def describe(self):
-        return {"actor_path": str(self.model), "report_path": str(self.report)}
+    def handoff(self, session_id):
+        from sequifier.config.naming import directory_name
+
+        return self.directory / f"handoff-{directory_name(session_id)}.pt"
+
+    def snapshot(self, clock, position, requested):
+        if position in requested:
+            return self.directory / f"{clock}-{position:06d}.pt"
+        return None
 
 
 @dataclass(frozen=True)
 class PhaseCommit:
-    """Selected model path and report data for a completed phase."""
+    """The selected model is the executable payload of this phase's checkpoint."""
 
     result: dict
-    sidecars: dict
+    policy_selection: dict | None = None
 
     @classmethod
-    def save_model(
-        cls, artifacts, result: PhaseResult, model, *, checkpoint_path, sidecars=None
-    ):
-        from sequifier.artifacts.model_artifact import save_model_artifact
-
-        save_model_artifact(model, artifacts.model)
-        report = result.report(artifacts.model, checkpoint_path)
-        sidecars = {} if sidecars is None else sidecars
-        return cls(report, sidecars)
+    def create(cls, result: PhaseResult, checkpoint, policy_selection=None):
+        return cls(
+            {**result.model_dump(mode="json"), "model_path": str(checkpoint)},
+            policy_selection,
+        )
 
     def as_dict(self):
         return asdict(self)
@@ -64,46 +54,20 @@ class PhaseCommit:
     @classmethod
     def load(cls, values):
         commit = cls(**values)
-        PhaseResult.model_validate(commit.result)
-        provenance = commit.result["provenance"]
-        if snapshot := provenance.get("committed_sequence_manifest"):
-            from sequifier.config.policy_train_config import SequenceSourceConfig
-            from sequifier.trajectory.sources import resolve_source
-
-            resolve_source(SequenceSourceConfig(manifest_path=snapshot))
+        result = PhaseResult.model_validate(commit.result)
+        if not result.model_path:
+            raise ValueError("A committed phase must identify its handoff checkpoint")
         return commit
 
     @property
     def model_path(self):
         return self.result["model_path"]
 
-    def verify_model(self):
-        if not Path(self.model_path).is_file():
-            raise FileNotFoundError(f"Missing selected phase model: {self.model_path}")
-
     @property
     def model_identity(self):
-        return {
-            "path": self.model_path,
-            "phase": self.result["index"],
-            "transaction": self.result["selected_transaction"],
-        }
+        from sequifier.artifacts.checkpoint_envelope import selected_model_identity
 
-    def publish_report(self, project_root, *, force=False):
-        from sequifier.artifacts.reports import report_paths
-        from sequifier.planning.artifacts import ProjectFiles
-
-        report = report_paths(self.result, ProjectFiles(project_root).name)
-        report_path = Path(self.result["provenance"]["report_path"])
-        try:
-            if (
-                not force
-                and json.loads(report_path.read_text(encoding="utf-8")) == report
-            ):
-                return
-        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
-        write_json_atomic(report_path, report)
+        return selected_model_identity(self.result)
 
 
 class CommittedPhases(Sequence[PhaseCommit]):
@@ -150,41 +114,29 @@ class CommittedPhases(Sequence[PhaseCommit]):
         return self[-1].model_identity if self else None
 
 
-def publish_phase_reports(commits: Iterable[PhaseCommit], project_root) -> None:
-    for commit in commits:
-        commit.publish_report(project_root)
-
-
 @dataclass(frozen=True)
 class PhasePublication:
-    """Publish once the checkpoint that owns a phase boundary is durable."""
+    """Route a phase checkpoint through the runner that owns its recovery boundary."""
 
-    save_parent: Callable[[Path, PhaseCommit | None, dict], None] | None = None
+    save_parent: Callable[[dict, PhaseCommit | None, Path | None], None] | None = None
     global_step_offset: int = 0
     native_resume: dict | None = None
+    following_phase: object | None = None
+
+    def successor(self, phases, index, outcome):
+        if outcome.stop_scope == "end_plan" or outcome.completion_reason is not None:
+            return None
+        return phases[index + 1] if index + 1 < len(phases) else self.following_phase
 
     @property
     def standalone(self) -> bool:
         return self.save_parent is None
 
-    def checkpoint(
-        self,
-        payload,
-        path: Path,
-        latest: Path,
-        commit: PhaseCommit | None,
-        project_root,
-    ):
-        from sequifier.artifacts.run_checkpoint import write_checkpoint_files
+    def checkpoint(self, payload, latest, config, *, commit=None, retained=None):
+        from sequifier.artifacts.run_checkpoint import write_checkpoint
 
+        pin = Path(commit.model_path) if commit else retained
         if self.save_parent is None:
-            write_checkpoint_files(payload, path, latest, project_root)
+            write_checkpoint(payload, latest, config, pin=pin)
         else:
-            self.save_parent(path, commit, payload)
-
-        if commit is not None:
-            commit.publish_report(project_root)
-
-    def replay_native(self, commits: Iterable[PhaseCommit], project_root):
-        if self.standalone:
-            publish_phase_reports(commits, project_root)
+            self.save_parent(payload, commit, pin)

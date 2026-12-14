@@ -1,4 +1,3 @@
-import glob
 import hashlib
 import os
 import random
@@ -15,7 +14,7 @@ from pydantic import ValidationError
 from torch import Tensor
 
 from sequifier.io.tensors import gather_tensor
-from sequifier.logging_paths import model_artifact_path, model_log_directory
+from sequifier.logging_paths import model_log_directory
 from sequifier.objectives import (
     ALLOWED_OBJECTIVE_NAMES,
     OBJECTIVE_NAME_MESSAGE,
@@ -24,9 +23,7 @@ from sequifier.objectives import (
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
-_LOGGER_CONFIGURATION: (
-    tuple[int, str, str, int, str | None, tuple[str, ...], bool] | None
-) = None
+_LOGGER_CONFIGURATION: tuple[int, str, str, int, str | None, bool] | None = None
 
 PANDAS_TO_TORCH_TYPES = {
     "Float64": torch.float64,
@@ -67,7 +64,7 @@ POLARS_NUMERIC_DTYPES = {
     "UInt8": pl.UInt8,
 }
 
-POLARS_NUMERIC_DTYPE_ALIASES = {name: name for name in POLARS_NUMERIC_DTYPES}
+POLARS_NUMERIC_DTYPE_ALIASES = {name.lower(): name for name in POLARS_NUMERIC_DTYPES}
 
 FLOAT_TYPE_ORDER = ("Float16", "Float32", "Float64")
 INTEGER_TYPE_ORDER = (
@@ -105,12 +102,12 @@ FLOAT_EXACT_INTEGER_LIMITS = {
 @beartype
 def canonicalize_polars_dtype_name(dtype_name: str) -> str:
     dtype_name = dtype_name.strip()
-    if dtype_name not in POLARS_NUMERIC_DTYPE_ALIASES:
+    if dtype_name.lower() not in POLARS_NUMERIC_DTYPE_ALIASES:
         raise ValueError(
             f"Unsupported column type '{dtype_name}'. "
             f"Supported types are: {sorted(POLARS_NUMERIC_DTYPES)}"
         )
-    return POLARS_NUMERIC_DTYPE_ALIASES[dtype_name]
+    return POLARS_NUMERIC_DTYPE_ALIASES[dtype_name.lower()]
 
 
 @beartype
@@ -725,12 +722,12 @@ def metadata_config_path_from_preprocessing_data_path(
     preprocessing_data_path: str,
 ) -> str:
     """Return the metadata path generated for a preprocessing input path."""
-    data_name = os.path.splitext(
-        os.path.basename(os.path.normpath(preprocessing_data_path))
-    )[0]
+    from sequifier.io.preprocessing_workspace import window_data_name
+
+    data_name = window_data_name(preprocessing_data_path)
     if not data_name:
         raise ValueError("preprocessing_data_path must have a non-empty basename")
-    return os.path.join("configs", "metadata_configs", f"{data_name}.json")
+    return os.path.join("data", data_name, "metadata.json")
 
 
 @beartype
@@ -763,11 +760,10 @@ def configure_logger(
     model_name: str,
     rank: Optional[int] = 0,
     *,
-    dataset_names: tuple[str, ...] = (),
     rank_specific: bool = False,
     study_name: str | None = None,
 ):
-    """Configure canonical model/dataset operational log files."""
+    """Configure one operational log per model and rank."""
     global _LOGGER_CONFIGURATION
     normalized_rank = 0 if rank is None else rank
     configuration = (
@@ -776,19 +772,12 @@ def configure_logger(
         model_name,
         normalized_rank,
         study_name,
-        dataset_names,
         rank_specific,
     )
-    names = (None, *dataset_names) if len(dataset_names) > 1 else (None,)
     directory = model_log_directory(project_root, model_name, study_name)
     rank_suffix = f"-rank{normalized_rank}" if rank_specific else ""
-    paths = {}
-    for name in names:
-        dataset_suffix = f"-{name}" if name is not None else ""
-        paths[name] = directory / f"{model_name}{dataset_suffix}{rank_suffix}.log"
-    if _LOGGER_CONFIGURATION == configuration and all(
-        p.is_file() for p in paths.values()
-    ):
+    path = directory / f"{model_name}{rank_suffix}.log"
+    if _LOGGER_CONFIGURATION == configuration and path.is_file():
         return logger
 
     logger.remove()
@@ -800,21 +789,17 @@ def configure_logger(
             level="INFO",
         )
 
-    for dataset_name, path in paths.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        logger.add(
-            str(path),
-            # Preflight also runs for completed checkpoints. Keep its diagnostics
-            # on the console without appending to a finished training log.
-            filter=lambda record, dataset=dataset_name: (
-                not record["extra"].get("training_preflight", False)
-                and (len(names) == 1 or record["extra"].get("dataset") == dataset)
-            ),
-            level="DEBUG",
-            format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {message}",
-            enqueue=True,
-            mode="a",
-        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logger.add(
+        str(path),
+        filter=lambda record: not record["extra"].get("training_preflight", False),
+        level="DEBUG",
+        format=lambda record: "{time:YYYY-MM-DD HH:mm:ss} | {level} | "
+        + ("[{extra[dataset]}] " if record["extra"].get("dataset") else "")
+        + "{message}\n{exception}",
+        enqueue=True,
+        mode="a",
+    )
     _LOGGER_CONFIGURATION = configuration
     return logger
 
@@ -853,44 +838,3 @@ def get_torch_dtype(dtype_str: str) -> torch.dtype:
         )
 
     return dtype_map[dtype_str]
-
-
-@beartype
-def get_best_model_path(
-    project_root: str,
-    run_name: str,
-    model_type: str,
-    *,
-    dataset_name: str | None = None,
-    dataset_count: int = 1,
-    study_name: str | None = None,
-) -> tuple[str, int]:
-    """Return the highest-epoch canonical best-model path."""
-    search_pattern = str(
-        model_artifact_path(
-            project_root,
-            run_name,
-            "best-*",
-            model_type,
-            dataset_name=dataset_name,
-            dataset_count=dataset_count,
-            study_name=study_name,
-        )
-    )
-    matching_models: list[tuple[str, int]] = []
-    for candidate in glob.glob(search_pattern):
-        stem = os.path.splitext(os.path.basename(candidate))[0]
-        epoch_text = stem.rsplit("-best-", 1)[-1]
-        if epoch_text.isdigit():
-            matching_models.append((candidate, int(epoch_text)))
-
-    if not matching_models:
-        raise FileNotFoundError(
-            f"Could not find an exported 'best' model matching: {search_pattern}"
-        )
-
-    best_model_path, last_epoch = max(
-        matching_models,
-        key=lambda candidate: candidate[1],
-    )
-    return best_model_path, last_epoch

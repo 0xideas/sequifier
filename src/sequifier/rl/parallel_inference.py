@@ -1,7 +1,7 @@
 """Offline policy batches scored in order by persistent per-device actors."""
 
 from functools import partial
-from itertools import chain
+from operator import itemgetter
 
 from sequifier.config.inference_common import ResolvedInferenceModel
 from sequifier.helpers import configure_determinism
@@ -19,14 +19,15 @@ def _load_slot(path, interface, device, seed, strict):
     _policy = load_inference_policy(model, device)
 
 
-def _score(batch, deterministic, probabilities):
+def _score(job, deterministic, probabilities):
     from sequifier.rl.inference import score_policy_batch
 
-    return score_policy_batch(_policy, batch, deterministic, probabilities)
+    index, batch = job
+    return index, score_policy_batch(_policy, batch, deterministic, probabilities)
 
 
 def parallel_prediction_batches(config, batches):
-    """Keep at most two batches outstanding per slot, including out-of-order results."""
+    """Score bounded batches on their original device slots, including during repair."""
     devices = config.run.execution.parallel.devices
     model = config._model
     slots = [
@@ -44,6 +45,6 @@ def parallel_prediction_batches(config, batches):
         deterministic=config.action_selection == "deterministic",
         probabilities=config.output_probabilities,
     )
-    yield from chain.from_iterable(
-        ordered_slot_results(_load_slot, slots, score, batches)
+    yield from ordered_slot_results(
+        _load_slot, slots, score, batches, job_index=itemgetter(0)
     )

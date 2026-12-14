@@ -6,7 +6,7 @@ from sequifier.helpers import normalize_path
 from sequifier.planning.artifacts import Decision, brief
 
 
-def show_inference_preview(config, decision, missing=(), previous_outputs=()):
+def show_inference_preview(config, decision):
     from sequifier.infer import _inference_destination
 
     source = config.data_path
@@ -14,9 +14,7 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
     if config.split:
         scope = f"{config.split} ({source})"
     details = [f"Models {brief(config.model_paths)}", f"Input {scope}"]
-    if missing:
-        outputs = sorted(missing)
-    elif config.rollout:
+    if config.rollout:
         details.append(f"Roll out up to {config.rollout.max_steps} steps")
         outputs = [
             normalize_path(config.rollout.output.manifest_path, config.project_root)
@@ -37,9 +35,13 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
         ]
         if getattr(config, "output_probabilities", False):
             details.append("Write class probabilities for categorical targets")
-    if (
-        not missing
-        and not config.rollout
+    if not config.rollout and config.task == "policy" and config.shard_size:
+        details.append(
+            f"Up to {config.shard_size} decisions per part, starting at {brief(outputs)}"
+        )
+    elif (
+        not config.rollout
+        and config.task != "policy"
         and (
             getattr(config, "_indexed_view", None) is not None
             or (source and Path(config.project_root, source).is_dir())
@@ -54,6 +56,4 @@ def show_inference_preview(config, decision, missing=(), previous_outputs=()):
     )
     from sequifier.planning.dependencies import publication_notice
 
-    publication_notice(
-        config.project_root, outputs, recorded=missing, possible=previous_outputs
-    )
+    publication_notice(config.project_root, outputs)

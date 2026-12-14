@@ -18,7 +18,6 @@ PATH_FIELDS = {
     "data_path",
     "preprocessing_config_path",
     "preferences",
-    "report_path",
     "manifest_path",
     "output_path",
     "config_path",
@@ -31,12 +30,9 @@ PATH_FIELDS = {
     "training_config_path",
     "backbone_repository_path",
     "view_path",
-    "source_observations_path",
     "checkpoint_path",
-    "actor_path",
     "weights_path",
     "sequence_manifest",
-    "committed_sequence_manifest",
     "source_path",
 }
 OPAQUE_FIELDS = {
@@ -47,6 +43,7 @@ OPAQUE_FIELDS = {
     "cardinality_config",
     "adapter_kwargs",
     "kwargs",
+    "class_share_log_columns",
     "column_data_types",
     "target_column_types",
     "id_maps",

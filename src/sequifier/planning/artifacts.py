@@ -10,6 +10,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
+TRAINING_RECEIPT_FORMAT = "sequifier.stage-receipt/v4"
 
 
 class FinishedOutputExistsError(FileExistsError):
@@ -37,7 +38,8 @@ def comparing(options):
 def validate_receipt(record, stage, path):
     if (
         not isinstance(record, dict)
-        or record.get("format") != RECEIPT_FORMAT
+        or record.get("format")
+        != (TRAINING_RECEIPT_FORMAT if stage == "train" else RECEIPT_FORMAT)
         or record.get("stage") != stage
     ):
         raise ValueError(f"Unsupported {stage} receipt at {path}")
@@ -58,17 +60,8 @@ def validate_receipt(record, stage, path):
         or not isinstance(record.get("computation"), dict)
     ):
         raise ValueError(f"Invalid training computation record at {path}")
-    if stage == "infer" and record.get("state") not in {
-        "running",
-        "ready",
-        "complete",
-    }:
-        raise ValueError(f"Invalid inference journal state in {path}")
-    if stage == "train" or (
-        stage == "infer" and record["state"] in {"ready", "complete"}
-    ):
-        if not isinstance(record.get("outputs"), dict):
-            raise ValueError(f"Missing {stage} output inventory in {path}")
+    if not isinstance(record.get("outputs"), dict):
+        raise ValueError(f"Missing {stage} output inventory in {path}")
     return record
 
 

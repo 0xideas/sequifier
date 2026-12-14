@@ -75,7 +75,7 @@ datasets:
     model_interface: actor
     sources:
       train:
-        metadata_config_path: configs/metadata_configs/observations.json
+        metadata_config_path: data/observations/metadata.json
         read_format: parquet
         type: prepared
 phases:

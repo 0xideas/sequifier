@@ -17,30 +17,30 @@ def execute_supervised(
     *,
     integration_specs=(),
     integration_instances=(),
+    integrations=None,
     semantic_optimizer_grouping=False,
     log_model_name=None,
     **build_options,
 ):
     """Build and finalize one native runtime in the supplied worker environment."""
     config = group.config if isinstance(group, PreparedSupervisedGroup) else group
-    dataset_names = tuple(config.dataset_training)
     settings = config.run.execution.supervised_settings
     logger = configure_logger(
         config.project_root,
         log_model_name or config.model_name,
         execution.rank,
         study_name=config.study_name,
-        dataset_names=dataset_names,
         rank_specific=execution.distributed,
     )
     configure_determinism(config.seed, config.run.reproducibility.enforce_determinism)
-    integrations = IntegrationManager(
-        specs=integration_specs,
-        instances=integration_instances,
-        rank=execution.rank,
-        world_size=execution.world_size,
-        distributed=execution.distributed,
-    )
+    if integrations is None:
+        integrations = IntegrationManager(
+            specs=integration_specs,
+            instances=integration_instances,
+            rank=execution.rank,
+            world_size=execution.world_size,
+            distributed=execution.distributed,
+        )
     integrations.validate_execution(
         torch_compile=settings.compilation.torch_compile,
         data_parallelism=settings.distribution.strategy,

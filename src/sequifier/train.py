@@ -131,8 +131,6 @@ def load_inference_model(
 
             if isinstance(module, (nn.Dropout, nn.MultiheadAttention, SelfAttention)):
                 module.train()
-    if not device.startswith("mps"):
-        network = torch.compile(network)
     return LoadedInferenceModel(network, execution, name)
 
 

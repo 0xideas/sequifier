@@ -63,9 +63,9 @@ def validate_column_names(names, field, *, allowed=(), prefixes=()):
         raise ValueError(f"{field} uses reserved Sequifier column names: {conflicts}")
 
 
-def validate_policy_column_types(types, *, temporal_columns=()):
-    """Canonicalize authored policy storage dtypes without silently narrowing them."""
-    from sequifier.helpers import canonicalize_polars_dtype_name, is_integer_dtype_name
+def normalize_column_dtypes(types, *, temporal_columns=()):
+    """Canonicalize explicit storage dtypes for temporal and static inputs."""
+    from sequifier.helpers import canonicalize_polars_dtype_name
 
     normalized = {}
     for name, dtype in (types or {}).items():
@@ -73,20 +73,34 @@ def validate_policy_column_types(types, *, temporal_columns=()):
             normalized[name] = dtype
             continue
         try:
-            spelling = dtype.strip().lower()
-            if spelling.startswith("uint"):
-                spelling = "UInt" + spelling[4:]
-            else:
-                spelling = spelling.capitalize()
-            canonical = canonicalize_polars_dtype_name(spelling)
-        except ValueError:
-            canonical = None
-        if canonical is None or (
-            canonical != "Float32" and not is_integer_dtype_name(canonical)
-        ):
-            raise ValueError(
-                f"column_data_types.{name}: policy real columns require Float32 "
-                f"and categorical columns require an integer dtype, got {dtype!r}"
-            )
-        normalized[name] = canonical
+            normalized[name] = canonicalize_polars_dtype_name(dtype)
+        except ValueError as error:
+            raise ValueError(f"column_data_types.{name}: {error}") from error
     return normalized if types is not None else None
+
+
+def validate_feature_rules(
+    categorical, real, static_categorical, static_real, types, cardinality, maps
+):
+    """Apply the same dtype and cardinality declarations to both feature sets."""
+    from sequifier.helpers import is_float_dtype_name, is_integer_dtype_name
+
+    if set(cardinality) & set(maps or ()):
+        raise ValueError(
+            "cardinality_config cannot be combined with precomputed maps (use_precomputed_maps) for the same columns"
+        )
+    limits = set(cardinality)
+    if limits.intersection([*(real or ()), *static_real]):
+        raise ValueError("cardinality_config may only reference categorical columns")
+    if categorical and (limits - set(static_categorical)) - set(categorical):
+        raise ValueError("cardinality_config columns must be categorical")
+    for name in [*(categorical or ()), *static_categorical]:
+        if name in (types or {}) and not is_integer_dtype_name(types[name]):
+            raise ValueError(
+                f"Categorical columns require integer column_data_types: {name}"
+            )
+    for name in [*(real or ()), *static_real]:
+        if name in (types or {}) and not is_float_dtype_name(types[name]):
+            raise ValueError(
+                f"Real columns require floating-point column_data_types: {name}"
+            )

@@ -65,6 +65,9 @@ transitions; generation steps count temporal autoregressive output steps.
 | `evaluation.cadence.iterations` |
 | `checkpoints.cadence.epochs` |
 | `checkpoints.cadence.iterations` |
+| `checkpoints.keep.epochs` |
+| `checkpoints.keep.batches` |
+| `checkpoints.keep.iterations` |
 | `log_interval_batches` |
 | `stopping.patience` (evaluation observations) |
 | `scheduler_step_on: optimizer_step` |
@@ -91,7 +94,7 @@ source-dependent supervised masks use `phase.trainability.by_dataset`.
 `freeze`/`freeze_except` contain catalog selector objects, shared with optimizer
 routing. Explicit module selectors and semantic scopes share the same selection language.
 
-Recovery is `run.recovery`; retained snapshots are `phase.checkpoints`;
+Recovery is `run.recovery`; retained positions are `phase.checkpoints.keep`;
 evaluation triggers are `phase.evaluation.before_phase` and `.on_snapshot`.
 Handoff is `phase.model_selection.handoff`; source scheduling retains `selection`.
 See [ownership](ownership.md) for the complete structure and stopping units.
@@ -109,7 +112,8 @@ recorded in the effective configuration. `sampler_seed` controls an independent
 search stream. Initialization and hash seeds stay scoped integer declarations.
 `enforce_determinism`, `action_selection`, and `seed` remain independent controls.
 
-Use `seed_window_index` for prepared windows and `seed_row_index` for table rows.
+Forecast rollout selects a window with `seed_window_index`. Policy rollout selects
+a row with `seed_row_index`. Both accept a physical coordinate in `rollout.seed`.
 The model declares its lagged inputs in `policy_bindings.<interface>.feedback`. Sequence tables
 use fixed column names for [recorded actions and transitions](../policy-learning.md#offline-data).
 Policy `scale` can use the model distribution or a fixed value.

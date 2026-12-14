@@ -1,9 +1,7 @@
 """Ordered, bounded preprocessing for one repeated-row depth layout."""
 
 import heapq
-import json
 import math
-import os
 import pickle
 import tempfile
 from collections import Counter, deque
@@ -26,18 +24,18 @@ from sequifier.config.depth_layout import (
     depth_mask_metadata_key,
 )
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
-from sequifier.io.atomic import write_json_atomic
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
     FittingRules,
     cast_input_columns,
+    validate_cardinality_columns,
     validate_cardinality_values,
+    validate_declared_column_roles,
 )
 from sequifier.io.pt_payload import (
     StoredTensorBatch,
     concatenate_pt_batches,
-    load_pt_payload,
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
@@ -420,49 +418,64 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
     )
 
 
-def collapse_depth_table(source, destination, name, layout):
-    """Convert ordered child rows into the canonical masked decision layout."""
-    schema = pq.read_schema(source)
-    coordinates = {"sequenceId", "itemPosition", layout.position_column}
-    deep = set(layout.columns)
-    shallow = [column for column in schema.names if column not in coordinates | deep]
-    mask_key = depth_mask_metadata_key(name)
-    if mask_key in schema.names:
-        raise ValueError(f"Raw child rows cannot also supply {mask_key}")
-    fields = [
-        pa.field(field.name, pa.list_(field.type)) if field.name in deep else field
-        for field in schema
-        if field.name != layout.position_column
-    ]
-    fields.append(pa.field(mask_key, pa.list_(pa.bool_())))
-    result_schema = pa.schema(fields)
-    with pq.ParquetWriter(destination, result_schema) as writer:
-        pending = []
-        for item in _file_items(
-            str(source), "parquet", schema.names, layout.max_depth_length
+@dataclass(frozen=True)
+class DepthProjection:
+    name: str
+    layout: DepthLayoutModel
+    columns: list[str]
+
+    def schema(self, source):
+        layout = self.layout
+        mask_key = depth_mask_metadata_key(self.name)
+        if mask_key in source.names:
+            raise ValueError(f"Raw child rows cannot also supply {mask_key}")
+        fields = [
+            pa.field(field.name, pa.list_(field.type))
+            if field.name in layout.columns
+            else field
+            for field in source
+            if field.name != layout.position_column
+        ]
+        return pa.schema([*fields, pa.field(mask_key, pa.list_(pa.bool_()))])
+
+    def collapse(self, frame):
+        """Group one episode's child rows before fitting or encoding its observations."""
+        from itertools import groupby
+        from operator import itemgetter
+
+        layout = self.layout
+        schema = self.schema(frame.to_arrow().schema)
+        coordinates = {"sequenceId", "itemPosition", layout.position_column}
+        shallow = [
+            name
+            for name in frame.columns
+            if name not in coordinates and name not in layout.columns
+        ]
+        mask_key = depth_mask_metadata_key(self.name)
+        result = []
+        for (sequence, position), raw in groupby(
+            frame.iter_rows(named=True), key=itemgetter("sequenceId", "itemPosition")
         ):
+            item = RawItem(sequence, position, list(raw), "policy depth")
             children, _ = _validated_item_rows(item, layout.columns, (), layout, ())
-            row = {column: item.rows[0][column] for column in shallow}
+            row = {name: item.rows[0][name] for name in shallow}
             if any(
-                any(child[column] != value for column, value in row.items())
+                any(child[name] != value for name, value in row.items())
                 for child in item.rows[1:]
             ):
                 raise ValueError(
-                    f"Shallow values disagree for outer item {(item.sequence_id, item.position)}"
+                    f"Shallow values disagree for outer item {(sequence, position)}"
                 )
-            row.update(sequenceId=item.sequence_id, itemPosition=item.position)
+            row.update(sequenceId=sequence, itemPosition=position)
             for column in layout.columns:
-                row[column] = [children[0][1][column]] * layout.max_depth_length
+                values = [children[0][1][column]] * layout.max_depth_length
                 for slot, child in children:
-                    row[column][slot] = child[column]
+                    values[slot] = child[column]
+                row[column] = values
             slots = {slot for slot, _ in children}
             row[mask_key] = [slot in slots for slot in range(layout.max_depth_length)]
-            pending.append(row)
-            if len(pending) == 1024:
-                writer.write_table(pa.Table.from_pylist(pending, schema=result_schema))
-                pending.clear()
-        if pending:
-            writer.write_table(pa.Table.from_pylist(pending, schema=result_schema))
+            result.append(row)
+        return pl.from_arrow(pa.Table.from_pylist(result, schema=schema))
 
 
 @dataclass(frozen=True)
@@ -533,17 +546,6 @@ class DepthItemEncoder:
     @property
     def layout(self):
         return self.layouts[self.layout_name]
-
-    def physical_item(self, item):
-        domain = {column: item.rows[0][column] for column in self.shallow}
-        for column in self.layout.columns:
-            dense = [None] * self.layout.max_depth_length
-            for row in item.rows:
-                dense[row[self.layout.position_column] - self.layout.position_base] = (
-                    row[column]
-                )
-            domain[column] = dense
-        return domain
 
     def encode(self, item):
         rows, curriculum = _validated_item_rows(
@@ -627,29 +629,22 @@ def _render_depth_windows(
     batches_per_file,
     encoder,
     scratch_root,
-    completed,
     shard_path,
-    on_commit=None,
 ):
     """Stream ordered items once, retaining at most one window and one shard per split."""
     output = [[] for _ in plan.widths]
     counts = Counter()
-    expected = set()
     max_width = max(plan.widths)
 
     def flush(split, filename):
         destination = scratch_root / filename
-        temporary = destination.with_suffix(".pt.tmp")
         batch = concatenate_pt_batches(output[split])
         save_pt_payload(
             batch,
-            temporary,
+            destination,
             layouts=encoder.layouts,
             n_classes=encoder.features.n_classes,
         )
-        os.replace(temporary, destination)
-        if on_commit is not None:
-            on_commit(filename)
         output[split].clear()
 
     with closing(items):
@@ -657,13 +652,11 @@ def _render_depth_windows(
         for sid, first, count, assigned in sequences:
             encoded = {}
             order = deque()
-            for split, placement in plan.placements(first, count, assigned=assigned):
+            for split, interval in plan.ranges(first, count, assigned=assigned):
+                placement = interval.placement()
                 for subsequence, (start, pad) in enumerate(placement):
                     filename = shard_path(split, counts[split] // batches_per_file)
-                    expected.add(filename)
                     counts[split] += 1
-                    if filename in completed:
-                        continue
                     stop = start + placement.width
                     # A wider aligned window in the next split may need earlier items.
                     while item is not None and (item.sequence_id, item.position) < (
@@ -689,7 +682,6 @@ def _render_depth_windows(
         for split, pending in enumerate(output):
             if pending:
                 flush(split, shard_path(split, counts[split] // batches_per_file))
-    return expected
 
 
 def _index_source(job):
@@ -716,7 +708,6 @@ def _read_sequence_run(path, start, stop):
 def _encoded_sequence(encoder, passthrough, items):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.sample_order import curriculum_storage_column
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS
 
     records = []
     for item in items:
@@ -730,7 +721,6 @@ def _encoded_sequence(encoder, passthrough, items):
                 for column, value in values.items()
             },
         }
-        record[DOMAIN_OBSERVATIONS] = encoder.physical_item(item)
         for column in passthrough:
             value = item.rows[0][column]
             if any(row[column] != value for row in item.rows[1:]):
@@ -783,18 +773,11 @@ def _render_depth_sequence(job):
         job["batches_per_file"],
         encoder,
         job["scratch_root"],
-        job["completed"],
         shard_path,
     )
 
 
 def preprocess_depth(owner, selected_columns):
-    from sequifier.preprocess import (
-        _validate_cardinality_columns,
-        _validate_declared_column_roles,
-        load_precomputed_id_maps,
-    )
-
     config = owner.config
     if config.max_rows is not None and config.max_rows <= 0:
         raise ValueError("Depth max_rows must be a positive logical item count")
@@ -810,7 +793,7 @@ def preprocess_depth(owner, selected_columns):
         *config.indexed_passthrough,
     }
     columns = [c for c in selected_columns or [] if c not in reserved_columns]
-    _validate_declared_column_roles(
+    validate_declared_column_roles(
         columns, config.categorical_columns, config.real_columns
     )
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
@@ -946,10 +929,10 @@ def preprocess_depth(owner, selected_columns):
 
     shallow = [c for c in columns if c not in layout.columns]
 
-    precomputed = load_precomputed_id_maps(
-        config.project_root, columns, config.use_precomputed_maps
-    )
+    precomputed = owner.temporal_maps
     sequence_counts = dict(sequence_counts)
+    if owner._static_source is not None:
+        owner._select_static_sequences(sequence_counts)
     assignments = (
         owner._sequence_assignments(sequence_counts)
         if config.split_method == "between_sequence"
@@ -971,7 +954,7 @@ def preprocess_depth(owner, selected_columns):
                 "Metadata normalization policy does not match preprocessing"
             )
         fitted = owner._frozen_temporal_features(data_columns=columns)
-    _validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
+    validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
     rules = FittingRules(
         precomputed,
         owner.cardinality_config,
@@ -994,7 +977,7 @@ def preprocess_depth(owner, selected_columns):
         shallow,
         configured_curriculum_columns,
         schema_types,
-        owner.column_data_types,
+        owner.config.column_data_types,
         rules,
         fit_end,
     )
@@ -1024,7 +1007,7 @@ def preprocess_depth(owner, selected_columns):
     if fitted is None:
         id_maps, stats = features.finish(rules)
         fitted = FittedColumns.resolve(
-            columns, id_maps, stats, schema_types, types=owner.column_data_types
+            columns, id_maps, stats, schema_types, types=owner.config.column_data_types
         )
         if set(columns) - set(fitted.col_types):
             raise ValueError("Column dtypes must cover selected features")
@@ -1035,7 +1018,7 @@ def preprocess_depth(owner, selected_columns):
         shallow=shallow,
         curriculum=configured_curriculum_columns,
         schema=schema_types,
-        configured_types=owner.column_data_types,
+        configured_types=owner.config.column_data_types,
         normalize=owner.normalize_real_columns,
         cardinality=owner.cardinality_config,
     )
@@ -1097,86 +1080,11 @@ def preprocess_depth(owner, selected_columns):
                 )
         return
 
-    # A committed shard can be in scratch or already moved into its split folder.
-    ledger_path = scratch_root / "depth-shards.json"
     parallel_render = multi_file or parallel_groups is not None
-    if ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text())
-        recorded = ledger["completed_shards"]
-        mode = ledger["mode"]
-        if not isinstance(mode, str) or mode not in {"serial", "parallel"}:
-            raise ValueError("Depth resume ledger requires serial or parallel mode")
-        if mode == "parallel" and not parallel_render:
-            raise ValueError(
-                "Depth parallel resume requires the original input partitions and num_workers > 1"
-            )
-        parallel_render = mode == "parallel"
-    else:
-        mode = "parallel" if parallel_render else "serial"
-        recorded = []
-
-    from itertools import islice
-
-    from sequifier.io.preprocessing_output import store_source_rows
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS
-
-    items = iter(selected_items())
-    for index, batch in enumerate(iter(lambda: list(islice(items, 1024)), [])):
-        rows = pl.DataFrame(
-            [
-                {
-                    "sequenceId": item.sequence_id,
-                    "itemPosition": item.position,
-                    DOMAIN_OBSERVATIONS: encoder.physical_item(item),
-                }
-                for item in batch
-            ],
-            infer_schema_length=None,
-        )
-        store_source_rows(scratch_root, str(index), rows)
     owner._export_metadata(fitted)
 
     def shard_path(split, index):
         return Path(owner.split_paths[split]).stem + f"-0-{index:08d}.pt"
-
-    completed = set()
-    for split_path in owner.split_paths:
-        folder = Path(split_path).with_suffix("")
-        for filename in recorded:
-            if Path(filename).name != filename or not filename.startswith(
-                f"{folder.name}-0-"
-            ):
-                continue
-            path = scratch_root / filename
-            if not path.is_file():
-                path = folder / filename
-            if path.is_file():
-                try:
-                    load_pt_payload(
-                        path,
-                        layouts=encoder.layouts,
-                        n_classes=encoder.features.n_classes,
-                    )
-                except (
-                    pickle.UnpicklingError,
-                    EOFError,
-                    RuntimeError,
-                    ValueError,
-                    KeyError,
-                ):
-                    continue
-                completed.add(filename)
-
-    committed = completed.copy()
-
-    def commit_ledger(names):
-        committed.update(names)
-        write_json_atomic(
-            ledger_path, {"mode": mode, "completed_shards": sorted(committed)}
-        )
-
-    if not ledger_path.exists():
-        commit_ledger(())
 
     sequences = (
         (
@@ -1194,16 +1102,6 @@ def preprocess_depth(owner, selected_columns):
         row_group_audits = parallel_audits or []
 
         check_sources()
-        # A worker can be interrupted after replacing a payload but before its
-        # result reaches the parent ledger. Such files have no committed record.
-        for stale in scratch_root.glob("*.pt"):
-            if stale.name not in completed and any(
-                stale.name.startswith(Path(path).stem + "-0-")
-                for path in owner.split_paths
-            ):
-                stale.unlink()
-        expected_shards = set()
-
         with tempfile.TemporaryDirectory(
             prefix="depth-sequences-", dir=scratch_root
         ) as directory:
@@ -1230,7 +1128,6 @@ def preprocess_depth(owner, selected_columns):
                         "encoder": encoder,
                         "split_paths": owner.split_paths,
                         "scratch_root": scratch_root,
-                        "completed": completed,
                         "plan": owner.window_plan,
                         "batches_per_file": config.batches_per_file,
                     }
@@ -1244,37 +1141,16 @@ def preprocess_depth(owner, selected_columns):
                 min(owner.num_workers, max(len(sequence_counts), len(files)))
             ) as pool:
                 sequence_runs = index_sources(pool, directory) if multi_file else {}
-                for names in pool.imap_unordered(_render_depth_sequence, render_jobs()):
-                    expected_shards.update(names)
-                    commit_ledger(names)
+                for _ in pool.imap_unordered(_render_depth_sequence, render_jobs()):
+                    pass
             check_sources()
     else:
-        expected_shards = _render_depth_windows(
+        _render_depth_windows(
             selected_items(),
             sequences,
             owner.window_plan,
             config.batches_per_file,
             encoder,
             scratch_root,
-            completed,
             shard_path,
-            on_commit=lambda filename: commit_ledger((filename,)),
         )
-    for stale in scratch_root.glob("*.pt"):
-        if stale.name not in expected_shards:
-            raise ValueError(
-                f"Depth temp folder contains stale output {stale}; "
-                "use a fresh output location"
-            )
-    for split_path in owner.split_paths:
-        folder = Path(split_path).with_suffix("")
-        if folder.exists():
-            for stale in folder.glob("*.pt"):
-                if stale.name not in expected_shards:
-                    if stale.absolute() in config._owned_window_outputs:
-                        stale.unlink()
-                        continue
-                    raise ValueError(
-                        f"Existing split folder contains stale output {stale}; "
-                        "use a fresh output location"
-                    )

@@ -9,26 +9,22 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from sequifier.artifacts.backbone_repository import (
-    load_revision,
-    publish_selected_backbone,
-    select_revision,
-)
+from sequifier.artifacts.backbone_repository import load_revision, select_revision
 from sequifier.artifacts.dependencies import add_backbone_revision, add_initialization
+from sequifier.artifacts.model_selection import retained_exports
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhasePublication
 from sequifier.artifacts.reports import (
+    HandoffCandidate,
     PhaseResult,
     completed_run_report,
     publish_run_report,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.helpers import configure_determinism, configure_logger
-from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
-from sequifier.rl.checkpoint import (
-    policy_model_artifact,
-    publish_policy_model,
-    validate_policy_weights,
-)
+from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
+from sequifier.planning.settings import portable_settings
+from sequifier.rl.checkpoint import policy_model_artifact, validate_policy_weights
 from sequifier.rl.compilation import compiled_policies
 from sequifier.rl.preparation import (
     PolicyGroupPreparation,
@@ -47,11 +43,7 @@ from sequifier.rl.run_state import (
     PolicyRunResult,
     require_equal,
 )
-from sequifier.rl.selection import (
-    PolicyCandidate,
-    load_candidate,
-    policy_evaluation_identity,
-)
+from sequifier.rl.selection import load_candidate, policy_evaluation_identity
 from sequifier.runtime.plan import (
     PhaseOutcome,
     RunIdentity,
@@ -117,9 +109,14 @@ def _initialize_history_actor(config):
         )
     finally:
         restore_rng_state(actor.device, random)
-    validate_history_transfer(execution, actor.execution_config, name)
+    phase_handoff = config.parent.run_mode == "coordinated"
+    validate_history_transfer(
+        execution, actor.execution_config, name, phase_handoff=phase_handoff
+    )
     validate_independent_networks(source, actor.network)
-    components = copy_history_weights(source, actor.network, name)
+    components = copy_history_weights(
+        source, actor.network, name, phase_handoff=phase_handoff
+    )
     validate_policy_weights(actor)
     actor.transfer_report = {
         "mode": "history_only",
@@ -142,7 +139,9 @@ def _initialize_actor(config):
 
         artifact = read_execution_artifact(config.initialize_from)
         validate_execution_attachment(
-            artifact.model_config.values, config.parent.execution
+            artifact.model_config.values,
+            config.parent.execution,
+            phase_handoff=config.parent.run_mode == "coordinated",
         )
         actor = build_actor(config, artifact=artifact)
         actor.transfer_report = attachment_report(actor, artifact.model_state_dict)
@@ -329,7 +328,7 @@ def execute_policy(
                     ),
                     representation,
                     config.outputs.model_path,
-                    config.outputs.report_path,
+                    str(run_manifest_path(config)),
                     config.checkpoint_path,
                 )
     logger = configure_logger(
@@ -363,8 +362,6 @@ def execute_policy(
     from sequifier.rl.metrics import PolicyMetrics
 
     metrics = PolicyMetrics(config, identity) if writer else None
-    if resuming and metrics is not None:
-        metrics.writer.restore_positions(identity.run_id, recovery.metric_positions)
     references = PolicyReferences(config, recovery, resuming=resuming)
     if resuming:
         if len(recovery.random_by_rank) != strategy.world_size:
@@ -375,26 +372,70 @@ def execute_policy(
     optimizations = preflight_optimization(config, actor, data)
     restore_rng_state(strategy.device, random)
 
-    from sequifier.io.output_paths import phase_checkpoint_path
-
-    def phase_path(phase):
-        return phase_checkpoint_path(
-            config.project_root, config.model_name, phase.name, config.study_name
-        )
-
-    def save_checkpoint(state=None, *, commit=None):
-        phase = config.phases[
-            recovery.phase_index if commit is None else recovery.phase_index - 1
-        ]
-        destination = phase_path(phase)
+    def save_checkpoint(
+        state=None,
+        *,
+        commit=None,
+        best=None,
+        retained=None,
+        export_candidates=None,
+        collection=None,
+    ):
         random = strategy.gather_for_writer(capture_rng_state(strategy.device))
 
         def publish():
             assert metrics is not None
-            recovery.metric_positions = metrics.writer.checkpoint_positions()
-            payload = recovery.payload(state, random)
+            model = None
+            if commit is not None:
+                model = policy_model_artifact(
+                    actor,
+                    weights=recovery.incoming_actor,
+                    metadata=portable_settings(
+                        {
+                            "run_id": identity.run_id,
+                            "handoff": commit.model_identity,
+                            "initialize_from": recovery.initialization["path"],
+                            "transfer": recovery.initialization["transfer"],
+                        },
+                        dependencies.project,
+                    ),
+                )
+            payload = recovery.payload(state, random, model=model)
+            if commit is not None and export_candidates is not None:
+                last, best_candidate = export_candidates
+                selected = commit.model_identity
+                identities = {
+                    "selected": (selected["phase"], selected["transaction"]),
+                    "last": (last.phase_index, last.transaction),
+                }
+                if best_candidate.metric is not None:
+                    identities["best"] = (
+                        best_candidate.phase_index,
+                        best_candidate.transaction,
+                    )
+                candidates = {"last": last, "best": best_candidate}
+                payload.update(
+                    retained_exports(
+                        identities,
+                        config.parent.run.export.selections,
+                        lambda name: candidates[name].require_weights(),
+                    )
+                )
+            if (
+                commit
+                and commit.policy_selection
+                and commit.policy_selection["separate_weights"]
+            ):
+                assert best is not None
+                payload["candidate_weights"] = best.require_weights()
+            if collection is not None:
+                collection.publish()
             publication.checkpoint(
-                payload, destination, checkpoint, commit, config.project_root
+                payload,
+                checkpoint,
+                config,
+                commit=commit,
+                retained=retained,
             )
 
         on_writer(strategy, publish)
@@ -451,22 +492,31 @@ def execute_policy(
             adapter=adapter_contract.get(f"{phase_index}.evaluation"),
             reference=reference_identity,
         )
-        incoming_best = PolicyCandidate()
-        if current_state is None and phase.model_selection.scope == "compatible_phases":
+        incoming_best = HandoffCandidate()
+        if (
+            current_state is None
+            and evaluation is not None
+            and phase.model_selection.scope == "compatible_phases"
+        ):
             previous = recovery.completed[-1] if recovery.completed else previous_commit
-            incoming_best = load_candidate(previous, evaluation)
+            incoming_best = load_candidate(
+                previous, evaluation, config.project_root, identity.run_id
+            )
 
         def commit(state):
             representation.validate_actor(actor, f"phases.{phase.name}.actor")
-            save_checkpoint({**state, "global_step_offset": step_offset})
+            iteration = state["transaction"]
+            retained = artifacts.snapshot(
+                "iteration", iteration, phase.checkpoints.keep.iterations
+            )
+            save_checkpoint(
+                {**state, "global_step_offset": step_offset}, retained=retained
+            )
 
-        artifacts = PhaseArtifacts.for_phase(config, phase.name)
-        history = {
-            key: list(current_state["history"][key]) if writer and current_state else []
-            for key in ("metrics", "evaluations", "continuations")
-        }
+        artifacts = PhaseArtifacts.for_phase(config, phase.name, identity.run_id)
         context = PhaseContext(
             config,
+            identity.run_id,
             phase_identity,
             phase,
             actor,
@@ -476,7 +526,6 @@ def execute_policy(
             current_state,
             commit,
             optimizations[position],
-            history,
             adapter_contract,
             metrics=metrics,
             strategy=strategy,
@@ -487,6 +536,10 @@ def execute_policy(
             else None,
             preserve_optimizer=transition.preserves_optimizer,
             incoming_best=incoming_best,
+            final_phase=(
+                position == len(config.phases) - 1
+                and publication.following_phase is None
+            ),
         )
         with compiled_policies(
             config.parent.run.execution.policy_compile_mode, actor, reference
@@ -518,40 +571,45 @@ def execute_policy(
                     ),
                 }
             }
-        from sequifier.planning.settings import portable_settings
-
         result = result.model_copy(
             update={
                 "provenance": {
                     **result.provenance,
                     **distribution,
-                    "resolved_phase": portable_settings(
-                        phase.model_dump(mode="json"), dependencies.project
-                    ),
                     "incoming_binding": incoming_binding,
+                    "session_id": identity.session_id,
                     **initialization,
-                    **artifacts.describe(),
                     "resource_accounting": prepared.accounting.snapshot(),
                 }
             }
         )
         execution = replace(execution, result=result)
-        return PhaseOutcome(
-            (execution, history, evaluation, artifacts), result.stop_scope
-        )
+        return PhaseOutcome((execution, evaluation, artifacts), result.stop_scope)
 
     def commit_phase(transition, outcome):
         nonlocal actor
-        execution, history, evaluation, artifacts = outcome.result
+        execution, evaluation, artifacts = outcome.result
         actor = execution.actor
-        checkpoint = phase_path(transition.phase)
+        following = publication.successor(config.phases, transition.index, outcome)
+        destination = (
+            artifacts.handoff(identity.session_id)
+            if following is not None
+            else checkpoint
+        )
         commit = on_writer(
             strategy,
             lambda: recovery.finish_phase(
-                execution, history, evaluation, checkpoint, artifacts
+                execution, evaluation, destination, following
             ),
         )
-        save_checkpoint(commit=commit)
+        save_checkpoint(
+            commit=commit,
+            best=execution.best,
+            collection=execution.collection,
+            export_candidates=(execution.last, execution.best)
+            if following is None
+            else None,
+        )
         if strategy.world_size > 1:
             continuation = strategy.broadcast(
                 (recovery.incoming_actor, recovery.continuation, recovery.stopped)
@@ -584,34 +642,27 @@ def execute_policy(
         commit_phase,
         start=recovery.phase_index,
         stopped=recovery.stopped,
-        replay=lambda: (
-            publication.replay_native(recovery.completed, config.project_root)
-            if writer
-            else None
-        ),
         optimizer_continues=lambda phase: phase.optimizer_state == "continue",
     )
 
     def publish_final():
         data.clear()
         prepared.close()
-        graph_paths = policy_graph_paths(config.parent)
         report = run_report(
             config.outputs,
             checkpoint,
             identity,
             recovery.completed,
             resume=config.resume,
-            additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
             input_selection=dependencies.selection(),
             source_provenance=data_identity,
             reference_provenance=recovery.reference_contract,
             initialization=recovery.initialization,
             backbone_parent_revision_id=parent_revision_id,
-            backbone_publication=publish_selected_backbone(
+            **publish_training_outputs(
                 config.parent,
-                recovery.incoming_actor,
+                checkpoint,
                 parent_revision_id,
                 identity.run_id,
                 recovery.completed[-1].result,
@@ -619,15 +670,6 @@ def execute_policy(
             resource_accounting=prepared.accounting.snapshot(),
         )
         results = tuple(PhaseResult.model_validate(phase) for phase in report["phases"])
-        from sequifier.artifacts.reports import report_paths
-        from sequifier.planning.artifacts import ProjectFiles
-
-        project = ProjectFiles(config.project_root)
-        provenance = report_paths(report, project.name)
-        provenance["inputs"] = sorted(project.name(path) for path in data_identity)
-        provenance.pop("input_selection")
-        artifact = policy_model_artifact(actor.eval(), metadata=provenance)
-        publish_policy_model(config.parent, artifact, graph_paths)
         publish_run_report(report, config)
         return results
 
@@ -638,6 +680,6 @@ def execute_policy(
         results,
         representation,
         config.outputs.model_path,
-        config.outputs.report_path,
+        str(run_manifest_path(config)),
         config.checkpoint_path,
     )

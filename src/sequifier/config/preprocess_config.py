@@ -13,6 +13,7 @@ from sequifier.config.column_names import validate_column_names
 from sequifier.config.command_ownership import (
     CommandRunSettings,
     PreprocessingRunSettings,
+    bind_request_seed,
 )
 from sequifier.config.composition import (
     load_composed_yaml_config,
@@ -28,12 +29,7 @@ from sequifier.config.sequence_import_config import (
 )
 from sequifier.config.splits import SequencePreprocessingSettings
 from sequifier.config.splits import WindowSplit as WindowSplit
-from sequifier.helpers import (
-    canonicalize_polars_dtype_name,
-    is_float_dtype_name,
-    is_integer_dtype_name,
-    try_catch_excess_keys,
-)
+from sequifier.helpers import try_catch_excess_keys
 from sequifier.typechecking import beartype
 
 
@@ -60,6 +56,24 @@ def load_preprocessor_config(config_path, args_config):
     return resolve_preprocessing_request(
         preprocessing_request(config_path, args_config), config_path
     )
+
+
+def rollout_preprocessing_config(
+    config_path, manifest, directory, root, seed, config_files
+):
+    """Bind a preprocessing recipe to committed sequences and its destination."""
+    values = load_composed_yaml_config(str(config_path), input_paths=config_files)
+    values = bind_request_seed(values, seed)
+    values.setdefault("run", {})["project_root"] = str(root)
+    values["read_format"] = "sequence"
+    if values.get("operation") == "prepare_policy":
+        values["output_path"] = str(directory)
+        select_policy_input(values, manifest, source_format="sequifier.sequence-data")
+        return PreparePolicyConfig.model_validate(values)
+    values.update(
+        indexed_output_path=str(directory), preprocessing_data_path=str(manifest)
+    )
+    return PreprocessorModel.model_validate(values)
 
 
 def resolve_preprocessing_request(config_values, config_path):
@@ -127,7 +141,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
     _published_directory: Path | None = PrivateAttr(default=None)
-    _owned_window_outputs: set[Path] = PrivateAttr(default_factory=set)
 
     depth_layouts: DepthLayoutRegistryModel = Field(
         default_factory=DepthLayoutRegistryModel
@@ -143,7 +156,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
 
     read_format: str = "csv"
     write_format: str = "parquet"
+    output_path: str | None = Field(default=None, min_length=1)
     indexed_output_path: str | None = Field(default=None, min_length=1)
+    embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
     allow_sequence_splitting: bool = False
@@ -155,7 +170,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     max_rows: Optional[int] = None
     batches_per_file: int = 1024
     process_by_file: bool = True
-    reprocess: bool = False
 
     use_precomputed_maps: Optional[list[str]] = None
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
@@ -204,6 +218,12 @@ class PreprocessorModel(SequencePreprocessingSettings):
         validate_column_names(
             curriculum_columns(self.curriculum_column), "curriculum_column"
         )
+        if self.output_path and self.indexed_output_path:
+            raise ValueError(
+                "Choose output_path for windows or indexed_output_path for sequences"
+            )
+        if self.embed_media and self.indexed_output_path is None:
+            raise ValueError("embed_media requires indexed_output_path")
         if self.indexed_passthrough and self.indexed_output_path is None:
             raise ValueError("indexed_passthrough requires indexed_output_path")
         passthrough = set(self.indexed_passthrough)
@@ -322,6 +342,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @classmethod
     @beartype
     def validate_format2(cls, v: bool, info: Any):
+        if info.data.get("indexed_output_path"):
+            return v
         write_format = info.data.get("write_format")
 
         if write_format == "pt" and v is True:
@@ -350,7 +372,11 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @model_validator(mode="after")
     def validate_output_format(self):
         # Field validators do not run for an omitted, defaulted merge_output.
-        if self.write_format == "pt" and self.merge_output:
+        if (
+            not self.indexed_output_path
+            and self.write_format == "pt"
+            and self.merge_output
+        ):
             raise ValueError(
                 "With write_format 'pt', merge_output must be set to False"
             )
@@ -370,29 +396,15 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_column_types(
         cls, v: Optional[dict[str, str]], info: Any
     ) -> Optional[dict[str, str]]:
-        if not v:
-            return None
+        from sequifier.config.column_names import normalize_column_dtypes
 
-        normalized = {
-            column: (
-                dtype
-                if dtype.startswith(("Date", "Datetime"))
-                else canonicalize_polars_dtype_name(dtype)
-            )
-            for column, dtype in v.items()
-        }
-        selected_columns = info.data.get("selected_columns")
-        if selected_columns is not None:
-            missing_columns = [
-                column for column in selected_columns if column not in normalized
-            ]
-            if missing_columns:
-                raise ValueError(
-                    "column_data_types must include every selected column. "
-                    f"Missing: {missing_columns}"
-                )
-
-        return normalized
+        return normalize_column_dtypes(
+            v,
+            temporal_columns=(
+                info.data.get("split_column"),
+                info.data.get("time_alignment_column"),
+            ),
+        )
 
     @model_validator(mode="after")
     @beartype
@@ -400,19 +412,20 @@ class PreprocessorModel(SequencePreprocessingSettings):
         categorical = set(self.categorical_columns or [])
         real = set(self.real_columns or [])
         declared = categorical | real
-        cardinality_columns = set(self.cardinality_config)
-        real_limits = cardinality_columns & (real | set(self.static_real_columns))
-        if real_limits:
-            raise ValueError(
-                "cardinality_config may only reference categorical columns. "
-                f"Real columns: {sorted(real_limits)}"
-            )
-        temporal_limits = cardinality_columns - set(self.static_categorical_columns)
-        if categorical and temporal_limits - categorical:
-            raise ValueError(
-                "When categorical_columns is set, cardinality_config columns must "
-                f"be categorical. Invalid: {sorted(temporal_limits - categorical)}"
-            )
+        from sequifier.config.column_names import validate_feature_rules
+
+        validate_feature_rules(
+            self.categorical_columns,
+            self.real_columns,
+            self.static_categorical_columns,
+            self.static_real_columns,
+            self.column_data_types,
+            self.cardinality_config,
+            self.use_precomputed_maps,
+        )
+        temporal_limits = set(self.cardinality_config) - set(
+            self.static_categorical_columns
+        )
         if self.selected_columns is not None:
             unselected_cardinality = temporal_limits - set(self.selected_columns)
             if unselected_cardinality:
@@ -420,47 +433,12 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "cardinality_config columns must be selected columns. "
                     f"Not selected: {sorted(unselected_cardinality)}"
                 )
-        precomputed_overlap = cardinality_columns & set(self.use_precomputed_maps or [])
-        if precomputed_overlap:
-            raise ValueError(
-                "cardinality_config cannot be combined with precomputed maps "
-                "(use_precomputed_maps) for the same columns: "
-                f"{sorted(precomputed_overlap)}"
-            )
         if self.selected_columns is not None:
             unknown = declared - set(self.selected_columns)
             if unknown:
                 raise ValueError(
                     "categorical_columns and real_columns must be selected columns. "
                     f"Not selected: {sorted(unknown)}"
-                )
-
-        if self.column_data_types is not None:
-            missing_types = declared - set(self.column_data_types)
-            if missing_types:
-                raise ValueError(
-                    "column_data_types must include every explicitly classified "
-                    f"column. Missing: {sorted(missing_types)}"
-                )
-            categorical_with_non_integer_types = sorted(
-                column
-                for column in categorical
-                if not is_integer_dtype_name(self.column_data_types[column])
-            )
-            if categorical_with_non_integer_types:
-                raise ValueError(
-                    "Categorical columns require integer column_data_types. "
-                    f"Invalid: {categorical_with_non_integer_types}"
-                )
-            real_with_non_float_types = sorted(
-                column
-                for column in real
-                if not is_float_dtype_name(self.column_data_types[column])
-            )
-            if real_with_non_float_types:
-                raise ValueError(
-                    "Real columns require floating-point column_data_types. "
-                    f"Invalid: {real_with_non_float_types}"
                 )
 
         self.validate_split_method()
@@ -496,10 +474,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 raise ValueError(
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
-            if (
-                self.write_format != "pt"
-                or self.merge_output
-                or self.mask_column is not None
+            if self.mask_column is not None or (
+                not self.indexed_output_path
+                and (self.write_format != "pt" or self.merge_output)
             ):
                 raise ValueError(
                     "Depth preprocessing requires write_format: pt, merge_output: false, and no mask_column"

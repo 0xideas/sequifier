@@ -20,6 +20,5 @@ artifact:
   - models/online-ppo.pt
 input:
   layout: raw
-  metadata_config_path: configs/metadata_configs/online-ppo.json
   path: documentation/example_inputs/ppo-observations.csv
   read_format: csv

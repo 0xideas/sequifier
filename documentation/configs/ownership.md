@@ -22,7 +22,7 @@ training, evaluation and metadata fitting.
 
 * A `prepared` source points to a preprocessing metadata file. With no explicit
   views, the dataset exposes the named splits common to its sources.
-* An `indexed_sequence` source points to one recorded split manifest. Each
+* An `indexed_sequence` source selects a named split, for example `dataset.json#train`. Each
   source is available as a view under its own name.
 * A `sequence` source supplies episode data. A `preferences` source supplies
   a preference manifest whose spans refer to episode sources or recorded splits.
@@ -31,7 +31,8 @@ training, evaluation and metadata fitting.
   generate `train` and `validation` views. Sequifier partitions the entire
   dataset using the run seed and keeps connected episodes, groups and duplicate
   content together. Restricting a view to particular parts preserves partition
-  membership. Offline phases select both training and evaluation views explicitly.
+  membership. Offline phases select training views and, when evaluation is enabled,
+  the views to score.
 
 This dataset combines both feeds for training and evaluates on recent customers.
 
@@ -70,14 +71,15 @@ Evaluation owns its episode seeds, monitor and cadence.
 
 ## Run settings
 
-`run.execution.device`, `run.execution.distribution`, and
-`run.execution.precision` apply throughout training. Distribution selects
+`run.execution.device` and `run.execution.distribution` apply throughout training. Distribution selects
 `local`, `ddp` or `fsdp`. FSDP also requires `cpu_offload`.
 Supervised phases consume `run.execution.supervised` for compilation, data
 loading and concatenation limits. See the [training precision reference](train.md#training-precision).
-Policy phases select `none` (the default), `inner`, or `outer` with
+Both runners default to eager execution. Policy phases select `none`, `inner`, or `outer` with
 `run.execution.policy.compilation.torch_compile`.
-Offline policy phases consume `run.execution.offline.episode_cache_size`.
+In a mixed plan, explicit layer storage dtypes, custom training integrations and
+semantic optimizer groups apply to supervised phases. Offline policy phases
+consume `run.execution.offline.episode_cache_size`.
 Batch and iteration logging have separate intervals. A random run seed resolves
 once and is recorded for recovery. See [training resource controls](../training/resource-controls.md).
 
@@ -167,11 +169,11 @@ stopping patience. Patience counts
 scheduled finite evaluation observations; `on_trigger` explicitly ends the phase
 or the entire plan. Stopping state is persisted so resume cannot count twice.
 
-Recovery refreshes rolling resumable state at safe boundaries. Phase snapshots
-are retained checkpoints. Best-weight handoff is distinct from latest recovery;
-it does not restore older optimizer/environment state. Snapshot time intervals
-request the next safe committed boundary. Policy batch snapshots are rejected;
-use transaction cadence or time instead.
+Recovery refreshes the rolling checkpoint at safe update boundaries. Each phase owns
+its checkpoint cadence and its permanent positions in `checkpoints.keep`.
+Supervised phases can retain specific epochs and batches. Policy phases can retain
+specific iterations. The phase commit records the selected handoff weights along
+with the state required for exact recovery.
 
 ## Parameter selection
 

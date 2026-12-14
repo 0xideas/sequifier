@@ -52,13 +52,13 @@ def ordered_worker_results(processes, function, jobs, *, initializer=None, args=
         yield from _ordered_results([pool], processes, function, jobs)
 
 
-def ordered_slot_results(initializer, slot_args, function, jobs):
+def ordered_slot_results(initializer, slot_args, function, jobs, *, job_index=None):
     """Pin each slot to its own initialized process and assign jobs round-robin."""
     with ExitStack() as stack:
         pools = [
             stack.enter_context(_executor(1, initializer, args)) for args in slot_args
         ]
-        yield from _ordered_results(pools, len(pools), function, jobs)
+        yield from _ordered_results(pools, len(pools), function, jobs, job_index)
 
 
 @contextmanager
@@ -75,12 +75,13 @@ def _executor(processes, initializer, args):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def _ordered_results(pools, processes, function, jobs):
+def _ordered_results(pools, processes, function, jobs, job_index=None):
     pending = deque()
     for index, job in enumerate(jobs):
+        slot = (job_index(job) if job_index else index) % len(pools)
         # ProcessPoolExecutor starts children lazily in submit().
         with _spawn_environment():
-            pending.append(pools[index % len(pools)].submit(function, job))
+            pending.append(pools[slot].submit(function, job))
         if len(pending) == 2 * processes:
             yield pending.popleft().result()
     for result in pending:

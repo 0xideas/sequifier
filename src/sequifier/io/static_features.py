@@ -14,8 +14,15 @@ from sequifier.io.tensors import gather_tensor
 
 
 class StaticFeatureTable:
-    def __init__(self, path: str, columns: tuple[str, ...], dtypes: tuple[str, ...]):
-        frame = pl.read_parquet(path).sort("sequenceId")
+    def __init__(
+        self,
+        path: str | pl.DataFrame,
+        columns: tuple[str, ...],
+        dtypes: tuple[str, ...],
+    ):
+        frame = (pl.read_parquet(path) if isinstance(path, str) else path).sort(
+            "sequenceId"
+        )
         missing = set(columns) - set(frame.columns)
         if missing:
             raise ValueError(f"Static table lacks columns: {sorted(missing)}")

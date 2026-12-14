@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sequifier.artifacts.backbone_repository import (
-    publish_selected_backbone,
-    select_revision,
-)
+from sequifier.artifacts.backbone_repository import select_revision
 from sequifier.artifacts.checkpoint_envelope import (
     checkpoint_envelope,
     phase_boundary,
@@ -22,15 +20,13 @@ from sequifier.artifacts.dependencies import (
     add_initialization,
 )
 from sequifier.artifacts.model_artifact import read_execution_artifact
-from sequifier.artifacts.phase import (
-    CommittedPhases,
-    PhaseCommit,
-    PhasePublication,
-    publish_phase_reports,
-)
+from sequifier.artifacts.model_selection import checkpoint_exports, retained_exports
+from sequifier.artifacts.phase import CommittedPhases, PhaseCommit, PhasePublication
 from sequifier.artifacts.reports import (
+    PhaseResult,
     completed_run_report,
     publish_run_report,
+    publish_training_outputs,
     run_report,
 )
 from sequifier.artifacts.run_checkpoint import (
@@ -38,10 +34,10 @@ from sequifier.artifacts.run_checkpoint import (
     phase_contract,
     select_run_checkpoint,
     training_resume_settings,
-    write_checkpoint_files,
+    write_checkpoint,
 )
 from sequifier.config.components import ResumeConfig
-from sequifier.io.output_paths import policy_graph_paths, validate_training_destinations
+from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.artifacts import setting_difference
 from sequifier.runtime.plan import (
     PhaseOutcome,
@@ -50,11 +46,7 @@ from sequifier.runtime.plan import (
     new_run_id,
     run_phases,
 )
-from sequifier.training.metrics import (
-    model_metric_tables,
-    progress_after,
-    restore_metric_positions,
-)
+from sequifier.training.metrics import progress_after
 from sequifier.training.phase_runners import (
     PolicyPhaseGroup,
     SupervisedPhaseGroup,
@@ -73,7 +65,7 @@ class LearningRunResult:
     model_path: str
     checkpoint_path: str
     report_path: str
-    phases: tuple[dict, ...]
+    phases: tuple[PhaseResult, ...]
 
 
 def run_training(
@@ -88,11 +80,16 @@ def run_training(
 
     if not isinstance(config, ResolvedSequifierConfig):
         raise TypeError("Training requires a canonical resolved config.")
-    if config.run_mode != "supervised" and (
+    phases = (
+        config._rollout_plan.ordered_phases
+        if config._rollout_plan
+        else config.training_plan
+    )
+    if (
         integration_specs or integration_instances or semantic_optimizer_grouping
-    ):
+    ) and not any(phase.algorithm == "supervised" for phase in phases):
         raise ValueError(
-            "policy phases do not support custom integrations or parameter grouping"
+            "Custom integrations and semantic optimizer grouping require a supervised phase"
         )
     from sequifier.training.launch import launch_training
 
@@ -108,7 +105,14 @@ def run_policy_plan(config) -> LearningRunResult | PolicyRunResult | None:
     return run_training(config)
 
 
-def execute_policy_plan(config, environment):
+def execute_policy_plan(
+    config,
+    environment,
+    *,
+    integration_specs=(),
+    integration_instances=(),
+    semantic_optimizer_grouping=False,
+):
     """Use native policy recovery when the plan shares an actor representation."""
     from sequifier.config.training_resolution import policy_run_config
     from sequifier.rl.learner import execute_policy
@@ -119,7 +123,32 @@ def execute_policy_plan(config, environment):
         if config.run_mode == "policy":
             native = policy_run_config(config, config.training_plan)
             return execute_policy(native, prepared, environment=environment)
-        return _run_learning_plan(config, prepared, environment)
+        from sequifier.integration import IntegrationManager
+
+        integrations = (
+            IntegrationManager(
+                specs=integration_specs,
+                instances=integration_instances,
+                rank=environment.rank,
+                world_size=environment.world_size,
+                distributed=environment.distributed,
+            )
+            if integration_specs or integration_instances
+            else None
+        )
+        return _run_learning_plan(
+            config,
+            prepared,
+            environment,
+            integrations=integrations,
+            semantic_optimizer_grouping=semantic_optimizer_grouping,
+        )
+
+
+def _group_termination(result):
+    if result["completion_reason"] == "integration_requested_stop":
+        return result["completion_reason"]
+    return "early_stopping" if result["stop_scope"] == "end_plan" else None
 
 
 def _prepare_plan(config, groups, revision, state, completed):
@@ -129,7 +158,7 @@ def _prepare_plan(config, groups, revision, state, completed):
         manifest, config, revision["revision_id"] if revision else None
     )
     committed = len(completed)
-    stopped = bool(completed and completed[-1].result["stop_scope"] == "end_plan")
+    stopped = bool(completed and _group_termination(completed[-1].result))
     last_data_phase = -1
     active = state["active"]
     for group in groups:
@@ -199,13 +228,20 @@ def validate_learning_resume(config, state, settings, budgets):
     completed = state["completed"]
     active = (
         None
-        if completed and completed[-1]["result"]["stop_scope"] == "end_plan"
+        if completed and _group_termination(completed[-1]["result"])
         else len(completed)
     )
     validate_budget_changes(state["phase_budgets"], budgets, active)
 
 
-def _run_learning_plan(config, prepared, environment):
+def _run_learning_plan(
+    config,
+    prepared,
+    environment,
+    *,
+    integrations=None,
+    semantic_optimizer_grouping=False,
+):
     from sequifier.training.distributed_strategy import on_writer, strategy_for
 
     strategy = strategy_for(environment, config.run.execution.distribution_settings)
@@ -215,7 +251,6 @@ def _run_learning_plan(config, prepared, environment):
     state = {
         "dependencies": {},
         "deferred_dependencies": {},
-        "deferred_validation_only": {},
         "input_selection": {},
         "completed": [],
         "active": None,
@@ -232,6 +267,8 @@ def _run_learning_plan(config, prepared, environment):
 
         envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         state = recovery_payload(envelope, "learning")
+        if integrations is not None and "supervised_integrations" in state:
+            integrations.load_state_dict(state["supervised_integrations"])
     state["run_id"] = strategy.broadcast(state["run_id"])
     active = state["active"]
     # Policy groups retain this parent, including resolved supervised scheduler budgets.
@@ -295,17 +332,11 @@ def _run_learning_plan(config, prepared, environment):
     current_selection = manifest.selection()
     for kind in GROUPS:
         selection.setdefault(kind, {}).update(current_selection.get(kind, {}))
-    selection["validation_only"] = sorted(manifest.validation_only)
     from sequifier.planning.artifacts import ProjectFiles, differences
 
     project = ProjectFiles(config.project_root)
-    for group_index, recorded in state["deferred_dependencies"].items():
-        ignored = set(state["deferred_validation_only"][group_index])
-        expected = {
-            project.name(path): stamp
-            for path, stamp in recorded.items()
-            if path not in ignored
-        }
+    for recorded in state["deferred_dependencies"].values():
+        expected = {project.name(path): stamp for path, stamp in recorded.items()}
         if changed := differences(expected, project.inventory(expected)):
             raise ValueError(f"Deferred training inputs changed: {changed}")
     validate_training_destinations(config, checkpoint, manifest.protected_paths)
@@ -336,66 +367,63 @@ def _run_learning_plan(config, prepared, environment):
 
     if envelope is not None:
         require_phase_boundary(envelope, boundary(state["native_checkpoint"]))
-        if writer:
-            restore_metric_positions(
-                model_metric_tables(
-                    config.project_root, config.model_name, config.study_name
-                ),
-                identity.run_id,
-                state["metric_positions"],
-            )
+    selected_model = envelope["model"] if envelope else None
 
-    selected_path, selected_model = None, None
-
-    def save_boundary(phase_path=None, native=None):
-        nonlocal selected_path, selected_model
-        if not writer:
-            return
-        selected = artifact_before(len(completed))
-        if selected != selected_path:
-            selected_model = (
-                read_execution_artifact(selected) if selected is not None else None
-            )
-            selected_path = selected
-        write_checkpoint_files(
-            checkpoint_envelope(
-                "learning",
-                {
-                    **state,
-                    "native_checkpoint": native,
-                    "completed": completed.records(),
-                    "metric_positions": {
-                        path.name: path.stat().st_size
-                        for path, _ in model_metric_tables(
-                            config.project_root, config.model_name, config.study_name
-                        )
-                    },
-                },
-                selected_model,
-                boundary=boundary(native),
-            ),
-            phase_path or checkpoint,
-            checkpoint,
-            config.project_root,
+    def save_boundary(*, native=None, pin=None, candidate_weights=None, exports=None):
+        nonlocal selected_model
+        if selected_model is None and initial:
+            selected_model = read_execution_artifact(initial).state_dict()
+        payload = checkpoint_envelope(
+            "learning",
+            {
+                **state,
+                "native_checkpoint": native,
+                "completed": completed.records(),
+            },
+            selected_model,
+            boundary=boundary(native),
         )
+        if exports is not None:
+            payload.update(exports)
+        if candidate_weights is not None:
+            payload["candidate_weights"] = candidate_weights
+        write_checkpoint(payload, checkpoint, config, pin=pin)
 
     def run_group(transition):
-        group = transition.phase
+        with ExitStack() as scope:
+            return execute_group(transition.phase, scope)
+
+    def execute_group(group, scope):
+        index = group.index
+        manifest.revalidate()
+        active = state["active"]
+        if active is None:
+            active = {
+                "index": index,
+                "phase_index": index,
+                "run_id": identity.run_id,
+            }
+            state["active"] = active
+            on_writer(strategy, save_boundary)
         if isinstance(group, PendingGroup):
-            group, inputs = group.compile(
-                config, completed, artifact_before(group.index), prepared, strategy
+            group, sources, workspace = group.compile(
+                config,
+                completed,
+                artifact_before(group.index),
+                prepared,
+                strategy,
+                identity.run_id,
+                scope,
             )
             recovering = state["native_checkpoint"] is not None
-            deps, _ = group.preflight(
+            inputs, _ = group.preflight(
                 state["deferred_dependencies"].get(str(group.index)),
                 len(completed) - group.index + int(recovering),
             )
-            inputs.merge(deps)
+            inputs.substitute_prepared_inputs(workspace, sources)
+            add_initialization(inputs, group.config, artifact_before(index))
             expected = state["deferred_dependencies"].setdefault(
                 str(group.index), inputs.identity
-            )
-            state["deferred_validation_only"][str(group.index)] = sorted(
-                inputs.validation_only
             )
             group_selection = inputs.selection()
             for kind in GROUPS:
@@ -409,44 +437,68 @@ def _run_learning_plan(config, prepared, environment):
                 checkpoint_model_name=config.model_name,
                 group=True,
             )
-        index = group.index
-        manifest.revalidate()
-        active = state["active"]
-        if active is None:
-            active = {
-                "index": index,
-                "phase_index": index,
-                "run_id": identity.run_id,
-            }
-            state["active"] = active
-            save_boundary()
         native = state["native_checkpoint"]
         state["native_checkpoint"] = None
 
-        def save_progress(path, commit: PhaseCommit | None, payload):
+        def save_progress(payload, commit: PhaseCommit | None, pin):
+            nonlocal selected_model
             if commit is not None:
                 completed.append(commit)
+                selected_model = payload["model"]
             if len(completed) == index + len(group.phases) or (
-                commit is not None and commit.result["stop_scope"] == "end_plan"
+                commit is not None and _group_termination(commit.result)
             ):
                 state["active"] = None
+                if isinstance(group, SupervisedPhaseGroup) and integrations is not None:
+                    state["supervised_integrations"] = payload["recovery"][
+                        "integration_state"
+                    ]["values"]
             else:
                 active["phase_index"] = len(completed)
-            save_boundary(path, payload if state["active"] is not None else None)
+            exports = None
+            if commit is not None and (
+                len(completed) == len(phases) or _group_termination(commit.result)
+            ):
+                identities, artifact_for = checkpoint_exports(payload)
+                exports = retained_exports(
+                    identities,
+                    config.run.export.selections,
+                    lambda name: artifact_for(name).model_state_dict,
+                )
+            save_boundary(
+                native=payload if state["active"] is not None else None,
+                pin=pin,
+                candidate_weights=payload.get("candidate_weights"),
+                exports=exports,
+            )
 
         group_offset = progress_after(
             completed[:index],
             0,
         )
+        supervised_options = (
+            {
+                "integrations": integrations,
+                "semantic_optimizer_grouping": semantic_optimizer_grouping,
+            }
+            if isinstance(group, SupervisedPhaseGroup)
+            else {}
+        )
         group.run(
             artifact_before(index),
             identity,
             PhasePublication(
-                save_progress, global_step_offset=group_offset, native_resume=native
+                save_progress,
+                global_step_offset=group_offset,
+                native_resume=native,
+                following_phase=phases[index + len(group.phases)]
+                if index + len(group.phases) < len(phases)
+                else None,
             ),
             revision or {},
             environment,
             previous_commit=completed[index - 1] if index else None,
+            **supervised_options,
         )
         native_records, current = strategy.broadcast(
             (completed.records(), state["active"])
@@ -456,10 +508,11 @@ def _run_learning_plan(config, prepared, environment):
                 completed.append(PhaseCommit.load(record))
             state["active"] = current
         group.release()
-        stop = completed[-1].result["stop_scope"]
-        if stop != "end_plan" and len(completed) != index + len(group.phases):
+        result = completed[-1].result
+        termination = _group_termination(result)
+        if termination is None and len(completed) != index + len(group.phases):
             raise ValueError("native phase group returned before committing its phases")
-        return PhaseOutcome(None, stop)
+        return PhaseOutcome(None, result["stop_scope"], termination)
 
     def finish_group(transition, outcome):
         if transition.phase.index <= last_data_phase < len(completed):
@@ -470,7 +523,7 @@ def _run_learning_plan(config, prepared, environment):
         (offset for offset, group in enumerate(groups) if group.index == next_index),
         len(groups),
     )
-    stopped = bool(completed and completed[-1].result["stop_scope"] == "end_plan")
+    stopped = bool(completed and _group_termination(completed[-1].result))
     if start == len(groups) and next_index != len(phases) and not stopped:
         raise ValueError("learning run checkpoint is between inconsistent phase groups")
     if resuming and state["active"] is None and (start == len(groups) or stopped):
@@ -486,41 +539,26 @@ def _run_learning_plan(config, prepared, environment):
         run_group,
         finish_group,
         start=start,
-        stopped=stopped and state["active"] is None,
-        replay=lambda: publish_phase_reports(completed, config.project_root)
-        if writer
+        terminal_reason=_group_termination(completed[-1].result)
+        if stopped and state["active"] is None
         else None,
     )
 
     def publish_final():
-        from sequifier.rl.checkpoint import publish_policy_model
-
-        final = read_execution_artifact(completed[-1].model_path)
-        graph_paths = policy_graph_paths(config)
-        publish_policy_model(config, final, graph_paths)
         initialization = (
             completed[0]
             .result["provenance"]
             .get("actor_initialization", {"path": config.initialize_from})
         )
         prepared.close()
-        published_selection = dict(selection)
-        validation_only = set(manifest.validation_only)
-        consumed = manifest.identity.keys() - validation_only
-        for key, files in state["deferred_dependencies"].items():
-            checked = set(state["deferred_validation_only"].get(key, ()))
-            validation_only.update(checked)
-            consumed.update(files.keys() - checked)
-        published_selection["validation_only"] = sorted(validation_only - consumed)
         manifest_report = run_report(
             config.outputs,
             checkpoint,
             identity,
             completed,
             resume=resume,
-            additional_exports=graph_paths.values(),
             completion_reason=completion_reason,
-            input_selection=published_selection,
+            input_selection=selection,
             source_provenance={
                 **manifest.identity,
                 **{
@@ -531,9 +569,9 @@ def _run_learning_plan(config, prepared, environment):
             },
             initialization=initialization,
             backbone_parent_revision_id=state["backbone_revision"],
-            backbone_publication=publish_selected_backbone(
+            **publish_training_outputs(
                 config,
-                final.model_state_dict,
+                checkpoint,
                 state["backbone_revision"],
                 identity.run_id,
                 completed[-1].result,
@@ -550,7 +588,6 @@ def _run_learning_plan(config, prepared, environment):
 def published_training_result(config):
     """Return a local view of the result written by a spawned worker group."""
 
-    from sequifier.artifacts.reports import PhaseResult
     from sequifier.planning.training import load_report
     from sequifier.rl.checkpoint import load_policy
     from sequifier.rl.learner import restore_policy_versions
@@ -572,7 +609,7 @@ def published_training_result(config):
         tuple(PhaseResult.model_validate(phase) for phase in report["phases"]),
         ActorRepresentation.from_actor(actor),
         report["model_path"],
-        config.outputs.report_path,
+        str(run_manifest_path(config)),
         checkpoint,
     )
 
@@ -581,12 +618,6 @@ def _learning_result(config, checkpoint, manifest_report):
     return LearningRunResult(
         config.outputs.model_path,
         str(checkpoint),
-        config.outputs.report_path,
-        tuple(
-            {
-                **{key: report[key] for key in ("name", "algorithm", "model_path")},
-                "report": report,
-            }
-            for report in manifest_report["phases"]
-        ),
+        str(run_manifest_path(config)),
+        tuple(PhaseResult.model_validate(phase) for phase in manifest_report["phases"]),
     )

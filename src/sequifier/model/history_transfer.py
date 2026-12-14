@@ -68,10 +68,14 @@ def _history_contract(config, interface_name):
     }
 
 
-def validate_history_transfer(source, destination, interface_name):
+def validate_history_transfer(
+    source, destination, interface_name, *, phase_handoff=False
+):
     expected = _history_contract(source, interface_name)
     actual = _history_contract(destination, interface_name)
     for field, value in expected.items():
+        if phase_handoff and field == "layer_type_dtypes":
+            continue
         if value != actual[field]:
             if field == "input_metadata":
                 field = next(
@@ -109,7 +113,7 @@ def history_parameter_ids(network, interface_name):
     }
 
 
-def copy_history_weights(source, destination, interface_name):
+def copy_history_weights(source, destination, interface_name, *, phase_handoff=False):
     """Copy parameters and persistent buffers without adopting source storage or flags."""
     source_modules = history_components(source, interface_name)
     destination_modules = history_components(destination, interface_name)
@@ -125,6 +129,11 @@ def copy_history_weights(source, destination, interface_name):
             if (
                 tensor.shape != incoming[name].shape
                 or tensor.dtype != incoming[name].dtype
+                and not (
+                    phase_handoff
+                    and tensor.is_floating_point()
+                    and incoming[name].is_floating_point()
+                )
             ):
                 raise ValueError(f"history transfer tensor differs at {path}.{name}")
         weights[path] = incoming

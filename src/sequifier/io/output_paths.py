@@ -1,20 +1,12 @@
 """Shared path geometry and destination checks."""
 
-import re
 from pathlib import Path
 
 from sequifier.logging_paths import artifact_directory, model_log_directory
 
 
 def inference_part_path(base: Path, part: int) -> Path:
-    return base.with_name(f"{base.stem}-part-{part:03d}{base.suffix}")
-
-
-def unique_paths(paths, message):
-    paths = [Path(path).resolve() for path in paths]
-    if len(set(paths)) != len(paths):
-        raise ValueError(message)
-    return paths
+    return base.parent / base.stem / f"{base.stem}-part-{part:03d}{base.suffix}"
 
 
 def contains_path(directory, path):
@@ -37,7 +29,7 @@ def validate_path_conflicts(paths, protected, *, label, check_each_other=True):
 
 
 def require_public_destination(path):
-    if {".sequifier", ".sequifier-locks"}.intersection(Path(path).resolve().parts):
+    if ".sequifier" in Path(path).resolve().parts:
         raise ValueError(
             f"Destination is inside the reserved project state directory: {path}"
         )
@@ -95,14 +87,8 @@ def checkpoint_run_directory(project_root, model_name, study_name=None):
     ).resolve()
 
 
-def phase_checkpoint_path(project_root, model_name, phase_name, study_name=None):
-    root = checkpoint_run_directory(project_root, model_name, study_name)
-    if phase_name == "latest":
-        phase_name = "latest-checkpoint"
-    path = root / f"{model_name}-{phase_name}.pt"
-    if path.parent != root or path.is_symlink():
-        raise ValueError(f"phase checkpoint escapes checkpoints: {path}")
-    return path
+def checkpoint_history_directory(project_root, model_name, study_name=None):
+    return checkpoint_run_directory(project_root, model_name, study_name) / "runs"
 
 
 def run_manifest_path(config):
@@ -110,23 +96,9 @@ def run_manifest_path(config):
     return (root / f"{config.model_name}.json").absolute()
 
 
-def policy_graph_paths(config):
-    """Place one graph per policy-bound interface beside the canonical model."""
-    prediction = config.run.export.prediction
-    if config.run_mode == "supervised" or not prediction or not prediction.onnx:
-        return {}
-    model = Path(config.outputs.model_path)
-    names = [
-        name
-        for name, interface in config.interfaces.items()
-        if interface.policy is not None
-    ]
-    return {
-        name: model.with_suffix(".onnx")
-        if len(names) == 1
-        else model.with_name(f"{model.stem}-{name}.onnx")
-        for name in names
-    }
+def model_export_directory(config):
+    """One replaceable namespace for all optional exports of this model."""
+    return Path(config.outputs.model_path).with_suffix(".exports")
 
 
 def validate_training_destinations(
@@ -144,21 +116,13 @@ def validate_training_destinations(
     directories = [model_log_directory(root, owner, config.study_name).resolve()]
     files = [checkpoint]
     if not group:
-        files.extend([config.outputs.model_path, config.outputs.report_path])
-        if Path(config.outputs.report_path) != run_manifest_path(config):
-            files.append(run_manifest_path(config))
+        files.extend([config.outputs.model_path, run_manifest_path(config)])
     from sequifier.rl.run_config import ResolvedPolicyRun
 
     if isinstance(config, ResolvedPolicyRun):
         phases = config.phases
-        dataset_names = ()
     else:
         phases = config.training_plan
-        dataset_names = tuple(config.dataset_training)
-    if not group:
-        parent = config.parent if isinstance(config, ResolvedPolicyRun) else config
-        files.extend(policy_graph_paths(parent).values())
-    from sequifier.artifacts.phase import PhaseArtifacts
 
     deferred = getattr(config, "_rollout_plan", None)
     if deferred is not None and not group:
@@ -184,55 +148,36 @@ def validate_training_destinations(
                 protected.add((root / path).resolve())
 
     for phase in phases:
-        artifacts = PhaseArtifacts.for_phase(config, phase.name, model_name=owner)
-        snapshot = phase_checkpoint_path(root, owner, phase.name, config.study_name)
-        if snapshot != checkpoint or not group:
-            files.append(snapshot)
-        # The reserved log directory already protects its phase reports.
-        require_file_destinations([artifacts.report])
-        if artifacts.report.is_symlink():
-            raise ValueError(f"phase output is a symlink: {artifacts.report}")
-        phase_files = [artifacts.model]
-        if phase.algorithm != "supervised":
-            if artifacts.best_weights.parent.is_symlink():
-                raise ValueError(
-                    f"phase output is a symlink: {artifacts.best_weights.parent}"
-                )
-            phase_files.append(artifacts.best_weights)
-        for path in phase_files:
-            if path.is_symlink():
-                raise ValueError(f"phase output is a symlink: {path}")
-        files.extend(phase_files)
         output = getattr(getattr(phase, "collection", None), "output", None)
         if output:
-            directory = collection_directory(config, phase.name)
-            files.append(directory / "manifest.json")
-            directories.extend(
-                directory / name for name in ("batches", "commits", "prepared")
-            )
+            directories.append(collection_directory(config, phase.name))
     files = [Path(path).resolve() for path in files]
+    history = checkpoint_history_directory(root, owner, config.study_name)
+    require_directory_destinations([history])
+    if history.is_symlink():
+        raise ValueError(f"checkpoint history is a symlink: {history}")
+    validate_path_conflicts(
+        [*files, *directories],
+        [history],
+        label="training output",
+        check_each_other=False,
+    )
     require_file_destinations(files)
     require_directory_destinations(directories)
     validate_path_conflicts([*files, *directories], protected, label="training output")
-    if any(phase.algorithm == "supervised" for phase in phases):
-        export_directory = artifact_directory(
-            config.project_root, "models", config.study_name
-        ).resolve()
-        names = [config.model_name] + [
-            f"{config.model_name}-{name}" for name in dataset_names
-        ]
-        pattern = re.compile(
-            "(?:"
-            + "|".join(re.escape(name) for name in names)
-            + r")-(?:best|last)(?:-embedding)?-\d+\.(?:pt|onnx)"
+    if not group:
+        exports = model_export_directory(config)
+        require_directory_destinations([exports])
+        validate_path_conflicts(
+            [exports],
+            [
+                *protected,
+                checkpoint,
+                config.outputs.model_path,
+                run_manifest_path(config),
+            ],
+            label="model export set",
         )
-        for path in [*files, *directories, *(Path(p).resolve() for p in protected)]:
-            if contains_path(path, export_directory) or (
-                path.parent == export_directory and pattern.fullmatch(path.name)
-            ):
-                raise ValueError(
-                    f"training destination/input overlaps generated exports: {path}"
-                )
 
 
 def resolve_training_output_paths(run):
@@ -245,6 +190,3 @@ def resolve_training_output_paths(run):
     if model.suffix.lower() != ".pt":
         raise ValueError("run.outputs.model_path must name a .pt portable model")
     run.outputs.model_path = str(model)
-    run.outputs.report_path = str(
-        project.path(run.outputs.report_path or run_manifest_path(run))
-    )

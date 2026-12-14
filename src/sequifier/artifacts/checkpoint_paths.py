@@ -8,11 +8,13 @@ from sequifier.planning.settings import OPAQUE_FIELDS, PATH_FIELDS
 
 # Runtime configs contain both project-bound paths and paths relative to a dataset.
 # Mark the former so loading a checkpoint preserves the base of each reference.
-_PATH_VALUES = PATH_FIELDS | {"project_root", "validation_only"}
+_PATH_VALUES = PATH_FIELDS | {"project_root"}
 _INVENTORIES = {"dependencies", "data_identity"}
 _OPAQUE = OPAQUE_FIELDS | {
     "command_identity",
     "model_state_dict",
+    "last_weights",
+    "candidate_weights",
     "optimizer",
     "optimization",
     "random",
@@ -67,7 +69,7 @@ def recovery_paths(value: dict, project_root, *, loading) -> dict:
                 result[key] = inventory(entry)
             elif key == "deferred_dependencies":
                 result[key] = {i: inventory(files) for i, files in entry.items()}
-            elif key == "deferred_validation_only" or key in _PATH_VALUES:
+            elif key in _PATH_VALUES:
                 result[key] = bindings(entry)
             else:
                 result[key] = visit(entry, key)

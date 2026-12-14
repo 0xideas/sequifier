@@ -18,7 +18,6 @@ from sequifier.config.normalization_config import (  # noqa: F401
 )
 from sequifier.config.parameter_selection import TrainabilityConfig
 from sequifier.config.phase_controls import (
-    Cadence,
     EpochBudget,
     EvaluationTriggers,
     IterationBudget,
@@ -45,7 +44,7 @@ class PolicyEvaluationTriggers(EvaluationTriggers):
 
 class OfflineEvaluationConfig(PolicyEvaluationTriggers):
     model_config = ConfigDict(extra="forbid")
-    sources: list[TrainingSourceSpecModel] | None = Field(default=None, min_length=1)
+    sources: list[TrainingSourceSpecModel] = Field(min_length=1)
     monitor: OfflineEvaluationMonitor = Field(default_factory=OfflineEvaluationMonitor)
 
 
@@ -59,7 +58,7 @@ class DPOEvaluationConfig(PolicyEvaluationTriggers):
         return self
 
     model_config = ConfigDict(extra="forbid")
-    sources: list[TrainingSourceSpecModel] | None = Field(default=None, min_length=1)
+    sources: list[TrainingSourceSpecModel] = Field(min_length=1)
     monitor: DPOEvaluationMonitor = Field(default_factory=DPOEvaluationMonitor)
 
 
@@ -169,7 +168,7 @@ class ImitationEvaluationMonitor(ConfigModel):
 
 
 class ImitationEvaluationConfig(PolicyEvaluationTriggers):
-    sources: list[TrainingSourceSpecModel] | None = Field(default=None, min_length=1)
+    sources: list[TrainingSourceSpecModel] = Field(min_length=1)
     monitor: ImitationEvaluationMonitor = Field(
         default_factory=ImitationEvaluationMonitor
     )
@@ -180,12 +179,12 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
     sampling_order: Literal["episode_grouped", "global"] = "episode_grouped"
     budget: EpochBudget
     loss: ImitationLossConfig = Field(default_factory=ImitationLossConfig)
-    evaluation: ImitationEvaluationConfig = Field(
-        default_factory=ImitationEvaluationConfig
-    )
+    evaluation: ImitationEvaluationConfig | None = None
 
     @model_validator(mode="after")
     def resolve_loss_monitor(self):
+        if self.evaluation is None:
+            return self
         metric = f"validation_{self.loss.metric}"
         monitor = self.evaluation.monitor
         if "metric" in monitor.model_fields_set and monitor.metric != metric:
@@ -209,9 +208,7 @@ class IQLPhaseConfig(OfflinePhaseConfig):
     default_checkpoint_interval_iterations: ClassVar[int] = 100
     algorithm: Literal["iql"]
     history_initialization: Literal["random", "phase_start_actor"] = "random"
-    evaluation: OfflineEvaluationConfig = Field(
-        default_factory=lambda: OfflineEvaluationConfig(cadence=Cadence(iterations=100))
-    )
+    evaluation: OfflineEvaluationConfig | None = None
     budget: IterationBudget
     batch_size: int = Field(default=64, gt=0)
     gamma: float = Field(default=0.99, gt=0, le=1, allow_inf_nan=False)
@@ -247,14 +244,14 @@ class OnlineEnvironmentConfig(ConfigModel):
         return value
 
 
+class CollectionOutput(SequenceOutputColumns):
+    include_scores: bool = False
+
+
 class OnlineCollection(ConfigModel):
-    output: SequenceOutputColumns | None = None
+    output: CollectionOutput | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     max_buffer_bytes: int = Field(default=536870912, gt=0)
-
-
-class PPOSequenceOutput(SequenceOutputColumns):
-    include_scores: bool = False
 
 
 class ParallelCollection(ConfigModel):
@@ -265,7 +262,6 @@ class ParallelCollection(ConfigModel):
 
 
 class PPOCollection(OnlineCollection):
-    output: PPOSequenceOutput | None = None
     env_steps_per_iteration: int = Field(gt=0)
     allow_partial_rollout: bool = True
     parallel: ParallelCollection | None = None
@@ -330,7 +326,7 @@ EvaluationT = TypeVar("EvaluationT", bound=OnlineEvaluationConfig)
 class OnlinePhaseConfig(PhaseConfig, Generic[CollectionT, EvaluationT]):
     source_kind = "none"
     collection: CollectionT
-    evaluation: EvaluationT
+    evaluation: EvaluationT | None = None
 
     @property
     def training_environment(self):
@@ -339,7 +335,7 @@ class OnlinePhaseConfig(PhaseConfig, Generic[CollectionT, EvaluationT]):
 
     @property
     def evaluation_environment(self):
-        environment = self.evaluation.environment
+        environment = self.evaluation.environment if self.evaluation else None
         return environment if isinstance(environment, OnlineEnvironmentConfig) else None
 
 
@@ -360,7 +356,6 @@ class PPOPhaseConfig(OnlinePhaseConfig[PPOCollection, OnlineEvaluationConfig]):
     optimization_roles: ClassVar[tuple[str, ...]] = ("actor", "value")
     algorithm: Literal["ppo"]
     history_initialization: Literal["random", "phase_start_actor"] = "random"
-    evaluation: OnlineEvaluationConfig
     budget: PPOBudget
     optimization_epochs: int = Field(default=4, gt=0)
     batch_size: int = Field(default=64, gt=0)
@@ -414,7 +409,7 @@ class DPOPhaseConfig(BatchedPhaseConfig):
     source_kind = "preference"
     algorithm: Literal["dpo"]
     sources: list[TrainingSourceSpecModel] = Field(min_length=1)
-    evaluation: DPOEvaluationConfig = Field(default_factory=DPOEvaluationConfig)
+    evaluation: DPOEvaluationConfig | None = None
     budget: IterationBudget
     beta: float = Field(default=0.1, gt=0)
     scoring_chunk_size: int = Field(default=64, gt=0)
@@ -443,7 +438,6 @@ class GRPOPhaseConfig(
     scoring_chunk_size: int = Field(default=64, gt=0)
     budget: GroupBudget
     algorithm: Literal["grpo"]
-    evaluation: GRPOEvaluationConfig
     reference: ReferenceConfig = Field(default_factory=ReferenceConfig)
     optimization_epochs: int = Field(default=4, gt=0)
     clip_epsilon: float = Field(default=0.2, gt=0, lt=1)

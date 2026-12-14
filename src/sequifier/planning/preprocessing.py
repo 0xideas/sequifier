@@ -1,27 +1,24 @@
 """Plan preprocessing at the publication boundary shared by each storage layout."""
 
 import json
-import shutil
 from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
     PrepareInferenceConfig,
     PreprocessorModel,
+    rollout_preprocessing_config,
 )
 from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
     SequenceImportConfig,
 )
 from sequifier.helpers import normalize_path
-from sequifier.io.atomic import destination_lock
+from sequifier.io.atomic import publish_directory
 from sequifier.io.output_paths import require_public_destination
-from sequifier.io.preprocessing_workspace import (
-    WORKSPACE_DIR,
-    partial_directory,
-    window_data_name,
-)
+from sequifier.io.preprocessing_workspace import WORKSPACE_DIR, window_data_name
 from sequifier.planning.artifacts import (
     RECEIPT_FORMAT,
     Decision,
@@ -29,15 +26,9 @@ from sequifier.planning.artifacts import (
     brief,
     compare_settings,
     differences,
-    files_under,
     settings_snapshot,
 )
-from sequifier.planning.catalog import (
-    current_receipt,
-    input_changes,
-    publish,
-    write_journal,
-)
+from sequifier.planning.catalog import current_receipt, input_changes, publish
 from sequifier.planning.ownership import capture_outputs, published
 from sequifier.planning.settings import declaration_order, portable_settings
 
@@ -46,60 +37,54 @@ def window_name(config):
     return window_data_name(config.preprocessing_data_path)
 
 
-def window_destinations(config):
-    data = Path(config.project_root).absolute() / "data"
-    name = window_name(config)
-    yield data / f"{name}-temp"
-    for suffix in (
-        "source-items.parquet",
-        "static.parquet",
-        "image-time-index.parquet",
-        "video-indexes",
-    ):
-        yield data / f"{name}-{suffix}"
-    extension = "." + config.write_format if config.merge_output else ""
-    for index in range(len(config.splits)):
-        yield data / f"{name}-split{index}{extension}"
+def output_field(config):
+    if isinstance(config, PreprocessorModel) and config.indexed_output_path:
+        return "indexed_output_path"
+    return "output_path"
 
 
 def destination(config):
     root = Path(config.run.project_root).resolve()
-    if path := getattr(config, "indexed_output_path", None) or getattr(
-        config, "output_path", None
-    ):
+    if path := getattr(config, output_field(config)):
         return root / path
-    return root / "configs/metadata_configs" / f"{window_name(config)}.json"
+    return root / "data" / window_name(config)
 
 
-def sequence_inputs(source, project, binding):
+def sequence_inputs(source, project, binding, *, include_static=True):
     from sequifier.artifacts.dependencies import changed_groups, portable_groups
     from sequifier.trajectory.sources import resolve_source
 
     declaration = portable_settings(source.model_dump(mode="json"), project)
-    if binding.get("source") != declaration or any(
-        changed_groups(binding.get("groups", {}), project)
+    if (
+        binding.get("source") != declaration
+        or binding.get("include_static") != include_static
+        or any(changed_groups(binding.get("groups", {}), project))
     ):
-        dependencies = resolve_source(source, project.root).dependencies
+        dependencies = resolve_source(
+            source, project.root, include_static=include_static
+        ).dependencies
         binding.update(
             source=declaration,
+            include_static=include_static,
             groups=portable_groups(dependencies.selection(), project),
-            files=sorted(
-                project.name(p)
-                for p in dependencies.identity.keys() - dependencies.validation_only
-            ),
+            files=sorted(project.name(p) for p in dependencies.identity),
         )
     return [project.path(p) for p in binding["files"]]
 
 
 def input_files(config, project, binding):
     from sequifier.io.images import media_files
-    from sequifier.io.prepare_inference import is_sequence_input
+    from sequifier.io.prepare_inference import (
+        is_sequence_input,
+        prediction_static_fields,
+    )
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
     root = Path(config.run.project_root)
     if isinstance(config, ExportMetadataConfig):
         return [root / config.model_path]
     files = []
+    uses_static = True
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
         files.extend(sequence_inputs(config.source, project, binding))
         if config.initialize_from:
@@ -108,7 +93,15 @@ def input_files(config, project, binding):
         source = Path(config.preprocessing_data_path)
         if isinstance(config, PrepareInferenceConfig):
             source = root / source
-        if is_sequence_input(source, config.read_format):
+        sequence = is_sequence_input(source, config.read_format)
+        if isinstance(config, PrepareInferenceConfig):
+            from sequifier.config.metadata import load_dataset_metadata
+
+            metadata = load_dataset_metadata(str(root / config.metadata_config_path))
+            uses_static = bool(
+                prediction_static_fields(config, metadata, recorded=sequence)
+            )
+        if sequence:
             from sequifier.config.policy_train_config import SequenceSourceConfig
 
             files.extend(
@@ -116,6 +109,9 @@ def input_files(config, project, binding):
                     SequenceSourceConfig(manifest_path=str(source.absolute())),
                     project,
                     binding,
+                    include_static=(not config.static_data_path and uses_static)
+                    if isinstance(config, PrepareInferenceConfig)
+                    else True,
                 )
             )
         elif isinstance(config, PreprocessorModel):
@@ -139,7 +135,7 @@ def input_files(config, project, binding):
         return files
     if config.metadata_config_path:
         files.append(root / config.metadata_config_path)
-    if config.static_data_path:
+    if uses_static and config.static_data_path:
         files.append(normalize_path(config.static_data_path, str(root)))
     if isinstance(config, PrepareInferenceConfig):
         locations = [
@@ -147,11 +143,9 @@ def input_files(config, project, binding):
             *(config.preconditioning_image_paths or {}).values(),
         ]
     else:
-        if (
-            isinstance(config, PreprocessorModel)
-            or config.use_precomputed_maps is not None
-        ):
-            files.extend((root / "configs/id_maps").glob("*.json"))
+        from sequifier.io.feature_fitting import precomputed_map_paths
+
+        files.extend(precomputed_map_paths(root, config.use_precomputed_maps).values())
         locations = [source.path for source in config.image_sources.values()]
         if prefix := config.preconditioning_image:
             locations.extend((prefix.paths or {}).values())
@@ -172,9 +166,8 @@ def window_outputs(config, metadata):
             yield manifest
             for shard in json.loads(manifest.read_bytes())["batch_files"]:
                 yield split / shard["path"]
-    for key in ("source_observations_path", "static_features_path"):
-        if path := values.get(key):
-            yield root / path
+    if path := values.get("static_features_path"):
+        yield root / path
     for source in values.get("image_sources", {}).values():
         if path := source.get("time_index_path"):
             yield root / path
@@ -191,19 +184,29 @@ def directory_members(path):
     if (path / "manifest.json").is_file():
         manifest = json.loads((path / "manifest.json").read_bytes())
         if manifest.get("format") == "sequifier.sequence-data":
-            return [
-                path / "manifest.json",
-                path / manifest["sequence_metadata"]["path"],
-                *(path / shard["path"] for shard in manifest["shards"]),
-            ]
+            from sequifier.trajectory.manifest import sequence_files
+
+            return list(sequence_files(path / "manifest.json"))
     return []
 
 
 def settings_for(config, project, authored=None):
-    excluded = (
-        config.execution_exclusion() if isinstance(config, PreparePolicyConfig) else {}
+    indexed = (
+        isinstance(config, PreprocessorModel) and config.indexed_output_path is not None
     )
-    effective = config.model_dump(mode="json", exclude={"reprocess": True, **excluded})
+    effective = config.model_dump(mode="json")
+    if indexed:
+        for field in (
+            "output_path",
+            "write_format",
+            "merge_output",
+            "batches_per_file",
+            "allow_sequence_splitting",
+            "process_by_file",
+        ):
+            del effective[field]
+    if isinstance(config, PreparePolicyConfig) or indexed:
+        effective["window_stride"] = config.resolved_window_stride
     if authored is None:
         authored = config.model_dump(mode="json", exclude_unset=True)
     seed = getattr(config.run, "reproducibility", None)
@@ -216,7 +219,9 @@ def settings_for(config, project, authored=None):
             "random"
         )
     runtime = []
-    if isinstance(config, PreprocessorModel) and not config.num_workers:
+    if isinstance(config, (PreparePolicyConfig, PrepareInferenceConfig)) or indexed:
+        del effective["run"]["execution"]["data_loading"]["num_workers"]
+    elif isinstance(config, PreprocessorModel) and not config.num_workers:
         from multiprocessing import cpu_count
 
         effective["run"]["execution"]["data_loading"]["num_workers"] = cpu_count()
@@ -225,7 +230,7 @@ def settings_for(config, project, authored=None):
         portable_settings(authored, project),
         declaration_order(
             portable_settings(effective, project),
-            {"splits", "actions", "image_sources"},
+            {"splits", "actions", "feedback", "image_sources", "depth_layouts"},
         ),
         runtime=runtime,
     )
@@ -276,12 +281,8 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
             reason = f"source changed: {brief(changed)}" + (
                 f"; {reason}" if reason else ""
             )
-        outputs = saved.get("outputs", {})
-        if not reason and not outputs:
-            reason = "interrupted preprocessing"
-        elif not reason and (
-            missing := differences(outputs, project.inventory(outputs))
-        ):
+        outputs = saved["outputs"]
+        if not reason and (missing := differences(outputs, project.inventory(outputs))):
             reason = f"output missing or changed: {brief(missing)}"
         if not reason:
             return Decision("skip", warnings=warnings)
@@ -308,7 +309,7 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
     )
 
 
-def validate_destination(dest, inputs, owned, *, directory, exclusive):
+def validate_destination(dest, inputs, *, directory, replacing):
     if dest.is_symlink():
         raise ValueError(f"Preprocessing destination is a symbolic link: {dest}")
     if any(
@@ -317,13 +318,7 @@ def validate_destination(dest, inputs, owned, *, directory, exclusive):
         for p in inputs
     ):
         raise ValueError(f"Preprocessing destination overlaps an input: {dest}")
-    if directory and dest.is_dir():
-        foreign = set(map(str, files_under([dest]))) - owned
-        if foreign:
-            raise FileExistsError(
-                f"Preprocessing destination contains unrelated files: {brief(sorted(foreign))}"
-            )
-    elif dest.exists() and (directory or exclusive):
+    if dest.exists() and (not replacing or directory != dest.is_dir()):
         raise FileExistsError(dest)
 
 
@@ -344,50 +339,45 @@ def verify_inputs(config, inputs):
         raise ValueError("Preprocessing inputs changed during execution")
 
 
-def replace_publication(config, execute, dest, stage, record_path, pending):
-    """Build alongside an existing dataset and retain it if its replacement fails."""
-    backup = stage.parent / f"{dest.name}.previous"
-    if stage.is_dir():
-        shutil.rmtree(stage)
-    elif stage.exists():
-        stage.unlink()
-    field = (
-        "indexed_output_path"
-        if getattr(config, "indexed_output_path", None)
-        else "output_path"
+def prepare_rollout(source, config_path, seed, directory):
+    """Fit and window a collected sequence in its consumer's workspace."""
+    from sequifier.preprocess import _execute_preprocessing
+
+    project = source.dependencies.project
+    config_files = []
+    config = rollout_preprocessing_config(
+        config_path,
+        project.path(source.declaration.manifest_path),
+        directory,
+        project.root,
+        seed,
+        config_files,
     )
-    replacement = config.model_copy(update={field: str(stage)})
-    if isinstance(replacement, (PreprocessorModel, PrepareInferenceConfig)):
-        replacement._published_directory = dest.resolve()
-    execute(replacement)
-    verify_inputs(config, pending["inputs"])
-    if stage.is_dir():
-        # A retry must recognize the new members if it stops just after the swap.
-        members = {
-            ProjectFiles(config.run.project_root).name(dest / path.relative_to(stage))
-            for path in directory_members(stage)
-        }
-        write_journal(
-            config.run.project_root,
-            record_path,
-            {**pending, "owned": sorted(members.union(pending["owned"]))},
-        )
-    if dest.is_dir():
-        if backup.exists():
-            shutil.rmtree(backup)
-        dest.rename(backup)
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        stage.replace(dest)
-        published([dest])
-        if dest.is_dir():
-            published(dest.rglob("*"))
-    except BaseException:
-        if backup.exists():
-            backup.rename(dest)
-        raise
-    if backup.exists():
-        shutil.rmtree(backup)
+    inputs = source_inventory(config, {}) | project.require(config_files)
+    _execute_preprocessing(config)
+    return directory / "dataset.json", {
+        str(project.path(name)): stamp for name, stamp in inputs.items()
+    }
+
+
+def replace_publication(config, execute, dest, inputs):
+    """Publish the completed output, then discard the previous directory as a unit."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f"{WORKSPACE_DIR}-", dir=dest.parent) as work:
+        stage = Path(work) / dest.name
+        replacement = config.model_copy(update={output_field(config): str(stage)})
+        if isinstance(
+            replacement,
+            (PreprocessorModel, PrepareInferenceConfig, PreparePolicyConfig),
+        ):
+            replacement._published_directory = dest
+        execute(replacement)
+        verify_inputs(config, inputs)
+        if stage.is_dir():
+            publish_directory(stage, dest)
+        else:
+            stage.replace(dest)
+            published([dest])
 
 
 def reconcile(
@@ -399,6 +389,7 @@ def reconcile(
     config_path=None,
     config_files=(),
     lineage=None,
+    expected_inputs=None,
 ):
     dest = destination(config).absolute()
     require_public_destination(dest)
@@ -407,19 +398,11 @@ def reconcile(
     control = dest.parent / WORKSPACE_DIR
     record_path = control / f"{dest.name}.run.json"
     windows = isinstance(config, PreprocessorModel) and not config.indexed_output_path
-    directory = not windows and not isinstance(config, ExportMetadataConfig)
-    stage = control / f"{dest.name}.replacement"
-    locations = [stage, partial_directory(stage), control / f"{dest.name}.previous"]
-    if not directory and not dest.is_dir():
-        locations.append(dest)
-    if windows:
-        locations.extend(window_destinations(config))
+    directory = not isinstance(config, ExportMetadataConfig)
     with (
         nullcontext()
         if preview
-        else capture_outputs(
-            config.run.project_root, config_path, locations, lock=destination_lock(dest)
-        )
+        else capture_outputs(config.run.project_root, config_path, [dest])
     ):
         project = ProjectFiles(config.run.project_root)
         saved = (
@@ -428,9 +411,6 @@ def reconcile(
             )
             or {}
         )
-        backup = control / f"{dest.name}.previous"
-        if not preview and backup.exists() and not dest.exists():
-            backup.rename(dest)
         settings = settings_for(config, project, authored)
         if preview and lineage:
             lineage.bind(
@@ -447,17 +427,14 @@ def reconcile(
         reproducibility = getattr(config.run, "reproducibility", None)
         binding = dict(saved["selection"]) if saved else {}
         inputs = source_inventory(config, binding)
+        if expected_inputs is not None and inputs != expected_inputs:
+            raise ValueError(
+                "Preprocessing inputs changed while selecting the publication"
+            )
         decision = preprocessing_decision(
             config, dest, saved, settings, inputs, windows, project
         )
-        if (
-            saved
-            and binding != saved["selection"]
-            and (
-                decision.action == "skip"
-                or decision.reason == "interrupted preprocessing"
-            )
-        ):
+        if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
                 "source membership or shard order changed",
@@ -469,26 +446,12 @@ def reconcile(
         if decision.action == "skip":
             show(decision)
             return
-        owned = {
-            str(project.path(p)) for p in saved.get("outputs") or saved.get("owned", [])
-        }
         validate_destination(
             dest,
             [project.path(p) for p in inputs],
-            owned,
             directory=directory,
-            exclusive=not saved,
+            replacing=bool(saved),
         )
-        if isinstance(config, PreprocessorModel) and not config.indexed_output_path:
-            for path in window_destinations(config):
-                if saved and path.name == f"{window_name(config)}-temp":
-                    continue
-                if path.exists() and (not saved or saved.get("outputs")):
-                    unowned = [p for p in files_under([path]) if str(p) not in owned]
-                    if unowned:
-                        raise FileExistsError(
-                            f"Unowned preprocessing output: {brief(unowned)}"
-                        )
         show(decision)
         if preview:
             if lineage and lineage.plan.overview:
@@ -498,7 +461,7 @@ def reconcile(
             publication_notice(
                 config.run.project_root,
                 [dest],
-                members=owned,
+                members=[project.path(p) for p in saved.get("outputs", ())],
                 recorded=[dest] if saved.get("outputs") else [],
             )
             return
@@ -511,73 +474,34 @@ def reconcile(
             "seed": reproducibility.seed if reproducibility else None,
             "inputs": inputs,
         }
-        # Preserve partial work for an unchanged interrupted computation.
-        reset = not saved or decision.reason != "interrupted preprocessing"
-        if (
-            reproducibility
-            and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
-        ):
-            from sequifier.config.naming import resolve_run_seed
-
-            record["seed"] = reproducibility.seed = (
-                resolve_run_seed("random") if reset else saved["seed"]
-            )
-        discard_partial = reset or getattr(config, "reprocess", False)
-        if not reset and decision.warnings:
-            values = saved["settings"]["resolved"]
-            config = type(config).model_validate(
-                {**values, "run": {**values["run"], "project_root": str(project.root)}}
-            )
-            if producing_seed := getattr(config.run, "reproducibility", None):
-                producing_seed.seed = saved["seed"]
+        if decision.warnings and saved:
             record["settings"] = saved["settings"]
-        if reset or not decision.warnings:
+        else:
             record["settings"]["resolved"] = portable_settings(
                 config.model_dump(mode="json"), project
             )
-        if isinstance(config, PreprocessorModel) and windows:
-            config = config.model_copy()
-            config._owned_window_outputs = {Path(path) for path in owned}
-        if windows or directory:
-            scratch = (
-                project.root / "data" / f"{window_name(config)}-temp"
+        replace_publication(config, execute, dest, inputs)
+        if directory:
+            metadata = dest / ("metadata.json" if windows else "dataset.json")
+            paths = (
+                list(window_outputs(config, metadata))
                 if windows
-                else partial_directory(stage)
+                else directory_members(dest)
             )
-            # Clear superseded work before a retry can see the new request's receipt.
-            if discard_partial and scratch.exists():
-                location = scratch.resolve()
-                if any(
-                    project.path(name).resolve().is_relative_to(location)
-                    for name in inputs
-                ):
-                    raise ValueError(
-                        f"Preprocessing workspace overlaps an input: {scratch}"
-                    )
-                shutil.rmtree(scratch)
-        pending = {**record, "owned": sorted(project.name(p) for p in owned)}
-        write_journal(project.root, record_path, pending)
-        if directory or (not windows and dest.exists()):
-            replace_publication(config, execute, dest, stage, record_path, pending)
-        else:
-            execute(config)
-            verify_inputs(config, inputs)
-        paths = [dest]
-        if directory:
-            paths = directory_members(dest)
-        elif windows:
-            paths = list(window_outputs(config, dest))
-        if directory:
             record["destination_observation"] = project.require([dest])[
                 project.name(dest)
             ]
+        else:
+            metadata = dest
+            paths = [dest]
         outputs = project.inventory(paths)
         if not outputs or not all(outputs.values()):
             raise ValueError(f"Preprocessing did not produce all outputs for {dest}")
-        metadata = dest / "metadata.json" if directory else dest
         if metadata.is_file():
             values = json.loads(metadata.read_bytes())
-            split_root = dest if directory else project.root
+            if values.get("format") == "sequifier.indexed-sequences":
+                values = values["metadata"]
+            split_root = dest if directory and not windows else project.root
             record["splits"] = [
                 name
                 for path in values.get("split_paths", ())

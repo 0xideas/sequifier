@@ -176,9 +176,6 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                             len(set(scores[i : i + phase.collection.group_size])) == 1
                             for i in range(0, len(scores), phase.collection.group_size)
                         ),
-                        "lengths": lengths,
-                        "cutoffs": cutoffs,
-                        "start_tokens": tokens,
                         "buffer_bytes": int(
                             strategy.sum(buffer.estimated_bytes if buffer else 0)
                         ),
@@ -203,6 +200,11 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             session.complete_update(
                 online=True,
                 final=groups == phase.budget.groups,
+                rollout_diagnostics={
+                    "lengths": lengths,
+                    "cutoffs": cutoffs,
+                    "start_tokens": tokens,
+                },
                 training=training_metrics,
                 evaluate=lambda: session.evaluate_online(adapter),
                 checkpoint=lambda: dict(
@@ -215,13 +217,12 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             )
             logger.debug(
                 "GRPO iteration {}: {} steps, collection {:.2f}s ({:.1f} steps/s), "
-                "update {:.2f}s, evaluation {:.2f}s",
+                "update {:.2f}s",
                 session.transaction,
                 executed,
                 collection_seconds,
                 executed / collection_seconds,
                 update_seconds,
-                record["evaluation_seconds"],
             )
     finally:
         try:
@@ -235,8 +236,8 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             "env_steps": env_steps,
         },
         {
-            **sequences.publish(),
             "reference_binding": context.reference_identity,
             "adapter": identity,
         },
+        collection=sequences,
     )

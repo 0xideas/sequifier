@@ -135,9 +135,8 @@ def setup_parser() -> ArgumentParser:
         nargs="+",
         help="Space-separated list of input columns (e.g. --input-columns col1 col2)",
     )
-    parser_infer.add_argument("--metadata-config-path", type=str)
 
-    for subparser in [parser_train, parser_infer, parser_hyperparameter_search]:
+    for subparser in [parser_train, parser_hyperparameter_search]:
         subparser.add_argument("--skip-metadata", action="store_true")
 
     parser_preprocess.add_argument(

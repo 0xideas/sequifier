@@ -1,49 +1,46 @@
 """Atomically export canonical episodes as raw Parquet shards."""
 
-import json
-import os
+from contextlib import nullcontext
+from itertools import islice
 from pathlib import Path
 
-import pyarrow as pa
-
-from sequifier.io.atomic import atomic_path
-from sequifier.io.preprocessing_workspace import preprocessing_workspace
 from sequifier.io.sequence import register_sequence_name, seed_metadata
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
-from sequifier.trajectory.sequence_output import arrival_table, publish_sequences
-from sequifier.trajectory.table_schema import cast_episode_table
-from sequifier.trajectory.tables import SEQUENCE_NAME_COLUMN
+from sequifier.trajectory.sequence_output import (
+    arrival_table,
+    arrival_tables,
+    write_sequence_manifest,
+    write_sequence_shard,
+)
 
 
-def episode_table(sequence, episode, layout, policy, *, first_position=None):
-    first_position = (
-        episode.first_position if first_position is None else first_position
-    )
-    rows = []
+def episode_rows(sequence, episode, layout, first_position):
     for offset in range(len(episode.actions) + 1):
         decision = episode.decision(offset - 1) if offset else None
-        rows.append(
-            layout.row(
-                {
-                    "sequenceId": sequence,
-                    "itemPosition": first_position + offset,
-                    "sequenceName": episode.episode_id,
-                    "groupId": episode.group_id,
-                },
-                episode.observation(offset),
-                episode.static_inputs,
-                action=decision.action if decision else episode.previous_action,
-                reward=decision.reward if decision else None,
-                terminated=decision.terminated if decision else None,
-                truncated=decision.truncated if decision else None,
-                masked=episode.observation_masks[offset],
-            )
+        row = layout.row(
+            {
+                "sequenceId": sequence,
+                "itemPosition": first_position + offset,
+                "sequenceName": episode.episode_id,
+                "groupId": episode.group_id,
+            },
+            episode.observation(offset),
+            episode.static_inputs,
+            action=decision.action if decision else episode.previous_action,
+            reward=decision.reward if decision else None,
+            terminated=decision.terminated if decision else None,
+            truncated=decision.truncated if decision else None,
+            masked=episode.observation_masks[offset],
         )
-    if episode.collection is not None:
-        for row, diagnostics in zip(rows, (None, *episode.collection), strict=True):
-            row["__collection"] = diagnostics
-    return arrival_table(rows, layout, policy)
+        if episode.collection is not None:
+            row["__collection"] = episode.collection[offset - 1] if offset else None
+        yield row
+
+
+def episode_table(sequence, episode, layout, policy):
+    rows = episode_rows(sequence, episode, layout, episode.first_position)
+    return arrival_table(list(rows), layout, policy)
 
 
 def import_sequences(config) -> Path:
@@ -56,21 +53,14 @@ def import_sequences(config) -> Path:
 def build_import(config):
     """Commit canonical columnar episodes as raw Parquet shards."""
     destination = (Path(config.project_root) / config.output_path).absolute()
-    with preprocessing_workspace(destination) as work:
-        _write_import(config, destination, work)
-    return destination / "manifest.json"
-
-
-def _write_import(config, destination, work):
-    import pyarrow.parquet as pq
-
+    destination.mkdir(parents=True)
     resolved_source = config.resolved_source()
     policy = config.resolved_policy(resolved_source)
     if (
         config.mask_column
         and not resolved_source.declaration.mask_column
         and not (resolved_source.manifest or {}).get("mask_column")
-        and resolved_source.kind == "table"
+        and resolved_source.view is None
     ):
         from dataclasses import replace
 
@@ -103,102 +93,76 @@ def _write_import(config, destination, work):
         aliases=resolved_source.declaration.action_columns
         or (resolved_source.manifest or {}).get("action_columns"),
     )
-    stage = work / "publication"
-    stage.mkdir()
-    tables, shards = [], []
+    names = {}
+    seeds = {}
+    metadata = {}
+    shards = []
 
-    names_by_id = {}
-    sequence_seeds = {}
-    seed_path = work / "sequence-seeds.json"
-    if seed_path.is_file():
-        sequence_seeds = json.loads(seed_path.read_text())
+    def tables(entries):
+        for index, reference in entries:
+            episode = reference.load()
+            seq = episode.sequence_id if episode.sequence_id is not None else index
+            register_sequence_name(names, seq, episode.episode_id)
+            if episode.context:
+                seeds[str(seq)] = seed_metadata(episode.context)
+            extra = [
+                name
+                for name in config.passthrough_columns
+                if name != "__collection" or episode.collection is None
+            ]
+            position = 0
+            auxiliary = None
+            rows = episode_rows(seq, episode, layout, 0)
+            for table in arrival_tables(rows, layout, policy):
+                if extra:
+                    if auxiliary is None:
+                        reserved = (
+                            set(table.column_names)
+                            | {ACTION_METADATA}
+                            | set(policy.actions)
+                            | set(policy.feedback)
+                        )
+                        if overlap := reserved.intersection(extra):
+                            raise ValueError(
+                                f"Passthrough columns overlap sequence fields: {sorted(overlap)}"
+                            )
+                        positions = range(
+                            episode.first_position,
+                            episode.first_position + len(episode.actions) + 1,
+                        )
+                        auxiliary = reference.source_columns(
+                            positions, extra
+                        ).to_arrow()
+                    for name in extra:
+                        table = table.append_column(
+                            name, auxiliary[name].slice(position, len(table))
+                        )
+                position += len(table)
+                yield table
 
-    def record_shard(path):
-        with pq.ParquetFile(path) as file:
-            ids = file.read(columns=["sequenceId"]).column(0).unique().to_pylist()
-            shards.append(
-                {
-                    "path": path.name,
-                    "rows": file.metadata.num_rows,
-                    "sequences": sorted(ids),
-                }
-            )
-
-    for path in sorted(work.glob("part-*.parquet")):
-        coordinates = pq.read_table(path, columns=["sequenceId", SEQUENCE_NAME_COLUMN])
-        for row in (
-            coordinates.group_by(["sequenceId", SEQUENCE_NAME_COLUMN])
-            .aggregate([])
-            .to_pylist()
-        ):
-            name = row[SEQUENCE_NAME_COLUMN]
-            register_sequence_name(names_by_id, row["sequenceId"], name)
-        record_shard(path)
-
-    def flush():
-        if tables:
-            shard_schema = pa.unify_schemas(
-                [table.schema for table in tables], promote_options="permissive"
-            )
-            table = pa.concat_tables(
-                [cast_episode_table(table, shard_schema) for table in tables]
-            )
-            path = work / f"part-{len(shards):05d}.parquet"
-            with atomic_path(seed_path) as temporary:
-                temporary.write_text(json.dumps(sequence_seeds))
-            with atomic_path(path) as temporary:
-                pq.write_table(table, temporary)
-            record_shard(path)
-            tables.clear()
-
-    completed = sum(len(shard["sequences"]) for shard in shards)
-    for index in range(completed, len(references)):
-        episode = references[index].load()
-        seq = episode.sequence_id if episode.sequence_id is not None else index
-        register_sequence_name(names_by_id, seq, episode.episode_id)
-        context = episode.context
-        if context:
-            sequence_seeds[str(seq)] = seed_metadata(context)
-        table = episode_table(seq, episode, layout, policy, first_position=0)
-        passthrough = [
-            name
-            for name in config.passthrough_columns
-            if name != "__collection" or name not in table.column_names
-        ]
-        if passthrough:
-            reference = references[index]
-            reserved = (
-                set(table.column_names)
-                | {ACTION_METADATA}
-                | set(policy.actions)
-                | set(policy.feedback)
-            )
-            if overlap := reserved.intersection(passthrough):
-                raise ValueError(
-                    f"Passthrough columns overlap sequence fields: {sorted(overlap)}"
-                )
-            auxiliary = reference.source_columns(
-                range(episode.first_position, episode.first_position + len(table)),
-                passthrough,
-            ).to_arrow()
-            for name in auxiliary.column_names:
-                column = auxiliary[name]
-                table = table.append_column(name, column)
-        tables.append(table)
-        if len(tables) == config.episodes_per_shard:
-            flush()
-    flush()
-    publish_sequences(
-        stage / "manifest.json",
-        shards,
+    entries = iter(enumerate(references))
+    while group := list(islice(entries, config.episodes_per_shard)):
+        shard, static_rows = write_sequence_shard(
+            destination / f"part-{len(shards):05d}.parquet",
+            tables(group),
+            policy.static_columns,
+            destination_scope=nullcontext,
+        )
+        shards.append(shard)
+        metadata.update(static_rows)
+    manifest = destination / "manifest.json"
+    write_sequence_manifest(
+        manifest,
+        layout,
         policy.observation_columns,
+        policy.static_columns,
+        shards,
+        metadata,
         {
             **resolved_source.provenance(),
             "policy_binding": policy.task_binding.model_dump(mode="json"),
-            **({"sequence_seeds": sequence_seeds} if sequence_seeds else {}),
+            **({"sequence_seeds": seeds} if seeds else {}),
         },
-        static=policy.static_columns,
-        layout=layout,
-        source_root=work,
+        destination_scope=nullcontext,
     )
-    os.rename(stage, destination)
+    return manifest

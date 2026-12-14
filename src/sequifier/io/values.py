@@ -13,6 +13,10 @@ DomainValue: TypeAlias = Annotated[
 ]
 
 
+def is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def numeric_scalar(value, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ValueError(f"{label} must be a finite numeric scalar, got {value!r}")

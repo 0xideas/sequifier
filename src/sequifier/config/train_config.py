@@ -133,6 +133,12 @@ DatasetPart = Annotated[
 ]
 
 
+def resolved_source_type(source: DatasetPart) -> str:
+    if isinstance(source, RolloutPhaseSource):
+        return "prepared" if source.preprocessing_config_path else "sequence"
+    return source.type
+
+
 class EvaluationMonitorSpecModel(SourceReference):
     metric: Literal["loss"] = "loss"
     direction: Literal["min", "max"] = "min"
@@ -627,6 +633,7 @@ class ResolvedSequifierConfig(ConfigModel):
     @beartype
     def validate_model_execution_plans(self):
         """Compile each route while validation errors still retain Pydantic context."""
+        self.run.logging.validate_interfaces(self.interfaces)
 
         for dataset in self.dataset_training.values():
             if dataset.model_interface not in self.interfaces:
@@ -1127,6 +1134,7 @@ _INLINE_METADATA_KEYS = {
     "static_features_path",
     "n_classes",
     "id_maps",
+    "categorical_label_types",
     "special_token_ids",
     "selected_columns_statistics",
     "normalize_real_columns",
@@ -1179,6 +1187,7 @@ def _inline_metadata(
             "preconditioning_image": values.get("preconditioning_image"),
             "n_classes": values.get("n_classes", {}),
             "id_maps": values.get("id_maps", {}),
+            "categorical_label_types": values.get("categorical_label_types", {}),
             "special_token_ids": values.get(
                 "special_token_ids", SPECIAL_TOKEN_IDS.ids_by_label
             ),
@@ -1477,14 +1486,8 @@ class DatasetTrainingSpecModel(ConfigModel):
     @property
     def uses_metadata_views(self):
         return not self.views and all(
-            self.prepared_source(source) for source in self.sources.values()
-        )
-
-    @staticmethod
-    def prepared_source(source):
-        return source.type == "prepared" or (
-            isinstance(source, RolloutPhaseSource)
-            and source.preprocessing_config_path is not None
+            resolved_source_type(source) == "prepared"
+            for source in self.sources.values()
         )
 
     @model_validator(mode="after")
@@ -1492,13 +1495,7 @@ class DatasetTrainingSpecModel(ConfigModel):
         for name in self.sources:
             _identifier(name, "Dataset source")
         if self.partition:
-            kinds = {
-                "sequence"
-                if isinstance(source, RolloutPhaseSource)
-                and not source.preprocessing_config_path
-                else source.type
-                for source in self.sources.values()
-            }
+            kinds = {resolved_source_type(source) for source in self.sources.values()}
             if kinds not in ({"sequence"}, {"preferences"}):
                 raise ValueError(
                     "A generated partition requires raw sequences or preference manifests"
@@ -1521,9 +1518,8 @@ class DatasetTrainingSpecModel(ConfigModel):
                     raise ValueError(
                         f"{name}: select train or validation from the partition"
                     )
-                if not self.partition and self.prepared_source(source) != (
-                    view.split is not None
-                ):
+                prepared = resolved_source_type(source) == "prepared"
+                if not self.partition and prepared != (view.split is not None):
                     raise ValueError(
                         f"{name}: a prepared source requires a metadata split; a whole source takes no split"
                     )
@@ -1607,15 +1603,19 @@ class SequifierConfig(ConfigModel):
             raise ValueError("run.execution.offline requires an offline policy phase")
         for name in self.environments:
             _identifier(name, "Environment")
+        terminal = active[-1]
+        if "best" in self.run.export.selections and (
+            terminal.evaluation is None or terminal.evaluation.monitor is None
+        ):
+            raise ValueError(
+                f"{terminal.name}: best export requires evaluation.monitor"
+            )
         for phase in self.phases.values():
             if isinstance(phase, (PPOPhaseConfig, GRPOPhaseConfig)):
-                evaluation = phase.evaluation
-                if evaluation is None:
-                    raise ValueError(f"phases.{phase.name}: evaluation is required")
-                for environment in (
-                    phase.collection.environment,
-                    evaluation.environment,
-                ):
+                environments = [phase.collection.environment]
+                if phase.evaluation:
+                    environments.append(phase.evaluation.environment)
+                for environment in environments:
                     if (
                         not isinstance(environment, str)
                         or environment not in self.environments
@@ -1623,13 +1623,6 @@ class SequifierConfig(ConfigModel):
                         raise ValueError(
                             f"phases.{phase.name}: select a named environment"
                         )
-            elif (
-                phase.algorithm in {"policy_imitation", "iql", "dpo"}
-                and not phase.data_sources.evaluation
-            ):
-                raise ValueError(
-                    f"phases.{phase.name}: select explicit evaluation source views"
-                )
         if self.actor_initialization == "history_only" and (
             not self.initialize_from
             or self.model is None

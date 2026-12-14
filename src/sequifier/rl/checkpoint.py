@@ -29,13 +29,14 @@ def validate_policy_weights(policy: Policy) -> None:
 def save_policy(
     policy: Policy, path: str | Path, *, metadata: dict | None = None
 ) -> None:
-    save_model_artifact(policy_model_artifact(policy, metadata=metadata), path)
+    provenance = {**(metadata or {}), "transfer": policy.transfer_report}
+    save_model_artifact(policy_model_artifact(policy, metadata=provenance), path)
 
 
 def policy_model_artifact(
     policy: Policy,
     *,
-    metadata: dict | None = None,
+    metadata: dict,
     weights: dict[str, torch.Tensor] | None = None,
 ) -> ModelArtifact:
     validate_policy_weights(policy)
@@ -47,10 +48,7 @@ def policy_model_artifact(
     return build_model_artifact(
         policy.network,
         policy.execution_config,
-        provenance={
-            **(metadata or {}),
-            "transfer": policy.transfer_report,
-        },
+        provenance=metadata,
         state_dict=weights,
     )
 
@@ -62,7 +60,6 @@ def load_policy(
     interface_name: str | None = None,
     binding=None,
     model=None,
-    metadata_config_path: str | Path | None = None,
 ) -> Policy:
     if isinstance(path, ResolvedInferenceModel):
         artifact, execution, interface_name = (
@@ -106,19 +103,6 @@ def load_policy(
     policy = Policy.from_network(network, execution, resolved)
     if original_parameters is not None:
         policy.transfer_report = attachment_report(policy, original_parameters)
-    if metadata_config_path is not None:
-        from sequifier.config.infer_config import validate_policy_metadata
-
-        validate_policy_metadata(execution, interface_name, metadata_config_path)
     validate_policy_weights(policy)
     policy.eval()
     return policy
-
-
-def publish_policy_model(config, artifact, graph_paths):
-    """Publish requested inference graphs and the canonical selected model."""
-    if graph_paths:
-        from sequifier.export.policy import export_policy_graphs
-
-        export_policy_graphs(config, artifact, graph_paths)
-    save_model_artifact(artifact, config.outputs.model_path)

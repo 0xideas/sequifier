@@ -150,6 +150,8 @@ class FittedFeatureTransform:
 
     @staticmethod
     def inferred_dtype(name, raw_dtype, maps, stats):
+        if isinstance(raw_dtype, (pl.List, pl.Array)):
+            raw_dtype = raw_dtype.inner
         if name in maps:
             return "Int64"
         if name in stats and not str(raw_dtype).startswith("Float"):

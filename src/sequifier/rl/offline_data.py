@@ -10,40 +10,48 @@ from sequifier.rl.offline_windows import ImitationWindows
 @dataclass
 class OfflineData:
     training: EpisodeDecisions
-    validation: EpisodeDecisions
+    validation: EpisodeDecisions | None
     validation_sizes: tuple[int, ...] = ()
     windows: ImitationWindows | None = field(default=None, init=False)
     decision_reason: str | None = field(default=None, init=False)
-    transitions: tuple[IQLTransitionDataset, IQLTransitionDataset] | None = field(
-        default=None, init=False
+    transitions: tuple[IQLTransitionDataset, IQLTransitionDataset | None] | None = (
+        field(default=None, init=False)
     )
 
     def prepare_transitions(self):
         if self.transitions is None:
             self.transitions = (
                 IQLTransitionDataset(self.training),
-                IQLTransitionDataset(self.validation),
+                IQLTransitionDataset(self.validation)
+                if self.validation is not None
+                else None,
             )
         return self.transitions
 
     @property
     def contract(self):
-        contract: list[dict] = [
-            {
-                "episodes": len(part.episode_ids),
-                "decisions": len(part),
-            }
-            for part in (self.training, self.validation)
-        ]
-        contract[1]["selection"] = self.validation.selection
+        training: dict = {
+            "episodes": len(self.training.episode_ids),
+            "decisions": len(self.training),
+        }
         if self.windows is not None:
-            contract[0]["training_view"] = self.windows.contract
+            training["training_view"] = self.windows.contract
         elif self.decision_reason is not None:
-            contract[0]["training_view"] = {
+            training["training_view"] = {
                 "mode": "decision",
                 "reason": self.decision_reason,
             }
-        return contract
+        validation = self.validation
+        return [
+            training,
+            {
+                "episodes": len(validation.episode_ids),
+                "decisions": len(validation),
+                "selection": validation.selection,
+            }
+            if validation is not None
+            else None,
+        ]
 
     def for_imitation(self, policy, attention, support):
         data = OfflineData(self.training, self.validation, self.validation_sizes)
@@ -60,19 +68,22 @@ class OfflineData:
 
     def validate(self, interface):
         for part in (self.training, self.validation):
-            part.validate_features()
-            part.validate_normalization(interface)
+            if part is not None:
+                part.validate_features()
+                part.validate_normalization(interface)
         if self.transitions is not None:
             for transitions in self.transitions:
-                transitions.validate_normalization(interface)
+                if transitions is not None:
+                    transitions.validate_normalization(interface)
 
 
 def prepare_offline(run, phase, catalog, cache, membership):
     # The cache belongs to one run: budgets and optimizers do not affect partitions.
+    evaluation = phase.data_sources.evaluation
     key = (
         "offline",
         tuple(ref.source for ref in phase.sources),
-        tuple(ref.source for ref in (phase.evaluation.sources or [])),
+        tuple(ref.source for ref in evaluation),
     )
     if key in cache:
         return cache[key]
@@ -131,13 +142,11 @@ def prepare_offline(run, phase, catalog, cache, membership):
         )
 
     training = select(phase.sources)
-    validation = select(phase.evaluation.sources, held_out=True)
-    for part in (training, validation):
-        validate_reward_coverage(part)
-    if not len(training) or not len(validation):
-        raise ValueError(
-            f"phases.{phase.name}: nonempty train and validation partitions required"
-        )
+    validation = select(evaluation, held_out=True) if evaluation else None
+    if not len(training):
+        raise ValueError(f"phases.{phase.name}: training partition must be nonempty")
+    if validation is not None and not len(validation):
+        raise ValueError(f"phases.{phase.name}: evaluation partition must be nonempty")
     data = OfflineData(training, validation, tuple(validation_sizes))
     cache[key] = data
     return data

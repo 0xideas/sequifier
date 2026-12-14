@@ -5,6 +5,7 @@ choosing the other action earns -1. An episode lasts eight actions by default.
 A random policy has expected return zero and the optimal return is the horizon.
 """
 
+import math
 import random
 
 from sequifier.contract_versions import ContractVersions
@@ -17,7 +18,6 @@ from sequifier.rl.environment import (
 
 
 class CategoricalControlAdapter(OnlineEnvironmentAdapterBase):
-    inference_isolated_snapshot = True
     implementation_id = (
         f"sequifier.categorical-control.v{ContractVersions.CATEGORICAL_CONTROL}"
     )
@@ -45,16 +45,19 @@ class CategoricalControlAdapter(OnlineEnvironmentAdapterBase):
         return OnlineResetResult({"cue": self.cue})
 
     def reset_from_observation(self, initial, seed):
+        cue = initial.observation.get("cue")
         if (
             set(initial.observation) != {"cue"}
-            or initial.observation["cue"] not in {-1.0, 1.0}
+            or not isinstance(cue, (int, float))
+            or not math.isclose(abs(cue), 1.0, rel_tol=1e-6)
             or initial.static_inputs
             or initial.units
         ):
             raise ValueError("control seed requires only a cue of -1 or +1")
         self.reset(seed)
-        self.cue = float(initial.observation["cue"])
-        return OnlineResetResult({"cue": self.cue})
+        # Echo the decoded seed exactly and keep the simulator state at ±1.
+        self.cue = math.copysign(1.0, cue)
+        return OnlineResetResult({"cue": cue})
 
     def create_group_start(self, seed):
         return {"cue": random.Random(seed).choice((-1.0, 1.0)), "horizon": self.horizon}

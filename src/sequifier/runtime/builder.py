@@ -25,7 +25,6 @@ from sequifier.artifacts.run_checkpoint import (
 )
 from sequifier.config.optimizer_config import OptimizerPlan
 from sequifier.evaluation.service import EvaluationService
-from sequifier.export.service import ExportService
 from sequifier.integration.callbacks import IntegrationManager
 from sequifier.model.factory import build_transformer_network, compile_unique_layers
 from sequifier.model.parameter_catalog import (
@@ -70,7 +69,6 @@ class TrainingRun:
     random: RandomStateManager
     integrations: IntegrationManager
     evaluation: EvaluationService
-    exporting: ExportService
     checkpoints: CheckpointService
     metrics: MetricsService
     loss: LossService
@@ -204,8 +202,9 @@ class RunBuilder:
         random_manager = RandomStateManager(execution.device)
         loader_state = LoaderStateService()
         restorer = CheckpointRestorer()
-        destination = checkpoint_path(config)
         checkpoint_model_name = log_model_name or config.model_name
+        store = RunCheckpointStore(config, checkpoint_model_name)
+        destination = store.latest_path
         if publication.native_resume is not None:
             loaded = restorer.load(
                 destination, config.project_root, envelope=publication.native_resume
@@ -304,9 +303,6 @@ class RunBuilder:
                 raise RuntimeError("Rank zero did not provide a run identity")
         state.run_id, state.session_id = identity.run_id, identity.session_id
 
-        from sequifier.export.preflight import ensure_export_preflight
-
-        ensure_export_preflight(config, strategy)
         network = build_transformer_network(
             config,
             device=torch.device("cpu")
@@ -323,7 +319,9 @@ class RunBuilder:
             from sequifier.artifacts.model_config import validate_execution_attachment
 
             validate_execution_attachment(
-                artifact.model_config.values, ModelExecution.from_config(config)
+                artifact.model_config.values,
+                ModelExecution.from_config(config),
+                phase_handoff=phase_offset > 0,
             )
             from sequifier.artifacts.model_config import load_attached_model_weights
 
@@ -467,9 +465,8 @@ class RunBuilder:
             random=random_manager,
             integrations=integrations,
             evaluation=EvaluationService(loss_service, precision=precision),
-            exporting=ExportService(config, execution.rank),
             checkpoints=CheckpointService(
-                RunCheckpointStore(config, checkpoint_model_name),
+                store,
                 strategy,
                 random_manager,
                 loader_state,
@@ -485,8 +482,7 @@ class RunBuilder:
         self._construct_loaders(run)
         if loaded is not None:
             restorer.restore_runtime(loaded, run)
-            for name, writer in run.metrics.writers.items():
-                writer.restore_positions(state.run_id, state.metric_positions[name])
+
         self._warm_up(run)
         if loaded is not None:
             restorer.restore_randomness(loaded, run)

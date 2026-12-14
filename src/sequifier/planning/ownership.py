@@ -4,7 +4,7 @@ import errno
 import fcntl
 import os
 import stat
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,11 +48,6 @@ class OutputCapture:
                 stamp.identity,
             )
             for path, stamp in changed.items()
-            if ".sequifier-locks" not in path.parts
-            and not (
-                path.name == "publish.lock"
-                and path.parent.name == ".sequifier-inference"
-            )
         ]
         yield self.config, self.search, entries
         self.before = after
@@ -211,28 +206,33 @@ def _remove(path, identity):
 
 
 def _remove_outputs(root, targets):
-    """Coordinate deletion with other projects publishing to the same destinations."""
-    from sequifier.io.atomic import destination_lock_path, file_lock
-
-    paths = [Path(os.path.abspath(root / name)) for name in targets]
-    primary = {destination_lock_path(path) for path in paths}
-    parents = {path.parent.resolve() for path in paths}
-    publishers = [
-        parent / ".sequifier-inference" / "publish.lock" for parent in sorted(parents)
-    ]
-    with ExitStack() as locks:
-        # Inference takes its primary lock before the per-directory publication locks.
-        for group in (sorted(primary), publishers):
-            for lock in group:
-                if lock.is_file() and not lock.is_symlink():
-                    locks.enter_context(file_lock(lock))
-        return sum(
-            _remove(Path(os.path.abspath(root / name)), targets[name])
-            for name in sorted(targets, key=len, reverse=True)
-        )
+    return sum(
+        _remove(Path(os.path.abspath(root / name)), targets[name])
+        for name in sorted(targets, key=len, reverse=True)
+    )
 
 
-def purge_outputs(root, config=None):
+def _training_history(root):
+    checkpoints = root / "checkpoints"
+    for pattern in ("*/runs", "*/*/runs"):
+        for history in checkpoints.glob(pattern):
+            if history.is_dir() and not history.is_symlink():
+                yield history
+                collections = (
+                    root
+                    / "rollouts"
+                    / history.parent.relative_to(checkpoints)
+                    / "collections"
+                )
+                if collections.is_dir():
+                    run_ids = {run.name for run in history.iterdir() if run.is_dir()}
+                    for phase in collections.iterdir():
+                        for run_id in run_ids:
+                            yield phase / run_id
+                            yield phase / f".building-{run_id}"
+
+
+def purge_outputs(root, config=None, *, replacement=False):
     """Remove recorded files and empty output directories for the selected configs."""
     root = Path(root).resolve(strict=True)
     database = database_path(root)
@@ -240,6 +240,7 @@ def purge_outputs(root, config=None):
     with _project_lock(root, fcntl.LOCK_EX):
         if not database.is_file():
             return 0
+        preserve = tuple(_training_history(root)) if replacement else ()
         project = ProjectFiles(root)
         with connection(root, write=True) as db:
             if config:
@@ -262,17 +263,23 @@ def purge_outputs(root, config=None):
                 if row["config"] in owners or row["search"] in owners:
                     deliver_receipt(db, project, row)
             targets = {}
+            retained = []
             for name, owner, search, stamp in db.execute(
                 "SELECT path, config, search, stamp FROM artifacts UNION ALL "
                 "SELECT path, config, search, stamp FROM unfinished_models"
             ):
                 if owner in owners or search in owners:
-                    current = _stamp(project.path(name))
+                    path = project.path(name)
+                    if any(path.is_relative_to(location) for location in preserve):
+                        retained.append((name, owner, search, stamp))
+                        continue
+                    current = _stamp(path)
                     if current and current.identity == stamp:
                         targets[name] = stamp
             removed = _remove_outputs(root, targets)
             selected = [(owner, owner) for owner in owners]
             db.executemany("DELETE FROM artifacts WHERE config=? OR search=?", selected)
+            own(db, retained)
             db.executemany(
                 "DELETE FROM unfinished_models WHERE config=? OR search=?", selected
             )

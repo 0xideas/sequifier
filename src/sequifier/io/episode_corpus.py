@@ -15,6 +15,8 @@ from sequifier.trajectory.tables import IndexedEpisodeTable, TableEpisodeReferen
 def _load(source) -> SequenceEpisode:
     if isinstance(source, SequenceEpisode):
         return type(source).model_validate(source.model_dump())
+    if isinstance(source, TableEpisodeReference):
+        return source.load(compact_media=True)
     return source.load()
 
 
@@ -70,65 +72,6 @@ def episode_metadata(episode, config):
     )
 
 
-def episode_projection(reader, policy):
-    """Inputs that determine decoded episode rows and action validation."""
-    source = reader.source
-    context = policy.context_length
-    if isinstance(reader.table, IndexedEpisodeTable):
-        table = reader.table
-        # Complete episodes and leading fragments never trim a left-hand prefix.
-        if all(
-            low <= table.view.dataset["sequences"][str(seq)]["position"] + 1
-            for seq, (low, _) in table.ranges.items()
-        ):
-            context = None
-    return {
-        "observations": policy.observation_columns,
-        "static": policy.static_columns,
-        "actions": {k: v.model_dump(mode="json") for k, v in policy.actions.items()},
-        "action_order": policy.action_columns,
-        "return_conditioned": policy.return_conditioned,
-        "return_horizon": policy.returns.finite_horizon
-        if policy.return_conditioned
-        else None,
-        "encoding": policy.input_encoding,
-        "context": context,
-        "mask": reader.mask_column or policy.raw_mask_column,
-        "mapping": reader.action_mapping,
-        "namespace": source.episode_namespace,
-        "end": source.episode_end,
-        "source_encoding": None if reader.prepared else source.encoding,
-    }
-
-
-def source_metadata(source, readers, policy):
-    if not isinstance(source, ResolvedSequenceSource) or not readers:
-        return [episode_metadata(_load(reader), policy) for reader in readers]
-    reader = readers[0]
-    key = episode_projection(reader, policy)
-    saved = None
-    from sequifier.planning.artifacts import comparison
-
-    if isinstance(reader.table, IndexedEpisodeTable) and not comparison.get().strict:
-        saved = next(
-            (
-                entry["rows"]
-                for entry in reader.table.view.view.get("policy_episodes", ())
-                if entry["projection"] == key
-            ),
-            None,
-        )
-    if saved is not None:
-        rows = [EpisodeMetadata(**row) for row in saved]
-        if [row.sequence_id for row in rows] != [
-            reader.sequence_id for reader in readers
-        ]:
-            raise ValueError("Policy episode index differs from its source")
-        return rows
-    rows = [episode_metadata(_load(reader), policy) for reader in readers]
-    return rows
-
-
 class EpisodeCorpus:
     """Own one bounded decoded cache over immutable source records."""
 
@@ -152,16 +95,14 @@ class EpisodeCorpus:
         self.records = records if records is not None else self._index(sources, config)
 
     def _index(self, sources, config):
-        readers, records = [], []
+        readers = []
         for source in sources:
             if isinstance(source, (SequenceSourceConfig, ResolvedSequenceSource)):
-                selected = source_episodes(source, config)
+                readers.extend(source_episodes(source, config))
             else:
-                selected = [source]
-            rows = source_metadata(source, selected, config)
-            readers.extend(selected)
-            records.extend(rows)
-        return EpisodeRecords(tuple(readers), tuple(records))
+                readers.append(source)
+        records = tuple(episode_metadata(_load(reader), config) for reader in readers)
+        return EpisodeRecords(tuple(readers), records)
 
     def __len__(self):
         return len(self.records.sources)
@@ -170,10 +111,7 @@ class EpisodeCorpus:
         return self.cache.get(index, self._load_episode)
 
     def _load_episode(self, index):
-        source = self.records.sources[index]
-        if isinstance(source, TableEpisodeReference):
-            return source.load(compact_media=True)
-        return _load(source)
+        return _load(self.records.sources[index])
 
     def view(self):
         return EpisodeView([(self, i) for i in range(len(self))])

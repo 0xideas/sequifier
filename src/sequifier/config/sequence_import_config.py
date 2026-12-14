@@ -4,13 +4,10 @@ import json
 from pathlib import Path
 from typing import Generic, Literal, TypeVar
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 
 from sequifier.config.cardinality import CardinalityLimitModel
-from sequifier.config.column_names import (
-    validate_column_names,
-    validate_policy_column_types,
-)
+from sequifier.config.column_names import normalize_column_dtypes, validate_column_names
 from sequifier.config.command_ownership import (
     CommandRunSettings,
     PreprocessingRunSettings,
@@ -40,7 +37,9 @@ def select_policy_input(values, path, *, source_format=None):
         if isinstance(run, CommandRunSettings)
         else run.get("project_root", ".")
     )
-    location = Path(root) / path
+    from sequifier.config.metadata import INDEXED_DATASET_FORMAT, indexed_reference
+
+    location, _ = indexed_reference(Path(root) / path)
     if location.is_dir() and values.get("operation") == "prepare_policy":
         from sequifier.preprocess import _folder_input_files
 
@@ -50,7 +49,7 @@ def select_policy_input(values, path, *, source_format=None):
                 "Policy preprocessing folders require read_format: csv or parquet"
             )
         static = values.get("static_data_path") or source.get("static_data_path")
-        output = values.get("indexed_output_path") or values.get("output_path")
+        output = values.get("output_path")
         paths = _folder_input_files(
             str(location),
             read_format,
@@ -88,22 +87,17 @@ def select_policy_input(values, path, *, source_format=None):
             source.pop(key, None)
     else:
         source["paths"] = [str(path)]
-        if source_format == "sequifier.sequence-view":
-            from sequifier.io.indexed_sequences import IndexedView
-
+        if source_format == INDEXED_DATASET_FORMAT:
             source["format"] = "prepared"
-            source.setdefault(
-                "metadata_config_path", str(IndexedView.load(location).metadata_path)
-            )
 
 
 class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
     run: CommandRun
+    output_path: str = Field(min_length=1)
     source: SequenceSourceConfig
     policy_binding: PolicyBinding
     initialize_from: str | None = None
     model_interface: str | None = None
-    reprocess: bool = False
 
     @model_validator(mode="after")
     def validate_interface_source(self):
@@ -164,7 +158,6 @@ class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
 
 class SequenceImportConfig(EpisodeSourceConfig[CommandRunSettings]):
     run: CommandRunSettings = Field(default_factory=CommandRunSettings)
-    output_path: str = Field(min_length=1)
     operation: Literal["import_sequences"]
     passthrough_columns: list[str] = Field(default_factory=list)
     episodes_per_shard: int = Field(default=64, gt=0)
@@ -190,11 +183,10 @@ class PreparePolicyConfig(
     EpisodeSourceConfig[PreprocessingRunSettings], SequencePreprocessingSettings
 ):
     run: PreprocessingRunSettings = Field(default_factory=PreprocessingRunSettings)
-    indexed_output_path: str = Field(
-        min_length=1,
-        validation_alias=AliasChoices("indexed_output_path", "output_path"),
-    )
+    _published_directory: Path | None = PrivateAttr(default=None)
+
     operation: Literal["prepare_policy"]
+    embed_media: bool = False
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     selected_columns: list[str] | None = None
     static_data_path: str | None = None
@@ -217,14 +209,10 @@ class PreparePolicyConfig(
     mask_column: str | None = Field(default=None, min_length=1)
     indexed_passthrough: list[str] = Field(default_factory=list)
 
-    @staticmethod
-    def execution_exclusion():
-        return {"run": {"execution": {"data_loading": {"num_workers": True}}}}
-
     @field_validator("column_data_types")
     @classmethod
     def validate_dtypes(cls, values, info):
-        return validate_policy_column_types(
+        return normalize_column_dtypes(
             values,
             temporal_columns=(
                 info.data.get("split_column"),
@@ -380,19 +368,22 @@ class PreparePolicyConfig(
                 and name not in observed
             }
         )
-        real_columns = {
-            *(self.real_columns or ()),
-            *self.static_real_columns,
-            *(name for name, role in action_roles.items() if role == "real"),
-        }
-        for name in real_columns:
-            if (
-                self.column_data_types
-                and name in self.column_data_types
-                and self.column_data_types[name] != "Float32"
-            ):
+        from sequifier.config.column_names import validate_feature_rules
+
+        validate_feature_rules(
+            self.categorical_columns,
+            self.real_columns,
+            self.static_categorical_columns,
+            self.static_real_columns,
+            self.column_data_types,
+            self.cardinality_config,
+            self.use_precomputed_maps,
+        )
+        for name, role in action_roles.items():
+            dtype = (self.column_data_types or {}).get(name)
+            if dtype and dtype.startswith("Float") != (role == "real"):
                 raise ValueError(
-                    f"column_data_types.{name}: policy real columns require Float32"
+                    f"column_data_types.{name} differs from its declared {role} action type"
                 )
         names = self.indexed_passthrough
         if len(set(names)) != len(names) or set(names) & {
@@ -407,10 +398,6 @@ class PreparePolicyConfig(
         # cardinality against resolved observation/static columns during preparation.
         if limited & set(self.policy_binding.feedback):
             raise ValueError("cardinality_config cannot change feedback vocabularies")
-        if limited & set(self.real_columns or ()) or (
-            self.categorical_columns and limited - set(self.categorical_columns)
-        ):
-            raise ValueError("cardinality_config must select categorical features")
         self.validate_split_method()
         self.validate_window_placement()
         return self

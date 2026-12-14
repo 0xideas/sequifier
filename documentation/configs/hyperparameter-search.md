@@ -111,7 +111,7 @@ Intermediate values come from the final phase. Policy trials report at phase-loc
 iteration numbers, so changing the length of an earlier phase does not shift the
 pruner’s comparison points. Unavailable evaluations, such as a return with no
 completed episodes, supply no intermediate value. The default objective requires
-a finite selected metric in the final phase’s report. The phase’s `best` or `last`
+a finite selected metric in the run manifest’s final phase summary. The phase’s `best` or `last`
 handoff determines which actor and score are selected.
 
 All trials using the default objective must select the same metric and evaluation

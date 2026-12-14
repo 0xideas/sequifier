@@ -8,15 +8,15 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
-from sequifier.config.image_config import bind_image_paths
+from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
-from sequifier.io.categorical import is_hash_bucket_label
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
     is_indexed_view,
 )
+from sequifier.io.media_preparation import MediaBinding
 
 
 def is_sequence_input(path, read_format):
@@ -25,19 +25,39 @@ def is_sequence_input(path, read_format):
     )
 
 
+def prediction_static_fields(config, metadata, *, recorded=False):
+    """Select numeric or categorical static inputs and an inline rollout prefix."""
+    from sequifier.io.indexed_sequences import PREFIX_IMAGE
+
+    selected = getattr(config, "static_columns", None)
+    if selected is None:
+        selected = metadata.static_columns
+    columns = [name for name in selected if name != PREFIX_IMAGE]
+    if (
+        recorded
+        and metadata.preconditioning_image
+        and not (config.image_paths or config.preconditioning_image_paths)
+    ):
+        columns.append(PREFIX_IMAGE)
+    return columns
+
+
 def prepare_inference(config):
     from sequifier.planning.preprocessing import reconcile
 
     reconcile(config, build_inference_dataset, preview=False)
     return IndexedView.load(
-        Path(config.run.project_root) / config.output_path / "predict.split.json"
+        Path(config.run.project_root) / config.output_path / "dataset.json#predict"
     )
 
 
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
+    metadata_path = root / config.metadata_config_path
+    metadata = load_dataset_metadata(str(metadata_path))
     return _prepare_inference(
         config,
+        metadata=metadata,
         root=root,
         raw_path=root / config.preprocessing_data_path,
         destination=root / config.output_path,
@@ -53,6 +73,7 @@ def _prepare_inference(
     config,
     *,
     root,
+    metadata,
     raw_path,
     destination,
     read_format,
@@ -61,16 +82,12 @@ def _prepare_inference(
     optional_passthrough,
     num_workers=1,
     sequence_table=None,
+    transient=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
+    from sequifier.trajectory.sequence_output import ArrivalProjection
+    from sequifier.trajectory.tables import scan_tables
 
-    metadata_path = root / config.metadata_config_path
-    original_contents = metadata_path.read_bytes()
-    metadata = load_dataset_metadata(str(metadata_path))
-    if metadata_path.read_bytes() != original_contents:
-        raise ValueError(
-            "The original preprocessing metadata changed during preparation"
-        )
     persisted_mask = metadata.raw_mask_column
     if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
         raise ValueError("mask_column differs from the original preprocessing metadata")
@@ -81,6 +98,16 @@ def _prepare_inference(
         with supervised_manifest_input(
             raw_path,
             mask_column=mask_column,
+            direct=not (
+                config.image_paths
+                or config.preconditioning_image_paths
+                or metadata.time_alignment_column
+            ),
+            static_fields=(
+                []
+                if config.static_data_path
+                else prediction_static_fields(config, metadata, recorded=True)
+            ),
         ) as table:
             return _prepare_inference(
                 config,
@@ -93,38 +120,49 @@ def _prepare_inference(
                 optional_passthrough=optional_passthrough,
                 num_workers=num_workers,
                 sequence_table=table,
+                transient=transient,
+                metadata=metadata,
             )
     read_format = read_format or raw_path.suffix.lower().lstrip(".")
     if read_format not in {"csv", "parquet"}:
         raise ValueError("Fresh raw folders require read_format: csv or parquet")
-    static_path = (
-        str(root / config.static_data_path) if config.static_data_path else None
+    configured_static = (
+        root / config.static_data_path if config.static_data_path else None
     )
+    static_columns = prediction_static_fields(config, metadata)
+    static_fields = prediction_static_fields(
+        config, metadata, recorded=sequence_table is not None
+    )
+    static_path = configured_static if static_fields else None
     manifest = None
     if sequence_table is not None:
         raw_path, manifest, recorded_static = sequence_table
-        if static_path is None and recorded_static is not None:
-            static_path = str(recorded_static)
-    files = (
-        [str(raw_path)]
-        if raw_path.is_file()
-        else _folder_input_files(
-            str(raw_path),
-            read_format,
-            (static_path, getattr(config, "_published_directory", None) or destination),
+        static_path = static_path or recorded_static
+    if static_columns and static_path is None:
+        raise ValueError(
+            "Raw inference with static model inputs requires a static data table"
         )
-    )
-    if not files:
-        raise ValueError("Fresh data requires at least one input file")
-    scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
-    schemas = [scan(file).collect_schema() for file in files]
+    if isinstance(raw_path, ArrivalProjection):
+        files = []
+        schemas = [raw_path.apply(scan_tables(raw_path.paths)).collect_schema()]
+    else:
+        files = (
+            [str(raw_path)]
+            if raw_path.is_file()
+            else _folder_input_files(
+                str(raw_path),
+                read_format,
+                (
+                    configured_static,
+                    getattr(config, "_published_directory", None) or destination,
+                ),
+            )
+        )
+        if not files:
+            raise ValueError("Fresh data requires at least one input file")
+        scan = pl.scan_csv if read_format == "csv" else pl.scan_parquet
+        schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
-    from sequifier.io.sequence import DOMAIN_OBSERVATIONS, DOMAIN_STATIC
-
-    if any(
-        {DOMAIN_OBSERVATIONS, DOMAIN_STATIC}.intersection(schema) for schema in schemas
-    ):
-        raise ValueError("Fresh data uses reserved rollout seed column names")
     required_columns = set(required_columns)
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
@@ -161,6 +199,11 @@ def _prepare_inference(
         .startswith(("date", "datetime"))
     ]
     if manifest is not None:
+        if (
+            set(manifest["action_columns"].values()).intersection(temporal_columns)
+            and INCOMING_ACTION_PRESENT not in temporal_columns
+        ):
+            passthrough.add(INCOMING_ACTION_PRESENT)
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
         raise ValueError(
@@ -170,11 +213,7 @@ def _prepare_inference(
         raise ValueError("sequenceId must contain non-null integers")
     input_layouts = metadata.depth_layouts.relevant_layouts(temporal_columns)
     depth = bool(input_layouts)
-    media_columns = {
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
-    }
+    media_columns = image_columns(metadata.image_sources)
     inline_media = False
     if (
         sequence_table is not None
@@ -182,7 +221,6 @@ def _prepare_inference(
         and not (config.image_paths or config.preconditioning_image_paths)
     ):
         from sequifier.io.indexed_sequences import PREFIX_IMAGE
-        from sequifier.trajectory.tables import scan_tables
 
         prefix_available = metadata.preconditioning_image is None or (
             static_path
@@ -196,30 +234,29 @@ def _prepare_inference(
             for name, physical in manifest.get("action_columns", {}).items()
             if physical in available
         }
-    if sequence_table is not None and (depth or inline_media):
-        _prepare_structured_rollout(
+    if sequence_table is not None and (
+        isinstance(raw_path, ArrivalProjection) or depth or inline_media
+    ):
+        return _prepare_structured_rollout(
             raw_path,
             static_path,
             destination,
-            original_contents,
             metadata,
             temporal_columns,
             passthrough,
             mask_column,
             inline_media,
-            static_columns=getattr(config, "static_columns", None),
+            static_columns=static_columns,
             sequence_provenance=sequence_provenance,
+            transient=transient,
         )
-        return IndexedView.load(destination / "predict.split.json")
     image_sources, prefix = bind_image_paths(
         metadata.image_sources,
         metadata.preconditioning_image,
         config.image_paths,
         config.preconditioning_image_paths,
     )
-    with IndexedSequenceWriter(destination) as writer:
-        snapshot = writer.root / "original-metadata.json"
-        snapshot.write_bytes(original_contents)
+    with IndexedSequenceWriter(destination, transient=transient) as writer:
         options = PreprocessorModel.model_validate(
             {
                 "run": {
@@ -232,7 +269,6 @@ def _prepare_inference(
                     },
                 },
                 "preprocessing_data_path": str(raw_path),
-                "metadata_config_path": str(snapshot),
                 "read_format": read_format,
                 "write_format": "pt" if depth else "parquet",
                 "merge_output": not depth,
@@ -242,7 +278,9 @@ def _prepare_inference(
                 },
                 "max_target_offset": metadata.max_target_offset,
                 "normalize_real_columns": metadata.normalize_real_columns,
-                "static_data_path": static_path,
+                "static_data_path": str(static_path)
+                if static_path and static_columns
+                else None,
                 "depth_layouts": input_layouts,
                 "image_sources": image_sources,
                 "preconditioning_image": prefix,
@@ -254,8 +292,11 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        Preprocessor(options).prepare_prediction(writer, sequence_provenance)
-    return IndexedView.load(destination / "predict.split.json")
+        metadata = metadata.model_copy(update={"static_columns": static_columns})
+        Preprocessor(options, input_files=files).prepare_prediction(
+            writer, sequence_provenance, metadata
+        )
+    return writer.prediction_view()
 
 
 def encode_seed_context(payload, metadata, observations):
@@ -271,6 +312,8 @@ def encode_seed_context(payload, metadata, observations):
         for name in observations
         if name in metadata.column_data_types and name in rows.columns
     ]
+    if not active:
+        return payload
     encoded, fitted = _encode_recorded_features(rows, active, metadata)
     encoded = _mask_features(
         encoded,
@@ -293,99 +336,88 @@ def _encode_recorded_features(rows, columns, metadata):
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
-    encoded = rows.with_columns(
-        _encoded_observation(
-            rows,
+
+    def encode(name):
+        dtype = rows.schema[name]
+        transform = fitted.column_transform(
             name,
-            layouts,
-            fitted.column_transform(
-                name,
-                rows.schema[name].inner
-                if layouts.is_deep_column(name)
-                else rows.schema[name],
-                metadata.normalize_real_columns,
-                metadata.cardinality_config,
-            ),
+            dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
+            metadata.normalize_real_columns,
+            metadata.cardinality_config,
         )
-        for name in columns
-    )
-    return encoded, fitted
+        if dtype == pl.Null:
+            output = transform.output_dtype
+            return pl.lit(
+                None, dtype=pl.List(output) if layouts.is_deep_column(name) else output
+            ).alias(name)
+        return _encoded_observation(rows, name, layouts, transform)
+
+    return rows.with_columns(encode(name) for name in columns), fitted
 
 
 def _prepare_structured_rollout(
     source,
     static_path,
     destination,
-    original,
     metadata,
     columns,
     passthrough,
     mask_column,
     inline_media,
     *,
-    static_columns=None,
+    static_columns,
     sequence_provenance=None,
+    transient=False,
 ):
     from sequifier.config.depth_layout import depth_mask_metadata_key
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
     from sequifier.io.policy_preprocessing import _mask_features
-    from sequifier.io.sequence import (
-        DOMAIN_OBSERVATIONS,
-        DOMAIN_STATIC,
-        with_domain_record,
-    )
-    from sequifier.trajectory.tables import IndexedTable, observation_mask, scan_tables
+    from sequifier.io.sequence import select_static_rows
+    from sequifier.trajectory.sequence_output import ArrivalProjection
+    from sequifier.trajectory.tables import IndexedTable, scan_tables
 
     if (metadata.image_sources or metadata.preconditioning_image) and not inline_media:
         raise ValueError(
             "Structured rollout preparation requires the recorded image inputs"
         )
     layouts = metadata.depth_layouts.relevant_layouts(columns)
-    extra = [depth_mask_metadata_key(name) for name in layouts.root]
-    extra.extend(
-        key
-        for name in metadata.image_sources
-        for key in (f"__image:{name}", f"__image_mask:{name}")
+    extra = image_columns(metadata.image_sources) | {
+        depth_mask_metadata_key(name) for name in layouts.root
+    }
+    projection = (
+        source
+        if isinstance(source, ArrivalProjection)
+        else ArrivalProjection((source,), {}, None)
     )
-    scan = pl.scan_parquet(source)
-    mask = observation_mask(scan, mask_column)
-    schema = scan.collect_schema()
+    scan = scan_tables(projection.paths)
+    schema = projection.apply(scan).collect_schema()
     required = {*extra, *columns, *passthrough}
+    if mask_column:
+        required.add(mask_column)
     if missing := required - set(schema.names()):
         raise ValueError(f"Rollout lacks structured input columns: {sorted(missing)}")
-    data = scan
-    if mask_column:
-        data = data.with_columns(mask.alias(mask_column))
-        required.add(mask_column)
-    data = data.select("sequenceId", "itemPosition", *sorted(required))
-    table = IndexedTable(data.sort("itemPosition"), "sequenceId")
-    static = scan_tables((Path(static_path),)).collect() if static_path else None
-    if static_columns is None:
-        static_columns = metadata.static_columns
-    if static_columns or metadata.preconditioning_image:
-        required_static = [
-            *static_columns,
-            *([PREFIX_IMAGE] if metadata.preconditioning_image else []),
-        ]
-        if static is None or set(required_static) - set(static.columns):
+    selected = ["sequenceId", "itemPosition", *sorted(required)]
+    physical = projection.physical_columns(selected)
+    table = IndexedTable(scan.select(physical), "sequenceId", paths=projection.paths)
+    required_static = [
+        *static_columns,
+        *([PREFIX_IMAGE] if metadata.preconditioning_image else []),
+    ]
+    static = None
+    if required_static:
+        if static_path is None:
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
-        if static["sequenceId"].n_unique() != len(static) or not set(
-            table.ranges
-        ) <= set(static["sequenceId"]):
-            raise ValueError("Static rollout inputs require one row per sequence")
-        static = with_domain_record(
-            static.select("sequenceId", *required_static), static_columns, DOMAIN_STATIC
-        )
+        source = scan_tables((Path(static_path),))
+        if set(required_static) - set(source.collect_schema().names()):
+            raise ValueError(f"Rollout lacks static input columns: {required_static}")
+        static = source.select("sequenceId", *required_static).collect()
+        static = select_static_rows(static, table.ranges)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
-    with IndexedSequenceWriter(destination) as writer:
-        snapshot = writer.root / "original-metadata.json"
-        snapshot.write_bytes(original)
+    with IndexedSequenceWriter(destination, transient=transient) as writer:
         if static is not None:
-            writer.write_static(static)
+            writer.add_static(static)
         for sequence in table.ranges:
-            rows = with_domain_record(
-                table.load(sequence), columns, DOMAIN_OBSERVATIONS
-            )
+            rows = projection.apply(table.load(sequence)).select(selected)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
             actions = set(
                 (sequence_provenance or {}).get("action_columns", {}).values()
@@ -417,9 +449,6 @@ def _prepare_structured_rollout(
         writer.publish(
             {
                 **dict(metadata),
-                "split_paths": ["predict.split.json"],
-                "split_names": ["predict"],
-                "indexed_views": ["predict"],
                 "prediction_aligned_splits": [],
                 "fit_split_indices": [],
                 "window_lengths": None,
@@ -430,61 +459,32 @@ def _prepare_structured_rollout(
                 "indexed_curriculum_columns": [],
                 "indexed_passthrough": sorted(passthrough),
                 "indexed_derived_features": [],
+                "indexed_column_aliases": {},
                 "depth_layouts": layouts,
                 "static_columns": static_columns,
                 "static_features_path": "static.parquet"
                 if static is not None
                 else None,
-                "indexed_inline_media": inline_media,
                 "raw_mask_column": mask_column,
-                "image_sources": {
-                    name: config.compatibility_signature()
-                    for name, config in metadata.image_sources.items()
-                },
-                "preconditioning_image": prefix.model_copy(
-                    update={
-                        "paths": None,
-                        "view_names": sorted(prefix.views),
-                    }
-                )
-                if prefix
-                else None,
+                **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
-            original_metadata=snapshot,
             provenance=sequence_provenance,
+            prediction=True,
         )
+    return writer.prediction_view()
 
 
-def resolve_inference_view(config, *, skip_metadata=False):
+def resolve_inference_view(config):
     path = Path(config.project_root) / config.data_path if config.data_path else None
     view = IndexedView.load(path) if is_indexed_view(path) else None
-    if config.input_layout == "raw":
-        if view is not None or path is None:
-            raise ValueError("Raw inference requires a fresh raw data_path")
-        if skip_metadata or not config.metadata_config_path:
-            raise ValueError("Raw inference requires the original metadata_config_path")
+    if config.input_layout == "raw" and (view is not None or path is None):
+        raise ValueError("Raw inference requires a fresh input.path")
     if config.input_layout == "indexed" and path is not None and view is None:
         raise ValueError("Indexed inference requires an indexed split manifest")
     if view is not None:
-        if skip_metadata:
-            raise ValueError(
-                "Indexed inference requires original preprocessing metadata"
-            )
         view.validate_resources()
     return view
-
-
-def original_metadata_path(config, view):
-    if view is not None:
-        return (
-            view.original_metadata_path
-            if view.view["view"] == "predict"
-            else view.metadata_path
-        )
-    if config.metadata_config_path:
-        return Path(config.project_root) / config.metadata_config_path
-    return None
 
 
 @contextmanager
@@ -499,6 +499,8 @@ def fresh_view_from_raw(
             root=root,
             raw_path=raw_path,
             destination=Path(temporary) / "dataset",
+            transient=True,
+            metadata=config.dataset_metadata,
             read_format=config.read_format
             if raw_path.is_dir() or config.read_format == "sequence"
             else None,
@@ -524,28 +526,13 @@ def write_policy_metadata(config):
     model = ResolvedInferenceModel.load(
         str(path), interface_name=config.model_interface, task="policy"
     )
-    execution, name = model.execution, model.interface_name
-    assert execution is not None and name is not None
-    interface = execution.interface(name)
+    interface = model.execution.interface(model.interface_name)
     if interface.policy is None:
-        raise ValueError("Metadata export requires a policy-bound model")
-    storage = execution.interface_storage.get(name)
-    metadata = interface.preprocessing_metadata(storage)
-    if any(
-        not metadata.cardinality_config.get(column, {}).get("hashing")
-        and any(is_hash_bucket_label(label) for label in mapping)
-        for column, mapping in metadata.id_maps.items()
-    ):
-        raise ValueError(
-            "Original preprocessing metadata is required for this actor's categorical hashing"
-        )
-    values = metadata.model_dump(mode="json")
-    values["split_names"] = []
-    values["split_paths"] = []
-    values["prediction_aligned_splits"] = []
-    values["split_index"] = None
-    values["window_lengths"] = None
+        raise ValueError("Expected a policy-bound model interface")
+    metadata = interface.preprocessing_metadata(
+        model.execution.interface_storage[model.interface_name], raw=True
+    )
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:
-        json.dump(values, stream, indent=2)
+        json.dump(metadata.model_dump(mode="json"), stream, indent=2)

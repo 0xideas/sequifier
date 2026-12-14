@@ -2,38 +2,24 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from stat import S_ISREG
 from typing import TYPE_CHECKING
 
 from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.trajectory.manifest import committed_member, read_sequence_manifest
 
 if TYPE_CHECKING:
-    from sequifier.io.images import ImageStore
+    from sequifier.io.indexed_sequences import IndexedView
 
 
-def committed_parquet_path(directory, entry):
-    if (
-        not isinstance(entry, dict)
-        or not isinstance(entry.get("path"), str)
-        or not entry["path"]
-    ):
-        raise ValueError("each manifest entry requires a nonempty path")
-    path = directory / entry["path"]
-    if Path(entry["path"]).is_absolute() or not path.resolve().is_relative_to(
-        directory.resolve()
-    ):
-        raise ValueError(f"Invalid manifest member: {entry['path']}")
-    stat = path.stat()
-    if not S_ISREG(stat.st_mode):
-        raise ValueError(f"Expected a committed Parquet file: {path}")
-    return path
-
-
-def _source_files(source, root, metadata, dependencies):
+def _source_files(source, root, metadata, dependencies, include_static):
     manifest = None
+    static_path = (
+        root / source.static_data_path
+        if include_static and source.static_data_path
+        else None
+    )
     if source.split is not None:
         index = metadata.named_split_index(source.split)
         paths = [root / metadata.split_paths[index]]
@@ -41,30 +27,20 @@ def _source_files(source, root, metadata, dependencies):
         paths = [root / path for path in source.paths]
     else:
         manifest_path = root / source.manifest_path
-        manifest = dependencies.read_json(manifest_path)
-        if not isinstance(manifest, dict):
-            raise ValueError("Source manifest must be a mapping")
-        manifest_format = manifest.get("format")
-        if manifest_format != "sequifier.sequence-data":
-            raise ValueError(f"Unsupported source manifest format {manifest_format!r}")
-
-        require_contract_version(
-            manifest_format,
-            manifest.get("version"),
-            ContractVersions.SEQUENCE_DATA_MANIFEST,
-        )
-        entries = manifest.get("shards")
-        if not isinstance(entries, list) or not entries:
-            raise ValueError("source manifest requires a nonempty shards list")
-        dependencies.sequences[str(manifest_path)] = [
-            e["path"] for e in [manifest["sequence_metadata"], *entries]
-        ]
+        manifest = read_sequence_manifest(manifest_path, dependencies)
+        directory = manifest_path.parent
         paths = [
-            committed_parquet_path(manifest_path.parent, entry) for entry in entries
+            committed_member(directory, shard["path"]) for shard in manifest["shards"]
         ]
+        metadata_entry = manifest.get("sequence_metadata")
+        static_path = (
+            committed_member(directory, metadata_entry["path"])
+            if include_static and metadata_entry is not None
+            else None
+        )
     if not paths or len({path.resolve() for path in paths}) != len(paths):
         raise ValueError("sources require nonempty, unique paths")
-    return paths, manifest
+    return paths, manifest, static_path
 
 
 @dataclass(frozen=True)
@@ -72,13 +48,11 @@ class ResolvedSequenceSource:
     declaration: SequenceSourceConfig
     project_root: Path
     paths: tuple[Path, ...]
-    kind: str
-    metadata_path: Path | None
+    view: "IndexedView | None"
     metadata: DatasetMetadata | None
     static_path: Path | None
     dependencies: DependencyManifest
     manifest: dict | None = None
-    image_store: "ImageStore | None" = None
 
     def provenance(self):
         """Confirm the published dataset still describes the inputs we read."""
@@ -94,85 +68,89 @@ class ResolvedSequenceSource:
         }
 
 
+def _require_item_table(path):
+    """Distinguish raw item tables from window files using only their schema."""
+    import polars as pl
+
+    suffix = path.suffix.lower()
+    if not path.is_dir() and suffix in {".csv", ".parquet"}:
+        schema = (
+            pl.read_parquet_schema(path)
+            if suffix == ".parquet"
+            else pl.scan_csv(path, infer_schema_length=0).collect_schema()
+        )
+        if {"sequenceId", "itemPosition"} <= schema.keys():
+            return
+    raise ValueError(
+        f"{path}: select a CSV/Parquet item table with sequenceId and itemPosition, "
+        "an indexed split manifest, or a sequence dataset using manifest_path"
+    )
+
+
 def resolve_source(
     source: SequenceSourceConfig,
     project_root: str | Path = ".",
     *,
-    metadata: DatasetMetadata | None = None,
-    prepared: bool = False,
+    include_static: bool = True,
 ) -> ResolvedSequenceSource:
+    from sequifier.io.indexed_sequences import IndexedView, is_indexed_view
+
     root = Path(project_root).resolve()
     dependencies = DependencyManifest(root)
     metadata_path = (
         root / source.metadata_config_path if source.metadata_config_path else None
     )
-    static_path = root / source.static_data_path if source.static_data_path else None
+    metadata = None
     if metadata_path is not None:
         dependencies.add(metadata_path)
-        if metadata is None:
-            metadata = load_dataset_metadata(str(metadata_path))
+        metadata = load_dataset_metadata(str(metadata_path))
     # Keep manifest-relative locations for symlink revalidation.
-    paths, manifest = _source_files(source, root, metadata, dependencies)
-    kind = "prepared" if prepared or source.split is not None else source.format
+    paths, manifest, static_path = _source_files(
+        source, root, metadata, dependencies, include_static
+    )
+
+    view = None
     if manifest is not None:
         assert source.manifest_path is not None
         if source.encoding != "raw" or source.episode_end != "unknown":
             raise ValueError(
                 "committed sequence data already declares its encoding and boundaries"
             )
-        entry = manifest["sequence_metadata"]
-        static_path = committed_parquet_path(
-            (root / source.manifest_path).parent, entry
-        )
-        kind = "table"
-    if kind == "auto":
-        suffixes = {path.resolve().suffix.lower() for path in paths}
-        if suffixes <= {".json"}:
-            from sequifier.io.indexed_sequences import is_indexed_view
-
-            if any(is_indexed_view(path) for path in paths):
-                if len(paths) != 1:
-                    raise ValueError(
-                        "An indexed sequence source requires exactly one split manifest"
-                    )
-                kind = "prepared"
-            else:
-                raise ValueError("Use manifest_path for a trajectory dataset")
-        elif suffixes <= {".csv", ".parquet"}:
-            kind = "table"
-        elif suffixes == {".pt"}:
-            kind = "prepared"
-        else:
+    elif (
+        source.split is not None
+        or source.format == "prepared"
+        or (source.format == "auto" and len(paths) == 1 and is_indexed_view(paths[0]))
+    ):
+        if len(paths) != 1 or not is_indexed_view(paths[0]):
             raise ValueError(
-                "select a source format explicitly for mixed or unsupported files"
+                "Prepared policy sources require one indexed split manifest"
             )
-    if kind == "prepared":
-        if metadata and metadata.source_observations_path:
-            dependencies.add(root / metadata.source_observations_path)
-        if (
-            static_path is None
-            and metadata is not None
-            and metadata.static_features_path
+        view = IndexedView.load(paths[0])
+        for label, configured, stored in (
+            ("metadata", metadata_path, view.metadata_path),
+            ("static data", static_path, view.static_path),
         ):
-            static_path = root / metadata.static_features_path
-        paths = [
-            file
-            for path in paths
-            for file in dependencies.add_prepared_split(path, include_media=True)
-        ]
-        if not paths or len({path.resolve() for path in paths}) != len(paths):
-            raise ValueError("prepared splits require nonempty, unique shard paths")
-    else:
+            if configured and (
+                not stored or configured.resolve() != Path(stored).resolve()
+            ):
+                raise ValueError(f"Indexed sources resolve {label} from the view")
+        dependencies.add_indexed_view(view, include_media=True)
+        metadata = view.metadata()
+        static_path = Path(view.static_path) if view.static_path else None
+    if view is None:
+        if source.encoding == "model" and metadata is None:
+            raise ValueError("Model-encoded tables require metadata_config_path")
         for path in paths:
             dependencies.add(path)
-    if static_path is not None:
-        dependencies.add(static_path)
+            if manifest is None:
+                _require_item_table(path)
+        if static_path is not None:
+            dependencies.add(static_path)
     return ResolvedSequenceSource(
         source,
         root,
         tuple(path.absolute() for path in paths),
-        kind,
-        metadata_path,
+        view,
         metadata,
         static_path,
         dependencies,

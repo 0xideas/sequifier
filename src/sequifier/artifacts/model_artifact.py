@@ -237,7 +237,10 @@ def read_artifact(
 ) -> tuple[ModelArtifact, str]:
     """Read and validate an execution artifact, retaining its source kind."""
     payload = torch.load(
-        Path(path).expanduser().resolve(), map_location="cpu", weights_only=False
+        Path(path).expanduser().resolve(),
+        map_location="cpu",
+        weights_only=False,
+        mmap=True,
     )
     artifact_type = payload.get("artifact_type") if isinstance(payload, dict) else None
     if artifact_type == "sequifier_run_checkpoint":

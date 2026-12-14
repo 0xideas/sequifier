@@ -123,6 +123,13 @@ class PreconditioningImageConfig(ConfigModel):
 MediaPath = Optional[dict[str, str]]
 
 
+def image_columns(sources):
+    """Temporal frame and validity-mask columns for the named views."""
+    return {
+        key for name in sources for key in (f"__image:{name}", f"__image_mask:{name}")
+    }
+
+
 def bind_image_paths(
     sources: dict[str, ImageSourceConfig],
     preconditioning: PreconditioningImageConfig | None,

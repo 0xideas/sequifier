@@ -28,7 +28,6 @@ rollout:
 artifact:
   paths: [models/forecast.pt]
 input:
-  metadata_config_path: configs/metadata_configs/events.json
   split: test
 ```
 
@@ -46,35 +45,40 @@ the supplied history without executing a transition; step receives copied curren
 observations, forecasts and static values. It returns external inputs, a finite reward
 and separate Python boolean `terminated`/`truncated` flags. Adapters must not autoreset.
 
-Adapters and trajectories use original units. Both seed selectors read the physical
-observations and static values retained by preprocessing. The predictor uses the
-frozen training codecs. An observation hidden by the preprocessing mask still
-initializes the environment with its recorded value. In the model window it
-receives the fitted feature's mask value. Padding, tracked by
-`attention_valid_mask`, has no corresponding observation. Unsupported shapes, overflow and non-finite transformed inputs fail.
+Adapters and trajectories use input units. Both seed selectors decode observations and
+static inputs from the selected indexed view. Fresh input uses the same projection with
+frozen training metadata. Normalized numbers are inverted at stored precision.
+Forecast reset receives the entire seed history and its attention mask. If a valid row
+contains a discarded observation, seed selection reports the sequence, position and
+field before reset. Left padding has no corresponding observation.
 
 ## Policy rollout
+
+The adapter receives the selected current observation and static inputs. A masked
+current measurement or a categorical token or hash bucket without a concrete label
+prevents reset. Earlier masked observations can remain in the model context. Depth
+masks restore empty slots, and action presence distinguishes absent feedback from
+a recorded zero even on a masked row.
 
 Policy rollout uses the [online policy adapter](policy-learning.md#online-adapters),
 matching `units` and seeded `reset_from_observation`. It selects
 a row with `seed_row_index` from the same input as policy prediction, including
-a named preprocessing split. The seed coordinate identifies the last observation available to the policy. It executes
+a named indexed split. The seed coordinate identifies the last observation available to the policy. It executes
 named policy actions. By default `seed_history: available` uses preceding observations from the selected sequence
 up to the artifact’s context length, with recorded action feedback and return budgets.
-For fresh raw input and prepared prediction views, the adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
+The adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
 reads the incoming action on each observation. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
 [inference options](configs/infer.md#policy-model-interfaces) and the
 [Python example](example_inputs/ppo_toy_control.py) which accepts a PPO config path.
 
 Both modes accept a physical seed coordinate in the selected input split. Use exactly
-one selector. Existing configs can continue using a zero-based `seed_window_index`
+one selector. Ordinal selection uses a zero-based `seed_window_index`
 for forecasts or `seed_row_index` for policies. Coordinate selection stays stable
-when the same items are repacked into different shards. In a prepared split, a
+when the same items are repacked into different shards. In an indexed split, a
 seed must be covered by a preprocessing window and belong to that split. If a
 sparse stride leaves a gap, history starts again at the first covered item after
-the gap. Aligned windows can retain context from before the split. These rules
-apply to both indexed and materialized inputs.
+the gap. Aligned windows can retain context from before the split.
 
 ```yaml
 rollout:
@@ -102,18 +106,12 @@ Set `output.manifest_path` for inference. For PPO and GRPO training, set
 A single run stores its rollouts under `rollouts/<model-name>/`. A search trial
 uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the project root.
 
-| Path within the run | Contents |
-| --- | --- |
-| `collections/<phase>/manifest.json` | Public manifest for the latest committed version |
-| `collections/<phase>/batches/<uuid>.parquet` | Incremental batches referenced by training checkpoints |
-| `collections/<phase>/commits/<uuid>/` | Immutable `decisions.parquet`, `sequence-metadata.parquet`, and the recovery `manifest.json` |
-| `collections/<phase>/prepared/<commit>/<consumer>/` | Indexed dataset published by a later phase. Its `dataset.json` lists the published members |
-| `collections/<phase>/prepared/<commit>/.sequifier-preprocessing/` | Preparation journals and resumable partial workspaces |
-| `backbones/<backbone-id>/` | Publication lock, latest pointer, and revision manifests and weights |
-
-The manifest records relative member paths for the temporal
-rows and per-sequence metadata files. The latter holds `sequenceName`, `groupId`, and
-static inputs once per sequence. Action aliases and the observation mask column
+Each completed collection owns `collections/<phase>/<run-id>/manifest.json` and
+its decision shards. The phase report names that manifest in `sequence_manifest`.
+Shard paths resolve relative to the manifest. Collections with static inputs store
+those inputs, `sequenceName`, and `groupId` once per sequence in
+`sequence-metadata.parquet`. Other collections keep both identity fields in the
+decision shards. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the
 arrivals produced by its own actions.
@@ -145,11 +143,15 @@ datasets:
         preprocessing_config_path: configs/preprocess-simulations.yaml
 ```
 
-The preprocessing config supplies the feature roles and named splits. The runner
-supplies the committed manifest and indexed output location. An omitted preprocessing
-seed uses the standalone preprocessing default. An explicit integer fixes the split
-assignment in both routes. In a training plan, an explicit `random` uses the resolved
-run seed so recovery can reproduce the split. Explicit views can select existing
+The preprocessing config supplies the feature roles and named splits. The consumer
+builds its indexed view in a temporary directory and releases it when the phase
+group finishes. Its dependencies are the collected data, recipe and external
+inputs such as frozen metadata, ID maps and media. To retain an indexed dataset
+for another command, run preprocessing explicitly against the collection manifest.
+
+An omitted seed uses the standalone preprocessing default. An explicit integer
+fixes the split assignment in both routes. In a training plan, `random` uses
+the resolved run seed so recovery can reproduce the split. Explicit views can select existing
 parts before collection and the produced part after collection. A generated
 partition uses all its source parts to assign membership. For direct policy
 consumption, omit `preprocessing_config_path` and select the whole source or use
@@ -159,7 +161,8 @@ the resulting view.
 
 ## Boundaries and trajectory API
 
-Every issued prediction/action executes once. True termination disables bootstrap;
+Each invocation starts a new episode. A completed inference publishes its trajectory
+once. An interrupted attempt can be run again from the seed. True termination disables bootstrap and
 truncation retains the final pre-reset successor. `max_steps` is a collection budget:
 exhaustion sets `collection_cutoff` without inventing a boundary. Optional
 `max_episode_steps` imposes a truncation. For return-conditioned policies with a

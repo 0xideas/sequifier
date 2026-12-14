@@ -26,36 +26,6 @@ from pydantic import (
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.io.values import DomainValue, domain_scalar
 
-# Physical fields are kept separate from model features at the same coordinate.
-DOMAIN_OBSERVATIONS = "__sequifier_domain_observations"
-DOMAIN_STATIC = "__sequifier_domain_static"
-
-
-def with_domain_record(frame, columns, name, mask_column=None):
-    if name in frame.columns:
-        raise ValueError(f"{name} is reserved for rollout seed values")
-    if mask_column:
-        from sequifier.io.feature_fitting import mask_expression
-
-        if mask_column in columns:
-            raise ValueError("The mask cannot also be an observation feature")
-        frame = frame.with_columns(
-            mask_expression(
-                frame[mask_column], frame.schema[mask_column], mask_column
-            ).alias(mask_column)
-        )
-    return frame.with_columns(pl.struct(columns).alias(name)) if columns else frame
-
-
-def source_fields(rows, record, columns):
-    """Select physical fields without changing the model feature columns."""
-    if not columns:
-        return []
-    dtype = rows.schema.get(record)
-    if not isinstance(dtype, pl.Struct) or set(columns) - set(dtype.to_schema()):
-        raise ValueError(f"Prepared data lacks source fields in {record}: {columns}")
-    return [pl.col(record).struct.field(name).alias(name) for name in columns]
-
 
 def episode_identity(sequence_id, label=None):
     """Use a recorded domain label or the sequence coordinate as its external ID."""
@@ -80,6 +50,24 @@ def validate_sequence_ids(frame, column="sequenceId"):
         raise ValueError(f"{column} must contain non-null integers")
     # Match the signed tensor coordinates used by prepared and supervised data.
     ids.cast(pl.Int64, strict=True)
+
+
+def validate_static_coverage(sequence_ids, counts):
+    """Require one static row for each sequence participating in this operation."""
+    bad = [sequence for sequence in sequence_ids if counts.get(sequence, 0) != 1]
+    if bad:
+        raise ValueError(
+            f"Static data requires one row per selected sequenceId: {sorted(bad)[:10]}"
+        )
+
+
+def select_static_rows(static, sequence_ids):
+    validate_sequence_ids(static)
+    selected = set(sequence_ids)
+    static = static.filter(pl.col("sequenceId").is_in(selected))
+    counts = dict(static.group_by("sequenceId").len().iter_rows())
+    validate_static_coverage(selected, counts)
+    return static
 
 
 def ordered_sequence_rows(frame, position_column="itemPosition"):
@@ -179,7 +167,12 @@ class SequenceEpisode(BaseModel):
                 len(values) != rows
                 or (
                     not isinstance(values, np.ndarray)
-                    and any(value is None for value in values)
+                    and any(
+                        value is None and not masked
+                        for value, masked in zip(
+                            values, self.observation_masks, strict=True
+                        )
+                    )
                 )
                 for values in self.observations.values()
             )
@@ -258,6 +251,12 @@ class SequenceEpisode(BaseModel):
         if self.transitions.terminated is not None and self.transitions.terminated[-1]:
             return length
         return None
+
+
+class ProjectedEpisode(SequenceEpisode):
+    """Physical table columns can be empty for an image-only observation schema."""
+
+    observations: dict[str, MediaColumn | tuple[JsonValue, ...]]
 
 
 # Sequence metadata carries the history supplied when collection starts.

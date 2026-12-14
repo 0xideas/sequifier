@@ -11,7 +11,7 @@ from sequifier.planning.ownership import before_replace, output_directory, publi
 
 
 @contextmanager
-def atomic_path(path, *, durable=False, track=True):
+def atomic_path(path, *, durable=False, track=True, replace=True):
     path = Path(path)
     if track:
         output_directory(path.parent)
@@ -25,7 +25,16 @@ def atomic_path(path, *, durable=False, track=True):
                 os.fsync(stream.fileno())
         if track:
             before_replace(path, temporary)
-        temporary.replace(path)
+        if replace:
+            temporary.replace(path)
+        else:
+            try:
+                path.hardlink_to(temporary)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file():
+                    raise
+                # Replaying an older checkpoint keeps the first retained generation.
+                return
         if track:
             published([path])
         if durable and os.name != "nt":
@@ -36,6 +45,41 @@ def atomic_path(path, *, durable=False, track=True):
                 os.close(descriptor)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def publish_directory(staged: Path, destination: Path, *, replace: bool = True) -> None:
+    """Publish a complete directory in one rename and retire its previous contents.
+
+    Both paths must be on the same filesystem. An exchange keeps an existing,
+    nonempty destination visible until the replacement is ready.
+    """
+    import ctypes
+    import sys
+
+    staged = staged.absolute()
+    destination = destination.absolute()
+    if not replace and destination.exists():
+        raise FileExistsError(destination)
+    if replace and destination.exists():
+        if destination.is_symlink() or not destination.is_dir():
+            raise NotADirectoryError(destination)
+        libc = ctypes.CDLL(None, use_errno=True)
+        source, target = os.fsencode(staged), os.fsencode(destination)
+        if sys.platform == "darwin":
+            result = libc.renamex_np(source, target, 2)  # RENAME_SWAP
+        elif sys.platform.startswith("linux"):
+            result = libc.renameat2(-100, source, -100, target, 2)  # RENAME_EXCHANGE
+        else:
+            raise OSError("Atomic directory replacement requires Linux or macOS")
+        if result != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(destination))
+        shutil.rmtree(staged)
+    else:
+        output_directory(destination.parent)
+        staged.rename(destination)
+    published([destination])
+    published(destination.rglob("*"))
 
 
 def atomic_copy(source, destination):
@@ -65,12 +109,3 @@ def file_lock(path):
     with path.open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
-
-
-def destination_lock_path(path):
-    path = Path(path)
-    return path.parent.resolve() / ".sequifier-locks" / path.name
-
-
-def destination_lock(path):
-    return file_lock(destination_lock_path(path))

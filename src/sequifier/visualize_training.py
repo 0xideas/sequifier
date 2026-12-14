@@ -242,38 +242,34 @@ def _model_plot_data(args, model, study_name=None):
     """Match native phase tables to the same logical run before plotting them."""
     parser = StructuredMetricsParser(model)
     parent = model_log_directory(args.project_root, model, study_name)
-    tables = []
-    for path in sorted(parent.glob("*-training-full.csv")):
-        prefix = path.name.removesuffix("-training-full.csv")
-        if prefix != parent.name and not prefix.startswith(parent.name + "-"):
-            continue
-        rows = parser._read_rows(str(path))
-        if rows:
-            tables.append((prefix, rows))
-
-    if not tables:
+    path = parent / f"{model}-training-full.csv"
+    rows = parser._read_rows(str(path)) if path.is_file() else []
+    if not rows:
         raise DataContinuityError(
             f"No training metrics found for {model!r} in {parent}"
         )
-    parent_rows = [rows[-1] for _, rows in tables]
-    run_id = max(parent_rows, key=lambda row: row["timestamp_utc"])["run_id"]
+    run_id = rows[-1]["run_id"]
+    validation = parent / f"{model}-validation-full.csv"
+    evaluations = parser._read_rows(str(validation)) if validation.is_file() else []
     series = []
-    for prefix, rows in tables:
-        rows = [row for row in rows if row["run_id"] == run_id]
-        if not rows:
-            continue
-        validation = parent / f"{prefix}-validation-full.csv"
-        evaluations = (
-            [
-                row
-                for row in parser._read_rows(str(validation))
-                if row["run_id"] == run_id
-            ]
-            if validation.is_file()
-            else []
+    for dataset in dict.fromkeys(
+        row["dataset"] for row in rows if row["run_id"] == run_id
+    ):
+        series.append(
+            (
+                dataset,
+                [
+                    row
+                    for row in rows
+                    if row["run_id"] == run_id and row["dataset"] == dataset
+                ],
+                [
+                    row
+                    for row in evaluations
+                    if row["run_id"] == run_id and row["dataset"] == dataset
+                ],
+            )
         )
-        dataset = prefix[len(parent.name) :].removeprefix("-")
-        series.append((dataset, rows, evaluations))
 
     if len(series) == 1:
         _, rows, evaluations = series[0]

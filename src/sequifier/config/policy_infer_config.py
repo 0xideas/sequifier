@@ -1,6 +1,6 @@
 """Inference options for policy interfaces in ordinary portable model artifacts."""
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import Field, PrivateAttr, model_validator
 
@@ -9,12 +9,10 @@ from sequifier.config.inference_common import (
     InferenceExecutionConfig,
     ResolvedInferenceModel,
 )
+from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_config import PolicyConfigBase
 from sequifier.config.policy_plan import OnlineEnvironmentConfig
 from sequifier.config.rollout_config import RolloutSelection
-
-if TYPE_CHECKING:
-    from sequifier.trajectory.sources import ResolvedSequenceSource
 
 
 class PolicyRolloutConfig(RolloutSelection):
@@ -27,7 +25,6 @@ class PolicyRolloutConfig(RolloutSelection):
 
 
 class PolicyInferenceConfig(InferenceExecutionConfig):
-    model_paths: list[str] = Field(min_length=1, max_length=1)
     task: Literal["policy"]
 
     training_config_path: str | None = None
@@ -55,17 +52,15 @@ class PolicyInferenceConfig(InferenceExecutionConfig):
     @model_validator(mode="after")
     def validate_execution(self):
         from sequifier.config.column_names import (
+            normalize_column_dtypes,
             validate_column_names,
-            validate_policy_column_types,
         )
 
         validate_column_names(self.action_columns, "action_columns actions")
         validate_column_names(self.action_columns.values(), "action_columns inputs")
         validate_column_names([self.desired_return_column], "desired_return_column")
         if type(self) is PolicyInferenceConfig:
-            self.column_data_types = validate_policy_column_types(
-                self.column_data_types
-            )
+            self.column_data_types = normalize_column_dtypes(self.column_data_types)
         if self.rollout is not None and self.output_probabilities:
             raise ValueError(
                 "rollout writes a trajectory including action log probabilities"
@@ -77,13 +72,15 @@ class ResolvedPolicyInferenceConfig(PolicyInferenceConfig):
     """Validated policy request with selected artifact/interface and assertions."""
 
     _model: ResolvedInferenceModel = PrivateAttr()
-    _prepared_source: "ResolvedSequenceSource | None" = PrivateAttr(default=None)
     _indexed_view: object | None = PrivateAttr(default=None)
+    _metadata: DatasetMetadata = PrivateAttr()
+
+    @property
+    def dataset_metadata(self):
+        return self._metadata
 
     def input_paths(self):
         paths = super().input_paths()
         if self.training_config_path:
             paths.append(self.training_config_path)
-        if self._prepared_source is not None:
-            paths.extend(self._prepared_source.dependencies.identity)
         return paths

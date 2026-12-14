@@ -5,10 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
-from sequifier.config.column_names import (
-    validate_column_names,
-    validate_policy_column_types,
-)
+from sequifier.config.column_names import normalize_column_dtypes, validate_column_names
 from sequifier.config.command_ownership import InferenceRunSettings
 from sequifier.config.image_config import MediaPath
 from sequifier.config.naming import ConfigModel
@@ -17,7 +14,7 @@ from sequifier.config.rollout_config import RolloutConfig
 
 
 class ArtifactSelection(ConfigModel):
-    paths: list[str] = Field(min_length=1)
+    paths: list[str] = Field(min_length=1, max_length=1)
     interface: str | None = None
 
 
@@ -33,7 +30,6 @@ class InferenceInput(ConfigModel):
     path: str | None = None
     split: str | None = None
     layout: Literal["auto", "raw", "indexed"] = "auto"
-    metadata_config_path: str | None = None
     static_data_path: str | None = None
     mask_column: str | None = None
     image_paths: MediaPath = None
@@ -51,27 +47,18 @@ class InferenceInput(ConfigModel):
         if self.read_format == "sequence" and self.layout != "raw":
             raise ValueError("Sequence manifest input requires input.layout: raw")
         if self.split is not None and (
-            self.path or self.layout == "raw" or not self.has_split_metadata()
+            self.path or self.layout == "raw" or self.training_route is not None
         ):
             raise ValueError(
-                "input.split selects a named split from the supplied preprocessing metadata"
+                "input.split selects a model-recorded split and requires omitting input.path and input.training_route"
             )
         return self
 
-    def has_split_metadata(self):
-        return self.training_route is None and bool(self.metadata_config_path)
-
 
 class PredictionInput(InferenceInput):
-    inline_metadata: dict | None = None
     static_features_path: str | None = None
     window_stride: int | None = Field(default=None, gt=0)
     fresh_prediction_positions: Literal["right_edge", "observed"] | None = None
-
-    def has_split_metadata(self):
-        return self.training_route is None and (
-            bool(self.metadata_config_path) or self.inline_metadata is not None
-        )
 
 
 class PolicyInput(InferenceInput):
@@ -120,15 +107,16 @@ class ForecastAssertions(ContractAssertions):
 
 
 class TableOutput(ConfigModel):
+    shard_size: int | None = Field(default=None, gt=0)
     path: str | None = None
     write_format: Literal["csv", "parquet"] = "csv"
 
 
-class PolicyOutput(TableOutput):
+class PredictionOutput(TableOutput):
     output_probabilities: bool = False
 
 
-class ForecastOutput(PolicyOutput):
+class ForecastOutput(PredictionOutput):
     decode_categories: bool = True
 
 
@@ -136,19 +124,12 @@ class InferenceRequest(ConfigModel):
     artifact: ArtifactSelection
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
 
-    @model_validator(mode="after")
-    def validate_output_selection(self):
-        output = getattr(self, "output", None)
-        if output and output.path is not None and len(self.artifact.paths) != 1:
-            raise ValueError("output.path requires exactly one model path")
-        return self
-
     def effective_request(self):
         values = self.model_dump(mode="json", exclude_none=True)
         if "rollout" not in values and "output" not in values:
             output_type = {
                 "forecast": ForecastOutput,
-                "policy": PolicyOutput,
+                "policy": PredictionOutput,
                 "embedding": TableOutput,
             }[values["task"]]
             values["output"] = output_type().model_dump(exclude_none=True)
@@ -215,18 +196,16 @@ class PolicyRequest(InferenceRequest):
     input: PolicyInput
     action_selection: Literal["deterministic", "stochastic"] = "deterministic"
     desired_return: float | None = Field(default=None, allow_inf_nan=False)
-    output: PolicyOutput | None = None
+    output: PredictionOutput | None = None
     rollout: PolicyRolloutConfig | None = None
 
     @model_validator(mode="after")
     def select_output(self):
-        self.assertions.column_data_types = validate_policy_column_types(
+        self.assertions.column_data_types = normalize_column_dtypes(
             self.assertions.column_data_types
         )
         if self.rollout and self.output:
             raise ValueError("A policy rollout produces its own trajectory")
-        if len(self.artifact.paths) != 1:
-            raise ValueError("Policy inference requires one artifact")
         return self
 
 
@@ -258,7 +237,6 @@ def normalize_request_inputs(values):
     if isinstance(inputs, dict):
         for key in (
             "path",
-            "metadata_config_path",
             "static_data_path",
             "static_features_path",
         ):
@@ -279,7 +257,6 @@ def inference_overrides(values):
         "model_interface": ("artifact", "interface"),
         "data_path": ("input", "path"),
         "input_layout": ("input", "layout"),
-        "metadata_config_path": ("input", "metadata_config_path"),
         "dataset": ("input", "training_route", "dataset"),
         "view": ("input", "training_route", "view"),
         "input_columns": ("assertions", "input_columns"),

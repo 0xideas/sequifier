@@ -47,7 +47,6 @@ class TargetLoss(ConfigModel):
 
 class DatasetLearningConfig(ConfigModel):
     losses: dict[str, TargetLoss] = Field(default_factory=dict)
-    class_share_log_columns: list[str] = Field(default_factory=list)
 
     @property
     def criterion(self):
@@ -78,15 +77,6 @@ class DatasetLearningConfig(ConfigModel):
 
     def validate_interface(self, interface, usage):
         self.validate_targets(interface.target_columns, usage)
-        for column in self.class_share_log_columns:
-            if (
-                interface.target_column_types.get(column) != "categorical"
-                or column not in interface.id_maps
-                or column not in interface.n_classes
-            ):
-                raise ValueError(
-                    f"{usage}: class-share column {column!r} requires a categorical target with a codec"
-                )
         for target, loss in self.losses.items():
             criterion = loss.criterion
             categorical = interface.target_column_types[target] == "categorical"

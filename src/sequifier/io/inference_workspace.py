@@ -1,19 +1,14 @@
 """Destination-scoped execution and publication for the inference command."""
 
-import json
-import re
-import shutil
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from shlex import quote
-from uuid import UUID, uuid4
-
-from loguru import logger
+from tempfile import TemporaryDirectory
 
 from sequifier.helpers import normalize_path
-from sequifier.io.atomic import atomic_path, destination_lock, file_lock
+from sequifier.io.atomic import atomic_path
 from sequifier.io.output_paths import (
+    require_directory_destinations,
     require_file_destinations,
     validate_inference_destination,
 )
@@ -24,17 +19,10 @@ from sequifier.planning.artifacts import (
     ProjectFiles,
     brief,
     compare_settings,
-    differences,
-    matches,
     settings_snapshot,
 )
-from sequifier.planning.catalog import (
-    current_receipt,
-    input_changes,
-    publish,
-    write_journal,
-)
-from sequifier.planning.ownership import capture_outputs
+from sequifier.planning.catalog import current_receipt, input_changes, publish
+from sequifier.planning.ownership import capture_outputs, output_directory, published
 from sequifier.planning.settings import portable_settings
 
 _DIRECTORY = ".sequifier-inference"
@@ -53,11 +41,7 @@ def _control(path):
     return path.parent / _DIRECTORY / "files" / path.name
 
 
-def _read(path):
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-
-def _primary(request, model_path=None):
+def _primary(request):
     root = request.run.project_root
     rollout = getattr(request, "rollout", None)
     if rollout:
@@ -70,7 +54,7 @@ def _primary(request, model_path=None):
         root,
         output.write_format if output else "csv",
         "embeddings" if request.task == "embedding" else "predictions",
-        Path(model_path or request.artifact.paths[0]).stem,
+        Path(request.artifact.paths[0]).stem,
         0,
         output_path=path,
         inference_name=request.run.inference_name,
@@ -78,61 +62,10 @@ def _primary(request, model_path=None):
     return destination
 
 
-def _existing_parts(first):
-    """Find numbered siblings, including later parts when part zero is absent."""
-    prefix = first.stem.removesuffix("000")
-    pattern = re.compile(
-        re.escape(prefix) + r"(?:[0-9]{3}|[1-9][0-9]{3,})" + re.escape(first.suffix)
-    )
-    for path in first.parent.glob("*"):
-        if pattern.fullmatch(path.name):
-            yield path
-
-
-def _finished_outputs(request, project, record):
-    """Find published destinations while allowing an interrupted writer to resume."""
-    candidates = set()
-    if getattr(request, "rollout", None):
-        candidates.add(Path(_primary(request)))
-    else:
-        from sequifier.infer import _inference_destination
-
-        for model in request.artifact.paths:
-            candidates.update(_existing_parts(_primary(request, model)))
-            if getattr(request.output, "output_probabilities", False):
-                first, _ = _inference_destination(
-                    request.run.project_root,
-                    request.output.write_format,
-                    "probabilities",
-                    Path(model).stem,
-                    0,
-                    inference_name=request.run.inference_name,
-                )
-                for target in first.parent.glob("*"):
-                    candidates.update(_existing_parts(target / first.name))
-
-    if record:
-        outputs = record.get("outputs", {})
-        if record["state"] == "complete":
-            candidates.update(project.path(name) for name in outputs)
-        else:
-            # A ready journal records ownership before publishing each staged file.
-            recovering = set(record.get("owned", ()))
-            recovering.update(
-                name for name, entry in outputs.items() if entry.get("owned")
-            )
-            candidates = {
-                p
-                for p in candidates
-                if project.name(p.parent.resolve() / p.name) not in recovering
-            }
-    return sorted(p for p in candidates if p.is_file())
-
-
 def _finished_output_error(path):
     return FinishedOutputExistsError(
         f"Finished inference output already exists at {path}. "
-        "Use --replace to purge this config's outputs before inference."
+        "Use --replace to replace this inference result."
     )
 
 
@@ -142,11 +75,20 @@ def table_members(directory, extension):
 
 def observed_inputs(project, record):
     paths = list(record["bindings"])
+    if manifest := record.get("sequence_manifest"):
+        from sequifier.trajectory.manifest import sequence_files
+
+        paths.extend(
+            sequence_files(
+                project.path(manifest["path"]),
+                include_static=manifest["include_static"],
+            )
+        )
     if view := record.get("view"):
         from sequifier.io.indexed_sequences import IndexedView
 
         selected = IndexedView.load(project.path(view))
-        paths.extend(selected.root / name for name in selected.selected_members())
+        paths.extend(selected.dependencies())
     for directory, selection in record.get("folders", {}).items():
         path = project.path(directory)
         if not path.is_dir():
@@ -174,111 +116,90 @@ def observed_inputs(project, record):
 
 
 class InferenceWorkspace:
-    def __init__(self, directory, record, project, previous=None):
-        self.directory = directory
+    """One attempt's private staging area. Only complete results are published."""
+
+    def __init__(self, directory, record, project):
+        self.work = directory
         self.project = project
         self.record = record
-        self.outputs = {}
-        self.fresh = False
-        self.previous = previous
-        self.repair = set()
+        self.table_sets: dict[Path, Path] = {}
+        self.outputs: dict[Path, Path] = {}
         self.decision: Decision | None = None
-        self.previous_outputs: list[Path] = []
-        self.starting_inputs = {}
-        self.pending_parts: set[tuple[str, int]] | None = None
-        self.parts = {}
-
-    @property
-    def work(self):
-        return self.directory / UUID(self.record["id"]).hex
-
-    def save(self):
-        write_journal(self.project.root, self.directory / "run.json", self.record)
 
     def begin(self, inputs):
-        self.work.mkdir(parents=True, exist_ok=True)
-        if not self.repair:
-            self.record["state"] = "running"
-            self.record["bindings"] = sorted(
-                {self.project.name(Path(p).absolute()) for p in inputs}
-            )
-            self.record["inputs"] = observed_inputs(self.project, self.record)
-            self.save()
-        self.starting_inputs = (
-            observed_inputs(self.project, self.record)
-            if self.repair
-            else self.record["inputs"]
+        self.record["bindings"] = sorted(
+            {self.project.name(Path(p).absolute()) for p in inputs}
         )
-        if self.previous is not None and self.previous.is_dir():
-            shutil.rmtree(self.previous)
+        self.record["inputs"] = observed_inputs(self.project, self.record)
 
-    def missing_outputs(self):
-        outputs = self.record["outputs"]
-        current = self.project.inventory(outputs)
-        return [
-            self.project.path(name)
-            for name, entry in outputs.items()
-            if not matches(entry.get("published"), current[name])
-        ]
-
-    def staged(self, entry):
-        path = self.work / f"output-{entry['slot']}"
-        stamp = self.project.inventory([path])[self.project.name(path)]
-        return matches(entry.get("staged"), stamp, strict=True)
-
-    def clean_staging(self):
-        if "rollout" not in self.record["settings"]["effective"] and self.work.exists():
-            shutil.rmtree(self.work)
-
-    def publish(self, primary):
-        """Serialize overlapping output sets, including another run's sidecars."""
-        outputs = self.record["outputs"]
-        paths = [self.project.path(name) for name in outputs]
-        with ExitStack() as locks:
-            for parent in sorted({path.parent for path in paths}):
-                locks.enter_context(file_lock(parent / _DIRECTORY / "publish.lock"))
-            for name, entry in outputs.items():
-                path = self.project.path(name)
-                if (
-                    entry.get("pending")
-                    and path.exists()
-                    and not entry.get("owned")
-                    and "published" not in entry
-                ):
-                    raise FinishedOutputExistsError(
-                        f"Inference publication would overwrite another output: {path}. "
-                        "Use --replace to purge this config's outputs before inference."
-                    )
-            for name, entry in outputs.items():
-                if not entry.get("pending"):
-                    continue
-                path = self.project.path(name)
-                if not self.staged(entry):
-                    return False
-                validate_inference_destination(
-                    path,
-                    [self.project.path(p) for p in self.record["bindings"]],
-                    label="output",
-                )
-                if not entry.get("owned"):
-                    entry["owned"] = True
-                    self.save()
-                with atomic_path(path, durable=True) as temporary:
-                    shutil.copyfile(self.work / f"output-{entry['slot']}", temporary)
-                entry["published"] = self.project.inventory([path])[name]
-                del entry["pending"]
-                if "rollout" not in self.record["settings"]["effective"]:
-                    del entry["staged"]
-            self.record["state"] = "complete"
-            self.record.pop("owned", None)
-            publish(
-                self.project.root,
-                self.directory / "run.json",
-                primary,
-                self.record,
+    def stage_table_sets(self, directories, stack):
+        for root in directories:
+            output_directory(root.parent)
+            scratch = stack.enter_context(
+                TemporaryDirectory(dir=root.parent, prefix=f".{root.name}.")
             )
-            self.clean_staging()
-        return True
+            staged = Path(scratch) / "tables"
+            staged.mkdir()
+            self.table_sets[root] = staged
+
+    def staged_path(self, path):
+        if self.table_sets:
+            for root, staged in self.table_sets.items():
+                if path.is_relative_to(root):
+                    destination = staged / path.relative_to(root)
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    return destination
+            raise ValueError(
+                f"Inference output is outside its result directory: {path}"
+            )
+        return self.work / f"output-{len(self.outputs)}"
+
+    def publish_tables(self, replace):
+        from sequifier.io.atomic import publish_directory
+
+        for root, staged in self.table_sets.items():
+            publish_directory(staged, root, replace=replace)
+
+    def publish_rollout(self, primary, previous, replace):
+        """Install the new immutable members, then switch the public manifest."""
+        root = primary.with_name(primary.name + ".parts")
+        manifest = self.outputs[primary]
+        members = {p: source for p, source in self.outputs.items() if p != primary}
+        for path in members:
+            if not path.is_relative_to(root) or path.exists():
+                raise FileExistsError(f"Expected a fresh rollout member: {path}")
+        installed = []
+        try:
+            for path, staged in members.items():
+                output_directory(path.parent)
+                staged.rename(path)
+                installed.append(path)
+            if replace:
+                manifest.replace(primary)
+            else:
+                primary.hardlink_to(manifest)
+        except BaseException:
+            _remove_rollout_members(installed, root)
+            raise
+        published([primary, *members])
+        if previous:
+            obsolete = {
+                self.project.path(name) for name in previous["outputs"]
+            } - members.keys()
+            _remove_rollout_members(
+                (p for p in obsolete if p.is_relative_to(root)), root
+            )
+
+
+def _remove_rollout_members(paths, root):
+    for path in paths:
+        path.unlink(missing_ok=True)
+        directory = path.parent
+        while directory.is_relative_to(root) and directory.is_dir():
+            if any(directory.iterdir()):
+                break
+            directory.rmdir()
+            directory = directory.parent
 
 
 _active: ContextVar[InferenceWorkspace | None] = ContextVar(
@@ -286,138 +207,28 @@ _active: ContextVar[InferenceWorkspace | None] = ContextVar(
 )
 
 
-def _settings(request, authored, project, skip_metadata):
+def _settings(request, authored, project):
     effective = request.effective_request()
     if authored.get("run", {}).get("reproducibility", {}).get("seed") == "random":
         effective["run"]["reproducibility"]["seed"] = "random"
-    inputs = effective["input"]
-    inline = inputs.get("inline_metadata") is not None
-    if inline and not skip_metadata:
-        raise ValueError("input.inline_metadata requires --skip-metadata")
-    if skip_metadata and (
-        request.task == "policy" or inputs.get("layout") in {"raw", "indexed"}
-    ):
-        raise ValueError("This inference route requires its metadata")
-    if inline:
-        effective["metadata_source"] = "inline"
-    elif inputs.get("metadata_config_path") or inputs.get("training_route"):
-        effective["metadata_source"] = "embedded" if skip_metadata else "configured"
-    else:
-        effective["metadata_source"] = "inferred"
     return settings_snapshot(
         portable_settings(authored, project), portable_settings(effective, project)
     )
 
 
-def _plan_inference(request, primary, directory, settings, project, record):
-    previous = None
-    previous_outputs = []
-    reason = "no previous execution"
-    warnings = ()
-    if not record and primary.exists():
-        raise FileExistsError(f"Inference output has no owning receipt: {primary}")
-    if record:
-        previous_outputs = [project.path(p) for p in record.get("owned", ())]
-        baseline = record
-
-        def replay(authored):
-            from sequifier.config.inference_request import REQUESTS
-
-            values = {
-                **authored,
-                "run": {**authored.get("run", {}), "project_root": str(project.root)},
-            }
-            if values["run"].get("reproducibility", {}).get("seed") == "random":
-                values["run"]["reproducibility"] = {
-                    **values["run"]["reproducibility"],
-                    "seed": baseline["seed"],
-                }
-            return _settings(
-                REQUESTS.validate_python(values),
-                authored,
-                project,
-                baseline["settings"]["effective"]["metadata_source"]
-                in {"inline", "embedded"},
-            )["effective"]
-
-        reason, warnings = compare_settings(record["settings"], settings, replay)
-        if not reason:
-            current = observed_inputs(project, record)
-            if changes := input_changes(project, record["inputs"], current):
-                reason = f"input changed: {brief(changes)}"
-        if reason:
-            previous = directory / UUID(record["id"]).hex
-            previous_outputs.extend(project.path(p) for p in record.get("outputs", {}))
-            if record["state"] != "complete" and (previous / "reset.json").exists():
-                raise RuntimeError(
-                    f"Finish the interrupted rollout at {primary} before replacing it"
-                )
-            record = None
-    fresh = record is None
-    if record is None:
-        record = {
-            "format": RECEIPT_FORMAT,
-            "stage": "infer",
-            "id": uuid4().hex,
-            "state": "running",
-            "settings": settings,
-            "seed": request.run.reproducibility.seed,
-        }
-    work = InferenceWorkspace(directory, record, project, previous)
-    work.fresh = fresh
-    work.previous_outputs = previous_outputs
-    if previous_outputs:
-        record["owned"] = sorted({project.name(path) for path in previous_outputs})
-    decision = Decision(
-        "run " + request.task, reason or "interrupted execution", warnings=warnings
-    )
-    if record["state"] in {"complete", "ready"}:
-        missing = work.missing_outputs()
-        outputs = record["outputs"]
-        if record["state"] == "ready":
-            missing = list(
-                dict.fromkeys(
-                    [
-                        *missing,
-                        *(
-                            project.path(n)
-                            for n, e in outputs.items()
-                            if e.get("pending")
-                        ),
-                    ]
-                )
-            )
-        if not missing:
-            decision = Decision("skip", warnings=warnings)
-        elif all(work.staged(outputs[project.name(path)]) for path in missing):
-            for path in missing:
-                outputs[project.name(path)]["pending"] = True
-            decision = Decision(
-                "publish", "restore staged outputs", (brief(missing),), warnings
-            )
-        else:
-            decision = Decision(
-                "run " + request.task,
-                f"output missing or changed: {brief(missing)}",
-                warnings=warnings,
-            )
-            if "rollout" not in settings["effective"]:
-                work.repair = set(map(str, missing))
-                parts = [outputs[project.name(path)].get("part") for path in missing]
-                if all(parts):
-                    work.pending_parts = {
-                        (Path(model).stem, part) for model, part in parts
-                    }
-    reset = _read(work.work / "reset.json")
+def _validate_replacement(paths, previous, project, config_path):
+    owned = previous["destinations"] if previous else ()
     if (
-        decision.action not in {"skip", "publish"}
-        and reset
-        and reset["recovery"] == "manual"
+        config_path
+        and previous
+        and project.name(Path(config_path).absolute()) not in previous["config_files"]
     ):
-        raise RuntimeError(
-            f"Interrupted inference episode {record['id']} at {primary} requires manual adapter recovery"
-        )
-    return work, decision
+        owned = ()
+    for path in paths:
+        if project.name(path) not in owned:
+            raise FinishedOutputExistsError(
+                f"Inference replacement would overwrite an unowned output: {path}"
+            )
 
 
 @contextmanager
@@ -425,253 +236,199 @@ def inference_workspace(
     request,
     *,
     authored,
-    skip_metadata,
     preview=False,
     config_path=None,
     config_files=(),
     replace=False,
     lineage=None,
 ):
+    """Stage one invocation. A table directory or rollout manifest commits its result."""
     primary = _entry(_primary(request))
-    # Check declared sources before creating the destination's lock directory.
+    rollout = getattr(request, "rollout", None)
+    manifest = primary if rollout else None
+    directories = [] if rollout else [primary.parent]
     declared = [
         *request.artifact.paths,
         request.input.path,
         request.input.static_data_path,
-        request.input.metadata_config_path,
     ]
-    validate_inference_destination(
-        primary,
-        [normalize_path(path, request.run.project_root) for path in declared if path],
-        label="inference output",
-    )
-    directory = _control(primary)
     project = ProjectFiles(request.run.project_root)
-    settings = _settings(request, authored, project, skip_metadata)
-    receipt = directory / "run.json"
-    record = current_receipt(project.root, receipt, "infer", recover=not preview)
-    finished = _finished_outputs(request, project, record) if config_path else []
+    targets = [manifest] if manifest else directories
+    for dest in targets:
+        validate_inference_destination(
+            dest,
+            [
+                normalize_path(path, request.run.project_root)
+                for path in declared
+                if path
+            ],
+            label="inference output",
+        )
+    if directories:
+        require_directory_destinations(directories)
+    key = _control(primary if manifest else directories[0]) / "run.json"
+    previous = current_receipt(project.root, key, "infer")
+    existing = [path for path in targets if path.exists()]
+    settings = _settings(request, authored, project)
+    reason = "no previous execution"
+    warnings = ()
+    if previous and preview:
+        from sequifier.config.command_ownership import bind_request_seed
+        from sequifier.config.inference_request import REQUESTS
+
+        def replay(values):
+            values = {
+                **values,
+                "run": {**values["run"], "project_root": str(project.root)},
+            }
+            parsed = REQUESTS.validate_python(
+                bind_request_seed(values, previous["seed"])
+            )
+            return _settings(parsed, values, project)["effective"]
+
+        reason, warnings = compare_settings(previous["settings"], settings, replay)
+        if not reason:
+            changes = input_changes(
+                project, previous["inputs"], observed_inputs(project, previous)
+            )
+            if changes:
+                reason = f"input changed: {brief(changes)}"
+        reason = reason or "explicit inference invocation"
+    decision = Decision("run " + request.task, reason, warnings=warnings)
+    if replace and existing:
+        decision = Decision(
+            "replace", f"replace outputs owned by {config_path} and run inference"
+        )
+    record = {
+        "format": RECEIPT_FORMAT,
+        "stage": "infer",
+        "settings": settings,
+        "inputs": {},
+        "bindings": [],
+        "destinations": [project.name(path) for path in targets],
+        "seed": request.run.reproducibility.seed,
+        "config_files": project.require(
+            config_files or ([config_path] if config_path else [])
+        ),
+    }
+    if (
+        not preview
+        and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
+    ):
+        from sequifier.config.naming import resolve_run_seed
+
+        record["seed"] = resolve_run_seed("random")
     if preview and lineage:
         lineage.bind(
             project,
-            project.require(config_files),
-            record,
+            record["config_files"],
+            previous,
             destination=primary,
             declared=declared,
         )
-        if finished and replace:
-            work = InferenceWorkspace(directory, {}, project)
-            decision = Decision("replace", f"finished output at {finished[0]}")
-        else:
-            if finished and not (record and record["state"] == "complete"):
-                raise _finished_output_error(finished[0])
-            work, decision = _plan_inference(
-                request, primary, directory, settings, project, record
-            )
-        if "bindings" in work.record:
-            inputs = observed_inputs(project, work.record)
+        if (
+            previous
+            and existing
+            and not replace
+            and reason == "explicit inference invocation"
+        ):
+            decision = Decision("skip", warnings=warnings)
+        if previous and "bindings" in previous:
+            inputs = observed_inputs(project, previous)
         else:
             from sequifier.config.infer_config import _resolve_inference_request
 
-            config = _resolve_inference_request(request, skip_metadata, config_path)
-            inputs = bind_inference_inputs(config, preview_workspace=work)
-        decision = lineage.check(inputs, decision)
+            config = _resolve_inference_request(request, config_path)
+            inputs = bind_inference_inputs(
+                config, preview_workspace=InferenceWorkspace(None, record, project)
+            )
         lineage.show(
-            decision,
+            lineage.check(inputs, decision),
             "Use --replace to rerun inference with existing outputs."
-            if finished
+            if existing
             else "",
         )
         yield None
         return
-    if finished:
-        if not replace:
-            raise _finished_output_error(finished[0])
-        if preview:
-            print(
-                f"Would run sequifier purge {quote(str(config_path))} and then run inference."
-            )
+    if existing and not replace:
+        raise _finished_output_error(existing[0])
+    _validate_replacement(existing, previous, project, config_path)
+    if preview:
+        if replace and existing:
+            decision.show("infer")
             yield None
             return
-        from sequifier.purge import purge
-
-        purge(config_path, project_root=request.run.project_root)
-        for path in finished:
-            if path.is_file():
-                raise FinishedOutputExistsError(
-                    f"Finished inference output still exists at {path} after "
-                    f"purging outputs owned by {config_path}."
-                )
-    with (
-        nullcontext()
-        if preview
-        else capture_outputs(
-            project.root, config_path, [directory], lock=destination_lock(primary)
-        )
-    ):
-        if not preview:
-            record = current_receipt(
-                project.root, receipt, "infer", recover=not preview
+        work = InferenceWorkspace(None, record, project)
+        work.decision = decision
+        yield work
+        return
+    decision.show("infer")
+    parent = primary.parent if manifest else directories[0].parent
+    with capture_outputs(project.root, config_path, targets):
+        output_directory(parent)
+        with ExitStack() as stage:
+            scratch = stage.enter_context(
+                TemporaryDirectory(prefix=".inference-", dir=parent)
             )
-            if config_path and (
-                finished := _finished_outputs(request, project, record)
-            ):
-                raise _finished_output_error(finished[0])
-        work, decision = _plan_inference(
-            request, primary, directory, settings, project, record
-        )
-        record = work.record
-        if preview:
-            from sequifier.planning.dependencies import publication_notice
-
-            if decision.action in {"skip", "publish"}:
-                decision.show("infer")
-                if decision.action == "publish":
-                    missing = work.missing_outputs()
-                    publication_notice(
-                        request.run.project_root, missing, recorded=missing
-                    )
-                yield None
-            else:
-                work.decision = decision
+            work = InferenceWorkspace(Path(scratch), record, project)
+            work.stage_table_sets(directories, stage)
+            token = _active.set(work)
+            try:
                 yield work
-            return
-        decision.show("infer")
-        if decision.action in {"skip", "publish"}:
-            if decision.action == "publish" and not work.publish(primary):
-                raise RuntimeError("Missing staged inference output")
-            if decision.action == "skip":
-                work.clean_staging()
-            logger.info(f"Reusing inference at '{primary}'")
-            yield None
-            return
-        if (
-            work.fresh
-            and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
-        ):
-            from sequifier.config.naming import resolve_run_seed
-
-            record["seed"] = resolve_run_seed("random")
-        if work.fresh:
-            record["config_files"] = project.require(config_files)
-        token = _active.set(work)
-        try:
-            yield work
-            if work.repair:
-                if not work.repair <= work.outputs.keys():
-                    raise RuntimeError(
-                        "Inference did not restore the requested outputs"
+                for dest in targets:
+                    validate_inference_destination(
+                        dest,
+                        [project.path(p) for p in record["inputs"]],
+                        label="inference output",
                     )
-            outputs = record.setdefault("outputs", {})
-            models = {
-                Path(p).stem: p for p in settings["effective"]["artifact"]["paths"]
-            }
-            for path, slot in work.outputs.items():
-                staged = work.work / f"output-{slot}"
-                part = work.parts.get(path)
-                outputs[project.name(path)] = {
-                    "slot": slot,
-                    "owned": project.name(path) in outputs
-                    or Path(path) in work.previous_outputs,
-                    "pending": True,
-                    "part": [models[part[0]], part[1]] if part else None,
-                    "staged": project.inventory([staged])[project.name(staged)],
-                }
-            record["state"] = "ready"
-            if differences(
-                work.starting_inputs, observed_inputs(project, record), strict=True
-            ):
-                raise ValueError("Inference inputs changed during execution")
-            work.save()
-            if not work.publish(primary):
-                raise RuntimeError("Missing staged inference output")
-        finally:
-            _active.reset(token)
+                current = [path for path in targets if path.exists()]
+                if current and not replace:
+                    raise _finished_output_error(current[0])
+                _validate_replacement(current, previous, project, config_path)
+                if manifest:
+                    work.publish_rollout(manifest, previous, replace)
+                else:
+                    work.publish_tables(replace)
+                record["outputs"] = project.inventory(work.outputs)
+                publish(project.root, key, primary, record)
+            finally:
+                _active.reset(token)
 
 
 @contextmanager
 def inference_output(path):
     work = _active.get()
     if work is None:
-        yield path
+        with atomic_path(path) as staged:
+            yield str(staged)
         return
-    path = str(_entry(path))
-    if work.repair and path not in work.repair:
-        # Sampling may need earlier batches to advance its RNG, but only missing
-        # publications receive new observations.
-        from tempfile import TemporaryDirectory
-
-        with TemporaryDirectory(dir=work.work) as scratch:
-            yield str(Path(scratch) / Path(path).name)
-        return
-    index = (
-        work.record["outputs"][work.project.name(path)]["slot"]
-        if work.repair
-        else len(work.outputs)
-    )
-    name = f"output-{index}"
+    path = _entry(path)
     if path in work.outputs:
         raise ValueError(f"Multiple inference outputs target {path}")
-    with atomic_path(work.work / name, durable=True) as temporary:
-        yield str(temporary)
-    work.outputs[path] = index
-
-
-def note_output_part(destination, model, part):
-    work = _active.get()
-    if work is not None:
-        work.parts[str(_entry(destination))] = [model, part]
-
-
-def needs_part(config, model, part=None):
-    """Independent deterministic batches can be repaired without replaying their peers."""
-    work = _active.get()
-    if (
-        work is None
-        or work.pending_parts is None
-        or config.infer_with_dropout
-        or config.sample_from_distribution_columns
-    ):
-        return True
-    if part is None:
-        return any(name == model for name, _ in work.pending_parts)
-    return (model, part) in work.pending_parts
-
-
-def rollout_journal():
-    work = _active.get()
-    if work is not None:
-        from sequifier.rollout.inference_journal import InferenceJournal
-
-        return InferenceJournal(work.work, work.record["id"])
-    return None
+    staged = work.staged_path(path)
+    work.outputs[path] = staged
+    yield str(staged)
 
 
 def bind_inference_inputs(config, *, preview_workspace=None):
     work = preview_workspace or _active.get()
     if work is not None:
-        if not work.repair:
-            work.record["resolved"] = portable_settings(
-                config.model_dump(mode="json"), work.project
-            )
+        work.record["resolved"] = portable_settings(
+            config.model_dump(mode="json"), work.project
+        )
         inputs = config.input_paths()
         for paths in (config.image_paths, config.preconditioning_image_paths):
             inputs.extend(
                 normalize_path(p, config.project_root) for p in (paths or {}).values()
             )
-        for model in getattr(config, "_models", ()):
-            inputs.extend(model.external_files)
         if model := getattr(config, "_model", None):
             inputs.extend(model.external_files)
-        source = getattr(config, "_prepared_source", None)
-        checked = set(source.dependencies.validation_only) if source else set()
         metadata = getattr(config, "dataset_metadata", None)
         if indexed := getattr(config, "_indexed_view", None):
             metadata = indexed.metadata()
-            if not work.repair:
-                work.record["view"] = work.project.name(indexed.path)
-            checked.update(str(p) for p in indexed.dependencies() if p != indexed.path)
-        inputs = [p for p in inputs if str(p) not in checked]
+            work.record["view"] = work.project.name(indexed.path)
+            bound = {str(p) for p in [indexed.path, *indexed.dependencies()]}
+            inputs = [p for p in inputs if str(p) not in bound]
         if metadata:
             media_root = (
                 str(indexed.root)
@@ -711,6 +468,16 @@ def bind_inference_inputs(config, *, preview_workspace=None):
             if config.data_path
             else None
         )
+        if source is not None and config._sequence_dependencies:
+            from sequifier.io.prepare_inference import prediction_static_fields
+
+            work.record["sequence_manifest"] = {
+                "path": work.project.name(source),
+                "include_static": not config.static_data_path
+                and bool(prediction_static_fields(config, metadata, recorded=True)),
+            }
+            members = set(config._sequence_dependencies) - {str(source)}
+            inputs = [p for p in inputs if str(p) not in members]
         folders = {}
         for path in map(Path, inputs):
             if not path.is_dir():
@@ -727,8 +494,7 @@ def bind_inference_inputs(config, *, preview_workspace=None):
             else:
                 selection = {"reader": "media"}
             folders[work.project.name(path.absolute())] = selection
-        if not work.repair:
-            work.record["folders"] = folders
+        work.record["folders"] = folders
         if preview_workspace is not None:
             return observed_inputs(
                 work.project,
@@ -745,11 +511,28 @@ def probability_table(columns, probabilities):
     return pl.DataFrame(probabilities, schema=schema, orient="row")
 
 
-def write_inference_data(data, path, write_format):
-    from sequifier.helpers import write_data
+@contextmanager
+def inference_table_writer(path, write_format):
+    """Append frames to a staged output, publishing only on successful close."""
+    import pyarrow.parquet as pq
 
-    work = _active.get()
-    if work and work.repair and str(_entry(path)) not in work.repair:
-        return
-    with inference_output(path) as destination:
-        write_data(data, destination, write_format)
+    destination = inference_output(path)
+    with destination as staged, ExitStack() as stack:
+        if write_format == "csv":
+            stream = stack.enter_context(open(staged, "wb"))
+
+            def append(frame):
+                frame.write_csv(stream, include_header=stream.tell() == 0)
+        else:
+            writer = None
+
+            def append(frame):
+                nonlocal writer
+                table = frame.to_arrow()
+                if writer is None:
+                    writer = stack.enter_context(
+                        pq.ParquetWriter(staged, table.schema, compression="zstd")
+                    )
+                writer.write_table(table)
+
+        yield append

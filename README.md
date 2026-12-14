@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="720">
+  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="80%">
 </p>
 
 ## What can I do with sequifier?
@@ -12,7 +12,12 @@ The transformer can be causal or masked (like BERT), emit predictions, autoregre
 
 Scaling across CPUs and GPUs, together with a self-supervised loss, enables the training of foundation models on large amounts of data, that learn general representations of a domain and support multiple downstream applications.
 
-<Diverse data visualisation, as suggested by ChatGPT>
+Here'a a high-level overview over the sequifier architecture:
+
+<p align="center">
+  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="70%">
+</p>
+
 
 ## Why use sequifier?
 
@@ -22,14 +27,22 @@ Developing a foundation modelling repo with a general purpose machine learning f
 
 sequifier also provides *state management*: As modelling projects evolve, keeping track of dependencies between datasets, configurations, checkpoints and predictions becomes increasingly difficult. Sequifier maintains project state, identifies which computations need to be rerun and reuses compatible existing artifacts. You can inspect the planned work before executing it. It does for foundation modelling what terraform does for cloud infrastructure management.
 
-pytorch, jax, keras
 
-hand weaving
+<table>
+  <tr>
+    <th width="50%">pytorch, jax, keras, etc</th>
+    <th width="50%">sequifier</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="./design/hand-braiding.png" width="100%">
+    </td>
+    <td align="center">
+      <img src="./design/braiding-machine.png" width="100%">
+    </td>
+  </tr>
+</table>
 
-
-sequifier
-
-weaving with loom
 
 
 ## The larger vision
@@ -38,8 +51,9 @@ Language, image and video generation, protein modelling, and general-purpose rob
 
 In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficienctly expressive to give the user full control, and the project state should be transparently available.
 
-
-infographic of model economic value on log
+<p align="center">
+  <img src="./design/sequifier-global.png" alt="Sequifier" width="90%">
+</p>
 
 
 ## What about AI agents?

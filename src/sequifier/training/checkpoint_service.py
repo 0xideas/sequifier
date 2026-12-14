@@ -181,9 +181,16 @@ class CheckpointService:
         self.compatibility = compatibility or CheckpointCompatibility()
 
     def save(
-        self, run: Any, identity=None, *, commit: PhaseCommit | None = None
+        self,
+        run: Any,
+        identity=None,
+        *,
+        commit: PhaseCommit | None = None,
+        retained: Path | None = None,
     ) -> Path | None:
-        path = self.store.path_for(run.state.phase_index)
+        path = retained or (
+            Path(commit.model_path) if commit else self.store.latest_path
+        )
         access = run.optimization.access(run.network)
         run.integrations.emit(
             CheckpointSaving(access=access, identity=identity, path=path)
@@ -198,10 +205,6 @@ class CheckpointService:
         from sequifier.training.distributed_strategy import on_writer
 
         def publish():
-            run.state.metric_positions = {
-                name: writer.checkpoint_positions()
-                for name, writer in run.metrics.writers.items()
-            }
             checkpoint = RunCheckpoint(
                 model=build_model_artifact(
                     run.network,
@@ -226,10 +229,10 @@ class CheckpointService:
             self.compatibility.validate(checkpoint)
             self.publication.checkpoint(
                 checkpoint.state_dict(),
-                path,
                 self.store.latest_path,
-                commit,
-                self.store.project_root,
+                run.config,
+                commit=commit,
+                retained=retained,
             )
             run.integrations.emit(
                 CheckpointSaved(access=access, identity=identity, path=path)

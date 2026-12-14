@@ -3,6 +3,7 @@
 import json
 import os
 from bisect import bisect_right
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby, islice
@@ -18,37 +19,33 @@ import pyarrow.parquet as pq
 import torch
 
 from sequifier.config.depth_layout import depth_mask_metadata_key
-from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
+from sequifier.config.metadata import (
+    INDEXED_DATASET_FORMAT,
+    DatasetMetadata,
+    indexed_metadata,
+    indexed_reference,
+    indexed_split_fields,
+    resolve_dataset_metadata,
+)
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
-from sequifier.io.atomic import atomic_path
+from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
-from sequifier.io.sequence import ordered_sequence_rows, validate_sequence_ids
-from sequifier.io.window_placement import (
-    PredictionAlignment,
-    WindowPlacement,
-    window_count,
-)
+from sequifier.io.sequence import ordered_sequence_rows, select_static_rows
+from sequifier.io.values import is_integer
+from sequifier.io.window_placement import PredictionAlignment, WindowRange
 
-DATASET_FORMAT = "sequifier.indexed-sequences"
-VIEW_FORMAT = "sequifier.sequence-view"
+DATASET_FORMAT = INDEXED_DATASET_FORMAT
 ROW_GROUP_SIZE = 8192
 WINDOW_CHUNK_SIZE = 256
 PREFIX_IMAGE = "__preconditioning_image"
-WINDOW_INDEX_SCHEMA = pa.schema(
-    [
-        *(
-            (name, pa.int64())
-            for name in ("sequence", "id", "start", "pad", "low", "high")
-        ),
-        ("curriculum", pa.list_(pa.int64())),
-    ]
-)
+ITEM_SHARD_BYTES = 128 * 1024**2
+ROW_GROUP_BYTES = 32 * 1024**2
 
 
 def write_json(path, values):
-    path.write_text(json.dumps(values, sort_keys=True), encoding="utf-8")
+    path.write_text(json.dumps(values), encoding="utf-8")
 
 
 def read_contract(path, format_name):
@@ -62,248 +59,207 @@ def read_contract(path, format_name):
 
 
 def is_indexed_view(path):
-    if not path or Path(path).suffix.lower() != ".json":
+    if not path:
         return False
-    with Path(path).open(encoding="utf-8") as stream:
+    manifest, _ = indexed_reference(path)
+    if manifest.suffix.lower() != ".json" or not manifest.is_file():
+        return False
+    with manifest.open(encoding="utf-8") as stream:
         values = json.load(stream)
-    return isinstance(values, dict) and values.get("format") == VIEW_FORMAT
+    return isinstance(values, dict) and values.get("format") == DATASET_FORMAT
 
 
 def prepared_split_form(path: Path) -> Literal["file", "folder", "indexed"]:
+    if is_indexed_view(path):
+        return "indexed"
     if path.is_dir():
         return "folder"
     if not path.is_file():
         raise ValueError(f"Training data path {str(path)!r} does not exist")
-    return "indexed" if is_indexed_view(path) else "file"
+    return "file"
 
 
-def _index_rows(sequence, placement, start_index=0):
-    for index, (start, pad) in enumerate(placement, start_index):
-        yield {
-            "sequence": sequence,
-            "id": index,
-            "start": start,
-            "pad": pad,
-            "low": placement.low,
-            "high": placement.high,
-            "curriculum": [],
-        }
+class _ShardBuffer:
+    """Append Arrow tables to bounded Parquet shards in input order."""
 
+    def __init__(self, root, prefix):
+        self.root = root
+        self.prefix = prefix
+        self.shards = {}
+        self.tables = []
+        self.spans = []
+        self.size = 0
 
-class SplitIndexWriter:
-    def __init__(self, path):
-        self.path = path
-        self.ranges = []
-        self.history_starts = {}
-        self.count = 0
-        self.buffer = []
-        self.writer = pq.ParquetWriter(path, WINDOW_INDEX_SCHEMA)
-
-    def add(self, sequence_id, placement, samples):
-        self.ranges.append((sequence_id, placement.low, placement.high))
-        for row in _index_rows(sequence_id, placement):
-            if samples is not None:
-                row["curriculum"] = samples[row["id"]].tolist()
-            self.append_row(row)
-
-    def append_row(self, row):
-        self.history_starts.setdefault(row["sequence"], row["start"] + row["pad"])
-        self.buffer.append(row)
-        self.count += 1
-        if len(self.buffer) == WINDOW_CHUNK_SIZE:
+    def append(self, frame, sequence=None):
+        # A sliced Polars struct can expose a parent offset relative to its unsliced
+        # buffer and child arrays relative to the slice. Align those before Arrow I/O.
+        table = frame.with_columns(
+            pl.col(pl.Struct).gather(pl.int_range(pl.len(), dtype=pl.get_index_type()))
+        ).to_arrow()
+        if self.tables and table.schema != self.tables[0].schema:
             self.flush()
+        while len(table):
+            available = ITEM_SHARD_BYTES - self.size
+            count = len(table)
+            if table.nbytes > available:
+                low, high = 0, count
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if table.slice(0, mid).nbytes <= available:
+                        low = mid
+                    else:
+                        high = mid - 1
+                if low == 0 and self.tables:
+                    self.flush()
+                    continue
+                count = max(1, low)  # One physical row can exceed the target.
+            part = table.slice(0, count)
+            self.tables.append(part)
+            self.size += part.nbytes
+            if sequence is not None:
+                if self.spans and self.spans[-1][0] == sequence:
+                    self.spans[-1][1] += count
+                else:
+                    self.spans.append([sequence, count])
+            table = table.slice(count)
+            if len(table) or self.size >= ITEM_SHARD_BYTES:
+                self.flush()
 
     def flush(self):
-        if self.buffer:
-            self.writer.write_table(
-                pa.Table.from_pylist(self.buffer, schema=WINDOW_INDEX_SCHEMA)
-            )
-            self.buffer.clear()
-
-    def extend_file(self, path, sequence, bounds):
-        """Append a completed episode index in the coordinator's publication order."""
-        self.ranges.append((sequence, *bounds))
-        with pq.ParquetFile(path) as source:
-            for batch in source.iter_batches(batch_size=WINDOW_CHUNK_SIZE):
-                for row in batch.to_pylist():
-                    self.append_row(row)
-
-    def close(self):
-        self.writer.close()
-
-    def finish(self):
-        self.flush()
-        self.close()
-
-
-@dataclass(frozen=True)
-class EncodedItems:
-    sequence_id: int
-    path: Path
-    first: int
-    length: int
+        if not self.tables:
+            return
+        name = f"{self.prefix}-{len(self.shards):08d}.parquet"
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        table = pa.concat_tables(self.tables)
+        group_size = min(
+            ROW_GROUP_SIZE, max(1, len(table) * ROW_GROUP_BYTES // max(1, self.size))
+        )
+        pq.write_table(table, path, compression="zstd", row_group_size=group_size)
+        self.shards[name] = self.spans
+        self.spans = []
+        self.tables.clear()
+        self.size = 0
 
 
 class IndexedSequenceWriter:
-    """Commit one ordered item store and its split views as a directory."""
+    """Write each encoded sequence once, sharing its item shards across splits."""
 
-    def __init__(self, output_path, *, workspace=None):
+    def __init__(self, output_path, *, transient=False):
+        self.transient = transient
+        self.buffered_items = None
+        self.buffered_static = None
         self.destination = Path(output_path).absolute()
         self.destination.parent.mkdir(parents=True, exist_ok=True)
         if self.destination.exists():
             raise FileExistsError(self.destination)
-        self.workspace = workspace
-        if workspace is None:
-            self.root = Path(
-                mkdtemp(
-                    prefix=f".{self.destination.name}-", dir=self.destination.parent
-                )
-            )
-        else:
-            self.root = workspace / "publication"
-            self.root.mkdir()
+        self.root = Path(
+            mkdtemp(prefix=f".{self.destination.name}-", dir=self.destination.parent)
+        )
+        self.workspace = self.root / "scratch"
+        self.workspace.mkdir(parents=True, exist_ok=True)
         self.files = []
         self.sequences = {}
-        self.views = {}
+        self.split_ranges = {}
+        self.items = _ShardBuffer(self.root, "items")
+        self.static = _ShardBuffer(self.root, "static/part")
+        self.shards = self.items.shards
+        self.static_path = None
+        self.media = None
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
         if self.root.exists():
-            for view in self.views.values():
-                view.close()
             rmtree(self.root)
 
-    def item_checkpoint(self, sequence_id):
-        if self.workspace is None:
-            raise ValueError("Item checkpoints require a preprocessing workspace")
-        return self.workspace / f"items-{sequence_id}.parquet"
+    def bind_media(self, binding, config):
+        if config.embed_media:
+            from sequifier.io.media_preparation import EmbeddedMedia
 
-    def add(
-        self,
-        items,
-        windows,
-        *,
-        episode_id=None,
-        group_id=None,
-        trajectory=None,
-    ):
-        """Commit item rows or promote an encoded worker result to a checkpoint."""
-        if isinstance(items, EncodedItems):
-            sequence_id = items.sequence_id
-            checkpoint = self.item_checkpoint(sequence_id)
-            if not checkpoint.exists():
-                items.path.replace(checkpoint)
-            self.register_items(
-                sequence_id,
-                checkpoint,
-                items.first,
-                items.length,
-                windows,
-                episode_id=episode_id,
-                group_id=group_id,
-                trajectory=trajectory,
-            )
-            return
+            self.media = EmbeddedMedia(binding, config.project_root)
+
+    def add(self, items, ranges, *, episode_id=None, group_id=None, trajectory=None):
         items = ordered_sequence_rows(items)
-        sequence_ids = items["sequenceId"].unique()
-        if (
-            len(sequence_ids) != 1
-            or not sequence_ids.dtype.is_integer()
-            or sequence_ids.null_count()
-        ):
+        ids = items["sequenceId"].unique()
+        if len(ids) != 1 or not ids.dtype.is_integer() or ids.null_count():
             raise ValueError("Indexed sequence writes require one nonempty sequence")
-        sequence_id = int(sequence_ids.item())
-        if sequence_id in self.sequences:
-            raise ValueError(f"Duplicate indexed sequence {sequence_id}")
-        path = self.root / f"items-{len(self.sequences):08d}.parquet"
-        if self.workspace is None:
-            items.write_parquet(path, row_group_size=ROW_GROUP_SIZE)
-        else:
-            path = self.item_checkpoint(sequence_id)
-            if not path.exists():
-                with atomic_path(path) as temporary:
-                    items.write_parquet(temporary, row_group_size=ROW_GROUP_SIZE)
-        self.register_items(
-            sequence_id,
-            path,
-            int(items["itemPosition"][0]),
-            len(items),
-            windows,
-            episode_id=episode_id,
-            group_id=group_id,
-            trajectory=trajectory,
-        )
-
-    def register_items(
-        self,
-        sequence_id,
-        source,
-        first,
-        length,
-        windows,
-        *,
-        episode_id=None,
-        group_id=None,
-        trajectory=None,
-    ):
-        """Register a completed item file and append its placements in publication order."""
-        if sequence_id in self.sequences:
-            raise ValueError(f"Duplicate indexed sequence {sequence_id}")
-        path = self.root / f"items-{len(self.sequences):08d}.parquet"
-        if path != source:
-            os.link(source, path)
-        self.files.append(path)
-        offsets = [0]
-        with pq.ParquetFile(path) as file:
-            if file.metadata.num_rows != length:
-                raise ValueError(f"Item count disagrees with sequence {sequence_id}")
-            for index in range(file.num_row_groups):
-                offsets.append(offsets[-1] + file.metadata.row_group(index).num_rows)
-        self.sequences[sequence_id] = {
-            "path": path.name,
-            "offsets": offsets,
-            "position": first,
-            "length": length,
-            "episode_id": episode_id,
-            "group_id": group_id,
-        }
-        if trajectory is not None:
-            self.sequences[sequence_id]["trajectory"] = trajectory
-        for split, (placement, samples) in windows.items():
-            name = str(split)
-            self.split_writer(name).add(sequence_id, placement, samples)
-
-    def split_writer(self, name):
-        if name not in self.views:
-            self.views[name] = SplitIndexWriter(self.root / f"{name}-windows.parquet")
-        return self.views[name]
+        sequence = int(ids.item())
+        if sequence in self.sequences:
+            raise ValueError(f"Duplicate indexed sequence {sequence}")
+        record = {"position": int(items["itemPosition"][0]), "length": len(items)}
+        if episode_id is not None:
+            record["episode_id"] = episode_id
+        if group_id is not None:
+            record["group_id"] = group_id
+        if trajectory:
+            record["trajectory"] = trajectory
+        self.sequences[sequence] = record
+        for split, (low, high) in ranges.items():
+            self.split_ranges.setdefault(str(split), []).append((sequence, low, high))
+        frames = self.media.frames(sequence, items, record) if self.media else (items,)
+        for frame in frames:
+            self.items.append(frame.drop("sequenceId"), sequence)
 
     def split_sequence_ids(self, split):
-        view = self.views.get(str(split))
-        return {sequence for sequence, _, _ in view.ranges} if view else set()
+        return {sequence for sequence, _, _ in self.split_ranges.get(str(split), ())}
 
-    def write_static(self, static):
-        path = self.root / "static.parquet"
-        static.write_parquet(path)
-        self.files.append(path)
+    def add_static(self, static):
+        frames = self.media.static_frames(static) if self.media else (static,)
+        for frame in frames:
+            self.static.append(frame)
+
+    def finish_items(self):
+        # A one-shot reader can consume the bounded Arrow buffer directly. Once
+        # a table has spilled, keep using the ordinary sharded reader for it.
+        if self.transient and not self.items.shards and self.items.tables:
+            self.buffered_items = _BufferedRows(pa.concat_tables(self.items.tables))
+        else:
+            self.items.flush()
+        if (
+            self.media
+            and self.media.binding.prefix
+            and not (self.static.shards or self.static.tables)
+        ):
+            self.add_static(
+                pl.DataFrame(
+                    {"sequenceId": list(self.sequences)},
+                    schema={"sequenceId": pl.Int64},
+                )
+            )
+        if self.transient and not self.static.shards and self.static.tables:
+            self.buffered_static = pl.DataFrame(pa.concat_tables(self.static.tables))
+        else:
+            self.static.flush()
+        self.files.extend(self.root / name for name in self.items.shards)
+        static_files = [self.root / name for name in self.static.shards]
+        if len(static_files) == 1:
+            self.static_path = "static.parquet"
+            self.files.append(static_files[0].rename(self.root / self.static_path))
+            static_files[0].parent.rmdir()
+        elif static_files:
+            self.static_path = "static"
+            self.files.extend(static_files)
+        if self.workspace.exists():
+            rmtree(self.workspace)
 
     def publish(
         self,
         metadata,
         *,
         feature_columns,
-        original_metadata=None,
         provenance=None,
-        index_split=None,
+        prediction=False,
     ):
-        version = ContractVersions.INDEXED_SEQUENCES
+        self.finish_items()
         metadata = dict(metadata)
+        metadata["static_features_path"] = self.static_path
         columns = set(feature_columns) | set(metadata.get("static_columns", ()))
         for field in (
             "column_data_types",
             "id_maps",
+            "categorical_label_types",
             "n_classes",
             "cardinality_config",
             "selected_columns_statistics",
@@ -313,67 +269,72 @@ class IndexedSequenceWriter:
                 for name, value in metadata.get(field, {}).items()
                 if name in columns
             }
-        values = DatasetMetadata.model_validate(metadata)
-        if not values.indexed_views or values.split_paths != [
-            f"{name}.split.json" for name in values.indexed_views
-        ]:
-            raise ValueError("Indexed split paths disagree with declared views")
-        if set(self.views) - set(values.indexed_views):
-            raise ValueError("Indexed windows exist for undeclared views")
         if not self.sequences:
             raise ValueError("Indexed output requires at least one sequence")
-        metadata_path = self.root / "metadata.json"
-        write_json(metadata_path, values.model_dump(mode="json"))
-        self.files.append(metadata_path)
-        if original_metadata is None:
-            original_path = metadata_path
-        else:
-            original_path = self.root / "original-metadata.json"
-            if Path(original_metadata).resolve() != original_path.resolve():
-                original_path.write_bytes(Path(original_metadata).read_bytes())
-            self.files.append(original_path)
-        for name in values.indexed_views:
-            path = self.root / f"{name}.split.json"
-            index = self.views.get(str(name))
-            if index is not None:
-                index.finish()
-                self.files.append(index.path)
-            write_json(
-                path,
-                {
-                    "format": VIEW_FORMAT,
-                    "version": version,
-                    "dataset": "dataset.json",
-                    "view": name,
-                    "windows": index.path.name if index else None,
-                    "window_count": index.count if index else 0,
-                    "ranges": index.ranges if index else [],
-                    "history_starts": index.history_starts if index else {},
-                },
-            )
-        self.files.extend(self.root.glob("*.split.json"))
         manifest_path = self.root / "dataset.json"
+        splits = (
+            {"predict": None}
+            if prediction
+            else {
+                name: self.split_ranges.get(str(index), [])
+                for index, name in enumerate(metadata["split_names"])
+            }
+        )
+        metadata.update(indexed_split_fields(splits, manifest_path))
+        values = DatasetMetadata.model_validate(metadata)
         manifest = {
             "format": DATASET_FORMAT,
-            "version": version,
-            "metadata": metadata_path.name,
-            "original_metadata": original_path.name,
+            "version": ContractVersions.INDEXED_SEQUENCES,
+            "metadata": values.model_dump(
+                mode="json", exclude={"split_names", "split_paths", "indexed_views"}
+            ),
+            "splits": splits,
             "sequences": self.sequences,
+            "shards": self.shards,
             "members": sorted(
                 {str(path.relative_to(self.root)) for path in self.files}
             ),
         }
         if provenance is not None:
             manifest["provenance"] = provenance
-        write_json(manifest_path, manifest)
-        view = IndexedView.load(self.root / values.split_paths[0])
-        view.validate_resources()
-        view.validate_item_columns(_stored_feature_columns(values))
-        if index_split is not None:
-            for split_path in values.split_paths:
-                path = self.root / split_path
-                index_split(path)
+        if self.transient:
+            manifest["sequences"] = {str(k): v for k, v in self.sequences.items()}
+            if self.buffered_items is not None:
+                manifest["shards"]["buffer"] = self.items.spans
+            self.prediction = IndexedView(
+                self.destination / "dataset.json#predict",
+                self.destination / "dataset.json",
+                {"view": "predict", "ranges": [], "shards": list(self.shards)},
+                manifest,
+                self.buffered_items,
+                self.buffered_static,
+            )
+        else:
+            write_json(manifest_path, manifest)
         os.rename(self.root, self.destination)
+
+    def prediction_view(self):
+        if self.transient:
+            return self.prediction
+        return IndexedView.load(self.destination / "dataset.json#predict")
+
+
+class _BufferedRows:
+    """One bounded group with the same range operations as a Parquet shard."""
+
+    def __init__(self, table):
+        self.table = table
+        self.columns = table.column_names
+        self.offsets = [0, len(table)]
+
+    def locate(self, row):
+        return 0, row
+
+    def read(self, start, stop, columns):
+        return pl.DataFrame(self.table.select(columns).slice(start, stop - start))
+
+    def read_row_group(self, group, columns):
+        return self.table.select(columns)
 
 
 @dataclass
@@ -382,35 +343,49 @@ class IndexedView:
     manifest_path: Path
     view: dict
     dataset: dict
+    buffered_items: _BufferedRows | None = None
+    buffered_static: pl.DataFrame | None = None
 
     @classmethod
     def load(cls, path):
-        path = Path(path).absolute()
-        view = read_contract(path, VIEW_FORMAT)
-        if view["dataset"] != "dataset.json":
-            raise ValueError(f"{path}: invalid indexed dataset reference")
-        manifest = path.parent / view["dataset"]
+        manifest, name = indexed_reference(Path(path).absolute())
         dataset = read_contract(manifest, DATASET_FORMAT)
+        splits = dataset["splits"]
+        if name is None and len(splits) == 1:
+            name = next(iter(splits))
+        if name not in splits:
+            raise ValueError(
+                f"{manifest}: select an indexed split using #<name>; available splits are {list(splits)}"
+            )
+        prediction = splits[name] is None
+        ranges = splits[name] or []
+        selected = {sequence for sequence, _, _ in ranges}
+        parts = [
+            shard
+            for shard, spans in dataset["shards"].items()
+            if prediction or any(sequence in selected for sequence, _ in spans)
+        ]
         members = dataset["members"]
-        if not isinstance(members, list) or not all(
-            isinstance(p, str)
-            and p
-            and not Path(p).is_absolute()
-            and ".." not in Path(p).parts
-            for p in members
+        if (
+            not isinstance(members, list)
+            or not all(
+                isinstance(p, str)
+                and p
+                and not Path(p).is_absolute()
+                and ".." not in Path(p).parts
+                for p in members
+            )
+            or not set(parts).issubset(members)
         ):
             raise ValueError(f"{manifest}: invalid indexed member list")
-        declared = {
-            path.name,
-            dataset["metadata"],
-            dataset["original_metadata"],
-            *(row["path"] for row in dataset["sequences"].values()),
+        view = {
+            "view": "predict" if prediction else str(list(splits).index(name)),
+            "ranges": ranges,
+            "shards": parts,
         }
-        if view["windows"]:
-            declared.add(view["windows"])
-        if not declared.issubset(members):
-            raise ValueError(f"{manifest}: incomplete indexed member list")
-        return cls(path, manifest, view, dataset)
+        return cls(
+            manifest.with_name(f"{manifest.name}#{name}"), manifest, view, dataset
+        )
 
     @property
     def root(self):
@@ -418,44 +393,23 @@ class IndexedView:
 
     @property
     def metadata_path(self):
-        return self.root / self.dataset["metadata"]
+        return self.manifest_path
 
-    @property
-    def original_metadata_path(self):
-        return self.root / self.dataset["original_metadata"]
+    @cached_property
+    def item_shards(self):
+        if self.buffered_items is not None:
+            return {"buffer": self.buffered_items}
+        return {name: ParquetRows(self.root / name) for name in self.view["shards"]}
 
     def dependencies(self):
         return [
-            self.path,
             self.manifest_path,
-            *(self.root / name for name in self.dataset["members"]),
+            *(self.root / name for name in self.selected_members()),
         ]
 
     def selected_members(self):
-        omitted = self.validation_only_files()
-        return sorted(
-            {
-                p.relative_to(self.root).as_posix()
-                for p in self.dependencies()
-                if p not in omitted
-            }
-        )
-
-    def validation_only_files(self):
-        """Parts covered by whole-store integrity checks but outside the selected view."""
-        members = self.dataset["members"]
-        siblings = {
-            self.root / name
-            for name in members
-            if (name.endswith(".split.json") and self.root / name != self.path)
-            or (name.endswith("-windows.parquet") and name != self.view["windows"])
-        }
-        selected = self.split_bounds()
-        rows = self.dataset["sequences"]
-        used = {rows[str(sequence)]["path"] for sequence in selected}
-        return siblings | {
-            self.root / row["path"] for row in rows.values() if row["path"] not in used
-        }
+        unused = self.dataset["shards"].keys() - self.item_shards.keys()
+        return [name for name in self.dataset["members"] if name not in unused]
 
     def input_files(self, *, include_media=False):
         self.validate_resources()
@@ -474,7 +428,15 @@ class IndexedView:
 
     @cached_property
     def _metadata(self):
-        return load_dataset_metadata(str(self.metadata_path))
+        return resolve_dataset_metadata(
+            indexed_metadata(self.dataset, self.manifest_path), self.manifest_path
+        )
+
+    @cached_property
+    def decoder(self):
+        from sequifier.io.feature_fitting import FeatureDecoder
+
+        return FeatureDecoder(self._metadata)
 
     def metadata(self):
         return self._metadata.model_copy(deep=True)
@@ -482,6 +444,11 @@ class IndexedView:
     @property
     def static_path(self):
         return self._metadata.static_features_path
+
+    def scan_static(self):
+        if self.buffered_static is not None:
+            return self.buffered_static.lazy()
+        return pl.scan_parquet(self.static_path)
 
     def image_store(self, sources=None, prefix=None, *, project_root=None):
         from sequifier.io.images import ImageStore
@@ -501,17 +468,58 @@ class IndexedView:
             return IndexedImageStore(self, sources, prefix)
         return ImageStore(sources, prefix, project_root or str(self.root))
 
-    def validate_resources(self):
-        for sequence in self.dataset["sequences"]:
-            if str(int(sequence)) != sequence or not -(2**63) <= int(sequence) < 2**63:
+    @cached_property
+    def locations(self):
+        """Map visible episodes to their physical rows and validate shard coverage."""
+        locations = {}
+        selected = {seq for seq, _, _ in self.view["ranges"]}
+        if self.view["view"] == "predict":
+            selected = set(map(int, self.dataset["sequences"]))
+        for path, shard in self.item_shards.items():
+            offset = 0
+            for sequence, length in self.dataset["shards"][path]:
+                if not is_integer(sequence) or not is_integer(length) or length <= 0:
+                    raise ValueError(f"{self.path}: invalid sequence span in {path}")
+                if sequence in selected:
+                    spans = locations.setdefault(sequence, [])
+                    first = (
+                        spans[-1][1]
+                        if spans
+                        else self.dataset["sequences"][str(sequence)]["position"]
+                    )
+                    spans.append((first, first + length, path, offset))
+                offset += length
+            if offset != shard.offsets[-1]:
+                raise ValueError(f"{self.path}: sequence lengths disagree with {path}")
+        for sequence in selected:
+            record = self.dataset["sequences"][str(sequence)]
+            if (
+                sequence not in locations
+                or locations[sequence][-1][1] != record["position"] + record["length"]
+            ):
                 raise ValueError(
-                    f"{self.path}: invalid integer sequenceId {sequence!r}"
+                    f"{self.path}: incomplete item spans for sequence {sequence}"
                 )
-        if any(
-            (isinstance(sequence, int) is False)
-            for sequence, _, _ in self.view["ranges"]
-        ):
-            raise ValueError(f"{self.path}: split ranges require integer sequence IDs")
+        return locations
+
+    def locate(self, sequence, position):
+        spans = self.locations[sequence]
+        index = bisect_right(spans, position, key=lambda span: span[0]) - 1
+        if index < 0 or position >= spans[index][1]:
+            raise ValueError(
+                f"Invalid indexed position {position} for sequence {sequence}"
+            )
+        first, _, path, offset = spans[index]
+        return path, offset + position - first
+
+    def validate_resources(self):
+        locations = self.locations
+        for seq, low, high in self.view["ranges"]:
+            if not all(map(is_integer, (seq, low, high))) or seq not in locations:
+                raise ValueError(f"{self.path}: invalid split sequence {seq!r}")
+            first = self.dataset["sequences"][str(seq)]["position"]
+            if not first <= low < high <= locations[seq][-1][1]:
+                raise ValueError(f"{self.path}: invalid split range for sequence {seq}")
         metadata = self._metadata
         normalization_statistics(metadata.selected_columns_statistics)
         for column, mapping in metadata.id_maps.items():
@@ -523,13 +531,12 @@ class IndexedView:
                     f"{self.path}: {column} has IDs outside its vocabulary"
                 )
 
-        resources = {self.path, self.metadata_path, self.original_metadata_path}
-        resources.update(Path(path) for path in metadata.split_paths)
+        resources = set()
         resources.update(
-            self.root / row["path"] for row in self.dataset["sequences"].values()
+            shard.path
+            for shard in self.item_shards.values()
+            if isinstance(shard, ParquetRows)
         )
-        if windows := self.view["windows"]:
-            resources.add(self.root / windows)
         for source in metadata.image_sources.values():
             indexes = [source.time_index_path, *source.video_index_paths.values()]
             if metadata.indexed_inline_media == bool(source.path) or (
@@ -545,7 +552,8 @@ class IndexedView:
                 f"{self.path}: preconditioning images disagree with the storage mode"
             )
         if self.static_path:
-            resources.add(Path(self.static_path))
+            static = Path(self.static_path)
+            resources.update(static.glob("*.parquet") if static.is_dir() else [static])
         if missing := resources - {
             self.root / name for name in self.dataset["members"]
         }:
@@ -560,44 +568,44 @@ class IndexedView:
             )
         if prefix and metadata.indexed_inline_media:
             columns.add(PREFIX_IMAGE)
-        if not self.static_path:
+        if not self.static_path and self.buffered_static is None:
             if columns:
                 raise ValueError(f"{self.path}: static features require a static table")
             return
-        static = pl.scan_parquet(self.static_path)
+        static = self.scan_static()
         if missing := (columns | {"sequenceId"}) - set(static.collect_schema().names()):
             raise ValueError(
                 f"{self.path}: static table lacks columns: {sorted(missing)}"
             )
-        ids = static.select("sequenceId").collect()["sequenceId"]
-        if not ids.dtype.is_integer() or ids.null_count() or ids.n_unique() != len(ids):
-            raise ValueError(
-                f"{self.path}: static table requires unique integer sequence IDs"
-            )
-        if missing := set(map(int, self.dataset["sequences"])) - set(ids):
-            raise ValueError(
-                f"{self.path}: static table lacks sequence IDs: {sorted(missing)[:10]}"
-            )
+        select_static_rows(static.select("sequenceId").collect(), locations)
 
     def validate_item_columns(self, required):
-        required = set(required)
+        required = set(required) - {"sequenceId"}
         metadata = self._metadata
         masks = {depth_mask_metadata_key(name) for name in metadata.depth_layouts.root}
         coordinates = {"sequenceId", "itemPosition"}
-        for sequence, record in self.dataset["sequences"].items():
-            location = f"{self.path}: sequence {sequence}"
-            schema = pl.scan_parquet(self.root / record["path"]).collect_schema()
-            if missing := required - set(schema.names()):
+        for shard in self.item_shards.values():
+            if isinstance(shard, ParquetRows):
+                location = shard.path
+                schema = pl.scan_parquet(shard.path).collect_schema()
+            else:
+                location = self.path
+                schema = pl.DataFrame(shard.table).schema
+            aliases = self.dataset["metadata"].get("indexed_column_aliases", {})
+            if missing := {
+                name for name in required if aliases.get(name, name) not in schema
+            }:
                 raise ValueError(f"{location} lacks stored features: {sorted(missing)}")
             for column in required:
-                dtype = schema[column]
+                dtype = schema[aliases.get(column, column)]
                 if column in masks or metadata.depth_layouts.is_deep_column(column):
                     if not isinstance(dtype, (pl.List, pl.Array)):
                         raise ValueError(f"{location} needs a depth array for {column}")
                     dtype = dtype.inner
                 declared = metadata.column_data_types.get(column, "").lower()
                 if (
-                    (column in masks and dtype != pl.Boolean)
+                    (column == metadata.raw_mask_column and dtype != pl.Boolean)
+                    or (column in masks and dtype != pl.Boolean)
                     or (
                         ("int" in declared or column in coordinates)
                         and not dtype.is_integer()
@@ -615,13 +623,13 @@ class IndexedView:
 
     @cached_property
     def fitted_sequences(self):
-        """Episode coordinates in fitted splits, read from split manifests only."""
+        """Sequence IDs appearing in a fitted split."""
         return {
             sequence
             for index in self._metadata.fit_split_indices
-            for sequence, _, _ in read_contract(
-                Path(self._metadata.split_paths[index]), VIEW_FORMAT
-            )["ranges"]
+            for sequence, _, _ in self.dataset["splits"][
+                self._metadata.split_names[index]
+            ]
         }
 
     def split_bounds(self):
@@ -631,42 +639,37 @@ class IndexedView:
     def has_arrival_rows(self):
         return bool(self.dataset.get("provenance", {}).get("action_columns"))
 
-    def history_start(self, sequence, low, high, requested):
-        split = int(self.view["view"])
+    def window_range(self, sequence, low, high, width=None):
         metadata = self._metadata
-        alignment = PredictionAlignment.for_split(metadata, split)
-        if alignment is None and not self.has_arrival_rows:
-            return max(low, requested)
-        return max(requested, self.view["history_starts"][str(sequence)])
-
-    def covered_intervals(self, sequence, low, high):
-        """Contiguous physical rows represented by the preprocessing windows."""
         split = int(self.view["view"])
-        width = self._metadata.width_for_split(split)
-        stride = getattr(self._metadata, "window_stride", None) or width
-        alignment = PredictionAlignment.for_split(self._metadata, split)
-        if alignment is not None or stride <= width:
-            yield self.history_start(sequence, low, high, low - width), high
-            return
-        placement = WindowPlacement.for_split(
+        width = width if width is not None else metadata.width_for_split(split)
+        return WindowRange(
             self.dataset["sequences"][str(sequence)]["position"],
             low,
             high,
             width,
-            stride,
-            arrivals=self.has_arrival_rows,
+            getattr(metadata, "window_stride", None) or width,
+            PredictionAlignment.for_split(metadata, split),
+            self.has_arrival_rows,
         )
-        start = stop = int(placement.starts[0] + placement.padding[0])
-        for offset, padding in placement:
-            first = offset + padding
-            if first > stop:
-                yield start, stop
-                start = first
-            stop = offset + width
-        yield start, stop
+
+    def history_start(self, sequence, low, high, requested):
+        interval = self.window_range(sequence, low, high)
+        start, pad = next(iter(interval.placement(end=1)))
+        return max(requested, start + pad)
+
+    def covered_intervals(self, sequence, low, high):
+        """Contiguous physical rows represented by the preprocessing windows."""
+        interval = self.window_range(sequence, low, high)
+        width = interval.width
+        if interval.alignment is not None or interval.stride <= width:
+            yield self.history_start(sequence, low, high, low - width), high
+            return
+        for _, start, stop in interval.placement().coverage():
+            yield start, stop
 
     def layout(self, window_view):
-        metadata = self.metadata()
+        metadata = self._metadata
         index = int(self.view["view"])
         base = metadata.layout_for_split(index)
         offset = max(base.max_target_offset, window_view.target_offset)
@@ -705,23 +708,47 @@ class IndexedView:
                     "curriculum": [],
                 }
 
-    def read(self, sequence, start=None, end=None, columns=None) -> pl.DataFrame:
-        record = self.dataset["sequences"][str(sequence)]
-        first = record["position"]
-        low = 0 if start is None else max(0, start - first)
-        high = record["length"] if end is None else min(record["length"], end - first)
+    def read(
+        self, sequence, start=None, end=None, columns=None, *, exclude=()
+    ) -> pl.DataFrame:
+        spans = self.locations[sequence]
+        low = spans[0][0] if start is None else max(spans[0][0], start)
+        high = spans[-1][1] if end is None else min(end, spans[-1][1])
         if low >= high:
             raise ValueError(f"Empty indexed read for sequence {sequence}")
-        with pq.ParquetFile(self.root / record["path"]) as file:
-            offsets = record["offsets"]
-            first_group = bisect_right(offsets, low) - 1
-            stop_group = bisect_right(offsets, high - 1)
-            groups = range(first_group, stop_group)
-            table = file.read_row_groups(list(groups), columns=columns)
-            frame = pl.DataFrame(table.slice(low - offsets[first_group], high - low))
-            if "sequenceId" in frame.columns:
-                validate_sequence_ids(frame)
-            return frame
+        first_span = bisect_right(spans, low, key=lambda span: span[0]) - 1
+        aliases = self.dataset["metadata"].get("indexed_column_aliases", {})
+        if columns is None:
+            names = self.item_shards[spans[first_span][2]].columns
+            columns = ["sequenceId", *names, *aliases]
+        selected = [name for name in columns if name not in exclude]
+        physical = list(
+            dict.fromkeys(
+                aliases.get(name, name) for name in selected if name != "sequenceId"
+            )
+        )
+        frames = []
+        for index in range(first_span, len(spans)):
+            first, last, name, offset = spans[index]
+            if first >= high:
+                break
+            left, right = max(low, first), min(high, last)
+            frame = pl.DataFrame()
+            if physical:
+                frame = self.item_shards[name].read(
+                    offset + left - first,
+                    offset + right - first,
+                    physical,
+                )
+            frames.append(
+                frame.select(
+                    pl.repeat(sequence, right - left, dtype=pl.Int64).alias(column)
+                    if column == "sequenceId"
+                    else pl.col(aliases.get(column, column)).alias(column)
+                    for column in selected
+                )
+            )
+        return frames[0] if len(frames) == 1 else pl.concat(frames)
 
     def tensor_batches(
         self, metadata, columns, width, entries=None, *, partition=(0, 1)
@@ -822,55 +849,30 @@ class IndexedView:
 
 
 class WindowIndex:
-    """Count and read bounded slices of stored or resized split windows."""
+    """Count and read bounded slices of windows derived from split ranges."""
 
     def __init__(self, view: IndexedView, width: int):
         self.view = view
         self.width = width
-        metadata = view._metadata
-        split = int(view.view["view"])
-        self.stored = width == metadata.width_for_split(split)
-        self.stride = getattr(metadata, "window_stride", None) or width
-        self.curriculum = getattr(metadata, "indexed_curriculum_columns", ())
-        self.alignment = PredictionAlignment.for_split(metadata, split)
+        self.curriculum = getattr(view._metadata, "indexed_curriculum_columns", ())
         self.ends = []
+        self.count = 0
         self.ranges = view.view["ranges"]
-        if self.stored:
-            self.count = view.view["window_count"]
-        else:
-            self.count = 0
-            for sequence, low, high in self.ranges:
-                if view.has_arrival_rows and self.alignment is None:
-                    low = max(
-                        view.dataset["sequences"][str(sequence)]["position"],
-                        low - width + 1,
-                    )
-                self.count += window_count(
-                    high - low, width, self.stride, self.alignment
-                )
-                self.ends.append(self.count)
+        for sequence, low, high in self.ranges:
+            self.count += view.window_range(sequence, low, high, width).count
+            self.ends.append(self.count)
 
     @property
     def chunk_count(self):
         return (self.count + WINDOW_CHUNK_SIZE - 1) // WINDOW_CHUNK_SIZE
 
     def chunks(self, *, coordinates_only=False):
-        if self.stored and self.count:
-            columns = ["pad", "start", "low", "high"] if coordinates_only else None
-            with pq.ParquetFile(self.view.root / self.view.view["windows"]) as index:
-                for group in range(index.num_row_groups):
-                    yield index.read_row_group(group, columns=columns).to_pylist()
-            return
         for group in range(self.chunk_count):
-            yield self._resized_chunk(group, coordinates_only)
+            yield self.read_chunk(group, coordinates_only=coordinates_only)
 
-    def read_chunk(self, group):
-        if self.stored:
-            with pq.ParquetFile(self.view.root / self.view.view["windows"]) as index:
-                return index.read_row_group(group).to_pylist()
-        return self._resized_chunk(group, False)
-
-    def _resized_chunk(self, group, coordinates_only):
+    def read_chunk(self, group, *, coordinates_only=False):
+        if not 0 <= group < self.chunk_count:
+            raise IndexError(group)
         start = group * WINDOW_CHUNK_SIZE
         end = min(start + WINDOW_CHUNK_SIZE, self.count)
         rows = []
@@ -879,49 +881,33 @@ class WindowIndex:
             sequence, low, high = self.ranges[part]
             base = self.ends[part - 1] if part else 0
             stop = min(end, self.ends[part])
-            placement = WindowPlacement.for_split(
-                self.view.dataset["sequences"][str(sequence)]["position"],
-                low,
-                high,
-                self.width,
-                self.stride,
-                self.alignment,
-                arrivals=self.view.has_arrival_rows,
-                begin=start - base,
-                end=stop - base,
+            interval = self.view.window_range(sequence, low, high, self.width)
+            placement = interval.placement(start - base, stop - base)
+            rows.extend(
+                self._entries(sequence, placement, start - base, coordinates_only)
             )
-            for row in _index_rows(sequence, placement, start - base):
-                if self.curriculum and not coordinates_only:
-                    first = row["start"]
-                    selected = self.view.read(
-                        sequence,
-                        first + row["pad"],
-                        first + self.width,
-                        self.curriculum,
-                    )
-                    if any(
-                        selected[column].n_unique() != 1 for column in self.curriculum
-                    ):
-                        raise ValueError(
-                            f"Curriculum values vary within window for sequence {sequence}"
-                        )
-                    row["curriculum"] = selected.row(0)
-                rows.append(row)
             start, part = stop, part + 1
         return rows
 
-
-def _stored_feature_columns(metadata):
-    columns = set(metadata.column_data_types) - set(metadata.static_columns)
-    columns.difference_update(metadata.indexed_derived_features)
-    columns.update(metadata.indexed_passthrough)
-    columns.update(
-        depth_mask_metadata_key(name) for name in metadata.depth_layouts.root
-    )
-    if metadata.indexed_inline_media:
-        for name in metadata.image_sources:
-            columns.update((f"__image:{name}", f"__image_mask:{name}"))
-    return columns | {"sequenceId", "itemPosition"}
+    def _entries(self, sequence, placement, first_id, coordinates_only):
+        samples = [()] * len(placement.starts)
+        if self.curriculum and not coordinates_only:
+            for windows, first, last in placement.coverage():
+                frame = self.view.read(sequence, first, last, self.curriculum)
+                columns = {name: frame[name].to_numpy() for name in self.curriculum}
+                samples[windows] = placement.curriculum(
+                    columns, first, sequence, windows, first_id + windows.start
+                ).tolist()
+        for index, (start, pad) in enumerate(placement):
+            yield {
+                "sequence": sequence,
+                "id": first_id + index,
+                "start": start,
+                "pad": pad,
+                "low": placement.low,
+                "high": placement.high,
+                "curriculum": samples[index],
+            }
 
 
 class IndexedImageStore:
@@ -940,22 +926,18 @@ class IndexedImageStore:
             positions[rows, steps].tolist(),
             strict=True,
         ):
-            record = self.view.dataset["sequences"][str(sequence)]
-            index = position - record["position"]
-            if not 0 <= index < record["length"]:
-                raise ValueError(
-                    f"Invalid indexed position {position} for sequence {sequence}"
-                )
-            group = bisect_right(record["offsets"], index) - 1
-            groups = requests.setdefault(sequence, {})
-            offset = index - record["offsets"][group]
+            path, physical = self.view.locate(sequence, position)
+            group, offset = self.view.item_shards[path].locate(physical)
+            groups = requests.setdefault(path, {})
             groups.setdefault(group, []).append((row, step, offset))
 
-        for sequence, groups in requests.items():
-            path = (
-                self.view.root / self.view.dataset["sequences"][str(sequence)]["path"]
-            )
-            with pq.ParquetFile(path) as file:
+        for path, groups in requests.items():
+            reader = self.view.item_shards[path]
+            with (
+                pq.ParquetFile(reader.path)
+                if isinstance(reader, ParquetRows)
+                else nullcontext(reader)
+            ) as file:
                 for group, requests_in_group in groups.items():
                     batch_rows, batch_steps, offsets = zip(*requests_in_group)
                     table = file.read_row_group(group, columns=list(fields))
@@ -982,7 +964,7 @@ class IndexedImageStore:
         if self.prefix is not None:
             ids = sequence_ids.tolist()
             rows = (
-                pl.scan_parquet(self.view.static_path)
+                self.view.scan_static()
                 .filter(pl.col("sequenceId").is_in(ids))
                 .select("sequenceId", PREFIX_IMAGE)
                 .collect()

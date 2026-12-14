@@ -2,7 +2,6 @@
 
 import math
 import time
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
 
@@ -18,7 +17,6 @@ from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
-from sequifier.rl.selection import PolicyCandidate
 from sequifier.runtime.plan import cadence_due, stop_scope, timed_checkpoints_due
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.pruning import pruning_requested
@@ -38,6 +36,7 @@ from sequifier.training.distributed_strategy import (
 if TYPE_CHECKING:
     from sequifier.rl.metrics import PolicyMetrics
     from sequifier.rl.run_config import ResolvedPolicyRun
+    from sequifier.rl.sequence_output import CollectedSequences
 
 PhaseType = TypeVar("PhaseType", bound=PhaseConfig)
 DataType = TypeVar("DataType")
@@ -98,7 +97,9 @@ class PhaseExecution:
     weights: dict[str, torch.Tensor]
     result: PhaseResult
     continuation: OptimizerContinuation | None
-    best: PolicyCandidate
+    best: HandoffCandidate
+    last: HandoffCandidate
+    collection: "CollectedSequences | None" = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ class PolicyPhaseIdentity:
 @dataclass(frozen=True)
 class PhaseContext(Generic[PhaseType, DataType]):
     run: "ResolvedPolicyRun"
+    run_id: str
     identity: PolicyPhaseIdentity
     phase: PhaseType
     actor: Policy
@@ -131,7 +133,6 @@ class PhaseContext(Generic[PhaseType, DataType]):
     resume_state: dict | None
     commit: Callable[[dict], None]
     optimization: PhaseOptimization
-    history: dict[str, list[dict]]
     adapter_contract: dict
     precision: PrecisionPolicy
     metrics: "PolicyMetrics | None" = None
@@ -139,7 +140,8 @@ class PhaseContext(Generic[PhaseType, DataType]):
     preserve_optimizer: bool = False
     global_step_offset: int = 0
     strategy: DistributedStrategy = field(default_factory=LocalStrategy)
-    incoming_best: PolicyCandidate = field(default_factory=PolicyCandidate)
+    incoming_best: HandoffCandidate = field(default_factory=HandoffCandidate)
+    final_phase: bool = False
 
     @property
     def index(self):
@@ -230,10 +232,12 @@ class PhaseSession:
         self._count_stopping = True
         self.last_checkpoint_time = time.monotonic()
         self.last_snapshot_time = self.last_checkpoint_time
-        self.monitor = context.phase.evaluation.monitor
+        self.monitor = (
+            context.phase.evaluation.monitor if context.phase.evaluation else None
+        )
         selection = self.state["selection"] if self.state else {}
         self.best = (
-            PolicyCandidate(**selection["best"])
+            HandoffCandidate(**selection["best"])
             if self.state
             else context.incoming_best
         )
@@ -335,7 +339,8 @@ class PhaseSession:
         return norms
 
     def evaluate_initial(self, evaluate, *args, **kwargs):
-        if self.context.phase.evaluation.before_phase and not self.initial_evaluated:
+        evaluation = self.context.phase.evaluation
+        if evaluation and evaluation.before_phase and not self.initial_evaluated:
             self._count_stopping = False
             with evaluation_rng(self.strategy.device):
                 evaluate(*args, initial=True, **kwargs)
@@ -358,18 +363,23 @@ class PhaseSession:
         retain = timed or cadence_due(
             self.transaction, phase.checkpoint_interval_iterations, final=final
         )
-        scheduled_evaluation = cadence_due(
+        evaluation = phase.evaluation
+        scheduled_evaluation = evaluation is not None and cadence_due(
             self.transaction, phase.evaluation_interval_iterations, final=final
         )
         self._count_stopping = scheduled_evaluation
         return TransactionSchedule(
             timestamp=now,
-            evaluate=scheduled_evaluation or (retain and phase.evaluation.on_snapshot),
-            checkpoint=retain or latest,
+            evaluate=scheduled_evaluation
+            or (retain and evaluation is not None and evaluation.on_snapshot),
+            checkpoint=retain
+            or latest
+            or self.transaction in phase.checkpoints.keep.iterations,
             timed_snapshot=timed,
         )
 
     def observe(self, metric, *, elapsed_seconds, **record):
+        assert self.monitor is not None
         if self.context.metrics is not None:
             values = {**record, self.monitor.metric: metric}
             self.context.metrics.record(
@@ -384,14 +394,13 @@ class PhaseSession:
         if metric is not None and not math.isfinite(metric):
             raise ValueError(f"non-finite selection metric {self.monitor.metric}")
         self.last_metric = metric
-        best = self.best.observe(
+        self.best = self.best.observe(
             metric,
             self.transaction,
             self.monitor.direction,
             lambda: self.strategy.capture_model_state(self.context.actor.network),
+            phase_index=self.context.index,
         )
-        if best is not self.best:
-            self.best = PolicyCandidate(**vars(best), phase_index=self.context.index)
         if self._count_stopping:
             self.stopping.observe(
                 self.context.phase.stopping,
@@ -400,23 +409,9 @@ class PhaseSession:
                 self.transaction,
             )
 
-    def record_history(self, kind, record):
-        if self.strategy.rank == 0:
-            self.context.history[kind].append(deepcopy(record))
-
-    def record_evaluation(self, metric, *, elapsed_seconds, **record):
-        self.observe(metric, elapsed_seconds=elapsed_seconds, **record)
-        self.record_history("metrics", {"transaction": self.transaction, **record})
-
-    def record_training(self, *, elapsed_seconds, final=False, **record):
-        self.record_history("metrics", {"transaction": self.transaction, **record})
-        if self.context.metrics is not None:
-            self.context.metrics.record(
-                self, record, elapsed_seconds=elapsed_seconds, final=final
-            )
-
     def evaluate_sources(self, size, evaluator, **progress):
         """Score each held-out item once. Selection always uses the pooled population."""
+        assert self.monitor is not None
         refs = self.context.phase.data_sources.evaluation
         sizes = self.context.data.validation_sizes or (size,)
         if sum(sizes) != size:
@@ -426,7 +421,6 @@ class PhaseSession:
         pooled = MetricAccounting()
         start = 0
         started = time.monotonic()
-        sources = []
         for ref, count in zip(refs, sizes, strict=True):
             source_started = time.monotonic()
             indices = range(
@@ -437,28 +431,24 @@ class PhaseSession:
             source = local.reduced(self.strategy)
             pooled.merge(source)
             start += count
-            if len(refs) > 1:
+            if len(refs) > 1 and self.context.metrics is not None:
                 observation = dict(
                     source.observation(self.context.actor),
                     evaluated_items=count,
                     **progress,
                 )
                 elapsed = time.monotonic() - source_started
-                sources.append(dict(source=ref.source, **observation))
-                if self.context.metrics is not None:
-                    self.context.metrics.record(
-                        self,
-                        observation,
-                        validation=True,
-                        primary=self.monitor.metric,
-                        source=ref,
-                        initial=self.transaction == 0,
-                        elapsed_seconds=elapsed,
-                    )
+                self.context.metrics.record(
+                    self,
+                    observation,
+                    validation=True,
+                    primary=self.monitor.metric,
+                    source=ref,
+                    initial=self.transaction == 0,
+                    elapsed_seconds=elapsed,
+                )
         observation = pooled.observation(self.context.actor)
-        if sources:
-            observation["sources"] = sources
-        self.record_evaluation(
+        self.observe(
             observation[self.monitor.metric],
             elapsed_seconds=time.monotonic() - started,
             **observation,
@@ -474,6 +464,7 @@ class PhaseSession:
         evaluate,
         checkpoint=None,
         online=False,
+        rollout_diagnostics=None,
     ):
         self.transaction += 1
         elapsed = time.monotonic() - self.iteration_started
@@ -489,10 +480,17 @@ class PhaseSession:
             self.update_seconds += elapsed
         metrics = training() if callable(training) else training
         if online:
-            metrics.update(
-                transaction=self.transaction, evaluation_seconds=evaluation_seconds
+            metrics["transaction"] = self.transaction
+            if self.context.phase.evaluation is not None:
+                metrics["evaluation_seconds"] = evaluation_seconds
+        if self.context.metrics is not None:
+            if rollout_diagnostics:
+                self.context.metrics.record_diagnostic(
+                    self, "collection", rollout_diagnostics
+                )
+            self.context.metrics.record(
+                self, metrics, final=final, elapsed_seconds=elapsed
             )
-        self.record_training(final=final, elapsed_seconds=elapsed, **metrics)
         if schedule is None:
             schedule = self.transaction_schedule(final)
             if schedule.evaluate:
@@ -505,17 +503,17 @@ class PhaseSession:
         return {f"{role}_optimizer_steps": steps for role, steps in self.steps.items()}
 
     def record_continuation(self, **record):
-        self.record_history(
-            "continuations", {"transaction": self.transaction, **record}
-        )
+        if self.context.metrics is not None:
+            self.context.metrics.record_diagnostic(self, "continuation", record)
 
     def evaluate_online(self, adapter, **progress):
         from sequifier.rl.ppo_evaluation import evaluate_policy
 
         phase = self.context.phase
         with self.rounds.scope(defer_deadline=True):
-            result = (
-                evaluate_policy(
+            result = {}
+            if self.strategy.rank == 0:
+                result = evaluate_policy(
                     self.context.actor,
                     phase.evaluation,
                     forbidden_adapter=adapter,
@@ -526,15 +524,25 @@ class PhaseSession:
                         f"{self.context.index}.evaluation"
                     ],
                 )
-                if self.strategy.rank == 0
-                else None
-            )
-        result = self.strategy.broadcast(result)
-        record = {**result, "transaction": self.transaction, **progress}
+                if self.context.metrics is not None:
+                    self.context.metrics.record_diagnostic(
+                        self,
+                        "evaluation",
+                        {
+                            key: result[key]
+                            for key in (
+                                "episodes",
+                                "action_selection",
+                                "selection_metric",
+                            )
+                        },
+                    )
         self.observe(
-            result["selection_value"], elapsed_seconds=result["seconds"], **record
+            result.get("selection_value"),
+            elapsed_seconds=result.get("seconds", 0),
+            **result,
+            **progress,
         )
-        self.record_history("evaluations", record)
 
     def partition(self, indices, offset=0):
         """A valid forward on an empty rank contributes zero to the global sum."""
@@ -553,6 +561,14 @@ class PhaseSession:
             }
             for role, update in self.optimization.items()
         }
+
+    def capture_actor(self):
+        if (self.best.phase_index, self.best.transaction) == (
+            self.context.index,
+            self.transaction,
+        ):
+            return self.best.require_weights()
+        return self.strategy.capture_model_state(self.context.actor.network)
 
     def checkpoint(self, schedule, payload=None):
         # A scheduled evaluation may just have triggered early stopping.
@@ -573,7 +589,9 @@ class PhaseSession:
                 **extra,
                 "rank_states": rank_states,
                 "networks": {
-                    name: self.strategy.capture_model_state(module)
+                    name: self.capture_actor()
+                    if name == "actor"
+                    else self.strategy.capture_model_state(module)
                     for name, module in self.networks.items()
                 },
                 "optimization": self.optimization_state(include_steps=True),
@@ -586,9 +604,6 @@ class PhaseSession:
                 "metric_window": self.context.metrics.window
                 if self.context.metrics
                 else None,
-                "history": {
-                    key: list(rows) for key, rows in self.context.history.items()
-                },
                 "reference": self.strategy.capture_model_state(
                     self.context.reference.network
                 )
@@ -605,7 +620,9 @@ class PhaseSession:
         if prune:
             raise SystemExit(143)
 
-    def finish(self, clocks, provenance):
+    def finish(self, clocks, provenance, *, collection=None):
+        if collection is not None and collection.output:
+            provenance = {**provenance, "sequence_manifest": str(collection.manifest)}
         if self.context.metrics is not None:
             self.context.metrics.flush(self)
         clocks = {**clocks, "global_step": self.global_step}
@@ -624,14 +641,16 @@ class PhaseSession:
             }
         phase = self.context.phase
         actor = self.context.actor.eval()
-        selected = self.best.select(
-            phase,
-            lambda: HandoffCandidate(
-                self.last_metric,
-                self.transaction,
-                self.strategy.capture_model_state(actor.network),
-            ),
+        retain_last = (
+            self.context.final_phase or scope == "end_plan"
+        ) and "last" in self.context.run.parent.run.export.selections
+        last = HandoffCandidate(
+            self.last_metric,
+            self.transaction,
+            self.capture_actor() if phase.handoff == "last" or retain_last else None,
+            self.context.index,
         )
+        selected = self.best.select(phase, lambda: last)
         weights = selected.require_weights()
         if phase.handoff == "best" and not isinstance(
             self.strategy, FullyShardedStrategy
@@ -649,11 +668,6 @@ class PhaseSession:
                 provenance={
                     **provenance,
                     "model_interface": actor.interface_name,
-                    "selected_phase_index": (
-                        self.best.phase_index
-                        if phase.handoff == "best"
-                        else self.context.index
-                    ),
                     "trainable_parameters": self.mask_ids,
                     "resolved_seeds": {
                         "run": self.context.identity.run_seed,
@@ -694,4 +708,12 @@ class PhaseSession:
             if self.strategy.rank == 0:
                 actor.network.load_state_dict(weights)
             restore_rng_state(self.strategy.device, random)
-        return PhaseExecution(actor, weights, result, continuation, self.best)
+        return PhaseExecution(
+            actor,
+            weights,
+            result,
+            continuation,
+            self.best,
+            last,
+            collection if collection is not None and collection.output else None,
+        )

@@ -1,14 +1,19 @@
 """Mergeable feature statistics for tabular data and episode views."""
 
+import json
 import warnings
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Union
 
+import numpy as np
 import polars as pl
 
+from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
+from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import (
     is_float_dtype_name,
     is_integer_dtype_name,
@@ -17,15 +22,114 @@ from sequifier.helpers import (
 from sequifier.io.categorical import (
     HASH_BUCKET_LABEL_PREFIX,
     CategoricalCodec,
+    inverse_id_map,
+    is_hash_bucket_label,
     validate_category_values,
 )
 from sequifier.io.preprocessing import (
     FittedFeatureTransform,
     _finite_mean_and_std,
+    denormalize_values,
     get_combined_statistics,
+    normalize_input_values,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 from sequifier.typechecking import beartype
+
+
+@beartype
+def normalize_cardinality_config(
+    config: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Convert validated cardinality models into serializable dictionaries."""
+    return {
+        column: CardinalityLimitModel.model_validate(value).model_dump(
+            exclude_none=True
+        )
+        for column, value in (config or {}).items()
+    }
+
+
+@beartype
+def validate_cardinality_columns(
+    cardinality_config: Mapping[str, dict[str, Any]],
+    data_columns: list[str],
+    precomputed_id_maps: Mapping[str, dict[Union[str, int], int]],
+) -> None:
+    missing = set(cardinality_config) - set(data_columns)
+    if missing:
+        raise ValueError(
+            "cardinality_config references columns not present in the data: "
+            f"{sorted(missing)}"
+        )
+    if missing_maps := set(precomputed_id_maps) - set(data_columns):
+        raise ValueError(
+            f"Precomputed maps refer to unknown columns: {sorted(missing_maps)}"
+        )
+    overlap = set(cardinality_config) & set(precomputed_id_maps)
+    if overlap:
+        raise ValueError(
+            "cardinality_config cannot be combined with precomputed maps for the "
+            f"same columns: {sorted(overlap)}"
+        )
+
+
+@beartype
+def validate_declared_column_roles(
+    data_columns: list[str],
+    categorical_columns: list[str] | None,
+    real_columns: list[str] | None,
+) -> None:
+    """Ensure explicit semantic declarations refer to processed features."""
+    declared = set(categorical_columns or []) | set(real_columns or [])
+    unknown = declared - set(data_columns)
+    if unknown:
+        raise ValueError(
+            "categorical_columns and real_columns must refer to to-be-processed "
+            f"columns. Unknown: {sorted(unknown)}"
+        )
+
+
+def precomputed_map_paths(project_root, columns):
+    """Selected feature names are the complete set of map dependencies."""
+    directory = Path(project_root) / "configs" / "id_maps"
+    paths = {}
+    for name in columns or ():
+        if not name or Path(name).name != name or name in {".", ".."}:
+            raise ValueError(
+                f"Expected a feature name in use_precomputed_maps: {name!r}"
+            )
+        paths[name] = directory / f"{name}.json"
+    return paths
+
+
+def load_precomputed_id_maps(project_root, data_columns, required_maps=None):
+    maps = {}
+    for name, path in precomputed_map_paths(project_root, required_maps).items():
+        if data_columns is not None and name not in data_columns:
+            raise ValueError(
+                f"{path.name} does not correspond to any column in the data"
+            )
+        entries = json.loads(path.read_text())
+        mapping = {key: int(value) for key, value in entries.items()}
+        for key, expected in SPECIAL_TOKEN_IDS.ids_by_label.items():
+            if key in mapping and mapping[key] != expected:
+                raise ValueError(f"{key} in map {path.name} must map to {expected}")
+        user_values = [
+            value for key, value in mapping.items() if key not in SPECIAL_TOKEN_LABELS
+        ]
+        if not user_values:
+            raise ValueError(
+                f"map in {path.name} does not contain any non-reserved values"
+            )
+        if min(user_values) != SPECIAL_TOKEN_IDS.user_start:
+            raise ValueError(
+                f"minimum non-reserved value in map {path.name} must be {SPECIAL_TOKEN_IDS.user_start}"
+            )
+        if len(set(mapping.values())) != len(mapping):
+            raise ValueError(f"map in {path.name} contains duplicate IDs")
+        maps[name] = mapping
+    return maps
 
 
 @beartype
@@ -258,16 +362,11 @@ def configured_column_types(
     if not column_data_types:
         return None
 
-    missing_columns = [
-        column for column in data_columns if column not in column_data_types
-    ]
-    if missing_columns:
-        raise ValueError(
-            "column_data_types must include every to-be-processed column. "
-            f"Missing: {missing_columns}"
-        )
-
-    return {column: column_data_types[column] for column in data_columns}
+    return {
+        name: column_data_types[name]
+        for name in data_columns
+        if name in column_data_types
+    }
 
 
 @beartype
@@ -282,8 +381,7 @@ def cast_input_columns(
         return data
 
     casts = []
-    for column in data_columns:
-        target_type = configured[column]
+    for column, target_type in configured.items():
         source_dtype = data.schema[column]
 
         if is_float_dtype_name(target_type):
@@ -304,6 +402,19 @@ def vocabulary_sizes(maps):
     }
 
 
+def categorical_label_type(dtype):
+    if isinstance(dtype, (pl.List, pl.Array)):
+        dtype = dtype.inner
+    name = str(dtype).lower()
+    if name == "boolean":
+        return "bool"
+    if name.startswith(("int", "uint")):
+        return "int"
+    if name.startswith("float"):
+        return "float"
+    return "str"
+
+
 @dataclass(frozen=True)
 class FittedColumns:
     data_columns: list[str]
@@ -311,17 +422,26 @@ class FittedColumns:
     statistics: dict[str, dict[str, float]]
     n_classes: dict[str, int]
     col_types: dict[str, str]
+    label_types: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def resolve(cls, columns, maps, stats, schema, *, types=None):
-        if types is None:
-            types = {
-                name: FittedFeatureTransform.inferred_dtype(
-                    name, schema[name], maps, stats
-                )
-                for name in columns
-            }
-        return cls(columns, maps, stats, vocabulary_sizes(maps), types)
+        overrides = types or {}
+        types = {
+            name: overrides[name]
+            if name in overrides
+            else FittedFeatureTransform.inferred_dtype(name, schema[name], maps, stats)
+            for name in columns
+        }
+        for name in columns:
+            if (
+                name not in maps
+                and name not in stats
+                and not types[name].startswith(("Date", "Time", "Duration"))
+            ):
+                raise ValueError(f"No unmasked examples found for column {name!r}.")
+        label_types = {name: categorical_label_type(schema[name]) for name in maps}
+        return cls(columns, maps, stats, vocabulary_sizes(maps), types, label_types)
 
     @classmethod
     def from_metadata(cls, columns, metadata, *, categorical=None, real=None):
@@ -343,6 +463,7 @@ class FittedColumns:
             selected(metadata["selected_columns_statistics"]),
             classes,
             types,
+            selected(metadata.get("categorical_label_types", {})),
         )
 
         for name in categorical or ():
@@ -368,22 +489,18 @@ class FittedColumns:
                 self.id_maps[name], raw_dtype, cardinality.get(name)
             )
             return FittedFeatureTransform(dtype, codec, None)
-        if name in self.statistics:
-            return FittedFeatureTransform(
-                dtype, None, self.statistics[name] if normalize else None
-            )
-        if not dtype.startswith(("Date", "Time", "Duration")):
-            raise ValueError(f"No unmasked examples found for column {name!r}.")
-        return FittedFeatureTransform(dtype, None, None)
+        # A frozen model may consume numeric values directly, without a fitted transform.
+        return FittedFeatureTransform(
+            dtype, None, self.statistics.get(name) if normalize else None
+        )
 
-    def metadata(self, *, for_resume=False):
+    def metadata(self):
         return {
             "id_maps": self.id_maps,
+            "categorical_label_types": self.label_types,
             "n_classes": self.n_classes,
             "column_data_types": self.col_types,
-            "selected_columns_statistics": self.statistics
-            if for_resume
-            else {
+            "selected_columns_statistics": {
                 column: {"mean": values["mean"], "std": values["std"]}
                 for column, values in self.statistics.items()
             },
@@ -398,6 +515,7 @@ class FittedColumns:
         *,
         input_types=None,
         incoming_actions=(),
+        retain_mask=False,
     ):
         data = cast_input_columns(data, self.data_columns, input_types)
         validate_cardinality_values(data, cardinality)
@@ -419,9 +537,7 @@ class FittedColumns:
                     .then(value)
                     .otherwise(SPECIAL_TOKEN_IDS.mask if transform.codec else 0.0)
                 )
-            elif mask is not None and not (
-                incoming_actions and name == INCOMING_ACTION_PRESENT
-            ):
+            elif mask is not None and name != INCOMING_ACTION_PRESENT:
                 fill = (
                     SPECIAL_TOKEN_IDS.mask
                     if is_integer_dtype_name(transform.dtype)
@@ -430,8 +546,150 @@ class FittedColumns:
                 value = pl.when(mask).then(pl.lit(fill)).otherwise(value)
             expressions.append(value.cast(transform.output_dtype).alias(name))
         data = data.with_columns(expressions)
-        from sequifier.io.sequence import DOMAIN_OBSERVATIONS
-
-        if mask is not None and mask_column and DOMAIN_OBSERVATIONS in data.columns:
+        if retain_mask and mask_column is not None and mask is not None:
             return data.with_columns(mask.alias(mask_column))
         return data.drop(mask_column) if mask_column is not None else data
+
+
+class FeatureDecoder:
+    """Project the encoded columns of one storage view back into input space."""
+
+    def __init__(self, metadata):
+        self.encoded = set(metadata.column_data_types) - set(
+            metadata.indexed_passthrough
+        )
+        self.statistics = (
+            metadata.selected_columns_statistics
+            if metadata.normalize_real_columns
+            else {}
+        )
+        self.depth_masks = {
+            name: depth_mask_metadata_key(layout)
+            for name, layout in metadata.depth_layouts.column_to_layout.items()
+        }
+        reserved = SPECIAL_TOKEN_IDS.labels_by_id
+        self.inverse = {}
+        self.tokens = {}
+        for name in self.encoded.intersection(metadata.id_maps):
+            hashing = metadata.cardinality_config.get(name, {}).get("hashing")
+            self.inverse[name] = reserved | inverse_id_map(
+                metadata.id_maps[name],
+                metadata.categorical_label_types.get(name),
+                hashing,
+            )
+            self.tokens[name] = SPECIAL_TOKEN_LABELS.union(
+                label
+                for label in metadata.id_maps[name]
+                if hashing and is_hash_bucket_label(label)
+            )
+
+        # Compare in storage space so rounding a normalized zero cannot turn it
+        # into a present action. A passthrough flag already contains zero or one.
+        self.presence = {0: False, 1: True}
+        name = INCOMING_ACTION_PRESENT
+        if name in self.inverse:
+            self.presence = {
+                code: bool(int(label))
+                for code, label in self.inverse[name].items()
+                if label in (0, 1, "0", "1")
+            }
+        elif name in self.encoded and name in self.statistics:
+            self.presence = {
+                np.asarray(
+                    normalize_input_values(
+                        value, self.statistics[name], metadata.column_data_types[name]
+                    )
+                ).item(): bool(value)
+                for value in (0, 1)
+            }
+
+    @staticmethod
+    def error(row, name, reason):
+        return ValueError(
+            f"sequenceId={row['sequenceId']}, itemPosition={row['itemPosition']}, {name}: {reason}"
+        )
+
+    def value(self, row, name, *, masked=False, concrete=False):
+        if name not in self.encoded:
+            if concrete and row[name] is None:
+                raise self.error(row, name, "required input is missing")
+            return row[name]
+        mask_key = self.depth_masks.get(name)
+        depth_mask = row[mask_key] if mask_key is not None else None
+        if depth_mask is not None and not any(depth_mask):
+            return [None] * len(depth_mask)
+        if masked or row[name] is None:
+            if concrete:
+                raise self.error(row, name, "required observation is masked or missing")
+            return [None] * len(depth_mask) if depth_mask is not None else None
+
+        def scalar(value):
+            if name in self.inverse:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or value not in self.inverse[name]
+                ):
+                    raise self.error(row, name, f"invalid categorical ID {value!r}")
+                label = self.inverse[name][value]
+                if concrete and label in self.tokens[name]:
+                    raise self.error(
+                        row, name, f"{label!r} has no concrete input label"
+                    )
+                return label
+            if value is None:
+                raise self.error(row, name, "occupied slot has no value")
+            if name in self.statistics:
+                return denormalize_values(value, self.statistics[name])
+            return value
+
+        if depth_mask is not None:
+            if len(row[name]) != len(depth_mask):
+                raise self.error(
+                    row, name, "depth values and mask have different lengths"
+                )
+            return [
+                scalar(v) if occupied else None
+                for v, occupied in zip(row[name], depth_mask, strict=True)
+            ]
+        return scalar(row[name])
+
+    def action_present(self, row, columns):
+        if INCOMING_ACTION_PRESENT not in row:
+            return any(row.get(name) is not None for name in columns)
+        stored = row[INCOMING_ACTION_PRESENT]
+        if stored not in self.presence:
+            raise self.error(
+                row, INCOMING_ACTION_PRESENT, f"invalid presence {stored!r}"
+            )
+        return self.presence[stored]
+
+    def incoming(self, row, fields, actions=None):
+        """Read a joint arrival action after resolving its stored presence flag."""
+        if not self.action_present(row, fields.values()):
+            return None
+
+        result = {}
+        for name, column in fields.items():
+            if row.get(column) is None:
+                raise self.error(row, column, "incomplete incoming action")
+            value = self.value(row, column, concrete=True)
+            if actions and actions[name].type == "categorical" and actions[name].values:
+                labels = actions[name].values
+                if column in self.inverse:
+                    try:
+                        typed = type(labels[0])(value)
+                    except (ValueError, TypeError):
+                        typed = value
+                    if (
+                        isinstance(value, str)
+                        or isinstance(typed, str)
+                        or typed == value
+                    ):
+                        value = typed
+                if value not in labels:
+                    raise self.error(
+                        row, column, f"{value!r} outside action {name!r} vocabulary"
+                    )
+            result[name] = value
+        return result

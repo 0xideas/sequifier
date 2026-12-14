@@ -1,13 +1,12 @@
 """Resolve the common authored plan into model, dataset and task contracts."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sequifier.config.metadata import (
     DatasetMetadata,
-    dataset_tensor_kind,
-    dataset_tensor_version,
+    indexed_reference,
     load_dataset_metadata,
 )
 from sequifier.config.naming import resolve_run_seed
@@ -265,7 +264,7 @@ class TrainingSources:
         if index >= len(part.metadata.split_paths):
             return None
         path = normalize_path(part.metadata.split_paths[index], self.project_root)
-        if not Path(path).exists():
+        if not indexed_reference(path)[0].exists():
             if required:
                 raise ValueError(f"Dataset view {ref}: path {path!r} does not exist")
             return None
@@ -343,18 +342,11 @@ class TrainingSources:
             batches_per_selection=ref.batches_per_selection or accumulation_batches,
         )
 
-    def validate_policy_holdout(self, phase, sequences):
+    def validate_policy_holdout(self, phase, sources):
         for ref in phase.data_sources.evaluation:
             if ref.source in self.partitions:
                 continue  # Generated views are checked after partition selection.
-            part = self.parts[ref.source]
-            view = part.indexed
-            source = sequences[ref.source]
-            if view is None and source.split and part.metadata is not None:
-                index = part.metadata.named_split_index(source.split)
-                path = self.root / part.metadata.split_paths[index]
-                if is_indexed_view(path):
-                    view = self.indexed_view(path)
+            view = sources[ref.source].view
             if view is not None and view.is_fitting_split:
                 raise ValueError(
                     f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
@@ -442,7 +434,7 @@ def _resolve_phase_sources(parts, phase, sequences, preferences):
         return expanded
 
     phase.sources = expand(refs.training)
-    if phase.evaluation.sources is not None:
+    if phase.evaluation is not None:
         phase.evaluation.sources = expand(refs.evaluation)
 
 
@@ -495,6 +487,14 @@ def _inferred_metadata(config, name, binding, settings):
             static_columns=static,
             n_classes=counts,
             id_maps=maps,
+            categorical_label_types={
+                column: type(
+                    binding.actions[
+                        binding.previous_action_inputs.get(column, column)
+                    ].values[0]
+                ).__name__
+                for column in maps
+            },
             selected_columns_statistics={
                 column: statistics.get(column, {"mean": 0.0, "std": 1.0})
                 for column in columns
@@ -517,6 +517,11 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
         ("n_classes", metadata.n_classes, source.n_classes),
         ("id_maps", metadata.id_maps, source.id_maps),
         (
+            "categorical_label_types",
+            metadata.categorical_label_types,
+            source.categorical_label_types,
+        ),
+        (
             "selected_columns_statistics",
             metadata.selected_columns_statistics,
             source.selected_columns_statistics,
@@ -534,26 +539,17 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
             values.pop(column, None)
             if column in original:
                 values[column] = original[column]
-    tensor_kind = (
-        storage.tensor_payload_kind
-        if storage
-        else dataset_tensor_kind(source.depth_layouts)
-    )
     return metadata.model_copy(
         update={
-            **(storage.raw_input_contract(inputs) if storage else {}),
+            **storage.raw_input_contract(inputs),
             "static_columns": static.columns if static else [],
-            "static_features_path": storage.static_features_path if storage else None,
+            "static_features_path": storage.static_features_path,
             "image_sources": source.image_sources,
             "preconditioning_image": source.preconditioning_image,
             "special_token_ids": source.special_token_ids,
             "depth_layouts": source.depth_layouts,
-            "tensor_payload_kind": tensor_kind,
-            "tensor_payload_version": (
-                storage.tensor_payload_version
-                if storage
-                else dataset_tensor_version(tensor_kind)
-            ),
+            "tensor_payload_kind": storage.tensor_payload_kind,
+            "tensor_payload_version": storage.tensor_payload_version,
             "normalize_real_columns": source.normalize_real_columns,
         }
     )
@@ -629,6 +625,7 @@ def _fit_input_metadata(
         values = metadata.model_dump()
         values["n_classes"].update(fitted.categorical_n_classes)
         values["id_maps"].update(fitted.id_maps)
+        values["categorical_label_types"].update(fitted.categorical_label_types)
         if (
             normalization is None
             and not metadata.depth_layouts
@@ -648,7 +645,10 @@ def initialization_model_config(path: Path):
 
 
 def resolve_execution_settings(
-    config: SequifierConfig, load_model_config=initialization_model_config
+    config: SequifierConfig,
+    load_model_config=initialization_model_config,
+    *,
+    phase_handoff=False,
 ):
     """Resolve the model and execution defaults before opening any datasets."""
     from sequifier.artifacts.model_config import model_execution_from_model_config
@@ -693,13 +693,15 @@ def resolve_execution_settings(
             values[field] = actual
         source_dtypes = source.options.layer_type_dtypes
         if (
-            "layer_type_dtypes" in precision.model_fields_set
+            not phase_handoff
+            and "layer_type_dtypes" in precision.model_fields_set
             and dtypes != source_dtypes
         ):
             raise ValueError(
                 "run.execution.precision.layer_type_dtypes differs from initialize_from"
             )
-        dtypes = source_dtypes
+        if not phase_handoff or "layer_type_dtypes" not in precision.model_fields_set:
+            dtypes = source_dtypes
         if "max_concat_tensors" not in supervised_execution.model_fields_set:
             max_concat = source.options.max_concat_tensors
     assert model is not None
@@ -720,12 +722,6 @@ def resolve_execution_settings(
     )
     if execution.distribution_settings.strategy == "fsdp" and dtypes is not None:
         raise ValueError("FSDP does not support manual layer pre-casting")
-    if (
-        precision.layer_autocast
-        and (dtypes or {}).get("linear") == "float16"
-        and any(phase.algorithm != "supervised" for phase in config.ordered_phases)
-    ):
-        raise ValueError("Policy phases require BF16 when layer_autocast is enabled")
     validate_training_contract(config.run, model, config.ordered_phases, training)
     return model, training, source
 
@@ -735,6 +731,7 @@ def resolve_training_run(
     *,
     metadata_by_part: dict[str, DatasetMetadata] | None = None,
     loaded_metadata: dict[str, DatasetMetadata] | None = None,
+    phase_handoff=False,
 ) -> ResolvedSequifierConfig:
     """Compile the authored run into the records consumed by both runners."""
     from sequifier.model.execution import ModelExecution
@@ -761,7 +758,10 @@ def resolve_training_run(
                 }
             )
         resolved = resolve_training_run(
-            prefix, metadata_by_part=metadata_by_part, loaded_metadata=loaded_metadata
+            prefix,
+            metadata_by_part=metadata_by_part,
+            loaded_metadata=loaded_metadata,
+            phase_handoff=phase_handoff,
         )
         resolved._rollout_plan = authored.model_copy(deep=True)
         resolved.run_mode = "coordinated"
@@ -809,7 +809,9 @@ def resolve_training_run(
         config.run.project_root = str(root)
     if config.initialize_from:
         config.initialize_from = str((root / config.initialize_from).absolute())
-    config.model, training, source = resolve_execution_settings(config)
+    config.model, training, source = resolve_execution_settings(
+        config, phase_handoff=phase_handoff
+    )
     history_only = config.actor_initialization == "history_only"
     for dataset_name, dataset in config.datasets.items():
         if dataset.model_interface is None:
@@ -827,14 +829,14 @@ def resolve_training_run(
             binding = source.interface(interface_name).policy
         dataset.validate_policy_units(binding)
         if binding is not None and metadata_by_part is not None:
-            from sequifier.config.column_names import validate_policy_column_types
+            from sequifier.config.column_names import normalize_column_dtypes
 
             interface = config.model.interfaces[interface_name]
             columns = set(interface.feature_selection.columns)
             for part in dataset.sources:
                 metadata = metadata_by_part.get(f"{dataset_name}.{part}")
                 if metadata is not None:
-                    validate_policy_column_types(
+                    normalize_column_dtypes(
                         {
                             name: dtype
                             for name, dtype in metadata.column_data_types.items()
@@ -876,6 +878,7 @@ def resolve_training_run(
             config.run.execution.offline or OfflineExecution()
         ).episode_cache_size,
     )
+    episode_sources = prepared_inputs.resolve(policy_data).sources if sequences else {}
     for phase in phases:
         if phase.algorithm == "supervised":
             continue
@@ -883,9 +886,11 @@ def resolve_training_run(
         phase.model_interface = phase_interface(config, phase)
         _resolve_phase_sources(sources, phase, sequences, preferences)
         if phase.source_kind == "sequence":
-            sources.validate_policy_holdout(phase, sequences)
+            sources.validate_policy_holdout(phase, episode_sources)
         if isinstance(phase, OnlinePhaseConfig):
             for settings in (phase.collection, phase.evaluation):
+                if settings is None:
+                    continue
                 name = settings.environment
                 if isinstance(name, str):
                     settings.environment = config.environments[name]
@@ -951,7 +956,7 @@ def resolve_training_run(
         binding = config.policy_bindings.get(name)
         if source is not None and not history_only:
             interface = source.interface(name)
-            selected_storage = source.interface_storage.get(name)
+            selected_storage = source.interface_storage[name]
             if value is not None:
                 features = _part_features(value, spec, require_static_table=False)
                 _assert_compatible(interface.signature(), features.signature(), name)
@@ -959,13 +964,12 @@ def resolve_training_run(
                     interface.target_columns, features.column_data_types
                 )
                 _assert_compatible(interface.target_column_types, target_types, name)
-                if selected_storage is not None:
-                    columns = interface.column_data_types
-                    _assert_compatible(
-                        selected_storage.raw_input_contract(columns),
-                        value.raw_input_contract(columns),
-                        name,
-                    )
+                columns = interface.column_data_types
+                _assert_compatible(
+                    selected_storage.raw_input_contract(columns),
+                    value.raw_input_contract(columns),
+                    name,
+                )
         else:
             if name == history_interface and value is None:
                 assert source is not None
@@ -976,7 +980,7 @@ def resolve_training_run(
                     name,
                     binding,
                     source.interface(name),
-                    source.interface_storage.get(name),
+                    source.interface_storage[name],
                     training,
                 )
             if value is None:
@@ -1003,15 +1007,14 @@ def resolve_training_run(
             # Fitting or an explicit declaration must agree with the encoded supervised data.
             features = _part_features(dataset_metadata, spec)
             _assert_compatible(interface.signature(), features.signature(), name)
-        if selected_storage is not None:
-            storage[name] = selected_storage.model_copy(
-                update=portable_settings(
-                    selected_storage.model_dump(
-                        include={"split_paths", "static_features_path"}
-                    ),
-                    project,
-                )
+        storage[name] = selected_storage.model_copy(
+            update=portable_settings(
+                selected_storage.model_dump(
+                    include={"split_paths", "static_features_path"}
+                ),
+                project,
             )
+        )
         if interface.image_sources:
             interface = interface.model_copy(
                 update={
@@ -1117,6 +1120,20 @@ def policy_run_config(
     from sequifier.config.components import ResumeConfig
     from sequifier.rl.run_config import ResolvedPolicyRun
 
+    if config.execution.options.layer_type_dtypes:
+        # Manual parameter casting belongs to supervised execution. A policy
+        # group rebuilds the same model with standard parameter precision.
+        options = config.execution.options.model_copy(
+            update={"layer_type_dtypes": None}
+        )
+        settings = config.run.execution
+        precision = settings.precision.model_copy(update={"layer_type_dtypes": None})
+        run = config.run.model_copy(
+            update={"execution": settings.model_copy(update={"precision": precision})}
+        )
+        config = config.model_copy(
+            update={"execution": replace(config.execution, options=options), "run": run}
+        )
     names = {phase.model_interface for phase in phases}
     if len(names) != 1:
         raise ValueError("a native policy lifecycle requires one interface")

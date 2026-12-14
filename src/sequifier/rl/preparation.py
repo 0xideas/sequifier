@@ -133,11 +133,14 @@ def preflight_environments(config):
             training_environment = phase.training_environment
             if training_environment is None:
                 continue
-            require_evaluation_timer()
             for role, spec in (
                 ("training", training_environment),
                 ("evaluation", phase.evaluation_environment),
             ):
+                if spec is None:
+                    continue
+                if role == "evaluation":
+                    require_evaluation_timer()
                 adapter = load_online_adapter(spec)
                 try:
                     if role == "training":

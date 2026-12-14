@@ -28,12 +28,12 @@ class InferenceExecutionConfig(ConfigModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     run: InferenceRunSettings = Field(default_factory=InferenceRunSettings)
-    model_paths: list[str] = Field(min_length=1)
+    model_paths: list[str] = Field(min_length=1, max_length=1)
+    shard_size: int | None = Field(default=None, gt=0)
     model_interface: str | None = None
     read_format: str = "parquet"
     write_format: str = "csv"
     output_path: str | None = None
-    metadata_config_path: str | None = None
     split: str | None = None
     input_layout: Literal["auto", "raw", "indexed"] = "auto"
     static_data_path: str | None = None
@@ -109,8 +109,6 @@ class InferenceExecutionConfig(ConfigModel):
     def validate_resources(self):
         if self.run.execution.parallel and self.rollout is not None:
             raise ValueError("parallel inference requires offline inputs")
-        if self.output_path is not None and len(self.model_paths) != 1:
-            raise ValueError("output_path requires exactly one model path")
         rollout = self.rollout
         if rollout is not None:
             manifest = rollout.output.manifest_path
@@ -125,7 +123,7 @@ class InferenceExecutionConfig(ConfigModel):
             destination = inference_part_path(
                 Path(self.project_root) / self.output_path, 0
             )
-            self.validate_output_destination(destination, label="output_path")
+            self.validate_output_destination(destination.parent, label="output_path")
         return self
 
     def validate_output_destination(
@@ -139,40 +137,52 @@ class InferenceExecutionConfig(ConfigModel):
         )
 
     def input_paths(self) -> list[str]:
-        inputs = list(self.model_paths)
-        inputs.extend(
-            path
-            for path in (
-                self.data_path,
-                self.metadata_config_path,
-                self.static_data_path,
-            )
-            if path
+        from sequifier.io.prepare_inference import (
+            is_sequence_input,
+            prediction_static_fields,
         )
+
+        inputs = list(self.model_paths)
+        data = (
+            Path(normalize_path(self.data_path, self.project_root))
+            if self.data_path
+            else None
+        )
+        if self.data_path:
+            from sequifier.config.metadata import indexed_reference
+
+            inputs.append(str(indexed_reference(self.data_path)[0]))
+        metadata = getattr(self, "dataset_metadata", None)
+        sequence = bool(
+            data
+            and self.input_layout == "raw"
+            and is_sequence_input(data, self.read_format)
+        )
+        selected_static = bool(
+            metadata and prediction_static_fields(self, metadata, recorded=sequence)
+        )
+        if self.static_data_path and selected_static:
+            inputs.append(self.static_data_path)
         normalized = [normalize_path(path, self.project_root) for path in inputs]
         indexed = getattr(self, "_indexed_view", None)
         if indexed is not None:
             normalized.extend(str(path) for path in indexed.dependencies())
-        if (
-            self.input_layout == "raw"
-            and self.data_path
-            and self._sequence_dependencies is None
-        ):
-            from sequifier.io.prepare_inference import is_sequence_input
+        if sequence:
+            from sequifier.trajectory.manifest import sequence_files
 
-            data_path = Path(self.project_root) / self.data_path
-            dependencies = ()
-            if is_sequence_input(data_path, self.read_format):
-                from sequifier.config.policy_train_config import SequenceSourceConfig
-                from sequifier.trajectory.sources import resolve_source
-
-                source = resolve_source(
-                    SequenceSourceConfig(manifest_path=str(data_path.absolute())),
-                    data_path.parent,
+            assert data is not None
+            members = self._sequence_dependencies
+            if members is None:
+                members = tuple(
+                    str(path)
+                    for path in sequence_files(
+                        data.absolute(),
+                        include_static=selected_static and not self.static_data_path,
+                    )
                 )
-                dependencies = tuple(source.dependencies.identity)
-            self._sequence_dependencies = dependencies
-        normalized.extend(self._sequence_dependencies or ())
+                if metadata is not None:
+                    self._sequence_dependencies = members
+            normalized.extend(members)
         return normalized
 
 
@@ -187,7 +197,7 @@ def inference_image_store(config, metadata, indexed=None):
     if indexed is not None and not (
         config.image_paths or config.preconditioning_image_paths
     ):
-        return indexed.image_store()
+        return indexed.image_store(sources, prefix)
     sources, prefix = bind_image_paths(
         sources, prefix, config.image_paths, config.preconditioning_image_paths
     )
@@ -219,8 +229,8 @@ def resolve_inference_model(values, *, interface_name, task):
 @dataclass(frozen=True)
 class ResolvedInferenceModel:
     path: str
-    execution: ModelExecution | None
-    interface_name: str | None
+    execution: ModelExecution
+    interface_name: str
     artifact: ModelArtifact | None = None
     onnx_schema: ExecutionSchema | None = None
     external_files: tuple[str, ...] = ()
@@ -259,11 +269,16 @@ class ResolvedInferenceModel:
                 json.loads(properties.get(EXECUTION_SCHEMA_KEY, "null"))
             )
             validate_graph_contract(graph, schema)
-            values = (
-                json.loads(properties[MODEL_CONFIG_KEY])
-                if MODEL_CONFIG_KEY in properties
-                else None
-            )
+            if MODEL_CONFIG_KEY not in properties:
+                raise ValueError(
+                    f"{path}: ONNX graph is missing the Sequifier model configuration"
+                )
+            values = json.loads(properties[MODEL_CONFIG_KEY])
+            for interface in values["interfaces"].values():
+                interface["id_maps"] = {
+                    column: dict(entries)
+                    for column, entries in interface["id_maps"].items()
+                }
             if task == "policy":
                 from sequifier.contract_versions import (
                     ContractVersions,
@@ -277,18 +292,9 @@ class ResolvedInferenceModel:
                 if interface_name is not None and policy["interface"] != interface_name:
                     raise ValueError("Requested interface differs from the ONNX policy")
                 interface_name = policy["interface"]
-                if values is None:
-                    raise ValueError("ONNX policy requires a model contract")
-                interface = values["interfaces"][interface_name]
-                interface["id_maps"] = {
-                    column: dict(entries)
-                    for column, entries in interface["id_maps"].items()
-                }
         else:
             raise ValueError(f"Unsupported inference model format: {path}")
-        execution = None
-        if values is not None:
-            execution, interface_name = resolve_inference_model(
-                values, interface_name=interface_name, task=task
-            )
+        execution, interface_name = resolve_inference_model(
+            values, interface_name=interface_name, task=task
+        )
         return cls(path, execution, interface_name, artifact, schema, external_files)

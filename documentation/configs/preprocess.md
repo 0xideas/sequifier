@@ -37,13 +37,13 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | `run.project_root` | `str` | **Yes** | - | The root directory of your Sequifier project. Usually `.` |
 | `additional_config_paths` | `list[str]` or `null` | No | `null` | Direct complementary YAML fragments. Relative paths resolve against `project_root`; recursive composition and duplicate fields are rejected. |
 | `preprocessing_data_path` | `str` | **Yes** | - | Path to the raw input file or folder. |
-| `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing requires its ID set to match the sequence data in both directions and writes a processed static feature table. |
+| `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing selects the rows for the source sequences and writes one processed row for each of those IDs. |
 | `static_categorical_columns` | `list[str]` | No | `[]` | Static columns to treat as categorical when their source dtype would not make that intent clear. |
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
 | `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
 | `write_format` | `str` | No | `parquet` | Format of output data (`csv`, `parquet`, `pt`). |
+| `output_path` | `str` | No | `data/[NAME]` | Directory containing materialized splits, their metadata and any static or media indexes. Use a destination separate from the input directory. |
 | `merge_output` | `bool` | No | `true` | Whether to merge split files into single files or keep them sharded. |
-| `reprocess` | `bool` | No | `false` | By default, reuse completed intermediate work after an interruption. Set to `true` to discard checkpoints and start from scratch. |
 
 
 > **Important Constraint on `write_format`:**
@@ -55,8 +55,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 
 Static columns are read from `static_data_path`, not `selected_columns` or the
 sequence rows. The static table may reside in the sequence input folder; it is
-excluded from sequence-file discovery. Its `sequenceId` column must be an
-integer without nulls or duplicates. Static feature columns must have finite,
+excluded from sequence-file discovery. Each selected sequence needs one row. Additional sequence IDs are ignored. Its `sequenceId` column must be an
+integer without nulls. Static feature columns must have finite,
 non-null values and must not share names with temporal columns. Categorical
 maps and real normalization are fitted using sequences represented in training
 split 0, unless `normalize_on_all_data` is enabled. The processed feature
@@ -133,8 +133,8 @@ At each item, images since the previous item time (including images exactly at
 the current item time) are pooled. If more than `max_frames_per_item` arrived,
 the most recent images are kept. If none arrived, the latest prior image is
 repeated. The first media frame must be available at or before the first item.
-Preprocessing writes an item-time index beside the processed data; this file
-must remain available for training and inference.
+Timed views that reference external media share one item-time index. Keep it with
+the processed data for training and inference.
 
 ```yaml
 time_alignment_column: captureTime
@@ -151,15 +151,15 @@ features. It may be omitted from `selected_columns`.
 Preprocessing checks all sequence IDs, contiguous image indices, exact frame
 counts for untimed views, and decodability against the raw item grid. Untimed
 views may have different frame counts when their configured rates cover the
-same grid. Metadata records view names, alignment, transforms, and a file-list
-signature, but omits the original folder paths. Supply those paths again when
-training or inferring; original media is neither modified nor copied. Loading
-fails if the source file list, sizes, or modification times change after
-preprocessing. `resize_size` (default 256) and
-`crop_size` (default 224) can be set per source; images are resized by their
-shorter edge and then center cropped during loading.
-Preprocessing writes a versioned video index for each source video beside the
-processed data and records its path in metadata. Each index contains frame
+same grid. Indexed datasets record media paths relative to their published directory.
+Keep external media accessible at those paths. To publish a self-contained indexed
+dataset, set `embed_media: true`. This stores aligned frames and masks with each
+item and preconditioning images once per sequence in the static table.
+
+Each source can set `resize_size` (default 256) and `crop_size` (default 224).
+Sequifier resizes images by their shorter edge and then center crops them.
+For reference-backed views, preprocessing writes a versioned index for each
+source video beside the processed data and records its path in metadata. Each index contains frame
 timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
@@ -175,14 +175,14 @@ indexes remains readable through a worker-local scan.
 | `categorical_columns` | `list[str]` | No | `null` | Explicitly classify supported discrete processed columns as categorical instead of relying on dtype inference. Undeclared columns retain dtype-based inference. Columns cannot also appear in `real_columns`. When `column_data_types` is set, these columns must use an integer output dtype. |
 | `real_columns` | `list[str]` | No | `null` | Explicitly classify processed numeric columns as real-valued. This is useful for integer-valued amounts, counts, and epoch timestamps that must retain ordinal meaning. Undeclared columns retain dtype-based inference. Columns cannot also appear in `categorical_columns`. When `column_data_types` is set, these columns must use a floating-point output dtype. |
 | `cardinality_config` | `dict[str, object]` | No | `{}` | Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See [Categorical cardinality and hashing](#4-categorical-cardinality-and-hashing). |
-| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. If set, every processed column must be included. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
+| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
 | `normalize_real_columns` | `bool` | No | `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
 | `max_rows` | `int` | No | `null` | Limits processing to the first N rows. Useful for rapid debugging. |
 | `metadata_config_path` | `Optional[str]` | No | `null` | Use a preexisting metadata config for tokenizing discrete columns and, when enabled, standardizing real-valued columns. |
 | `mask_column` | `Optional[str]` | No | `null` | Row-level observation mask. First-time fitting excludes masked observations from temporal feature statistics and vocabularies. Use a separate column for `split_column`. |
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
-| `use_precomputed_maps`| `list[str]` | No | `null` | If not `null`, enforces the use of precomputed maps for the variables in the list. |
+| `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
 
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns
@@ -283,13 +283,16 @@ PT output.
 
 -----
 
-Prepared datasets retain the source observations used for environment resets and
-action feedback. Indexed views store them alongside encoded items. Materialized
-window datasets write one additional Parquet table, referenced by
-`source_observations_path` in the generated metadata, with one row per
-`sequenceId` and `itemPosition`. Keep that file with the dataset when moving
-it for rollout or offline policy learning. Static source values are stored in the
-per-sequence static table. These outputs are generated automatically.
+Materialized windows contain model inputs for supervised training, evaluation and
+prediction. To share a prepared dataset with policy workflows or environment
+rollouts, set `indexed_output_path`. The indexed store writes each selected temporal feature in model space
+and each static feature once per sequence. Each split records its item ranges.
+Readers derive window coordinates from those ranges and the window placement
+settings. They use the fitted metadata to recover input units at the precision of the stored
+dtype. Categorical IDs recover their fitted label and type, or the reserved token or
+hash bucket they represent. The observation mask marks discarded measurements, and
+depth masks identify occupied slots. Incoming actions retain their presence on masked
+rows. Declared passthrough fields keep their input values.
 
 ## Key Trade-offs and Decisions
 
@@ -429,7 +432,7 @@ By default, Sequifier dynamically builds ID maps from the data found in the inpu
 
 To use a static vocabulary:
 1. Create a folder `configs/id_maps/` in your project root.
-2. Add JSON files named `{COLUMN_NAME}.json`.
+2. Add JSON files named `{COLUMN_NAME}.json` and list the desired columns in `use_precomputed_maps`.
 3. The format must be a dictionary mapping ordinary data values to integers **starting at 3**. Reserved labels may be included only with their fixed IDs.
 
 > **Reserved Indices:**
@@ -452,10 +455,10 @@ To use a static vocabulary:
 
 After running `preprocess`, the following are generated:
 
-1.  **Data Files:** Located in `data/`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
-2.  **Metadata Config:** Located in `configs/metadata_configs/[NAME].json`.
+1.  **Data Files:** Located in `data/[NAME]/` by default, or in the configured `output_path`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
+2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`.
       * **Crucial:** This file contains the integer mappings for categorical variables (`id_maps`), statistics for real variables (`selected_columns_statistics`), and whether those variables were normalized (`normalize_real_columns`).
-      * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. In inference, use `input.metadata_config_path` to locate external metadata and its split paths.
+      * **Next Step:** Reference this file from `datasets.<dataset>.sources.<name>.metadata_config_path` in a training config. Training embeds the fitted preprocessing metadata and available split paths in each exported model.
 
 ## Named depth layouts
 
@@ -540,8 +543,7 @@ values are stored under `metadata.sample_positions`; their source names are
 stored under `metadata.curriculum_columns`, and multiple preserved columns use
 shape `[N,C]`. Generated metadata records whether the dataset is tabular
 or includes depth. A model interface retains the dataset kind even when it selects
-only shallow columns from a depth dataset. The depth preprocessing checkpoint records the serial or parallel rendering mode
-and the names of committed shards.
+only shallow columns from a depth dataset.
 Categorical padding is the existing unknown-token ID (zero); real padding is
 finite zero after normalization. Temporal padding has false depth masks.
 
@@ -561,12 +563,15 @@ features from it. See [the training guide](train.md#depth-encoders-and-nested-co
 ## Import sequence demonstrations
 
 `operation: import_sequences` selects the explicit policy-data import operation.
-It accepts a `source`, a model-independent `policy_binding`, an `output_path`
-(dataset directory) and optional `episodes_per_shard` (episodes per intermediate checkpoint, default 64). Sources
-can be raw CSV/Parquet tables, existing scalar prepared histories with their
-metadata, or JSON rollout recordings. Import preserves domain values and missing
-transition information; it does not fit vocabularies/statistics or create padded
-windows. Raw tables can also be used directly by policy training without this step.
+It accepts a `source`, a model-independent `policy_binding` and an `output_path`
+for the dataset directory. The directory contains a `manifest.json` and ordered
+Parquet shards named `part-00000.parquet`, `part-00001.parquet` and so on.
+`episodes_per_shard` sets the maximum number of complete episodes per shard and
+defaults to 64. Datasets with static inputs also have a `sequence-metadata.parquet`
+table with one row per episode. Sources can be raw CSV/Parquet item tables,
+indexed split references, or published sequence datasets selected with
+`source.manifest_path`. Import preserves domain values and missing transition
+information. Policy training can also use raw tables directly.
 
 For table sources, set `passthrough_columns: [tick]` on `import_sequences` to
 retain an auxiliary column in the published decision table. A later preprocessing
@@ -582,7 +587,7 @@ initialize_from: models/mixed.pt
 model_interface: actor
 ```
 
-The operation atomically publishes the decision table, per-sequence metadata, and a manifest recording both Parquet file sizes.
+The operation publishes a manifest and a decisions table. Datasets with static inputs also have a per-sequence metadata table.
 See [policy learning](../policy-learning.md#optional-committed-import) and
 [import-policy-sequences.yaml](../example_inputs/configs/import-policy-sequences.yaml).
 
@@ -590,9 +595,11 @@ See [policy learning](../policy-learning.md#optional-committed-import) and
 
 Set `indexed_output_path` in a supervised preprocessing config to write a shared
 sequence store. Use the usual input, split, and window placement settings. The
-store writes each item once and records window coordinates separately. The
-first split is `0.split.json`, the next is `1.split.json`, and so on. Keep the
-generated `metadata.json` as the original preprocessing metadata for that model.
+store writes each item once in shared Parquet shards. Its single `dataset.json`
+contains the fitted feature metadata, the physical spans of each sequence, and
+the ranges belonging to each named split. Use a selector such as
+`dataset.json#train` to read one split. Use `dataset.json` as the fitted
+metadata for explicit preparation of new data.
 For a store shared with policy phases, use `indexed_passthrough` to keep auxiliary
 columns such as `reward`, `terminated`, and `truncated` in
 their original representation. Training and evaluation phases can reference
@@ -616,22 +623,31 @@ splits:
     fraction: 0.2
 ```
 
+## Policy preprocessing output
+
 Use `operation: prepare_policy` for policy demonstrations. It takes the same
 `source` and `policy_binding` declarations as `import_sequences`, and adds
 named splits, per-split window lengths, `window_stride`, prediction alignment, and optional overrides
-for categorical and real feature roles. Set `indexed_output_path` for the indexed store.
+for categorical and real feature roles. Set `output_path` to the destination directory.
+
+Policy and supervised indexed preparation write shared Parquet item shards. Each
+episode is stored once. The dataset manifest holds sequence identities, named
+split ranges and fitted feature metadata. Select a split through the dataset
+and split name, or use a selector such as `dataset.json#train`. Reading a
+temporal split can use earlier observations for context while targets stay
+within its range.
+
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
 retain curriculum positions on supervised windows read from the same store.
-`column_data_types` accepts `Float32` for real policy features and integer
-dtypes for categorical IDs. Unspecified real columns are stored as `Float32`
-when fitting a new policy dataset. A supplied dtype must agree with the
+`column_data_types` accepts `Float16`, `Float32`, and `Float64` for real policy features and integer dtypes for categorical IDs. Real features retain their input precision by default. Integer-valued features declared real use `Float64`. A supplied dtype must agree with the
 original dtype when reusing frozen preprocessing metadata.
 `depth_layouts` accepts the same repeated child rows as supervised preprocessing.
 Policy sequence tables may also provide one list and depth mask per item.
 Image configuration uses `image_sources`, `preconditioning_image`, and
-`time_alignment_column`. Prepared policy stores write aligned media with the
-items and preconditioning images with the static values.
+`time_alignment_column`. Policy preparation preserves external media references by default.
+Set `embed_media: true` to embed all views, including prefix images. Media
+recorded inline by a simulator stays inline.
 Set `mask_column` to the raw observation mask, for example `hide`. Either that
 column or the mask declared in a sequence manifest can hide a row. Masked observations
 are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
@@ -644,7 +660,7 @@ count, capped by the number of episodes in each pass. Within-sequence fitting
 and fitting on all data combine auditing and fitting in one pass, followed by
 encoding. Training-only between-sequence and cutoff splits audit first, fit the
 training intervals next, and encode last. Fully frozen feature metadata skips
-fitting. Changing the worker count preserves split membership and permits resume.
+fitting. Changing the worker count preserves split membership.
 
 For a single input, `preprocessing_data_path` can supply the location in YAML
 or Python while `source.columns` supplies feature roles when needed.
@@ -657,8 +673,7 @@ preprocessing. A supplied rule must agree with reused preprocessing metadata.
 The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
-for every split. Policy preparation writes the same indexed format and
-uses the same between-sequence assignment as supervised preprocessing and direct
+for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
 policy training. For table inputs, assignment compares recorded rows by item position
 and includes static data. Sequence IDs, episode names, collection groups and collection
 diagnostics are excluded from the content comparison. Matching records and explicit
@@ -685,23 +700,15 @@ Image demonstrations can reuse frozen image metadata by supplying the matching
 frames and masks as observations. The indexed store keeps those aligned frames
 with the item data and keeps preconditioning images with the static data.
 
-For `import_sequences`, `prepare_policy`, and supervised `indexed_output_path`,
-a published dataset at the same path is reused with either setting of
-`reprocess`. Interrupted work resumes by default. Set `reprocess: true`
-to discard partial work and start over. Import resumes
-after the last completed shard. Policy preparation reuses the saved episode
-schema, fitted feature metadata, and completed episodes. Supervised indexed
-preprocessing reuses completed item files and repeats feature fitting and window
-placement. Both indexed routes rebuild their split indexes before publication.
+Preprocessing builds the complete dataset in a temporary directory, then publishes
+its split, metadata and media files together. Replacing a dataset retires its previous
+members. An interrupted attempt leaves the previous publication available. Retry
+the same command to rebuild the dataset.
 
-Both indexed preprocessors record the inputs, settings, and resolved seed used for
-each new store. A repeated invocation checks them before reusing completed or
-partial work. With `seed: random`, retries reuse the recorded draw.
-When the selected inputs or numerical settings change, preprocessing clears superseded partial work under the publication lock before recording the new request. An occupied dataset directory must belong to this receipt. Use `--strict` to detect metadata changes at existing paths. A default skip preserves the evidence from the original build.
-
-The project catalog stores completed preprocessing receipts. The adjacent
-`.sequifier-preprocessing` directory holds the execution journal and replacement
-workspace. After publication the journal contains its catalog publication ID.
+The project catalog records the inputs, settings and resolved seed of a completed
+publication. Repeating the same request reuses the published dataset. Use
+`--strict` to detect source metadata changes at existing paths. Policy training
+computes episode eligibility for its selected policy when it first opens the corpus.
 
 To prepare fresh model inputs explicitly, reuse the JSON that was generated for
 training. Give the fresh data its own output location.
@@ -709,21 +716,21 @@ training. Give the fresh data its own output location.
 ```yaml
 operation: prepare_inference
 preprocessing_data_path: data/new-events.parquet
-metadata_config_path: data/events-indexed/metadata.json
+metadata_config_path: data/events-indexed/dataset.json
 output_path: data/new-events-indexed
 ```
 
-Pass `static_data_path` and media locations when the raw layout requires them.
+Pass `static_data_path` for static columns used by the fitted contract and supply media locations for external images. A structured rollout can supply a preconditioning image in its recorded static table. Preparation reads the selected fields and writes a static table only when the prediction dataset uses it.
 Use `passthrough_columns` for auxiliary policy inputs such as a desired-return
 column that is absent from the training feature metadata.
 You can point `preprocessing_data_path` at a rollout manifest and reuse the same
 frozen metadata. Use `read_format: sequence` for a manifest without a `.json`
 suffix. Preparation includes all observation rows, including the final successor.
 
-For a policy artifact created before explicit preprocessing was available,
-`operation: export_metadata` takes `model_path`, optional `model_interface`,
-and `output_path`. It exports the artifact's frozen feature transforms to a
-metadata JSON that can be used with both fresh-data inference routes.
+To prepare reusable datasets from a policy’s fitted transforms, use
+`operation: export_metadata` with `model_path`, optional `model_interface`,
+and `output_path`. Pass the exported JSON to `operation: prepare_inference`.
+Direct raw inference reads these transforms from the model.
 
 ## Rollout inputs
 

@@ -29,45 +29,28 @@ class MetricsService:
         self, context: Any, config: Any, *, log_model_name: str | None = None
     ) -> None:
         self.context = context
-        dataset_count = len(config.dataset_training)
-        evaluated = {source.dataset for source in config.evaluation_sources}
-        self.writers = (
-            {
-                name: StructuredMetricWriters(
-                    config.project_root,
-                    log_model_name or config.model_name,
-                    context.rank,
-                    class_share_columns=list(
-                        dict.fromkeys(
-                            column
-                            for phase in config.training_plan
-                            for column in (
-                                phase.learning.datasets[name].class_share_log_columns
-                                if name in phase.learning.datasets
-                                else []
-                            )
-                        )
-                    ),
-                    study_name=config.study_name,
-                    dataset_name=name,
-                    dataset_count=dataset_count,
-                    validation_enabled=name in evaluated,
-                )
-                for name, dataset in config.dataset_training.items()
-            }
-            if context.rank == 0
-            else {}
+        logging = config.run.logging
+        self.writer = StructuredMetricWriters(
+            config.project_root,
+            log_model_name or config.model_name,
+            context.rank,
+            class_share_columns=(
+                column
+                for columns in logging.class_share_log_columns.values()
+                for column in columns
+            ),
+            study_name=config.study_name,
+            metric_tables=logging.metric_tables,
         )
 
     def set_phase(self, phase):
-        for writer in self.writers.values():
-            writer.phase = phase.name
-            writer.algorithm = phase.algorithm
+        self.writer.phase = phase.name
+        self.writer.algorithm = phase.algorithm
 
     def record_training(self, result: TrainingMetrics) -> None:
         if self.context.rank != 0:
             return
-        self.writers[result.dataset].write_training(
+        self.writer.write_training(
             run_id=self.context.run_id,
             session_id=self.context.session_id,
             epoch=result.epoch,
@@ -89,7 +72,7 @@ class MetricsService:
         if self.context.rank != 0:
             return
         for source in result.sources.values():
-            self.writers[source.dataset].write_validation(
+            self.writer.write_validation(
                 run_id=context.run_id,
                 session_id=context.session_id,
                 evaluation_kind=context.kind,
