@@ -738,13 +738,11 @@ def _encoded_sequence(encoder, passthrough, items):
 
 
 def _encode_sequence_run(job):
-    encoder, passthrough, entries, destination = job
+    encoder, passthrough, entries, destination, buffer_bytes = job
     items = _bounded_merge([_read_sequence_run(*entry) for entry in entries])
     with closing(items):
-        from sequifier.io.indexed_sequences import ROW_GROUP_BYTES
-
         frame = _encoded_sequence(encoder, passthrough, items)
-        if frame.estimated_size() <= ROW_GROUP_BYTES:
+        if frame.estimated_size() <= buffer_bytes:
             return frame
         frame.write_parquet(destination)
     return destination
@@ -1051,13 +1049,15 @@ def preprocess_depth(owner, selected_columns):
 
         owner._export_metadata(fitted)
         if multi_file:
+            from itertools import islice
+
+            from sequifier.io.indexed_sequences import ROW_GROUP_BYTES
             from sequifier.preprocess import _create_preprocess_pool
 
+            workers = min(owner.num_workers, max(len(files), len(sequence_counts)))
             with (
                 tempfile.TemporaryDirectory(dir=scratch_root) as directory,
-                _create_preprocess_pool(
-                    min(owner.num_workers, max(len(files), len(sequence_counts)))
-                ) as pool,
+                _create_preprocess_pool(workers) as pool,
             ):
                 ranges = index_sources(pool, directory)
                 jobs = (
@@ -1066,17 +1066,20 @@ def preprocess_depth(owner, selected_columns):
                         config.indexed_passthrough,
                         ranges[sid],
                         Path(directory) / f"{sid}.parquet",
+                        ROW_GROUP_BYTES // workers,
                     )
                     for sid in sequence_counts
                 )
-                for result in pool.imap(_encode_sequence_run, jobs):
-                    if isinstance(result, pl.DataFrame):
-                        owner.output.write_sequences(result, assignments)
-                    else:
-                        owner.output.write_sequences(
-                            pl.read_parquet(result), assignments
-                        )
-                        result.unlink()
+                # Bound queued frames even if an earlier sequence is slow.
+                while batch := list(islice(jobs, workers)):
+                    for result in pool.imap(_encode_sequence_run, batch):
+                        if isinstance(result, pl.DataFrame):
+                            owner.output.write_sequences(result, assignments)
+                        else:
+                            owner.output.write_sequences(
+                                pl.read_parquet(result), assignments
+                            )
+                            result.unlink()
             check_sources()
         else:
             for _, items in groupby(

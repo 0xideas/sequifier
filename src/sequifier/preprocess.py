@@ -1661,7 +1661,6 @@ class Preprocessor:
         bucket_dir = os.path.join(
             self.config.project_root, "data", self.target_dir, "fragment-buckets"
         )
-        os.makedirs(bucket_dir, exist_ok=True)
         bucket_files: dict[int, list] = {}
         remaining = MAX_WINDOW_BUFFER_BYTES
         for file_index, (_, data) in enumerate(
@@ -1686,6 +1685,7 @@ class Preprocessor:
                     remaining -= partition.estimated_size()
                     members.append(partition)
                 else:
+                    os.makedirs(bucket_dir, exist_ok=True)
                     partition.write_parquet(bucket_path, compression="lz4")
                     members.append(bucket_path)
 
@@ -1712,7 +1712,8 @@ class Preprocessor:
             if worker_pool is not None:
                 worker_pool.close()
                 worker_pool.join()
-            shutil.rmtree(bucket_dir)
+            if os.path.isdir(bucket_dir):
+                shutil.rmtree(bucket_dir)
 
     @beartype
     def _process_batches_multiple_files(
