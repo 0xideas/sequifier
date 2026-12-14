@@ -891,7 +891,7 @@ evaluation:
 ```
 
 Phase `checkpoints.cadence` and snapshot triggers save rolling recovery points.
-Use `checkpoints.keep.epochs` and `checkpoints.keep.batches` for permanent supervised snapshots, or `checkpoints.keep.iterations` for policy snapshots. Each accepts a list of one-based positions within the phase. Retention alone leaves evaluation and optimizer timing unchanged.
+Use `checkpoints.keep.epochs` and `checkpoints.keep.batches` for permanent supervised snapshots, or `checkpoints.keep.iterations` for policy snapshots. Imitation also accepts `checkpoints.keep.epochs` in place of iterations. Each accepts a list of one-based positions within the phase. Retention alone leaves evaluation and optimizer timing unchanged.
 `run.recovery.latest_checkpoint_interval_minutes` refreshes rolling recovery.
 `evaluation.on_snapshot` requests validation when a snapshot is due. During
 supervised training, a batch-count snapshot flushes partial accumulation. A timed

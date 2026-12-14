@@ -378,10 +378,8 @@ class PhaseSession:
         retained = self.transaction in keep.iterations or (
             epoch_end and self.epoch in keep.epochs
         )
-        retain = (
-            timed
-            or retained
-            or due(phase.checkpoints.cadence, phase.checkpoint_interval_iterations)
+        snapshot = timed or due(
+            phase.checkpoints.cadence, phase.checkpoint_interval_iterations
         )
         evaluation = phase.evaluation
         scheduled_evaluation = evaluation is not None and due(
@@ -391,8 +389,8 @@ class PhaseSession:
         return TransactionSchedule(
             timestamp=now,
             evaluate=scheduled_evaluation
-            or (retain and evaluation is not None and evaluation.on_snapshot),
-            checkpoint=retain or latest,
+            or (snapshot and evaluation is not None and evaluation.on_snapshot),
+            checkpoint=snapshot or retained or latest,
             timed_snapshot=timed,
         )
 
