@@ -347,7 +347,7 @@ class PhaseSession:
             self.initial_evaluated = True
         self.iteration_started = time.monotonic()
 
-    def transaction_schedule(self, final):
+    def transaction_schedule(self, final, *, epoch_end=False):
         phase = self.context.phase
         now = time.monotonic()
         timed, latest = timed_checkpoints_due(
@@ -360,21 +360,39 @@ class PhaseSession:
             last_snapshot=self.last_snapshot_time,
             last_latest=self.last_checkpoint_time,
         )
-        retain = timed or cadence_due(
-            self.transaction, phase.checkpoint_interval_iterations, final=final
+
+        def due(cadence, interval):
+            if phase.algorithm == "policy_imitation" and (
+                cadence is None or cadence.epochs is not None
+            ):
+                assert self.epoch is not None
+                return final or (
+                    epoch_end
+                    and cadence_due(
+                        self.epoch, cadence.epochs if cadence else 1, final=False
+                    )
+                )
+            return cadence_due(self.transaction, interval, final=final)
+
+        keep = phase.checkpoints.keep
+        retained = self.transaction in keep.iterations or (
+            epoch_end and self.epoch in keep.epochs
+        )
+        retain = (
+            timed
+            or retained
+            or due(phase.checkpoints.cadence, phase.checkpoint_interval_iterations)
         )
         evaluation = phase.evaluation
-        scheduled_evaluation = evaluation is not None and cadence_due(
-            self.transaction, phase.evaluation_interval_iterations, final=final
+        scheduled_evaluation = evaluation is not None and due(
+            evaluation.cadence, phase.evaluation_interval_iterations
         )
         self._count_stopping = scheduled_evaluation
         return TransactionSchedule(
             timestamp=now,
             evaluate=scheduled_evaluation
             or (retain and evaluation is not None and evaluation.on_snapshot),
-            checkpoint=retain
-            or latest
-            or self.transaction in phase.checkpoints.keep.iterations,
+            checkpoint=retain or latest,
             timed_snapshot=timed,
         )
 
@@ -465,13 +483,14 @@ class PhaseSession:
         checkpoint=None,
         online=False,
         rollout_diagnostics=None,
+        epoch_end=False,
     ):
         self.transaction += 1
         elapsed = time.monotonic() - self.iteration_started
         schedule = None
         evaluation_seconds = 0.0
         if online:
-            schedule = self.transaction_schedule(final)
+            schedule = self.transaction_schedule(final, epoch_end=epoch_end)
             if schedule.evaluate:
                 started = time.monotonic()
                 evaluate()
@@ -492,7 +511,7 @@ class PhaseSession:
                 self, metrics, final=final, elapsed_seconds=elapsed
             )
         if schedule is None:
-            schedule = self.transaction_schedule(final)
+            schedule = self.transaction_schedule(final, epoch_end=epoch_end)
             if schedule.evaluate:
                 with evaluation_rng(self.strategy.device):
                     evaluate()

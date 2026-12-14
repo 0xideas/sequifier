@@ -142,6 +142,13 @@ class PhaseControls(ConfigModel):
                 )
             if keep.epochs and keep.epochs[-1] > self.budget.epochs:
                 raise ValueError("checkpoints.keep.epochs exceeds the phase budget")
+        elif self.algorithm == "policy_imitation":
+            if keep.batches or (keep.epochs and keep.iterations):
+                raise ValueError(
+                    "Imitation checkpoints.keep accepts either epochs or iterations"
+                )
+            if keep.epochs and keep.epochs[-1] > self.budget.epochs:
+                raise ValueError("checkpoints.keep.epochs exceeds the phase budget")
         elif keep.epochs or keep.batches:
             raise ValueError("policy checkpoints.keep accepts iterations")
         for label, cadence in (
@@ -149,7 +156,8 @@ class PhaseControls(ConfigModel):
             ("evaluation", self.evaluation.cadence if self.evaluation else None),
         ):
             if (
-                cadence is not None
+                self.algorithm != "policy_imitation"
+                and cadence is not None
                 and (cadence.epochs if clock == "epochs" else cadence.iterations)
                 is None
             ):

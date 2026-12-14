@@ -508,6 +508,12 @@ def execute_policy(
             retained = artifacts.snapshot(
                 "iteration", iteration, phase.checkpoints.keep.iterations
             )
+            if phase.checkpoints.keep.epochs and state["batch_order"]["position"] == 0:
+                retained = artifacts.snapshot(
+                    "epoch",
+                    state["batch_order"]["epoch"],
+                    phase.checkpoints.keep.epochs,
+                )
             save_checkpoint(
                 {**state, "global_step_offset": step_offset}, retained=retained
             )

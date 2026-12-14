@@ -205,7 +205,6 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
 
 class IQLPhaseConfig(OfflinePhaseConfig):
     optimization_roles: ClassVar[tuple[str, ...]] = ("actor", "value", "critic")
-    default_checkpoint_interval_iterations: ClassVar[int] = 100
     algorithm: Literal["iql"]
     history_initialization: Literal["random", "phase_start_actor"] = "random"
     evaluation: OfflineEvaluationConfig | None = None

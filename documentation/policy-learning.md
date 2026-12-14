@@ -49,9 +49,11 @@ that one-decision history for training. IQL samples transitions, DPO scores
 each decision in the preference span once, and PPO and GRPO replay collected
 decisions; none of those objectives acquire extra terms from overlapping windows.
 
-Set `checkpoints.cadence: {iterations: N}` on a phase to retain a snapshot every
-`N` committed iterations. The default is 10 for imitation learning, DPO, PPO and GRPO,
-and 100 for IQL. Phase completion retains a snapshot even when the final
+Imitation learning evaluates and checkpoints at epoch boundaries by default.
+Use `cadence: {epochs: N}` or `cadence: {iterations: N}` on its evaluation
+and checkpoint settings. Choose either epochs or iterations for retained snapshots.
+DPO, PPO, GRPO and IQL default to a rolling checkpoint every ten iterations.
+Phase completion saves the selected state even when the final
 iteration falls between cadence points. Omit `evaluation` for a phase that only
 trains and hands off its last weights. When enabled, evaluation runs at its own
 cadence and on the final update. Best selection and early stopping require an
@@ -142,7 +144,7 @@ averaging, and weights actor NLL by
 `min(exp(inverse_temperature * (min(target_Q1,target_Q2)-V)), max_advantage_weight)`.
 Defaults: `batch_size: 64`, `gamma: 0.99`, `expectile: 0.7`,
 `inverse_temperature: 3`, `max_advantage_weight: 100`, `target_update_rate: 0.005`,
-and a checkpoint interval of 100 iterations. With evaluation enabled, held-out
+and a checkpoint interval of ten iterations. With evaluation enabled, held-out
 action NLL ranks actor weights. Critics are fresh per phase and are not exported.
 
 ## DPO preferences

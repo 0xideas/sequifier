@@ -258,7 +258,6 @@ class StructuredMetricWriters:
         self.model_name = model_name
         self.phase = ""
         self.algorithm = "supervised"
-        self.iteration = 0
         self.rank = rank
         self.class_share_columns = frozenset(class_share_columns)
         self._paths = {suffix: Path(f"{prefix}{suffix}") for suffix in METRIC_SCHEMAS}
@@ -287,7 +286,7 @@ class StructuredMetricWriters:
         return {
             "phase": self.phase,
             "algorithm": self.algorithm,
-            "iteration": self.iteration,
+            "iteration": None,
             "run_id": run_id,
             "session_id": session_id,
             "timestamp_utc": _timestamp_utc(),
@@ -488,8 +487,8 @@ class StructuredMetricWriters:
         **position,
     ):
         """Use the supervised tables for named algorithm-specific scalar metrics."""
-        self.iteration = iteration
         common = self._common(batch=None, batches_total=None, **position)
+        common["iteration"] = iteration
         metadata = dict(iterations_total=batches_total, learning_rate=learning_rate)
         if validation:
             kind = "initial" if initial else "iteration_end"
