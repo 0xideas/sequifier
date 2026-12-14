@@ -15,7 +15,7 @@ Scaling across CPUs and GPUs, together with a self-supervised loss, enables the 
 Here'a a high-level overview over the sequifier architecture:
 
 <p align="center">
-  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="70%">
+  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="95%">
 </p>
 
 
