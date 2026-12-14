@@ -246,7 +246,9 @@ Defaults: `optimization_epochs: 4`, `batch_size: 64`, `accumulation_batches: 1`,
 `entropy_coefficient: 0.01`, `normalize_advantages: true`, `reward_scale: 1`.
 Optional `value_clip_delta` clips V changes; `old_policy_target_kl` stops old-policy drift.
 `allow_partial_rollout: true` executes the remaining budget exactly; false requires
-divisibility. Set `collection.output: {}` to publish the decision table.
+divisibility. Set `collection.output: {}` to publish a sequence manifest and its
+Parquet parts. A later phase using `type: rollout` can also consume the rows
+privately when you omit `collection.output`.
 Set `collection.output.include_scores: true` to include PPO or GRPO scores in the
 `__collection` column.
 

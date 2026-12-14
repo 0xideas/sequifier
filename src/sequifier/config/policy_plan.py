@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar, Generic, Literal, TypeVar, get_args
 from pydantic import (
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_serializer,
     model_validator,
@@ -243,6 +244,19 @@ class OnlineCollection(ConfigModel):
     output: CollectionOutput | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     max_buffer_bytes: int = Field(default=536870912, gt=0)
+    _reuse: CollectionOutput | None = PrivateAttr(default=None)
+
+    def require_sequences(self):
+        """A scheduled consumer needs rows even without a public export."""
+        self._reuse = self.output or CollectionOutput()
+
+    @property
+    def reused(self) -> bool:
+        return self._reuse is not None
+
+    @property
+    def capture(self) -> CollectionOutput | None:
+        return self.output or self._reuse
 
 
 class ParallelCollection(ConfigModel):

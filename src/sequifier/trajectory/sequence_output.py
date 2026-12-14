@@ -129,26 +129,14 @@ def arrival_tables(rows, layout, policy=None, collection_type=None):
         yield arrival_table(batch, layout, policy, collection_type)
 
 
-def _copy_row_groups(paths, destination, schema, *, first_rows=None):
+def _copy_row_groups(paths, destination, schema):
     with pq.ParquetWriter(destination, schema, compression="zstd") as writer:
-        for index, path in enumerate(paths):
+        for path in paths:
             with pq.ParquetFile(path) as source:
-                remaining = (
-                    first_rows
-                    if index == 0 and first_rows is not None
-                    else source.metadata.num_rows
-                )
-                if remaining > source.metadata.num_rows:
-                    raise ValueError("Collection is shorter than its checkpoint prefix")
                 for batch in source.iter_batches(batch_size=BATCH_ROWS):
-                    if len(batch) > remaining:
-                        batch = batch.slice(0, remaining)
                     writer.write_table(
                         cast_episode_table(pa.Table.from_batches([batch]), schema)
                     )
-                    remaining -= len(batch)
-                    if not remaining:
-                        break
 
 
 def _write_tables(staged, tables):
@@ -187,6 +175,19 @@ def _write_tables(staged, tables):
             _copy_row_groups(paths, staged, schema)
 
 
+def decision_table(table, static, metadata):
+    """Separate static sequence records from the decision batches."""
+    if not static:
+        return table
+    fields = ["sequenceName", "groupId", *static]
+    for row in table.select(["sequenceId", *fields]).to_pylist():
+        if metadata.setdefault(row["sequenceId"], row) != row:
+            raise ValueError(
+                "Sequence identity, group and static inputs must be constant"
+            )
+    return table.drop(fields)
+
+
 def write_sequence_shard(
     destination,
     tables,
@@ -199,7 +200,6 @@ def write_sequence_shard(
     sequences = set()
     metadata = {}
     decisions = 0
-    fields = ["sequenceName", "groupId", *static]
 
     def item_tables():
         nonlocal decisions
@@ -207,15 +207,7 @@ def write_sequence_shard(
             positions = table["itemPosition"]
             sequences.update(table["sequenceId"].unique().to_pylist())
             decisions += sum(position > 0 for position in positions.to_pylist())
-            if static:
-                records = table.select(["sequenceId", *fields]).to_pylist()
-                for row in records:
-                    if metadata.setdefault(row["sequenceId"], row) != row:
-                        raise ValueError(
-                            "Sequence identity, group and static inputs must be constant"
-                        )
-                table = table.drop(fields)
-            yield table
+            yield decision_table(table, static, metadata)
 
     with destination_scope(destination) as staged:
         _write_tables(staged, item_tables())
@@ -224,6 +216,17 @@ def write_sequence_shard(
         "decisions": decisions,
         "sequences": sorted(sequences),
     }, metadata
+
+
+def collection_schema(directory, part):
+    """Check a sealed training part using only its Parquet footer."""
+    from sequifier.trajectory.manifest import committed_member
+
+    path = committed_member(directory, part["path"])
+    metadata = pq.read_metadata(path)
+    if metadata.num_rows != part["rows"]:
+        raise ValueError(f"Collection shard disagrees with checkpoint: {path}")
+    return metadata.schema.to_arrow_schema()
 
 
 def write_sequence_manifest(
@@ -236,6 +239,7 @@ def write_sequence_manifest(
     provenance,
     *,
     members_directory=None,
+    immutable=False,
     destination_scope: DestinationScope = atomic_path,
 ):
     """Publish the manifest after all its final members have been written."""
@@ -243,7 +247,12 @@ def write_sequence_manifest(
     directory = Path(members_directory) if members_directory else path.parent
     if not shards or not any(shard["decisions"] for shard in shards):
         raise ValueError("A rollout dataset requires at least one decision")
-    if len(shards) > 1:
+    if immutable:
+        schema = collection_schema(directory, shards[0])
+        for shard in shards[1:]:
+            if collection_schema(directory, shard) != schema:
+                raise ValueError(f"Collection shard schema changed: {shard['path']}")
+    elif len(shards) > 1:
         paths = [directory / shard["path"] for shard in shards]
         schemas = [pq.read_schema(member) for member in paths]
         unified = pa.unify_schemas(schemas, promote_options="permissive")
@@ -258,7 +267,11 @@ def write_sequence_manifest(
     if records:
         members["static_records"] = records
     elif static:
-        metadata = directory / "sequence-metadata.parquet"
+        metadata = directory / (
+            f"sequence-metadata-{uuid4().hex}.parquet"
+            if immutable
+            else "sequence-metadata.parquet"
+        )
         with destination_scope(metadata) as staged:
             metadata_rows = (static_rows[seq] for seq in sorted(static_rows))
             # Arrow infers a schema per batch for domain-valued static fields.

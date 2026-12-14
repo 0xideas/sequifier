@@ -452,12 +452,16 @@ def phase_budget(config, completed=0, progress=None):
             done = (progress or {}).get(unit, 0) if index == completed else 0
             budgets.append(f"{max(value - done, 0)} {unit.replace('_', ' ')}")
         lines.append(f"{phase.name} ({phase.algorithm}, up to {' / '.join(budgets)})")
-        if getattr(getattr(phase, "collection", None), "output", None):
+        collection = getattr(phase, "collection", None)
+        if collection is not None and collection.capture is not None:
             from sequifier.io.output_paths import collection_directory
 
+            private = collection.output is None
+            purpose = "Internal" if private else "Public"
+            directory = collection_directory(config.run, phase.name, private=private)
             lines.append(
-                f"Collection {collection_directory(config.run, phase.name)}/<run>/ "
-                "(manifest.json, decisions.parquet and optional sequence-metadata.parquet)"
+                f"{purpose} collection {directory}/<run>/manifest.json "
+                "(Parquet parts and optional static data)"
             )
     return tuple(lines)
 
@@ -703,6 +707,9 @@ def preview_new_training(authored):
         for part in dataset.sources.values()
     ):
         return False
+    from sequifier.training.rollout_sources import plan_rollouts
+
+    plan_rollouts(authored)
     sources = TrainingSources(
         authored.model_copy(update={"datasets": datasets}), root, None
     )
@@ -999,23 +1006,8 @@ def repair_publication(config, plan):
     project = ProjectFiles(config.project_root)
     report = dict(plan.report)
     checkpoint = checkpoint_path(config)
-    # Later phases consume the run's own collection. Keep those dependencies
-    # for change detection, but do not flag the producer's directory as a
-    # collision with its own published manifest and trajectory files.
-    protected = set(report["inputs"])
-    if config._rollout_plan is not None:
-        protected.difference_update(
-            project.name(path)
-            for phase in report["phases"]
-            if (path := phase["provenance"].get("sequence_manifest"))
-        )
-        protected.difference_update(
-            name
-            for name, entry in report["computation"]["auxiliary"].items()
-            if entry.get("trajectory")
-        )
     validate_training_destinations(
-        config, checkpoint, set(map(project.path, protected))
+        config, checkpoint, set(map(project.path, report["inputs"]))
     )
     requested = set(plan.exports)
     if plan.decision.action == "restore":

@@ -6,6 +6,7 @@ from functools import partial
 from pathlib import Path
 
 from sequifier.artifacts.dependencies import DependencyManifest
+from sequifier.config.policy_plan import OnlinePhaseConfig
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.config.train_config import (
     DatasetPartSpecModel,
@@ -17,8 +18,8 @@ from sequifier.runtime.plan import continuation_groups
 from sequifier.training.distributed_strategy import on_writer
 
 
-def first_consumer(config):
-    """Locate the first optimizer group that needs a produced dataset."""
+def plan_rollouts(config):
+    """Mark producers on a working copy and locate the first deferred group."""
     if not any(
         isinstance(source, RolloutPhaseSource)
         for dataset in config.datasets.values()
@@ -42,12 +43,13 @@ def first_consumer(config):
                     if not isinstance(source, RolloutPhaseSource):
                         continue
                     producer = config.phases.get(source.phase)
-                    if positions.get(source.phase, index) >= index or not getattr(
-                        getattr(producer, "collection", None), "output", None
+                    if positions.get(source.phase, index) >= index or not isinstance(
+                        producer, OnlinePhaseConfig
                     ):
                         raise ValueError(
-                            f"{name} requires a preceding collection phase with sequence output"
+                            f"{name} requires a preceding collection phase"
                         )
+                    producer.collection.require_sequences()
                     if (
                         phase.algorithm == "supervised"
                         and resolved_source_type(source) != "prepared"
@@ -58,6 +60,32 @@ def first_consumer(config):
                     if first is None:
                         first = index
     return first
+
+
+def pin_appended_sources(plan, commits, strategy):
+    """Pin public rows first requested by a consumer appended to a completed run."""
+    from uuid import uuid4
+
+    from sequifier.io.atomic import atomic_path
+
+    def pin(path):
+        snapshot = Path(path).with_name(f"manifest-{uuid4().hex}.json")
+        with atomic_path(snapshot, durable=True) as staged:
+            staged.hardlink_to(path)
+        return str(snapshot)
+
+    for entry in commits:
+        result = entry["result"]
+        phase = plan.phases[result["name"]]
+        if (
+            isinstance(phase, OnlinePhaseConfig)
+            and phase.collection.reused
+            and not entry["collection_snapshot"]
+        ):
+            path = result["provenance"].get("sequence_manifest")
+            if not path:
+                raise ValueError(f"Phase {phase.name!r} did not collect sequences")
+            entry["collection_snapshot"] = on_writer(strategy, partial(pin, path))
 
 
 @dataclass
@@ -121,7 +149,11 @@ class PendingGroup:
                     raise ValueError(
                         f"Uncommitted rollout producer {source.phase!r}"
                     ) from None
-                path = commit.result["provenance"]["sequence_manifest"]
+                path = commit.collection_snapshot
+                if not path:
+                    raise ValueError(
+                        f"Phase {source.phase!r} did not collect sequences"
+                    )
                 data = prepared.source(SequenceSourceConfig(manifest_path=path), root)
                 dependencies.merge(data.dependencies)
                 if source.preprocessing_config_path:

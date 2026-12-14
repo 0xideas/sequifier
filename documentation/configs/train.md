@@ -1450,4 +1450,4 @@ batches from the recorded split coordinates and the selected model view.
 
 ## Training on collected sequences
 
-PPO and GRPO publish sequence data when the phase sets `collection.output: {}`. A later phase can consume the committed data by declaring a dataset source with `type: rollout` and the producer’s `phase` name. Set `preprocessing_config_path` on the source to prepare named splits for supervised training. [Rollout configuration and examples](../rollout.md#reusing-rollout-data)
+A later phase can consume PPO or GRPO sequences by declaring a dataset source with `type: rollout` and the producer’s `phase` name. By default these rows stay in the checkpoint area. Set `collection.output: {}` on the producer to publish them under `rollouts/` for use outside the plan. Set `preprocessing_config_path` on the source to prepare named splits for supervised training. [Rollout configuration and examples](../rollout.md#reusing-rollout-data)

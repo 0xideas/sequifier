@@ -111,7 +111,12 @@ def load_for_execution(path, config, strategy):
 
     envelope = load_checkpoint_for_plan(path, config.project_root)
     if extension_size(config, envelope):
-        last = _commits(envelope)[-1]["result"]
+        commits = _commits(envelope)
+        if config._rollout_plan is not None:
+            from sequifier.training.rollout_sources import pin_appended_sources
+
+            pin_appended_sources(config._rollout_plan, commits, strategy)
+        last = commits[-1]["result"]
         artifacts = PhaseArtifacts.for_phase(
             config, last["name"], envelope["phase_boundary"]["run_id"]
         )

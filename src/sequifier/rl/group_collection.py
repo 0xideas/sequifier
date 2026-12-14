@@ -158,7 +158,7 @@ class GroupCollection:
             sample,
             token,
             cursor,
-            raw_rewards=[] if self.phase.collection.output else None,
+            raw_rewards=[] if self.phase.collection.capture else None,
         )
 
     def seal_trajectory(self, trajectory, result):

@@ -368,6 +368,9 @@ class RunCheckpoint:
             result,
             checkpoint,
             candidate_record(execution.best, evaluation, result, following),
+            collection_snapshot=execution.collection.snapshot
+            if execution.collection
+            else None,
         )
         self.completed.append(commit)
         self.stopped = result.stop_scope == "end_plan"

@@ -40,12 +40,21 @@ class PhaseCommit:
 
     result: dict
     policy_selection: dict | None = None
+    collection_snapshot: str | None = None
 
     @classmethod
-    def create(cls, result: PhaseResult, checkpoint, policy_selection=None):
+    def create(
+        cls,
+        result: PhaseResult,
+        checkpoint,
+        policy_selection=None,
+        *,
+        collection_snapshot=None,
+    ):
         return cls(
             {**result.model_dump(mode="json"), "model_path": str(checkpoint)},
             policy_selection,
+            str(collection_snapshot) if collection_snapshot is not None else None,
         )
 
     def as_dict(self):

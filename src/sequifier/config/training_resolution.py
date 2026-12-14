@@ -750,13 +750,12 @@ def resolve_training_run(
     from sequifier.model.execution import ModelExecution
     from sequifier.model.history_transfer import validate_history_transfer
     from sequifier.rl.prepared_inputs import PreparedTrainingInputs
-    from sequifier.training.rollout_sources import first_consumer
+    from sequifier.training.rollout_sources import plan_rollouts
 
-    deferred = first_consumer(authored)
+    config = authored.model_copy(deep=True)
+    deferred = plan_rollouts(config)
     if deferred is not None:
-        prefix = authored.model_copy(
-            deep=True, update={"plan": authored.plan[:deferred]}
-        )
+        prefix = config.model_copy(deep=True, update={"plan": config.plan[:deferred]})
         supervised = [p for p in authored.ordered_phases if p.algorithm == "supervised"]
         if (
             supervised
@@ -776,14 +775,13 @@ def resolve_training_run(
             loaded_metadata=loaded_metadata,
             phase_handoff=phase_handoff,
         )
-        resolved._rollout_plan = authored.model_copy(deep=True)
+        resolved._rollout_plan = config
         resolved.run_mode = "coordinated"
         if authored.run.reproducibility.seed == "random":
             resolved._random_seed_inputs = (authored, metadata_by_part)
         return resolved
 
     prepared_inputs = PreparedTrainingInputs(authored.run.project_root)
-    config = authored.model_copy(deep=True)
     config.run.recovery.resume.policy = config.run.effective_resume_policy()
     phases = config.ordered_phases
     supervised = [phase for phase in phases if phase.algorithm == "supervised"]

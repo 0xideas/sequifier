@@ -72,7 +72,7 @@ checkpoints:
 
 Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase's batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use `checkpoints.keep.iterations`, for example `[25, 100]`, to keep completed policy transactions. Early stopping can end a phase before a requested position.
 
-Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history and its associated rollout data. An explicit `sequifier purge` removes owned outputs, including retained checkpoints.
+Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history. A pin during collection or a handoff that can restart a consumer keeps the whole collection, including any parts needed by alternate replays. A pin before the producer starts does not by itself keep that producer’s rows. An explicit `sequifier purge` removes owned outputs, including retained checkpoints, while respecting other live users of a collection.
 
 The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.
 
@@ -267,7 +267,10 @@ Every categorical probability part follows its prediction part’s row order.
 The inference batch size controls model execution independently of file boundaries.
 
 Forecast and policy rollout use the shared validated trajectory record.
-Training-time PPO and GRPO publish a sequence manifest with Parquet
-decision parts. When you enable `collection.output.include_scores`, the `__collection` struct holds algorithm-specific diagnostics.
+PPO and GRPO write a collection when a later phase consumes the rows or you
+request `collection.output`. Internal collections live under `checkpoints/`.
+Explicitly published collections live under `rollouts/` and can also serve
+later phases. Read the ordered Parquet parts through the collection manifest.
+See [Reusing rollout data](../rollout.md#reusing-rollout-data). When you enable `collection.output.include_scores`, the `__collection` struct holds algorithm-specific diagnostics.
 The manifest, supervised preprocessing and policy import share the same row
 coordinates.

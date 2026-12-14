@@ -642,7 +642,7 @@ class PhaseSession:
             raise SystemExit(143)
 
     def finish(self, clocks, provenance, *, collection=None):
-        if collection is not None and collection.output:
+        if collection is not None and self.context.phase.collection.output is not None:
             provenance = {**provenance, "sequence_manifest": str(collection.manifest)}
         if self.context.metrics is not None:
             self.context.metrics.flush(self)
@@ -734,5 +734,5 @@ class PhaseSession:
             continuation,
             self.best,
             last,
-            collection if collection is not None and collection.output else None,
+            collection,
         )

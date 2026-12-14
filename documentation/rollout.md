@@ -106,13 +106,18 @@ Set `output.manifest_path` for inference. For PPO and GRPO training, set
 A single run stores its rollouts under `rollouts/<model-name>/`. A search trial
 uses `rollouts/<study-name>/<trial-model-name>/`. Both paths start at the project root.
 
-Each completed collection owns `collections/<phase>/<run-id>/manifest.json` and
-one `decisions.parquet`. The phase report names the manifest in `sequence_manifest`.
-Retained checkpoints select row prefixes of this table. A resumed run stages only
-the new rows and publishes the combined table at completion.
+The phase report names the published `collections/<phase>/<run-id>/manifest.json`
+in `sequence_manifest`. Read the Parquet parts listed in the manifest in order.
+An episode can span several parts. After a resume the directory may also contain
+files needed only by older checkpoints. The manifest selects the current dataset.
+
+Training closes a part at a recovery save, at the size limit or at phase completion.
+Distributed runs can write separate parts per rank and update. Resuming from a
+checkpoint reuses its recorded parts and writes new ones for subsequent rows.
+The new manifest becomes visible in one atomic replacement.
 
 A small scalar static record for a single sequence fits directly in the manifest.
-Larger static inputs use `sequence-metadata.parquet` with one row per sequence.
+Larger static inputs use the Parquet file named in `sequence_metadata`, with one row per sequence.
 Both forms include `sequenceName` and `groupId`. With no static inputs, identity
 fields live in the decision table. Action aliases and the observation mask column
 are declared in the manifest. Collection diagnostics on row 1 describe the
@@ -133,7 +138,12 @@ For policy learning, set the sequence source's `manifest_path` or pass it to
 `action_semantics: executed_predictions` and matching policy action names.
 
 A later phase in the same training plan can refer to an earlier PPO or GRPO
-phase by name. The producer must have `collection.output` configured.
+phase by name. Omit `collection.output` when only the training plan needs these
+rows. Sequifier keeps the collection under
+`checkpoints/<model-name>/collections/<phase>/<run-id>/` for the consumer and
+for recovery. Search trials also include the study name before the model name.
+If you request a public collection, later phases use that same dataset.
+Without a scheduled consumer or a publication request, training writes no collection.
 
 ```yaml
 datasets:
@@ -147,10 +157,10 @@ datasets:
 ```
 
 The preprocessing config supplies the feature roles and named splits. The consumer
-builds its indexed view in a temporary directory and releases it when the phase
-group finishes. Its dependencies are the collected data, recipe and external
+builds its indexed view in a temporary directory. Equivalent recipes can share
+this view during the training invocation. Sequifier removes it on exit. Its dependencies are the collected data, recipe and external
 inputs such as frozen metadata, ID maps and media. To retain an indexed dataset
-for another command, run preprocessing explicitly against the collection manifest.
+for another command, request a public collection and run preprocessing against its manifest.
 
 An omitted seed uses the standalone preprocessing default. An explicit integer
 fixes the split assignment in both routes. In a training plan, `random` uses

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sequifier.artifacts.backbone_repository import select_revision
@@ -596,6 +597,21 @@ def _run_learning_plan(
             .get("actor_initialization", {"path": config.initialize_from})
         )
         prepared.close()
+        # Generated rows are outputs of this run. Recovery keeps their exact
+        # snapshot, but re-export only depends on the external training inputs.
+        collections = {
+            Path(c.collection_snapshot).parent
+            for c in completed
+            if c.collection_snapshot
+        }
+
+        def external(entries):
+            return {
+                path: value
+                for path, value in entries.items()
+                if Path(path).parent not in collections
+            }
+
         manifest_report = run_report(
             config.outputs,
             checkpoint,
@@ -603,14 +619,18 @@ def _run_learning_plan(
             completed,
             resume=resume,
             completion_reason=completion_reason,
-            input_selection=selection,
+            input_selection={
+                kind: external(entries) for kind, entries in selection.items()
+            },
             source_provenance={
                 **manifest.identity,
-                **{
-                    path: stamp
-                    for inputs in state["deferred_dependencies"].values()
-                    for path, stamp in inputs.items()
-                },
+                **external(
+                    {
+                        path: stamp
+                        for inputs in state["deferred_dependencies"].values()
+                        for path, stamp in inputs.items()
+                    }
+                ),
             },
             initialization=initialization,
             backbone_parent_revision_id=state["backbone_revision"],

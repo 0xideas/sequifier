@@ -2,9 +2,10 @@
 
 import errno
 import fcntl
+import json
 import os
 import stat
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,6 +144,20 @@ def publication_workspace(destination, prefix):
             private.rmdir()
 
 
+def _collection(name):
+    """Recognize the run directory or a member, with or without a study."""
+    path = Path(name)
+    if "collections" in path.parts:
+        for directory in (path.parent, path):
+            if any(
+                directory.match(f"{category}/{model}/collections/*/*")
+                for category in ("checkpoints", "rollouts")
+                for model in ("*", "*/*")
+            ):
+                return directory
+    return None
+
+
 def _stamp(path):
     try:
         info = path.lstat()
@@ -158,6 +173,9 @@ def _stamp(path):
     identity = file_identity(info)
     if stat.S_ISDIR(info.st_mode):
         return _Entry(identity, True, 0, 0)
+    if _collection(path):
+        # Collection members are immutable. Do not remove an in-place edit.
+        identity = f"{identity}:{info.st_size}:{info.st_mtime_ns}"
     return _Entry(identity, False, info.st_size, info.st_mtime_ns)
 
 
@@ -198,6 +216,14 @@ def capture_outputs(root, config, locations, *, lock=None, model=None, receipt=N
         try:
             with lock or nullcontext():
                 capture.before = _snapshot(capture.locations)
+                previous = {
+                    path.relative_to(root)
+                    for path, stamp in capture.before.items()
+                    if receipt
+                    and stamp.directory
+                    and _collection(path) == path
+                    and path.is_relative_to(root)
+                }
                 try:
                     yield
                 finally:
@@ -207,6 +233,15 @@ def capture_outputs(root, config, locations, *, lock=None, model=None, receipt=N
                                 own(db, entries)
         finally:
             _capture.reset(token)
+
+    if previous:
+        # Only clean up a superseded attempt after a successful retry. Another
+        # active command can still be reading it, so defer if the lock is busy.
+        with (
+            suppress(BlockingIOError),
+            _project_lock(root, fcntl.LOCK_EX | fcntl.LOCK_NB),
+        ):
+            _cleanup_after_training(capture, previous)
 
 
 def _remove(path, identity):
@@ -235,24 +270,77 @@ def _remove_outputs(root, targets):
     )
 
 
-def _training_history(root):
-    checkpoints = root / "checkpoints"
-    for pattern in ("*/runs", "*/*/runs"):
-        for history in checkpoints.glob(pattern):
-            if history.is_dir() and not history.is_symlink():
-                yield history
-                collections = (
-                    root
-                    / "rollouts"
-                    / history.parent.relative_to(checkpoints)
-                    / "collections"
-                )
-                if collections.is_dir():
-                    run_ids = {run.name for run in history.iterdir() if run.is_dir()}
-                    for phase in collections.iterdir():
-                        for run_id in run_ids:
-                            yield phase / run_id
-                            yield phase / f".building-{run_id}"
+def _retained_collections(project, db, candidates, owners, removing):
+    """Keep whole collections for surviving readers and recovery points."""
+    if not candidates:
+        return set()
+    from sequifier.config.naming import directory_name
+
+    live = set()
+    order = {}
+    runs = {directory.name for directory in candidates}
+    for owner, search, status, receipt in db.execute(
+        "SELECT config, search, status, receipt FROM publications "
+        "WHERE status='complete' OR path LIKE 'checkpoints/%.json' ORDER BY rowid"
+    ):
+        report = json.loads(receipt)
+        if report.get("run_id") in runs and report["stage"] == "train":
+            order[report["run_id"]] = [
+                directory_name(phase["name"]) for phase in report["phases"]
+            ]
+        if status == "complete" and owner not in owners and search not in owners:
+            for name in (*report["inputs"], *report["outputs"]):
+                if (directory := _collection(name)) in candidates:
+                    live.add(directory)
+
+    for directory in candidates - live:
+        model = Path("checkpoints", *directory.parts[1:-3])
+        run, phase = directory.name, directory.parent.name
+        history = project.root / model / "runs" / run
+        if history.resolve() != history:
+            live.add(directory)
+            continue
+        pins = {
+            pin.parent.name
+            for pin in history.glob("*/*.pt")
+            if project.name(pin) not in removing and pin.is_file()
+        }
+        # The producer's own handoff starts its consumer. Later pins may
+        # still require its rows even if that handoff was manually removed.
+        phases = order.get(run, [])
+        if pins and (
+            phase not in phases or not pins.issubset(phases[: phases.index(phase)])
+        ):
+            live.add(directory)
+    return live
+
+
+def _cleanup_after_training(capture, previous):
+    project = ProjectFiles(capture.root)
+    with connection(project.root, write=True) as db:
+        row = db.execute(
+            "SELECT receipt FROM publications WHERE path=? AND status='complete'",
+            (project.name(capture.receipt),),
+        ).fetchone()
+        if not row:
+            return
+        current = json.loads(row["receipt"])["run_id"]
+        old = {path for path in previous if path.name != current}
+        old -= _retained_collections(project, db, old, set(), {})
+        if not old:
+            return
+        targets = {
+            name: stamp
+            for name, stamp in db.execute(
+                "SELECT path, stamp FROM artifacts WHERE config IS ? AND search IS ?",
+                (capture.config, capture.search),
+            )
+            if _collection(name) in old
+        }
+        _remove_outputs(project.root, targets)
+        db.executemany(
+            "DELETE FROM artifacts WHERE path=?", ((name,) for name in targets)
+        )
 
 
 def purge_outputs(root, config=None, *, replacement=False):
@@ -263,7 +351,6 @@ def purge_outputs(root, config=None, *, replacement=False):
     with _project_lock(root, fcntl.LOCK_EX):
         if not database.is_file():
             return 0
-        preserve = tuple(_training_history(root)) if replacement else ()
         project = ProjectFiles(root)
         with connection(root, write=True) as db:
             if config:
@@ -287,18 +374,36 @@ def purge_outputs(root, config=None, *, replacement=False):
                     deliver_receipt(db, project, row)
             targets = {}
             retained = []
+            collections = {}
+            history = {
+                path
+                for pattern in ("checkpoints/*/runs", "checkpoints/*/*/runs")
+                if replacement
+                for path in root.glob(pattern)
+                if path.is_dir() and not path.is_symlink()
+            }
             for name, owner, search, stamp in db.execute(
                 "SELECT path, config, search, stamp FROM artifacts UNION ALL "
                 "SELECT path, config, search, stamp FROM unfinished_models"
             ):
                 if owner in owners or search in owners:
                     path = project.path(name)
-                    if any(path.is_relative_to(location) for location in preserve):
+                    if path in history or not history.isdisjoint(path.parents):
                         retained.append((name, owner, search, stamp))
                         continue
                     current = _stamp(path)
                     if current and current.identity == stamp:
                         targets[name] = stamp
+                        if directory := _collection(name):
+                            collections.setdefault(directory, []).append(
+                                (name, owner, search, stamp)
+                            )
+            for directory in _retained_collections(
+                project, db, set(collections), owners, targets
+            ):
+                for entry in collections[directory]:
+                    targets.pop(entry[0])
+                    retained.append(entry)
             removed = _remove_outputs(root, targets)
             selected = [(owner, owner) for owner in owners]
             db.executemany("DELETE FROM artifacts WHERE config=? OR search=?", selected)
