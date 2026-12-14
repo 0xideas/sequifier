@@ -1010,7 +1010,8 @@ def build_target_decoding(
 ) -> TargetDecoding:
     plan = resolve_decoding_plan(hparams)
 
-    input_dim = model_dim * hparams.decoder.support_length
+    support = hparams.decoder_support_tokens
+    input_dim = model_dim * support
     hash_codecs = {
         target: CategoricalHashCodec(
             config, hparams.n_classes[target], hparams.target_decoder_ids[target]
@@ -1051,14 +1052,10 @@ def build_target_decoding(
                 )
             elif branch_config.type == "joint_targets":
                 width = model_dim
-                readout = JointTargetsReadout(
-                    width, hparams.decoder.support_length, branch_config
-                )
+                readout = JointTargetsReadout(width, support, branch_config)
             elif branch_config.type == "temporal_conv":
                 width = branch_config.channels
-                readout = TemporalConvReadout(
-                    model_dim, hparams.decoder.support_length, branch_config
-                )
+                readout = TemporalConvReadout(model_dim, support, branch_config)
             elif branch_config.type == "grouped":
                 width = branch_config.token_dim
                 readout = GroupedReadout(input_dim, width, branch_config.groups)

@@ -279,7 +279,7 @@ def _build_composable_network(
             ingestion=built_ingestion.module,
             ingestion_adapter=adapter,
             decoder=decoder,
-            decoder_input_width=interface.decoder.support_length * backbone.model_dim,
+            decoder_input_width=interface.decoder_support_tokens * backbone.model_dim,
             decoding_support=interface.decoder.support_length,
             prediction_length=interface.decoder.prediction_length,
             target_columns=tuple(interface.target_columns),

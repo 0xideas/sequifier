@@ -271,14 +271,15 @@ def initialize_owned_ingestion(
     def active(node):
         if node.initialization_seed is not None:
             return True
-        for child in node.initialization_children():
-            child_config = child.initialization_config
-            if (
-                child_config is not None
-                and child_config.initialization.configured_targets()
-            ) or active(child):
-                return True
-        return False
+        # A single unwrapped group can override the interface's initialization.
+        config = node.initialization_config
+        if (
+            config is not None
+            and (node is not model or config.initialization != initialization)
+            and config.initialization.configured_targets()
+        ):
+            return True
+        return any(active(child) for child in node.initialization_children())
 
     if not active(model):
         return initialize_model_weights(

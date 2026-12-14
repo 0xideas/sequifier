@@ -19,7 +19,7 @@ from sequifier.config.components import (
     horizontal_length,
 )
 from sequifier.config.identifiers import identifier as _identifier
-from sequifier.config.image_config import image_views
+from sequifier.config.image_config import image_views, ingestion_leaves
 from sequifier.config.metadata import (
     DatasetMetadata,
     FeatureMetadata,
@@ -120,6 +120,11 @@ class ModelInterfaceSpecModel(ConfigModel):
     @property
     def tokens_per_item(self) -> int:
         return len(self.ingestion.groups) if self.ingestion.type == "horizontal" else 1
+
+    @property
+    def decoder_support_tokens(self) -> int:
+        groups = self.tokens_per_item if self.decoder.support_groups == "all" else 1
+        return self.decoder.support_length * groups
 
     def backbone_length(self, context_length: int, bert: bool) -> int:
         prefix = (
@@ -244,20 +249,12 @@ class ModelInterfaceSpecModel(ConfigModel):
                 f"columns: {sorted(missing)}"
             )
         if self.feature_layout is not None:
-
-            def image_cell_names(ingestion):
-                if ingestion.type == "structured":
-                    return set(ingestion.image_cells)
-                if ingestion.type == "composite":
-                    return set().union(
-                        *(
-                            image_cell_names(child)
-                            for child in ingestion.branches.values()
-                        )
-                    )
-                return set()
-
-            image_cells = image_cell_names(self.ingestion)
+            image_cells = {
+                name
+                for leaf in ingestion_leaves(self.ingestion)
+                if leaf.type == "structured"
+                for name in leaf.image_cells
+            }
             if image_cells & (input_columns | set(self.target_columns)):
                 raise ValueError(
                     "Structured image cell names must differ from tabular columns"

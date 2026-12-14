@@ -9,6 +9,7 @@ from sequifier.config.components import (
     BackboneArchitectureConfig,
     EmbeddingIngestionConfig,
 )
+from sequifier.config.image_config import image_views, ingestion_leaves
 from sequifier.config.model_interface import ResolvedModelInterface
 from sequifier.model.ingestions import (
     STRUCTURED_BLOCK_HANDLERS,
@@ -45,6 +46,10 @@ class ResolvedIngestionBranch:
     layout: Optional[Any] = None
     children: tuple["ResolvedIngestionBranch", ...] = ()
 
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        return self.columns + tuple(sorted(image_views(self.config)))
+
 
 @dataclass(frozen=True)
 class BuiltIngestion:
@@ -61,6 +66,13 @@ class IngestionBuildContext:
     max_concat_tensors: int
     add_ingestion_position: bool
     load_pretrained: bool
+
+    @property
+    def position_capacity(self) -> int:
+        # A generated prefix may occupy item index T, just beyond the history.
+        return self.hparams.window_view.context_length + int(
+            self.hparams.tokens_per_item > 1
+        )
 
 
 @dataclass(frozen=True)
@@ -290,6 +302,27 @@ def _validate_noop(
     _ = hparams, usage, columns, config, layout
 
 
+def horizontal_group_columns(
+    interface: ResolvedModelInterface,
+) -> tuple[tuple[str, ...], ...]:
+    """Resolve grouped and structured columns using the same leaf contracts as compilation."""
+    ingestion = interface.ingestion
+    if ingestion.type != "horizontal":
+        raise ValueError("Expected horizontal ingestion")
+    groups = []
+    for group in ingestion.groups:
+        if isinstance(group, list):
+            groups.append(tuple(group))
+            continue
+        columns = []
+        for leaf in ingestion_leaves(group):
+            handler = INGESTION_HANDLERS[leaf.type]
+            names, _ = handler.resolve_columns(interface, leaf, False)
+            columns.extend(names)
+        groups.append(tuple(dict.fromkeys(columns)))
+    return tuple(groups)
+
+
 @beartype
 def resolve_ingestion_plan(
     hparams: ResolvedModelInterface,
@@ -314,6 +347,33 @@ def resolve_ingestion_plan(
     if layouts is None:
         layouts = DepthLayoutRegistryModel()
 
+    def resolve_group(config, index, group, path):
+        width = architecture.model_dim
+        if isinstance(group, list):
+            group = EmbeddingIngestionConfig(
+                columns=group,
+                output_dim=width,
+                feature_embedding_dims=_feature_dims_for_columns(config, group),
+                dropout=config.dropout,
+            )
+        elif group.type == "composite" and group.output_dim is None:
+            group = group.model_copy(update={"output_dim": width})
+        usage = f"{path}.groups[{index}] (model_dim={width})"
+        if group.output_dim != width:
+            raise ValueError(f"{usage}: output_dim must equal model_dim")
+        child = resolve(group, str(index), usage)
+        if group.type != "embedding" and len(config.groups) > 1:
+            # A nonlinear token cannot be split into additive cached and rolling parts.
+            partitions = {
+                hparams.generation_inputs.get(key) == "observed_history"
+                for key in child.inputs
+            }
+            if len(partitions) > 1:
+                raise ValueError(
+                    f"{usage}: observed_history must cover the entire non-embedding group"
+                )
+        return child
+
     def resolve(config, name, path, root=False):
         if config.type in {"composite", "horizontal"}:
             if config.type == "horizontal":
@@ -323,19 +383,8 @@ def resolve_ingestion_plan(
                     )
                 width = architecture.model_dim
                 children = tuple(
-                    resolve(
-                        EmbeddingIngestionConfig(
-                            columns=columns,
-                            output_dim=width,
-                            feature_embedding_dims=_feature_dims_for_columns(
-                                config, columns
-                            ),
-                            dropout=config.dropout,
-                        ),
-                        str(index),
-                        f"{path}.groups[{index}] (model_dim={width})",
-                    )
-                    for index, columns in enumerate(config.groups)
+                    resolve_group(config, index, group, path)
+                    for index, group in enumerate(config.groups)
                 )
             else:
                 if not root and config.output_dim is None:
@@ -348,6 +397,10 @@ def resolve_ingestion_plan(
             consumed = set()
             for child in children:
                 overlap = consumed.intersection(child.columns)
+                if overlap and config.type == "horizontal":
+                    raise ValueError(
+                        f"{path}: horizontal groups share columns {sorted(overlap)}"
+                    )
                 if overlap and not config.allow_shared_columns:
                     raise ValueError(
                         f"{path}: branches share columns {sorted(overlap)}; set allow_shared_columns here"
@@ -437,7 +490,7 @@ def _common_branch_kwargs(
         "categorical_columns": list(branch.categorical_columns),
         "real_columns": list(branch.real_columns),
         "n_classes": context.hparams.n_classes,
-        "context_length": context.hparams.window_view.context_length,
+        "context_length": context.position_capacity,
         "add_ingestion_position": context.add_ingestion_position,
         "dropout": branch.config.dropout,
     }
@@ -450,15 +503,11 @@ def _build_embedding_handler(
     feature_embedding_dims = _feature_dims_for_columns(
         branch.config, list(branch.columns)
     )
-    context_length = context.hparams.window_view.context_length
-    if context.hparams.tokens_per_item > 1:
-        # A generated prefix may occupy item index T, just beyond the history.
-        context_length += 1
     return EmbeddingFeatureIngestion(
         categorical_columns=list(branch.categorical_columns),
         real_columns=list(branch.real_columns),
         n_classes=context.hparams.n_classes,
-        context_length=context_length,
+        context_length=context.position_capacity,
         total_embedding_dim=None
         if feature_embedding_dims is not None
         else branch.width,
@@ -484,7 +533,7 @@ def _build_passthrough_module(
 ) -> PassthroughFeatureIngestion:
     return PassthroughFeatureIngestion(
         real_columns=list(branch.real_columns),
-        context_length=context.hparams.window_view.context_length,
+        context_length=context.position_capacity,
         add_ingestion_position=context.add_ingestion_position,
         dropout=branch.config.dropout,
         projection_dim=projection_dim,
@@ -590,7 +639,7 @@ def _build_image_handler(branch, context):
 
     return ImageFeatureIngestion(
         branch.config,
-        context.hparams.window_view.context_length,
+        context.position_capacity,
         context.add_ingestion_position,
         context.load_pretrained,
     )
@@ -710,18 +759,22 @@ def compile_feature_ingestion(
         seed = branch.config.initialization_seed
         if seed is not None:
             inherited_seed, path = seed, ()
+        if branch.config.type == "horizontal" and len(branch.children) == 1:
+            # Preserve a single component's ordinary seed and parameter names.
+            module = build(branch.children[0], inherited_seed, path)
+            if isinstance(branch.config.groups[0], list):
+                module.initialization_config = branch.config
+            return module
         with isolated_initialization(derived_seed(inherited_seed, path, "constructor")):
             if branch.config.type == "horizontal":
-                if len(branch.children) == 1:
-                    # Preserve the ordinary embedding's seed and parameter names.
-                    module = _build_embedding_handler(branch.children[0], context)
-                else:
-                    module = HorizontalFeatureIngestion(
-                        [
-                            build(child, inherited_seed, path + (str(child.name),))
-                            for child in branch.children
-                        ]
-                    )
+                module = HorizontalFeatureIngestion(
+                    [
+                        build(child, inherited_seed, path + (str(child.name),))
+                        for child in branch.children
+                    ],
+                    [child.inputs for child in branch.children],
+                    branch.width,
+                )
             elif branch.children:
                 children = {
                     str(child.name): build(

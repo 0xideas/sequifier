@@ -26,7 +26,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from sequifier.config.components import BackboneComponentConfig
 from sequifier.config.identifiers import identifier as _identifier
-from sequifier.config.image_config import MediaPath, bind_image_paths
+from sequifier.config.image_config import MediaPath, bind_image_paths, ingestion_leaves
 from sequifier.config.learning_config import SupervisedLearningConfig
 from sequifier.config.metadata import (
     DatasetMetadata,
@@ -773,7 +773,7 @@ def _part_features(
                 f"for {encoder.model} {encoder.weights}"
             )
 
-    def validate_image_ingestion(ingestion):
+    for ingestion in ingestion_leaves(interface.ingestion):
         if ingestion.type == "images":
             for view in ingestion.views:
                 validate_frozen_size(
@@ -784,11 +784,6 @@ def _part_features(
                 validate_frozen_size(
                     ingestion.image_encoder, metadata.image_sources[view], view
                 )
-        elif ingestion.type == "composite":
-            for child in ingestion.branches.values():
-                validate_image_ingestion(child)
-
-    validate_image_ingestion(interface.ingestion)
     if interface.preconditioning_image_encoder is not None:
         validate_frozen_size(
             interface.preconditioning_image_encoder,

@@ -158,14 +158,25 @@ def bind_image_paths(
     return bound, preconditioning.model_copy(update={"paths": prefix_paths})
 
 
+def ingestion_leaves(ingestion: Any):
+    """Visit explicit components, skipping shorthand lists of scalar columns."""
+    if ingestion.type == "composite":
+        for branch in ingestion.branches.values():
+            yield from ingestion_leaves(branch)
+    elif ingestion.type == "horizontal":
+        for group in ingestion.groups:
+            if not isinstance(group, list):
+                yield from ingestion_leaves(group)
+    else:
+        yield ingestion
+
+
 def image_views(ingestion: Any) -> set[str]:
     """Names of temporal image views consumed by an ingestion tree."""
-    if ingestion.type == "images":
-        return set(ingestion.views)
-    if ingestion.type == "structured":
-        return set(ingestion.image_cells.values())
-    if ingestion.type == "composite":
-        return set().union(
-            *(image_views(child) for child in ingestion.branches.values())
-        )
-    return set()
+    views = set()
+    for leaf in ingestion_leaves(ingestion):
+        if leaf.type == "images":
+            views.update(leaf.views)
+        elif leaf.type == "structured":
+            views.update(leaf.image_cells.values())
+    return views

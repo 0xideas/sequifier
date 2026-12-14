@@ -533,7 +533,7 @@ def build_dataset_runtimes(
                 passes = length - interface.decoder.support_length + 1
             tokens = slots * passes
             logger.info(
-                f"{name} horizontal groups {layout.groups}, {length} items, {slots} tokens per pass, "
+                f"{name} horizontal groups {layout.inputs}, {length} items, {slots} tokens per pass, "
                 f"{tokens} tokens per sample with {objective.name} "
                 f"{'generation' if generation else 'reconstruction' if layout.bert else 'teacher forcing'}"
             )

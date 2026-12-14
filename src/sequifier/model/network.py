@@ -202,7 +202,7 @@ class ModelInterfaceModule(nn.Module):
             # Merge the disjoint D-wide blocks before applying the shared adapter.
             exclude = tuple(
                 name
-                for name in self.input_columns
+                for name in self.input_columns + self.image_views
                 if (name in self.observed_inputs) != observed
             )
             return self.ingestion(features, metadata, exclude=exclude)

@@ -368,12 +368,13 @@ decoder: {type: linear, prediction_length: 1}
 
 The [complete training example](../example_inputs/configs/train-horizontal.yaml)
 uses this interface. Each group must be nonempty and columns must be unique
-across groups. Each group's widths must sum to `model_dim`. Omit
-`feature_embedding_dims` to allocate widths independently for each group of
-all-real or all-categorical columns. If any group mixes types, provide explicit
-widths for every grouped column. A single group uses the ordinary embedding
-path. Horizontal ingestion accepts scalar temporal columns. Static conditioning
-uses its own prefix.
+across groups. Each group can be a list of scalar columns or an ingestion
+component, and the two forms can be mixed. Each token has width `model_dim`.
+For column lists, the optional outer `feature_embedding_dims` covers exactly
+the columns in those lists and must sum to `model_dim` within each list.
+Supply it if any list mixes real and categorical values. Explicit components
+use their own settings. A single group uses the ordinary component path.
+Static conditioning uses its own prefix.
 
 With causal next-item training, the last token of item `t` predicts the event
 at `t+1`. The recorded event at `t+1` then conditions both coordinate
@@ -388,6 +389,20 @@ Preprocessing, `context_length`, `target_offset`, decoder `support_length`,
 `prediction_length`, and generation steps all count items. Loss weights
 apply per target and the denominator counts valid items. BERT masks whole
 items and reconstructs each group at its original position.
+
+The decoder's `support_groups` setting determines which backbone outputs it
+receives for a support length of `S` items with `G` groups per item.
+
+| Setting | Decoder input |
+| --- | --- |
+| `aligned` (default) | One representation at the same group offset in each of the `S` items. |
+| `all` | All `S × G` consecutive representations in token order. |
+
+For causal prediction, both windows end immediately before the group being
+predicted. With `all`, the first group sees every token of the last `S` complete
+items. Each subsequent group sees the window advance one token to include the
+newly supplied prefix. For BERT, `all` includes the complete corrupted item.
+Static prefixes and unused prediction slots stay outside decoder support.
 
 For `T` context items and `G` groups, the backbone needs `T × G + G − 1`
 tokens for forward prediction. The last `G − 1` slots hold earlier groups
@@ -409,6 +424,45 @@ two columns to the corresponding actions in the policy feedback mapping.
 Choose both fields before advancing the environment once. The critic reads
 the last complete history item. Any prefix needed before the decision must
 be available from executed actions.
+
+For a policy that predicts a plan jointly, observations can supply **all** the
+input groups. This example uses a backbone of width 128, at least three history
+items, a `camera` image source and four real policy actions. Each of the two
+command queries can attend directly to six representations, alternating
+between images and pusher positions. A new environment observation is needed
+only when the policy replans.
+
+```yaml
+input_columns: [current_x, current_y]
+target_columns: [target_0_x, target_0_y, target_1_x, target_1_y]
+ingestion:
+  type: horizontal
+  groups:
+    - type: images
+      views: [camera]
+      output_dim: 128
+      encoder: {type: resnet, depth: 18}
+    - type: passthrough
+      columns: [current_x, current_y]
+      output_dim: 128
+decoder:
+  type: joint_targets
+  support_length: 3
+  support_groups: all
+  prediction_length: 1
+  num_layers: 2
+  num_heads: 8
+  feedforward_dim: 512
+  slots: [[target_0_x, target_0_y], [target_1_x, target_1_y]]
+```
+
+An explicit group can also be a `composite` with its own branches and merge.
+Its output width defaults to `model_dim`. Only the root can be horizontal.
+In supervised generation, use `hold_last` or `observed_history` for image
+views needed before a later target. For a non-embedding group, cache all its
+inputs together when using `observed_history`. A generated `temporal_conv`
+group replays its causal history at each forecast origin. A `depth_transformer`
+needs slot masks, so use it in observed history or as the final generated group.
 
 For analysis, `group.1.decoder.input` selects the second group's decoder
 context. A group-qualified backbone site such as `group.1.backbone.final_norm`
@@ -1338,14 +1392,15 @@ Composite merges do not add another temporal position stage.
 ## Feature decoder branches
 
 These types can be used as the interface decoder or as named branches of a
-`composite` decoder. The interface owns `prediction_length` and `support_length`.
+`composite` decoder. The interface owns `prediction_length`, `support_length`
+and [`support_groups`](#horizontal-feature-groups).
 
 | Type | Settings | Output |
 | --- | --- | --- |
 | `feature_pool` | `token_dim` | One learned token per target conditions a shared context projection. Each token has its own categorical or real head. |
 | `grouped` | `token_dim`, `groups` | Each named group has an independent feature-token readout. Groups partition the branch targets. |
 | `siamese` | `token_dim` | Target tokens distinguish entities. Output heads are shared between targets with the same type and output dimensions. |
-| `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states through the predicted position. Set `support_length` to at least `1 + dilation * (kernel_size - 1)`. |
+| `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states. Provide at least `1 + dilation * (kernel_size - 1)` support tokens, counting each group when `support_groups: all`. |
 | `static_readout` | `token_dim` | One prediction per target per sampled sequence window, using its final contextualized state. Training looks up the label by `sequenceId` in the prepared static table. Keep the target out of the conditioning inputs. |
 | `depth_layout` | `layout`, `architecture` | Learned physical-slot queries and a transformer produce one prediction per child column and slot. One additional `depth_occupancy:<layout>` output holds the occupancy logits. |
 

@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING, cast
 import torch
 from torch import Tensor
 
+from sequifier.config.image_config import image_views, ingestion_leaves
 from sequifier.config.model_interface import ResolvedModelInterface
 from sequifier.io.preprocessing import denormalize_values, normalize_input_values
+from sequifier.io.tensors import gather_tensor
 from sequifier.model.decoders import resolve_decoding_plan
-from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS
+from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, held_seed_values
+from sequifier.model.ingestion_compiler import horizontal_group_columns
 
 if TYPE_CHECKING:
     from sequifier.model.network import ModelInterfaceModule
@@ -21,11 +24,14 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class HorizontalLayout:
     groups: tuple[tuple[str, ...], ...]
+    views: tuple[tuple[str, ...], ...]
     target_groups: tuple[tuple[str, ...], ...]
     feedback: dict[str, str]
     last: int
     bert: bool
     contiguous: bool
+    all_groups: bool
+    temporal_groups: tuple[int, ...]
     decoder_ids: dict[str, list[int]]
     alias_ids: dict[str, tuple[int, ...]]
     statistics: dict
@@ -34,6 +40,24 @@ class HorizontalLayout:
     @property
     def tail(self) -> int:
         return 0 if self.bert else len(self.groups) - 1
+
+    @property
+    def inputs(self) -> tuple[tuple[str, ...], ...]:
+        return tuple(
+            columns + views
+            for columns, views in zip(self.groups, self.views, strict=True)
+        )
+
+    def history(self, encoded: Tensor, index: int, length: int) -> Tensor:
+        """Return one vector per item before applying the decoder support window."""
+        groups = len(self.groups)
+        if not self.all_groups:
+            return encoded[:, self.tail + index :: groups]
+        # Causal blocks slide with the prefix. BERT keeps corrupted rows intact.
+        start = 0 if self.bert else index
+        return encoded[:, start : start + length * groups].reshape(
+            encoded.size(0), length, -1
+        )
 
 
 def horizontal_layout(
@@ -44,7 +68,11 @@ def horizontal_layout(
     if ingestion.type != "horizontal" or len(ingestion.groups) == 1:
         return None
 
-    groups = tuple(tuple(group) for group in ingestion.groups)
+    groups = horizontal_group_columns(interface)
+    views = tuple(
+        () if isinstance(group, list) else tuple(sorted(image_views(group)))
+        for group in ingestion.groups
+    )
     bert = interface.window_view.objective == "bert"
     policy = interface.policy
     aliases = policy.previous_action_inputs if policy else {}
@@ -81,8 +109,34 @@ def horizontal_layout(
     )
     alias_ids = {}
     sampled_prefix = []
+    temporal_groups = set()
     if not bert:
-        for group in groups[:last]:
+        for index, group in enumerate(groups[:last]):
+            component = ingestion.groups[index]
+            if not isinstance(component, list):
+                for leaf in ingestion_leaves(component):
+                    if leaf.type not in {"depth_transformer", "temporal_conv"}:
+                        continue
+                    if (
+                        interface.generation_inputs.get(leaf.columns[0])
+                        == "observed_history"
+                    ):
+                        continue
+                    if leaf.type == "depth_transformer":
+                        raise ValueError(
+                            "A depth_transformer needs slot masks and cannot be "
+                            "generated as a horizontal prefix"
+                        )
+                    temporal_groups.add(index)
+            for view in views[index]:
+                if interface.generation_inputs.get(view) not in {
+                    "hold_last",
+                    "observed_history",
+                }:
+                    raise ValueError(
+                        f"Horizontal prefix requires hold_last or observed_history for image view {view!r}"
+                    )
+                contiguous = False
             for column in group:
                 if (
                     interface.generation_inputs.get(column, "prediction")
@@ -111,18 +165,21 @@ def horizontal_layout(
                         interface, column, target, storage=storage
                     )
     return HorizontalLayout(
-        groups,
-        tuple(tuple(group) for group in targets),
-        feedback,
-        last,
-        bert,
-        contiguous,
-        interface.target_decoder_ids,
-        alias_ids,
-        interface.selected_columns_statistics
+        groups=groups,
+        views=views,
+        target_groups=tuple(tuple(group) for group in targets),
+        feedback=feedback,
+        last=last,
+        bert=bert,
+        contiguous=contiguous,
+        all_groups=interface.decoder.support_groups == "all",
+        temporal_groups=tuple(sorted(temporal_groups)),
+        decoder_ids=interface.target_decoder_ids,
+        alias_ids=alias_ids,
+        statistics=interface.selected_columns_statistics
         if interface.normalize_real_columns
         else {},
-        tuple(sampled_prefix),
+        sampled_prefix=tuple(sampled_prefix),
     )
 
 
@@ -135,16 +192,52 @@ class GroupState:
     valid: Tensor
     prefix: Tensor | None
     ends: Tensor
+    history: tuple[dict[str, Tensor], dict[str, Tensor], Tensor | None] | None = None
     trace: TraceContext | None = None
 
-    def append(self, index, values, valid=None):
+    def _temporal_token(self, index, values, positions, masks):
+        """Replay a causal convolution with the new item at each forecast origin."""
+        assert self.history is not None
+        features, metadata, rows = self.history
+        valid = metadata["attention_valid_mask"]
+        if rows is not None:
+            valid = valid.index_select(0, rows)
+        slots = torch.arange(valid.size(1) + 1, device=valid.device)
+        current = slots == positions
+
+        def append(history, value):
+            if rows is not None:
+                history = gather_tensor(history, rows)
+            if history.ndim == 2 and not history.is_floating_point():
+                history, value = history.long(), value.long()
+            expanded = torch.cat((history, value), dim=1)
+            mask = current
+            while mask.ndim < value.ndim:
+                mask = mask.unsqueeze(-1)
+            return torch.where(mask, value, expanded)
+
+        inputs = {k: append(features[k], v) for k, v in values.items()}
+        mask = torch.nn.functional.pad(valid, (0, 1)) & (slots < positions)
+        context = {k: append(metadata[k], v) for k, v in masks.items()}
+        context["attention_valid_mask"] = mask | current
+        tokens = self.route.ingestion.groups[index](inputs, context)
+        return tokens.gather(1, positions[:, :, None].expand(-1, -1, tokens.size(-1)))
+
+    def append(self, index, values, valid=None, metadata=None):
         positions = self.ends // self.route.group_count
-        token = self.route.ingestion.embed_group(
-            index,
-            {name: v.reshape(-1, 1) for name, v in values.items()},
-            positions,
-            exclude=self.route.observed_inputs,
-        )
+        inputs = {
+            name: v.unsqueeze(1) if v.ndim == 1 else v for name, v in values.items()
+        }
+        if self.history is not None and index in self.route.horizontal.temporal_groups:
+            token = self._temporal_token(index, inputs, positions, metadata or {})
+        else:
+            token = self.route.ingestion.embed_group(
+                index,
+                inputs,
+                positions,
+                exclude=self.route.observed_inputs,
+                metadata=metadata,
+            )
         token = self.route.adapt(token)
         slots = torch.arange(self.hidden.size(1), device=self.hidden.device)
         mark = slots == self.ends + index
@@ -167,9 +260,13 @@ class GroupState:
         return self.read(self.encode(network), index)
 
     def read(self, hidden, index):
-        """Gather support at the same group offset in each preceding item."""
-        offsets = torch.arange(1 - self.route.decoding_support, 1, device=hidden.device)
-        read = self.ends + index - 1 + offsets * self.route.group_count
+        """End immediately before the target, reading every token or one per item."""
+        layout = self.route.horizontal
+        assert layout is not None
+        stride = 1 if layout.all_groups else self.route.group_count
+        count = self.route.decoding_support * self.route.group_count // stride
+        offsets = torch.arange(1 - count, 1, device=hidden.device)
+        read = self.ends + index - 1 + offsets * stride
         return hidden.gather(
             1, read[:, :, None].expand(-1, -1, hidden.size(-1))
         ).flatten(1)
@@ -186,7 +283,8 @@ def group_state(network, features, metadata, interface_name, rows, steps, trace=
         )
         if prefix is not None:
             prefix = prefix.index_select(0, rows)
-    return GroupState(route, hidden, valid, prefix, ends, trace)
+    history = (features, metadata, rows) if route.horizontal.temporal_groups else None
+    return GroupState(route, hidden, valid, prefix, ends, history, trace)
 
 
 def _choose(layout, logits, draws, choices):
@@ -215,6 +313,10 @@ def _prefix_inputs(route, index, features, seeds, values, valid=None):
     """Translate recorded or generated target values into input-column units."""
     layout = route.horizontal
     inputs = {}
+    for view in layout.views[index]:
+        key = f"__image:{view}"
+        if key in seeds:
+            inputs[key] = seeds[key]
     for column in layout.groups[index]:
         if column in seeds:
             inputs[column] = seeds[column]
@@ -240,19 +342,20 @@ def _prefix_inputs(route, index, features, seeds, values, valid=None):
     return inputs
 
 
-def _seed_inputs(route, features, mask, rows, steps):
+def _seed_inputs(route, features, metadata, rows, steps):
     """Hold only observations available at the selected origin."""
-    seeds = {c: features[c].new_zeros(steps.shape) for c in route.observed_inputs}
-    if route.held_inputs:
-        slots = torch.arange(mask.size(1), device=mask.device)
-        observed = mask.index_select(0, rows) & (slots <= steps[:, None])
-        last = slots.masked_fill(~observed, -1).amax(1)
-        for column in route.held_inputs:
-            values = features[column]
-            if not values.is_floating_point():
-                values = values.long()
-            seeds[column] = values[rows, last.clamp_min(0)].masked_fill(last < 0, 0)
-    return seeds
+    layout = route.horizontal
+    prefix = {name for group in layout.inputs[: layout.last] for name in group}
+    seeds, masks = held_seed_values(
+        tuple(c for c in route.held_inputs if c in prefix),
+        features,
+        metadata,
+        origins=(rows, steps),
+    )
+    for column in route.observed_inputs:
+        if column in prefix and column in features:
+            seeds[column] = features[column].new_zeros(steps.shape)
+    return seeds, masks
 
 
 def predict_groups(
@@ -302,7 +405,9 @@ def predict_groups(
             .reshape(-1)
         )
     state = group_state(network, features, metadata, interface_name, rows, steps, trace)
-    seeds = {} if shared else _seed_inputs(route, features, mask, rows, steps)
+    seeds, masks = (
+        ({}, {}) if shared else _seed_inputs(route, features, metadata, rows, steps)
+    )
 
     # All teacher prefixes are known. Encode them together under the causal mask.
     if teachers is not None and not layout.bert:
@@ -310,7 +415,7 @@ def predict_groups(
         prefix_valid = valid[:, -1:] if shared and valid is not None else valid
         for index in range(layout.last):
             values = _prefix_inputs(route, index, features, seeds, prefix, prefix_valid)
-            state = state.append(index, values, prefix_valid)
+            state = state.append(index, values, prefix_valid, masks)
 
     encoded = state.encode(network) if layout.bert or teachers is not None else None
     outputs, auxiliary = {}, {}
@@ -325,11 +430,8 @@ def predict_groups(
                     .reshape(batch, count, -1)
                 )
             elif shared:
-                # Read (t+1)*G - 1 + g for causal prediction or t*G + g for BERT.
-                start = layout.tail + index
-                context = route.decoder_input(encoded[:, start :: route.group_count])[
-                    :, -count:
-                ]
+                history = layout.history(encoded, index, length)
+                context = route.decoder_input(history)[:, -count:]
             else:
                 context = state.read(encoded, index).reshape(batch, count, -1)
             if group_trace is not None:
@@ -352,8 +454,12 @@ def predict_groups(
         if encoded is None and index < layout.last:
             chosen = _choose(layout, logits, metadata.get(GROUP_DRAWS), choices)
             values = _prefix_inputs(route, index, features, seeds, chosen)
-            state = state.append(index, values)
-    return {name: outputs[name] for name in route.target_columns}, auxiliary
+            state = state.append(index, values, metadata=masks)
+    ordered = {name: outputs[name] for name in route.target_columns}
+    ordered.update(
+        {k: v for k, v in outputs.items() if k.startswith("depth_occupancy:")}
+    )
+    return ordered, auxiliary
 
 
 def forecast_groups(network, features, metadata, interface_name):

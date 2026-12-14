@@ -9,7 +9,11 @@ from torch import Tensor, nn
 from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.frozen_image_cache import FrozenImageCache, encoder_signature
-from sequifier.model.ingestions import BaseFeatureIngestion, _AxisPoolBlock
+from sequifier.model.ingestions import (
+    INGESTION_POSITIONS,
+    BaseFeatureIngestion,
+    _AxisPoolBlock,
+)
 
 
 def _per_image_norm(channels: int) -> nn.GroupNorm:
@@ -316,6 +320,8 @@ class ImageFeatureIngestion(BaseFeatureIngestion):
                 dim=0
             )
         if self.position is not None:
-            positions = torch.arange(output.shape[1], device=output.device)
-            output = output + self.position(positions)[None]
+            positions = metadata.get(INGESTION_POSITIONS)
+            if positions is None:
+                positions = torch.arange(output.shape[1], device=output.device)[None]
+            output = output + self.position(positions)
         return self.dropout(output)

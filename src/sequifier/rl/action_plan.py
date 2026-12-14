@@ -175,6 +175,10 @@ class ActionExecutionPlan:
         last = max(indices.values())
         bound = actor.config.previous_action_inputs
         for index, columns in enumerate(horizontal.groups[:last]):
+            if horizontal.views[index]:
+                raise ValueError(
+                    "Horizontal policy image observations must follow all action feedback"
+                )
             feedback = {}
             for column in columns:
                 name = bound.get(column)

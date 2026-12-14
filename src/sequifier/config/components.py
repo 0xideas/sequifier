@@ -177,22 +177,31 @@ def horizontal_length(context_length: int, groups: int, bert: bool) -> int:
 
 
 class HorizontalIngestionConfig(IngestionComponentBase):
-    """One ordered token per group, with vertical embedding inside the group."""
+    """One token per component. A column list denotes an embedding component."""
 
     type: Literal["horizontal"]
-    groups: list[Annotated[list[str], Field(min_length=1)]] = Field(min_length=1)
+    groups: list[
+        Union[Annotated[list[str], Field(min_length=1)], "IngestionComponentConfig"]
+    ] = Field(min_length=1)
     feature_embedding_dims: dict[str, StrictInt] | None = None
 
     @model_validator(mode="after")
     def validate_groups(self):
-        columns = [column for group in self.groups for column in group]
+        columns = []
+        for group in self.groups:
+            if isinstance(group, list):
+                columns.extend(group)
+            elif group.type == "horizontal":
+                raise ValueError(
+                    "horizontal ingestion must be the root of an interface"
+                )
         _validate_column_list_unique(columns, "horizontal ingestion groups")
         dims = self.feature_embedding_dims
         if dims is not None:
             _validate_feature_embedding_dims(dims, "horizontal feature_embedding_dims")
             if set(dims) != set(columns):
                 raise ValueError(
-                    "horizontal feature_embedding_dims must cover exactly the grouped columns"
+                    "horizontal feature_embedding_dims must cover exactly the column-list groups"
                 )
         return self
 
@@ -462,7 +471,7 @@ class AxisEmbeddingModel(ConfigModel):
 
     type: Literal["none", "learned", "rope"] = "none"
     axes: list[str] = Field(default_factory=list)
-    rope_theta: float = Field(10000.0, gt=0.0)
+    rope_theta: float = Field(default=10000.0, gt=0.0)
 
     @field_validator("type", mode="before")
     @classmethod
@@ -783,9 +792,17 @@ class DecoderComponentBase(ConfigModel):
 
     prediction_length: int = Field(..., gt=0)
     support_length: int = Field(1, gt=0)
+    support_groups: Literal["aligned", "all"] = "aligned"
     initialization: ModelInitializationConfig = Field(
         default_factory=ModelInitializationConfig
     )
+
+    @model_serializer(mode="wrap")
+    def serialize_support(self, serializer):
+        values = serializer(self)
+        if self.support_groups == "aligned":
+            values.pop("support_groups", None)
+        return values
 
 
 class LinearDecoderComponentConfig(DecoderComponentBase, LinearDecodingConfig):
@@ -928,7 +945,7 @@ class BackboneNormalizationConfig(ConfigModel):
 
 class BackbonePositionEncodingConfig(ConfigModel):
     type: Literal["learned", "rope", "range", "range_concat", "sinusoidal"] = "learned"
-    theta: float = Field(10000.0, gt=0.0)
+    theta: float = Field(default=10000.0, gt=0.0)
 
 
 class TransformerEncoderArchitectureConfig(ConfigModel):
@@ -1119,6 +1136,7 @@ IngestionComponentConfig = Annotated[
 
 
 CompositeIngestionConfig.model_rebuild()
+HorizontalIngestionConfig.model_rebuild()
 BranchIngestionConfig = IngestionComponentConfig
 IngestionSpecConfig = IngestionComponentConfig | dict[str, IngestionComponentConfig]
 
