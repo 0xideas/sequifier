@@ -339,7 +339,7 @@ def verify_inputs(config, inputs):
         raise ValueError("Preprocessing inputs changed during execution")
 
 
-def prepare_rollout(source, config_path, seed, directory):
+def prepare_rollout(source, config_path, seed, directory, *, reuse=False):
     """Fit and window a collected sequence in its consumer's workspace."""
     from sequifier.preprocess import _execute_preprocessing
 
@@ -353,8 +353,19 @@ def prepare_rollout(source, config_path, seed, directory):
         seed,
         config_files,
     )
-    inputs = source_inventory(config, {}) | project.require(config_files)
-    _execute_preprocessing(config)
+    inputs = source_inventory(config, {})
+    if reuse:
+        import hashlib
+
+        # The workspace is scoped to one run. Compare resolved settings, including
+        # split order, and all observed inputs except the recipe's own filename.
+        effective = settings_for(config, project)["effective"]
+        key = json.dumps([effective, seed, inputs], sort_keys=True).encode()
+        directory = directory / hashlib.sha256(key).hexdigest()
+        config = config.model_copy(update={output_field(config): str(directory)})
+    inputs.update(project.require(config_files))
+    if not reuse or not (directory / "dataset.json").is_file():
+        _execute_preprocessing(config)
     return directory / "dataset.json", {
         str(project.path(name)): stamp for name, stamp in inputs.items()
     }

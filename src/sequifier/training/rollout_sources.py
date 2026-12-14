@@ -73,7 +73,19 @@ class PendingGroup:
             for i, group in continuation_groups(phases, group_supervised=True)
         ]
 
-    def compile(self, parent, completed, incoming, prepared, strategy, run_id, scope):
+    def compile(
+        self,
+        parent,
+        completed,
+        incoming,
+        prepared,
+        strategy,
+        run_id,
+        scope,
+        *,
+        run_scope,
+        workspaces,
+    ):
         from sequifier.artifacts.run_checkpoint import checkpoint_path
         from sequifier.config.training_resolution import (
             _active_datasets,
@@ -86,15 +98,17 @@ class PendingGroup:
         authored = parent._rollout_plan.model_copy(deep=True)
         root = Path(parent.project_root)
         authored.datasets = _active_datasets(authored, self.phases, root, prepared)
-        workspace = checkpoint_path(parent).parent / f".prepare-{run_id}-{self.index}"
-        prepared_parts = {}
+        workspace = checkpoint_path(parent).parent / f".prepare-{run_id}"
 
         def open_workspace():
-            # Recreate at the same path when an in-progress phase resumes.
+            if workspace in workspaces:
+                return
+            workspaces.add(workspace)
+            # Never reuse scratch data from an earlier invocation.
             if workspace.exists():
                 shutil.rmtree(workspace)
             workspace.mkdir(parents=True)
-            scope.callback(shutil.rmtree, workspace)
+            run_scope.callback(shutil.rmtree, workspace)
 
         dependencies = DependencyManifest(root)
         for dataset in authored.datasets.values():
@@ -112,20 +126,19 @@ class PendingGroup:
                 dependencies.merge(data.dependencies)
                 if source.preprocessing_config_path:
                     recipe = root / source.preprocessing_config_path
-                    key = (path, recipe)
-                    if key not in prepared_parts:
-                        if not prepared_parts:
-                            on_writer(strategy, open_workspace)
-                        destination = workspace / f"part-{len(prepared_parts)}"
-                        metadata, inputs = on_writer(
-                            strategy,
-                            partial(
-                                prepare_rollout, data, recipe, parent.seed, destination
-                            ),
-                        )
-                        prepared_parts[key] = metadata
-                        dependencies.include(inputs)
-                    metadata = prepared_parts[key]
+                    on_writer(strategy, open_workspace)
+                    metadata, inputs = on_writer(
+                        strategy,
+                        partial(
+                            prepare_rollout,
+                            data,
+                            recipe,
+                            parent.seed,
+                            workspace,
+                            reuse=True,
+                        ),
+                    )
+                    dependencies.include(inputs)
                     dataset.sources[part] = DatasetPartSpecModel(
                         type="prepared", metadata_config_path=str(metadata)
                     )

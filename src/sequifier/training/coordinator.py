@@ -389,6 +389,8 @@ def _run_learning_plan(
             payload["candidate_weights"] = candidate_weights
         write_checkpoint(payload, checkpoint, config, pin=pin)
 
+    workspaces = set()
+
     def run_group(transition):
         with ExitStack() as scope:
             return execute_group(transition.phase, scope)
@@ -414,6 +416,8 @@ def _run_learning_plan(
                 strategy,
                 identity.run_id,
                 scope,
+                run_scope=run_scope,
+                workspaces=workspaces,
             )
             recovering = state["native_checkpoint"] is not None
             inputs, _ = group.preflight(
@@ -534,15 +538,16 @@ def _run_learning_plan(
         )
         if report is not None:
             return _learning_result(config, checkpoint, report)
-    completion_reason = run_phases(
-        groups,
-        run_group,
-        finish_group,
-        start=start,
-        terminal_reason=_group_termination(completed[-1].result)
-        if stopped and state["active"] is None
-        else None,
-    )
+    with ExitStack() as run_scope:
+        completion_reason = run_phases(
+            groups,
+            run_group,
+            finish_group,
+            start=start,
+            terminal_reason=_group_termination(completed[-1].result)
+            if stopped and state["active"] is None
+            else None,
+        )
 
     def publish_final():
         initialization = (
