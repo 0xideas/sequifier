@@ -5,11 +5,11 @@ from dataclasses import replace
 from sequifier.artifacts.model_artifact import ModelArtifact
 
 
-def retained_exports(identities, requested, weights):
-    """Keep one snapshot for each requested alternative to the selected weights."""
+def retained_exports(identities, weights):
+    """Keep each distinct terminal state once, independent of the requested files."""
     seen = {identities["selected"]}
     retained = {}
-    for name in requested:
+    for name in ("best", "last"):
         identity = identities.get(name)
         if identity is not None and identity not in seen:
             retained[name] = weights(name)
@@ -70,9 +70,6 @@ def checkpoint_exports(checkpoint):
                     model_state_dict=snapshot,
                     metadata=replace(artifact.metadata, provenance=provenance),
                 )
-        raise ValueError(
-            f"The terminal checkpoint did not retain {name} weights. "
-            "Request this selection when training."
-        )
+        raise ValueError(f"Missing terminal checkpoint weights for {name}")
 
     return identities, artifact_for

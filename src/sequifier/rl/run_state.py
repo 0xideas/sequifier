@@ -641,9 +641,7 @@ class PhaseSession:
             }
         phase = self.context.phase
         actor = self.context.actor.eval()
-        retain_last = (
-            self.context.final_phase or scope == "end_plan"
-        ) and "last" in self.context.run.parent.run.export.selections
+        retain_last = self.context.final_phase or scope == "end_plan"
         last = HandoffCandidate(
             self.last_metric,
             self.transaction,

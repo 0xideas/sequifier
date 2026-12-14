@@ -466,7 +466,6 @@ def _run_learning_plan(
                 identities, artifact_for = checkpoint_exports(payload)
                 exports = retained_exports(
                     identities,
-                    config.run.export.selections,
                     lambda name: artifact_for(name).model_state_dict,
                 )
             save_boundary(

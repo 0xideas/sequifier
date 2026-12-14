@@ -417,7 +417,6 @@ def execute_policy(
                 payload.update(
                     retained_exports(
                         identities,
-                        config.parent.run.export.selections,
                         lambda name: candidates[name].require_weights(),
                     )
                 )

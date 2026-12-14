@@ -926,8 +926,10 @@ Every run publishes one canonical PT for the final phase’s selected weights.
 It supports both ordinary inference and embeddings. If the run publishes a
 backbone revision, that revision uses the same weights.
 
-`run.export.selections` defaults to `[selected]`. To retain additional final-phase
-weights, request `best` or `last` when training. For example:
+The terminal checkpoint stores the last weights and any evaluated best weights,
+sharing identical selections. The canonical selected PT model is always published.
+`run.export.selections` defaults to `[selected]`. Request `best` or `last` to
+publish additional files during training or in a later export.
 
 ```yaml
 run:
