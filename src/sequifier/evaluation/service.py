@@ -289,37 +289,12 @@ class EvaluationService:
                             sums[target] += value.to(dtype)
                         count += loss.accounting_count.to(dtype)
                         if baseline_accounting is None:
-                            baseline_targets = {
-                                target: dataset.objective.baseline_target_values(
-                                    target, prepared.targets
-                                )
-                                for target in targets
-                            }
-                            baseline_valid_mask = dataset.objective.build_loss_mask(
-                                prepared.metadata
-                            )
-                            baseline_loss_targets, baseline_valid_mask = (
-                                dataset.objective.transform_targets_for_loss(
-                                    baseline_targets, baseline_valid_mask
-                                )
-                            )
-                            baseline_prepared = PreparedBatch(
-                                features=prepared.features,
-                                targets=baseline_targets,
-                                metadata=prepared.metadata,
-                                loss_targets={
-                                    target: dataset.objective.target_values_for_loss(
-                                        target, baseline_loss_targets
-                                    )
-                                    for target in targets
-                                },
-                                loss_valid_mask=baseline_valid_mask,
-                            )
+                            # Reuse the same projected targets and aligned depth masks.
                             baseline = self.loss_service.calculate(
                                 self._baseline_output(
                                     prepared, dataset, output, network
                                 ),
-                                baseline_prepared,
+                                prepared,
                                 dataset,
                                 network,
                             )

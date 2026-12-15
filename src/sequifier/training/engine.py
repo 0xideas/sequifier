@@ -408,6 +408,23 @@ class TrainingEngine:
             latest = phase.latest_checkpoints
             last_checkpoint = time.monotonic()
             batch_due = False
+
+            def checkpoint_batch(retained=None):
+                nonlocal last_checkpoint, batch_due
+                if (
+                    retained
+                    or batch_due
+                    or timed_checkpoint_due(
+                        run.distributed,
+                        time.monotonic(),
+                        last_checkpoint,
+                        latest.minutes,
+                    )
+                ):
+                    run.checkpoints.save(run, last_identity, retained=retained)
+                    last_checkpoint = time.monotonic()
+                    batch_due = False
+
             if (
                 phase_index == state.phase_index
                 and state.phase_epoch_complete
@@ -532,8 +549,8 @@ class TrainingEngine:
                     )
                     if update.flush_before:
                         flush()
-                        if stop_requested and prepared_update is not None:
-                            # Do not start a pooled update we cannot finish.
+                        checkpoint_batch()
+                        if stop_requested:
                             batch_in_progress = False
                             completion_reason = "integration_requested_stop"
                             break
@@ -675,17 +692,7 @@ class TrainingEngine:
                         flush()
                     position = (phase_epoch - 1) * current_batches_total + current_batch
                     retained_batch = artifacts.snapshot("batch", position, keep.batches)
-                    if cadence_due(position, latest.batches):
-                        batch_due = True
-                    latest_due = update.step_after and (
-                        batch_due
-                        or timed_checkpoint_due(
-                            run.distributed,
-                            time.monotonic(),
-                            last_checkpoint,
-                            latest.minutes,
-                        )
-                    )
+                    batch_due |= cadence_due(position, latest.batches)
                     if phase.evaluation and cadence_due(
                         position, phase.evaluation.interval_batches
                     ):
@@ -712,14 +719,8 @@ class TrainingEngine:
                                 current_batch,
                                 current_batches_total,
                             )
-                    if latest_due or retained_batch:
-                        run.checkpoints.save(
-                            run,
-                            identity,
-                            retained=retained_batch,
-                        )
-                        last_checkpoint = time.monotonic()
-                        batch_due = False
+                    if update.step_after or retained_batch:
+                        checkpoint_batch(retained_batch)
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
                         break
@@ -764,7 +765,8 @@ class TrainingEngine:
                     )
                     run.optimization.step_scheduler(metric)
                 state.iterator_positions = {}
-                state.source_scheduler_state = scheduler.state_dict()
+                if not state.integration_stopped:
+                    state.source_scheduler_state = scheduler.state_dict()
                 monitored = self._update_monitor(run, evaluation, phase)
                 phase_stop = phase_stopping.observe(
                     phase.stopping,

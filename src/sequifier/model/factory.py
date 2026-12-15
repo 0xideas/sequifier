@@ -69,16 +69,9 @@ def validate_hash_contracts(network: ComposableTransformerNetwork, config: Any) 
 
 @beartype
 def compile_unique_layers(layers: nn.ModuleList) -> None:
-    """Compile each distinct layer once while preserving shared-layer aliases."""
-
-    compiled_layers: dict[int, nn.Module] = {}
-    for index, layer in enumerate(layers):
-        layer_id = id(layer)
-        compiled_layer = compiled_layers.get(layer_id)
-        if compiled_layer is None:
-            compiled_layer = torch.compile(layer)
-            compiled_layers[layer_id] = compiled_layer
-        layers[index] = compiled_layer
+    """Compile distinct layers in place to preserve aliases and checkpoint keys."""
+    for layer in layers.children():
+        layer.compile()
 
 
 @beartype

@@ -345,8 +345,9 @@ learning:
 
 The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
-Different phases may select different triggers. These settings define training
-and evaluation targets; they are not needed to execute an exported model.
+For a depth column, a match in any occupied slot selects the whole item.
+Different phases may use different triggers. Only training and evaluation
+use these settings.
 
 ## Horizontal feature groups
 
