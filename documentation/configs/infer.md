@@ -209,7 +209,7 @@ stored folder window if the remaining layout and semantics match.
 | --- | --- | --- |
 | `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. Empty results produce no table. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
-| `output.decode_categories` | `true` | Decode categorical predictions to their original values. |
+| `output.decode_categories` | `true` | Decode categorical predictions to their labels. [Discretized features](preprocess.md#discretizing-numeric-features) return bin labels such as `[bin:1]`. |
 | `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
 | `infer_with_dropout` | `false` | Enable dropout at inference; ONNX also requires dropout-preserving export. |
 | `run.reproducibility.enforce_determinism` | `false` | Request deterministic PyTorch algorithms. |
@@ -436,7 +436,7 @@ physical column names differ from the policy action names. Feedback at a decisio
 uses the incoming action recorded alongside the observation at that position.
 
 To infer directly from fresh data in the original preprocessing input layout,
-select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, normalization statistics, and mask and time-alignment settings.
+select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, discretization thresholds, normalization statistics, and mask and time-alignment settings.
 
 ```yaml
 input:

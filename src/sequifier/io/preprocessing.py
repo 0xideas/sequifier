@@ -9,8 +9,10 @@ import numpy as np
 import polars as pl
 import torch
 
+from sequifier.config.discretization import DiscretizationRule
 from sequifier.helpers import polars_dtype_from_name
 from sequifier.io.categorical import CategoricalCodec, validate_category_values
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
 
@@ -156,6 +158,24 @@ class FittedFeatureTransform:
     dtype: str
     codec: CategoricalCodec | None
     statistics: Mapping | None
+    thresholds: pl.Series | None = None
+
+    @classmethod
+    def discretized(cls, name, dtype, raw_dtype, rule: DiscretizationRule):
+        # Integer observations cross a fractional threshold at its ceiling.
+        # Avoid rounding large integers through Float64.
+        if raw_dtype.is_integer():
+            edges = [
+                max(-(2**127), min(2**127 - 1, math.ceil(t))) for t in rule.thresholds
+            ]
+            thresholds = pl.Series(edges, dtype=pl.Int128)
+        elif raw_dtype.is_float() or raw_dtype == pl.Null:
+            thresholds = pl.Series(rule.thresholds, dtype=pl.Float64)
+        else:
+            raise ValueError(
+                f"{name}: discretization requires integer or floating-point values, got {raw_dtype}"
+            )
+        return cls(dtype, None, None, thresholds)
 
     @staticmethod
     def inferred_dtype(name, raw_dtype, maps, stats):
@@ -174,6 +194,10 @@ class FittedFeatureTransform:
         return polars_dtype_from_name(self.dtype)
 
     def expression(self, source: str) -> pl.Expr:
+        if self.thresholds is not None:
+            values = pl.col(source).cast(self.thresholds.dtype)
+            indices = pl.lit(self.thresholds).search_sorted(values, side="right")
+            return indices.cast(pl.Int64) + SPECIAL_TOKEN_IDS.user_start
         if self.codec is not None:
             return self.codec.expression(source)
         if self.statistics is not None:
@@ -184,6 +208,12 @@ class FittedFeatureTransform:
         return pl.col(source)
 
     def stored_expression(self, column: pl.Series, *, preserve_nulls=False) -> pl.Expr:
+        if (
+            self.thresholds is not None
+            and column.dtype.is_float()
+            and not column.is_finite().all()
+        ):
+            raise ValueError(f"{column.name}: non-finite values cannot be discretized")
         if self.codec is not None and self.codec.cardinality:
             validate_category_values(column, hashing=self.codec.hashing is not None)
         value = self.expression(column.name)

@@ -23,6 +23,7 @@ from sequifier.config.column_names import (
     ARRIVAL_AUXILIARY_COLUMNS,
     INCOMING_ACTION_PRESENT,
 )
+from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.metadata import (
     dataset_tensor_kind,
     dataset_tensor_version,
@@ -525,7 +526,9 @@ def _fit_folder_metadata_file(job: _FolderMetadataJob) -> _FolderMetadataResult:
     data_columns = _get_data_columns(data, job.mask_column)
     validate_declared_column_roles(data_columns, job.rules.categorical, job.rules.real)
     configured_col_types = configured_column_types(job.column_data_types, data_columns)
-    data = cast_input_columns(data, data_columns, configured_col_types)
+    data = cast_input_columns(
+        data, data_columns, configured_col_types, job.rules.discretization
+    )
     source_col_types = {col: str(data.schema[col]) for col in data_columns}
     validate_cardinality_columns(
         job.rules.cardinality, data_columns, job.rules.precomputed
@@ -611,6 +614,7 @@ class Preprocessor:
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
+        self.static_discretization = {}
 
     def run(self) -> None:
         from sequifier.planning.preprocessing import reconcile
@@ -634,7 +638,7 @@ class Preprocessor:
             self.config.time_alignment_column
         }
         columns = temporal.union(frozen.get("static_columns", ()))
-        for key in ("column_data_types", "cardinality_config"):
+        for key in ("column_data_types", "cardinality_config", "discretization_config"):
             frozen[key] = {
                 name: value
                 for name, value in frozen.get(key, {}).items()
@@ -991,6 +995,32 @@ class Preprocessor:
             if self._static_source is not None
             else set()
         )
+        rules = config.discretization_config
+        if self._frozen_metadata is not None:
+            saved = {
+                name: DiscretizationRule.model_validate(rule)
+                for name, rule in self._frozen_metadata.get(
+                    "discretization_config", {}
+                ).items()
+            }
+            if rules and rules != saved:
+                raise ValueError(
+                    "discretization_config must match the fitted preprocessing metadata"
+                )
+            rules = saved
+        config.validate_discretization(rules)
+        if rules and self.sequence_table_provenance.get("action_columns"):
+            actions = self.sequence_table_provenance["action_columns"].values()
+            if invalid := rules.keys() & {*actions, *ARRIVAL_AUXILIARY_COLUMNS}:
+                raise ValueError(
+                    f"discretization_config cannot encode recorded actions or outcomes: {sorted(invalid)}"
+                )
+        self.static_discretization = {
+            name: rule for name, rule in rules.items() if name in static_names
+        }
+        self.discretization = {
+            name: rule for name, rule in rules.items() if name not in static_names
+        }
         maps = load_precomputed_id_maps(
             config.project_root, None, config.use_precomputed_maps
         )
@@ -1067,7 +1097,9 @@ class Preprocessor:
         configured_col_types = configured_column_types(
             self.config.column_data_types, data_columns
         )
-        data = cast_input_columns(data, data_columns, configured_col_types)
+        data = cast_input_columns(
+            data, data_columns, configured_col_types, self.discretization
+        )
         sequence_split_assignments = None
         if config.split_method == "between_sequence":
             lengths = dict(data.group_by("sequenceId").agg(pl.len()).iter_rows())
@@ -1097,6 +1129,7 @@ class Preprocessor:
                 self.cardinality_config,
                 config.categorical_columns,
                 config.real_columns,
+                self.discretization,
             )
             features = FeatureStatistics()
             features.observe(
@@ -1124,6 +1157,7 @@ class Preprocessor:
                 selected_columns_statistics,
                 data.schema,
                 types=configured_col_types,
+                discretization=rules.discretization,
             )
         self._export_metadata(fitted)
         data = fitted.transform(
@@ -1363,7 +1397,9 @@ class Preprocessor:
         static = self._static_source
         columns = [column for column in static.columns if column != "sequenceId"]
         configured = configured_column_types(self.config.column_data_types, columns)
-        static = cast_input_columns(static, columns, configured)
+        static = cast_input_columns(
+            static, columns, configured, self.static_discretization
+        )
         existing = self._frozen_metadata
         if existing is not None and set(columns) <= set(
             existing.get("static_columns", [])
@@ -1387,12 +1423,18 @@ class Preprocessor:
                 cardinality=self.static_cardinality,
                 categorical=self.config.static_categorical_columns,
                 real=self.config.static_real_columns,
+                discretization=self.static_discretization,
             )
             features = FeatureStatistics()
             features.observe(fitting, columns, rules)
             maps, stats = features.finish(rules)
             fitted = FittedColumns.resolve(
-                columns, maps, stats, static.schema, types=configured
+                columns,
+                maps,
+                stats,
+                static.schema,
+                types=configured,
+                discretization=rules.discretization,
             )
         static = fitted.transform(
             static, self.normalize_real_columns, self.static_cardinality
@@ -1487,6 +1529,7 @@ class Preprocessor:
             self.cardinality_config,
             self.config.categorical_columns,
             self.config.real_columns,
+            self.discretization,
         )
         features = FeatureStatistics()
         source_types = {}
@@ -1550,6 +1593,7 @@ class Preprocessor:
                 for col in result.data_columns:
                     if (
                         col not in (column_data_types or {})
+                        and col not in rules.discretization
                         and result.source_col_types[col] != col_types[col]
                     ):
                         raise ValueError(
@@ -1591,6 +1635,7 @@ class Preprocessor:
                 selected_columns_statistics,
                 source_types,
                 types=column_data_types,
+                discretization=rules.discretization,
             ),
             sequence_summaries=coordinate_summaries,
             cutoff_counts=cutoff_counts,

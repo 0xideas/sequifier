@@ -19,6 +19,7 @@ from pydantic import (
 )
 
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
+from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
 from sequifier.config.naming import ConfigModel
 from sequifier.contract_versions import ContractVersions, require_contract_version
@@ -77,6 +78,7 @@ class FeatureTransforms(ConfigModel):
     """Fitted categorical and numeric transforms for model inputs."""
 
     column_data_types: dict[str, str] = Field(default_factory=dict)
+    discretization_config: dict[str, DiscretizationRule] = Field(default_factory=dict)
     categorical_label_types: dict[str, Literal["bool", "int", "float", "str"]] = Field(
         default_factory=dict
     )
@@ -86,6 +88,21 @@ class FeatureTransforms(ConfigModel):
         default_factory=dict
     )
     normalize_real_columns: bool = True
+
+    @model_validator(mode="after")
+    def validate_discretized_features(self):
+        for name, rule in self.discretization_config.items():
+            rule.validate_output(name, self.column_data_types.get(name))
+            if (
+                self.id_maps.get(name) != rule.id_map()
+                or self.n_classes.get(name)
+                != SPECIAL_TOKEN_IDS.user_start + len(rule.thresholds) + 1
+                or self.categorical_label_types.get(name) != "str"
+                or name in self.selected_columns_statistics
+                or name in getattr(self, "cardinality_config", {})
+            ):
+                raise ValueError(f"{name}: inconsistent discretization metadata")
+        return self
 
 
 class FeatureMetadata(FeatureTransforms):
@@ -167,6 +184,7 @@ class FeatureMetadata(FeatureTransforms):
                 for name, dtype in selected(self.column_data_types).items()
             },
             id_maps=selected(self.id_maps, categorical),
+            discretization_config=selected(self.discretization_config, categorical),
             categorical_label_types=selected(self.categorical_label_types, categorical),
             n_classes=selected(self.n_classes, categorical),
             selected_columns_statistics=selected(

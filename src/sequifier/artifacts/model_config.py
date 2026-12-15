@@ -62,6 +62,7 @@ def validate_execution_attachment(
             "ingestion",
             "decoder",
             "id_maps",
+            "discretization_config",
             "n_classes",
             "target_decoder_ids",
             "selected_columns_statistics",
