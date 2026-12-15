@@ -1421,9 +1421,9 @@ For depth targets the training window gathers slot validity at the **target**
 offset. Each valid outer position contributes the mean loss over its occupied
 children and the mean binary occupancy loss across its slots. An empty
 collection contributes occupancy loss alone. A layout without gaps models a
-distribution over collection lengths, so occupancy decreases across slots. A forecast table contains columns
-such as `amount[0]` and `depth_occupancy:child_items[0]`, using the layout's position
-base. Unoccupied slots have null predicted values.
+distribution over collection lengths, so occupancy decreases across slots. Forecast tables use the layout's position base
+for slot columns such as `amount[0]`. Unoccupied slots have null predicted
+values. Check any target in the slot for a non-null value to recover occupancy.
 
 ## Ordered autoregressive target decoding
 

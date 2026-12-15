@@ -118,9 +118,12 @@ The new manifest becomes visible in one atomic replacement.
 
 A small scalar static record for a single sequence fits directly in the manifest.
 Larger static inputs use the Parquet file named in `sequence_metadata`, with one row per sequence.
-Both forms include `sequenceName` and `groupId`. With no static inputs, identity
-fields live in the decision table. Action aliases and the observation mask column
-are declared in the manifest. Collection diagnostics on row 1 describe the
+Both forms include `sequenceName` and `groupId`. Inference rollouts store these
+fields once per episode even without static inputs. Training collections without
+static inputs keep them in the decision table. The manifest declares action
+aliases and the observation mask column. An inference rollout with no masked
+observations and no configured mask omits that column and records
+`mask_column: null`. Collection diagnostics on row 1 describe the
 choice of A0 at O0. At a PPO chunk boundary the next chunk appends only the
 arrivals produced by its own actions.
 

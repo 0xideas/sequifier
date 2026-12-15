@@ -372,7 +372,7 @@ selection, read/write formats, device, seed, `enforce_determinism` and batch siz
 | `desired_return` | null; fixed budget for return-conditioned policies |
 | `input.desired_return_column` | `desired_return`; per-row budget when no fixed budget is supplied |
 | `input.action_columns` | {}; recorded incoming-action column mappings |
-| `output.output_probabilities` | false; include joint log probability and write separate target-specific categorical probability files |
+| `output.output_probabilities` | false. Write a probability file per categorical action. Policies with real actions also include the joint log probability in the prediction table. |
 | `rollout` | null; execute in an online policy environment instead of writing prediction rows |
 
 Policy prediction and rollout group rows by `sequenceId` and order them by
@@ -425,10 +425,8 @@ input:
 
 With a named split, the model supplies the path. Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
 a named split uses each covered target with an available predecessor. A policy
-decision from row 7 emits `decisionItemPosition=7`, `targetItemPosition=8`
-and `itemPosition=8`, matching a one-step forecast. Join predictions to recorded
-actions on `sequenceId` and `itemPosition`. Older policy prediction files used
-`itemPosition` for the decision row.
+decision from row 7 emits `itemPosition=8`, matching a one-step forecast.
+Join predictions to recorded actions on `sequenceId` and `itemPosition`.
 A fresh prediction view can request the next action at every observation,
 including the final one. Its target coordinate can extend beyond the input.
 With ordinary input tables, use `input.action_columns` if the

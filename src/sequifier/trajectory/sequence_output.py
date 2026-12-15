@@ -64,6 +64,7 @@ def trajectory_layout(trajectory, output=None, mask_column=None):
         trajectory.prediction_columns,
         mask_column=mask_column or (output.mask_column if output else None),
         aliases=output.action_columns if output else None,
+        default_mask=output is None or trajectory.seed.observation_mask[-1],
     )
 
 
@@ -175,9 +176,9 @@ def _write_tables(staged, tables):
             _copy_row_groups(paths, staged, schema)
 
 
-def decision_table(table, static, metadata):
+def decision_table(table, static, metadata, *, separate_identity=False):
     """Separate static sequence records from the decision batches."""
-    if not static:
+    if not static and not separate_identity:
         return table
     fields = ["sequenceName", "groupId", *static]
     for row in table.select(["sequenceId", *fields]).to_pylist():
@@ -193,6 +194,7 @@ def write_sequence_shard(
     tables,
     static=(),
     *,
+    separate_identity=False,
     destination_scope: DestinationScope = atomic_path,
 ):
     """Write bounded batches directly to their shard and collect sequence-level fields."""
@@ -207,7 +209,9 @@ def write_sequence_shard(
             positions = table["itemPosition"]
             sequences.update(table["sequenceId"].unique().to_pylist())
             decisions += sum(position > 0 for position in positions.to_pylist())
-            yield decision_table(table, static, metadata)
+            yield decision_table(
+                table, static, metadata, separate_identity=separate_identity
+            )
 
     with destination_scope(destination) as staged:
         _write_tables(staged, item_tables())
@@ -263,10 +267,10 @@ def write_sequence_manifest(
     from sequifier.io.sequence import inline_static_records
 
     members = {}
-    records = inline_static_records(static_rows.values()) if static else None
+    records = inline_static_records(static_rows.values())
     if records:
         members["static_records"] = records
-    elif static:
+    elif static_rows:
         metadata = directory / (
             f"sequence-metadata-{uuid4().hex}.parquet"
             if immutable
@@ -397,6 +401,7 @@ def publish_inference_rollout(trajectory, config):
             pa.struct({"old_log_probability": pa.float64()}) if scores else None,
         ),
         static,
+        separate_identity=True,
         destination_scope=inference_output,
     )
     write_sequence_manifest(
@@ -510,8 +515,15 @@ def supervised_manifest_input(
             validate="m:1",
             maintain_order="left",
         )
+    if not static:
+        static_path = None
     stored_mask = manifest["mask_column"]
-    mask = observation_mask(scan, mask_column, recorded_column=stored_mask)
+    # An omitted rollout mask denotes a fully observed episode.
+    mask = observation_mask(
+        scan,
+        mask_column if mask_column in scan.collect_schema() else None,
+        recorded_column=stored_mask,
+    )
     target_mask = mask_column
     if target_mask is None and scan.select(mask.any()).collect().item():
         target_mask = stored_mask

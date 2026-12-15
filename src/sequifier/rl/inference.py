@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 import torch
 
-from sequifier.config.column_names import INCOMING_ACTION_PRESENT, next_item_coordinates
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.io.actions import decode_action, encode_action
@@ -356,7 +356,7 @@ def infer_rollout(policy, history, config, identity):
             "model_interface": config.model_interface,
             "seed_row_index": rollout.seed_row_index,
             "seed_origin": seed_origin(
-                config, identity["sequenceId"], identity["decisionItemPosition"]
+                config, identity["sequenceId"], history[-1].step_id
             ),
             "enforce_determinism": config.enforce_determinism,
             "seed": config.seed,
@@ -441,7 +441,11 @@ def score_policy_batch(policy, batch, deterministic, probabilities):
         action_generator(policy.device, seed),
         probabilities=probabilities,
     )
-    scores = scores.tolist() if scores is not None else None
+    # Categorical actions already have a complete conditional probability table.
+    has_real_action = any(
+        field.type == "real" for field in policy.config.actions.values()
+    )
+    scores = scores.tolist() if scores is not None and has_real_action else None
     conditional = {name: values.tolist() for name, values in conditional.items()}
     rows = []
     for index, (identity, action) in enumerate(zip(identities, actions, strict=True)):
@@ -491,8 +495,6 @@ def _stored_context_frames(payload, row, static, spec, config, sequence, positio
 
 def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
     offset = 0
-    previous_sequence = None
-    index = 0
     for data, context, info in frames:
         action_columns, mask_column, seed_context, decoder = info
         indexed = data.with_row_index(row_key, offset=offset)
@@ -513,11 +515,8 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                     ).tail(spec.context_length)
                 )
             history = deque(maxlen=spec.context_length)
-            sequence = group["sequenceId"][0]
-            if sequence != previous_sequence:
-                index = 0
-                previous_sequence = sequence
             for row in group.iter_rows(named=True):
+                sequence = row["sequenceId"]
                 position = row["itemPosition"]
                 previous_action = None
                 if (
@@ -550,7 +549,6 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                 else:
                     observation = {name: row[name] for name in spec.observation_columns}
                     static = {name: row[name] for name in spec.static_columns}
-                sequence = row["sequenceId"]
                 if (
                     position == 0
                     and seed_context
@@ -587,9 +585,6 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                         history,
                         {
                             "sequenceId": sequence,
-                            "subsequenceId": index,
-                            "windowStartOffset": 0,
-                            **next_item_coordinates(position),
+                            "itemPosition": position + NEXT_ACTION_OFFSET,
                         },
                     )
-                index += 1
