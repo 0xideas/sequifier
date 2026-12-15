@@ -243,19 +243,26 @@ collection manifests. See the [hyperparameter search guide](../configs/hyperpara
 
 ## Inference and collection outputs
 
-Forecast and policy predictions share `sequenceId`, `subsequenceId`,
-`windowStartOffset`, `itemPosition` and named prediction columns. Policy and
-one-step causal forecasts include `decisionItemPosition` and `targetItemPosition`.
-The latter equals `itemPosition` and is one greater than the decision position.
-A prediction from an independent observation at position zero has target position one.
-`windowStartOffset` is
-relative to the subsequence. Each policy decision materializes a single window
-in its subsequence, so its offset is zero. Categorical probabilities
-are separate target-specific files under
-`outputs/predictions/<model>/probabilities/<target>/part-NNN.<format>`, with decoded category
-labels as column names. Policy predictions additionally include
-`action_log_probability` when probabilities are requested. Conditional policy
-probabilities remain conditional on the selected preceding actions.
+Forecast and policy tables contain `sequenceId`, `itemPosition` and named
+predictions. For one-step forecasts and policy decisions, history through
+position 7 predicts the target at position 8. BERT predictions use the
+reconstructed item's position. Embeddings use numbered vector columns and
+label the input position, or the target position on a prediction-aligned split.
+
+When several forecast or embedding windows emit the same item, Sequifier
+keeps the smallest set of extra columns that distinguishes their rows.
+`subsequenceId` identifies the stored window. `windowStartOffset` identifies
+the start of the model input within that window. If either column alone
+suffices, Sequifier keeps `subsequenceId`. Every part of a run has the same
+columns, even when the overlap spans parts. Rows stay in their original order.
+
+With `output.output_probabilities` enabled, each categorical target has a
+separate table under
+`outputs/predictions/<model>/probabilities/<target>/part-NNN.<format>`.
+Columns are decoded class labels. For a categorical policy, sum the logs of
+the selected actions' conditional probabilities to recover the joint log
+probability. Policies with any real action also write `action_log_probability`
+in the prediction table to include the continuous density terms.
 
 All inference routes accept `output.path` for one model. A relative path resolves
 under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends

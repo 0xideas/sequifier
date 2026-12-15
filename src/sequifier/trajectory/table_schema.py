@@ -110,10 +110,11 @@ def sequence_table(values, layout, *, policy=None, collection_type=None):
         "itemPosition": pa.int64(),
         SEQUENCE_NAME_COLUMN: pa.string(),
         GROUP_COLUMN: pa.string(),
-        layout.mask_column: pa.bool_(),
         REWARD_COLUMN: pa.float64(),
         **{name: pa.bool_() for name in TRANSITION_FLAGS},
     }
+    if layout.mask_column is not None:
+        types[layout.mask_column] = pa.bool_()
     if policy is not None:
         types.update(
             (physical, _action_type(policy.actions[name]))

@@ -13,7 +13,14 @@ ACTION_METADATA = "actionMetadata"
 
 class TrajectoryRowLayout:
     def __init__(
-        self, observations, static, actions, *, mask_column=None, aliases=None
+        self,
+        observations,
+        static,
+        actions,
+        *,
+        mask_column=None,
+        aliases=None,
+        default_mask=True,
     ):
         features = {*observations, *static}
         reserved = {
@@ -24,19 +31,20 @@ class TrajectoryRowLayout:
             INCOMING_ACTION_PRESENT,
         }
         occupied = features | reserved
-        if mask_column is None:
+        if default_mask and mask_column is None:
             mask_column = "observationMasked"
             while mask_column in occupied or mask_column in actions:
                 mask_column += "_mask"
+        if mask_column is not None:
+            validate_column_names([mask_column], "mask_column")
+            if mask_column in occupied:
+                raise ValueError(
+                    f"Mask column {mask_column!r} overlaps trajectory fields"
+                )
+            occupied.add(mask_column)
         self.mask_column = mask_column
-        validate_column_names([self.mask_column], "mask_column")
-        if self.mask_column in occupied:
-            raise ValueError(
-                f"Mask column {self.mask_column!r} overlaps trajectory fields"
-            )
         if features & reserved:
             raise ValueError("Rollout features overlap trajectory metadata")
-        occupied.add(self.mask_column)
         aliases = aliases or {}
         if set(aliases) - set(actions):
             raise ValueError("Sequence output aliases must name declared actions")
@@ -80,7 +88,7 @@ class TrajectoryRowLayout:
             **coordinates,
             **observation,
             **static,
-            self.mask_column: masked,
+            **({self.mask_column: masked} if self.mask_column else {}),
             **{
                 physical: action[logical] if action is not None else None
                 for logical, physical in self.actions.items()

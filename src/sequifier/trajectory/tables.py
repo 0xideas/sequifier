@@ -310,6 +310,14 @@ class TableEpisodeReference:
     def read_rows(self):
         static = self.static_table.load(self.sequence_id) if self.static_table else None
         rows = self.table.load(self.sequence_id)
+        if self.source.manifest_path and not self.recorded_mask_column:
+            mask = (
+                self.mask_column
+                or (self.metadata.raw_mask_column if self.metadata else None)
+                or self.policy.raw_mask_column
+            )
+            if mask and mask not in rows.columns:
+                rows = rows.with_columns(pl.lit(False).alias(mask))
         if static is not None and not self.prepared:
             identities = [
                 name
