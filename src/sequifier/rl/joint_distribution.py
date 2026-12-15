@@ -47,30 +47,35 @@ class JointActionDistribution:
                 self.features, self.metadata = actor.model_inputs(
                     inputs, input_encoding=input_encoding
                 )
-            self.representation = actor.network.encode(
-                self.features, self.metadata, interface_name=actor.interface_name
-            )
+            self.representation = None
         else:
             self.features, self.metadata, self.representation = _encoded
         self.plan = actor.action_plan
         self.route = actor.network.resolve_interface(actor.interface_name)
         self.decoder = self.route.decoder
-        if positions is None:
-            end = self.representation.shape[1] + self.plan.position + 1
-            start = end - self.route.decoding_support
-            if start < 0:
-                raise ValueError(
-                    "decision_position lies outside the source decoder output"
-                )
-            self.context = self.route.decoder_input(self.representation[:, start:end])[
-                :, 0
-            ]
-            self.valid = self.metadata["attention_valid_mask"][:, self.plan.position]
+        self.positions = positions
+        self.group_state = None
+        mask = self.metadata["attention_valid_mask"]
+        if self.route.horizontal is not None:
+            if positions is None:
+                rows = torch.arange(mask.shape[0], device=mask.device)
+                steps = torch.full_like(rows, mask.shape[1] + self.plan.position)
+            else:
+                rows, steps = positions
+            self.group_state, self.context = actor.network.group_contexts(
+                self.features,
+                self.metadata,
+                interface_name=actor.interface_name,
+                rows=rows,
+                steps=steps,
+            )
+            self.valid = mask[rows, steps]
         else:
-            rows, steps = positions
-            contexts = self.route.decoder_input(self.representation)
-            self.context = contexts[rows, steps - self.route.decoding_support + 1]
-            self.valid = self.metadata["attention_valid_mask"][rows, steps]
+            if self.representation is None:
+                self.representation = actor.network.encode(
+                    self.features, self.metadata, interface_name=actor.interface_name
+                )
+            self.context, self.valid = self._decision_context(mask, positions)
         self.batch = self.context.shape[0]
         self.support, self.activity = (
             self.plan.build_indices(self.context.device)
@@ -84,31 +89,67 @@ class JointActionDistribution:
             else {}
         )
 
+    def _decision_context(self, mask, positions):
+        assert self.representation is not None
+        if positions is None:
+            end = self.representation.shape[1] + self.plan.position + 1
+            start = end - self.route.decoding_support
+            if start < 0:
+                raise ValueError(
+                    "decision_position lies outside the source decoder output"
+                )
+            context = self.route.decoder_input(self.representation[:, start:end])[:, 0]
+            return context, mask[:, self.plan.position]
+        rows, steps = positions
+        contexts = self.route.decoder_input(self.representation)
+        return contexts[rows, steps - self.route.decoding_support + 1], mask[
+            rows, steps
+        ]
+
     def row(self, index):
-        """View one encoded batch row without re-encoding or sharing action RNG."""
+        """Select one decision independently of other rows' action RNG."""
         if not 0 <= index < self.batch:
             raise IndexError("joint-distribution row is outside the batch")
+        selected = slice(index, index + 1)
+        positions = None
+        if self.positions is not None:
+            rows, steps = self.positions
+            selected = rows[selected]
+            positions = (torch.zeros_like(selected), steps[index : index + 1])
         return type(self)(
             self.actor,
             None,
             _encoded=(
-                {key: value[index : index + 1] for key, value in self.features.items()},
-                {key: value[index : index + 1] for key, value in self.metadata.items()},
-                self.representation[index : index + 1],
+                {key: value[selected] for key, value in self.features.items()},
+                {key: value[selected] for key, value in self.metadata.items()},
+                self.representation[selected]
+                if self.representation is not None
+                else None,
             ),
+            positions=positions,
         )
 
     def field_distributions(self, decision: ActionDecision, *, categorical_only=False):
-        for name, output in self.plan.outputs(
-            self.decoder,
-            self.context,
-            self.valid,
-            self.statistics,
-            decision,
-            self.support,
-        ):
-            if not categorical_only or name in self.support:
-                yield name, self._field(name, output)
+        # A fresh prefix for every sample or replay. Selection fills in decision
+        # as we yield fields; replay supplies the complete recorded action.
+        state, context = self.group_state, self.context
+        for group in range(len(self.plan.groups)):
+            for name, output in self.plan.outputs(
+                self.decoder,
+                context,
+                self.valid,
+                self.statistics,
+                decision,
+                self.support,
+                group=group,
+            ):
+                if not categorical_only or name in self.support:
+                    yield name, self._field(name, output)
+            if group < len(self.plan.feedback):
+                values = self.plan.group_inputs(
+                    group, decision, self.actor.interface, self.statistics
+                )
+                state, context = self.actor.network.advance_group(state, group, values)
 
     def _field(self, name, output):
         field = self.plan.fields[name].spec
@@ -185,7 +226,7 @@ class JointActionDistribution:
         decision, fields = self._select(deterministic, generator)
         return ScoredSelection(
             decision,
-            self._score(decision, fields),
+            self._score(decision, fields.items()),
             self.field_probabilities(fields) if include_probabilities else {},
             self.plan,
         )
@@ -201,7 +242,7 @@ class JointActionDistribution:
             self.batch,
             dtype=torch.float32 if self.context.device.type == "mps" else torch.float64,
         )
-        for name, (distribution, active) in fields.items():
+        for name, (distribution, active) in fields:
             part = self.field_log_prob(name, distribution, decision, active)
             if details is not None:
                 mode = distribution.mode() if name in self.support else None
@@ -312,14 +353,12 @@ class JointActionDistribution:
             )
         ):
             return self._shared_real_log_prob(decision, field, details)
-        return self._score(
-            decision,
-            {
-                name: (distribution, self.active_mask(name, decision))
-                for name, distribution in self.field_distributions(decision)
-            },
-            details,
+        # Validate each recorded value before it enters the next group's input.
+        fields = (
+            (name, (distribution, self.active_mask(name, decision)))
+            for name, distribution in self.field_distributions(decision)
         )
+        return self._score(decision, fields, details)
 
     def field_probabilities(self, fields):
         result = {}
@@ -377,7 +416,11 @@ class JointActionDistribution:
             raise ValueError(
                 "KL requires matching action measures and physical transforms"
             )
-        if not self.plan.has_autoregression and not self.activity:
+        if (
+            not self.plan.has_autoregression
+            and not reference.plan.has_autoregression
+            and not self.activity
+        ):
             current = dict(self.field_distributions(ActionDecision()))
             frozen = dict(reference.field_distributions(ActionDecision()))
             values = []

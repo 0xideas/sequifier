@@ -9,7 +9,11 @@ from torch import Tensor, nn
 from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.frozen_image_cache import FrozenImageCache, encoder_signature
-from sequifier.model.ingestions import BaseFeatureIngestion, _AxisPoolBlock
+from sequifier.model.ingestions import (
+    INGESTION_POSITIONS,
+    BaseFeatureIngestion,
+    _AxisPoolBlock,
+)
 
 
 def _per_image_norm(channels: int) -> nn.GroupNorm:
@@ -18,6 +22,8 @@ def _per_image_norm(channels: int) -> nn.GroupNorm:
 
 
 class ImageEncoder(nn.Module):
+    pretrained = False
+
     def __init__(self, config: Any, output_dim: int, load_pretrained: bool = True):
         super().__init__()
         try:
@@ -29,10 +35,11 @@ class ImageEncoder(nn.Module):
             ) from error
 
         self.frozen = config.type == "frozen"
+        self.pretrained = config.type in {"pretrained", "frozen"}
         self.microbatch_size = config.microbatch_size
         self._feature_cache: FrozenImageCache | None = None
         self._cache_signature = None
-        if self.frozen:
+        if self.pretrained:
             weights_type = models.get_model_weights(config.model)
             try:
                 weights = weights_type[config.weights]
@@ -83,12 +90,19 @@ class ImageEncoder(nn.Module):
         )
         if self.frozen:
             self.backbone.requires_grad_(False)
-            self.backbone.eval()
+        if self.pretrained:
+            self.train()
 
     def train(self, mode: bool = True):
         super().train(mode)
         if self.frozen:
             self.backbone.eval()
+        elif self.pretrained and mode:
+            # Use ImageNet running statistics so later frames cannot affect earlier
+            # ones. BatchNorm's affine parameters remain trainable.
+            for layer in self.backbone.modules():
+                if isinstance(layer, nn.BatchNorm2d):
+                    layer.eval()
         return self
 
     def clear_feature_cache(self):
@@ -210,10 +224,13 @@ class ImageViewEncoder(nn.Module):
         output_dim: int,
         frame_pooling: str,
         load_pretrained: bool = True,
+        shared_encoder: ImageEncoder | None = None,
     ):
         super().__init__()
         self.views = tuple(views)
-        self.encoder = ImageEncoder(encoder_config, output_dim, load_pretrained)
+        self.encoder = shared_encoder or ImageEncoder(
+            encoder_config, output_dim, load_pretrained
+        )
         self.view_embedding = nn.Parameter(torch.zeros(len(views), output_dim))
         self.frame_score = (
             nn.Linear(output_dim, 1) if frame_pooling == "attention" else None
@@ -283,6 +300,7 @@ class ImageFeatureIngestion(BaseFeatureIngestion):
         context_length: int,
         add_ingestion_position: bool,
         load_pretrained: bool = True,
+        shared_encoder: ImageEncoder | None = None,
     ):
         super().__init__()
         self.views = tuple(config.views)
@@ -292,6 +310,7 @@ class ImageFeatureIngestion(BaseFeatureIngestion):
             config.output_dim,
             config.frame_pooling,
             load_pretrained,
+            shared_encoder,
         )
         self.merge = (
             nn.Linear(len(config.views) * config.output_dim, config.output_dim)
@@ -316,6 +335,8 @@ class ImageFeatureIngestion(BaseFeatureIngestion):
                 dim=0
             )
         if self.position is not None:
-            positions = torch.arange(output.shape[1], device=output.device)
-            output = output + self.position(positions)[None]
+            positions = metadata.get(INGESTION_POSITIONS)
+            if positions is None:
+                positions = torch.arange(output.shape[1], device=output.device)[None]
+            output = output + self.position(positions)
         return self.dropout(output)

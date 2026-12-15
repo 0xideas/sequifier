@@ -16,9 +16,10 @@ from sequifier.config.components import (
     FeatureLayoutRegistryModel,
     ImageEncoderConfig,
     IngestionComponentConfig,
+    horizontal_length,
 )
 from sequifier.config.identifiers import identifier as _identifier
-from sequifier.config.image_config import image_views
+from sequifier.config.image_config import image_views, ingestion_leaves
 from sequifier.config.metadata import (
     DatasetMetadata,
     FeatureMetadata,
@@ -115,6 +116,35 @@ class ModelInterfaceSpecModel(ConfigModel):
     feature_layout: Optional[FeatureLayoutRegistryModel] = None
     ingestion: IngestionComponentConfig
     decoder: DecoderComponentConfig
+
+    @property
+    def tokens_per_item(self) -> int:
+        return len(self.ingestion.groups) if self.ingestion.type == "horizontal" else 1
+
+    @property
+    def decoder_support_tokens(self) -> int:
+        groups = self.tokens_per_item if self.decoder.support_groups == "all" else 1
+        return self.decoder.support_length * groups
+
+    def backbone_length(self, context_length: int, bert: bool) -> int:
+        prefix = (
+            self.static_conditioning is not None
+            or self.preconditioning_image_encoder is not None
+        )
+        return horizontal_length(context_length, self.tokens_per_item, bert) + int(
+            prefix
+        )
+
+    def validate_backbone_capacity(
+        self, context_length: int, bert: bool, max_context_length: int
+    ) -> None:
+        required = self.backbone_length(context_length, bert)
+        if required > max_context_length:
+            raise ValueError(
+                f"Input context and prediction prefix require {required} tokens "
+                f"including any static prefix, exceeding backbone max_context_length "
+                f"({max_context_length})"
+            )
 
     @property
     def static_target_columns(self) -> list[str]:
@@ -219,20 +249,12 @@ class ModelInterfaceSpecModel(ConfigModel):
                 f"columns: {sorted(missing)}"
             )
         if self.feature_layout is not None:
-
-            def image_cell_names(ingestion):
-                if ingestion.type == "structured":
-                    return set(ingestion.image_cells)
-                if ingestion.type == "composite":
-                    return set().union(
-                        *(
-                            image_cell_names(child)
-                            for child in ingestion.branches.values()
-                        )
-                    )
-                return set()
-
-            image_cells = image_cell_names(self.ingestion)
+            image_cells = {
+                name
+                for leaf in ingestion_leaves(self.ingestion)
+                if leaf.type == "structured"
+                for name in leaf.image_cells
+            }
             if image_cells & (input_columns | set(self.target_columns)):
                 raise ValueError(
                     "Structured image cell names must differ from tabular columns"

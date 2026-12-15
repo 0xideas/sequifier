@@ -12,6 +12,7 @@ from sequifier.helpers import get_torch_dtype
 from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.decoders import build_target_decoding
 from sequifier.model.execution import ModelExecution
+from sequifier.model.horizontal import horizontal_layout
 from sequifier.model.ingestion_compiler import compile_feature_ingestion
 from sequifier.model.ingestions import BaseFeatureIngestion, IngestionOutputProjection
 from sequifier.model.initialization import (
@@ -274,10 +275,11 @@ def _build_composable_network(
             else None
         )
         routes[name] = ModelInterfaceModule(
+            horizontal=horizontal_layout(interface, config.interface_storage[name]),
             ingestion=built_ingestion.module,
             ingestion_adapter=adapter,
             decoder=decoder,
-            decoder_input_width=interface.decoder.support_length * backbone.model_dim,
+            decoder_input_width=interface.decoder_support_tokens * backbone.model_dim,
             decoding_support=interface.decoder.support_length,
             prediction_length=interface.decoder.prediction_length,
             target_columns=tuple(interface.target_columns),
@@ -352,14 +354,16 @@ def _build_composable_network(
     attention_objective = (
         CausalObjective if config.options.attention == "causal" else BERTObjective
     )
+    length = max(
+        config.options.context_length * route.group_count + route.tail
+        for route in routes.values()
+    )
     network = ComposableTransformerNetwork(
         backbone=backbone,
         interfaces=routes,
-        attention_mask_policy=attention_objective.build_attention_mask_policy(
-            config.options.context_length
-        ),
+        attention_mask_policy=attention_objective.build_attention_mask_policy(length),
         attention_mask_policy_with_prefix=attention_objective.build_attention_mask_policy(
-            config.options.context_length + 1
+            length + 1
         ),
         context_length=config.options.context_length,
     )

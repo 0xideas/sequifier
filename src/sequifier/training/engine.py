@@ -333,6 +333,11 @@ class TrainingEngine:
             total, targets = run.loss.finalize_accounting(
                 window["sums"], window["count"], dataset, allow_empty=True
             )
+            if window.get("tokens"):
+                run.context.logger.info(
+                    f"{dataset_name} rank {run.context.rank} processed {window['tokens']} transformer tokens "
+                    f"and scored {int(window['count'].item())} items in {window['seconds']:.3f}s"
+                )
             run.metrics.record_training(
                 TrainingMetrics(
                     dataset=dataset_name,
@@ -597,6 +602,12 @@ class TrainingEngine:
                     for name, value in loss.accounting_sums.items():
                         window["sums"][name] += value
                     window["count"] += loss.accounting_count.to(window["count"].dtype)
+                    if dataset.horizontal_tokens_per_sample:
+                        size = prepared.metadata["attention_valid_mask"].size(0)
+                        window["tokens"] = (
+                            window.get("tokens", 0)
+                            + size * dataset.horizontal_tokens_per_sample
+                        )
                     window["learning_rate"] = float(
                         run.optimization.optimizer.param_groups[0]["lr"]
                     )

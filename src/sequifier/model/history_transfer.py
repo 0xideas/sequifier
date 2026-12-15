@@ -19,6 +19,11 @@ def _ingestion_contract(ingestion):
             (name, _ingestion_contract(branch))
             for name, branch in ingestion.branches.items()
         ]
+    elif ingestion.type == "horizontal":
+        values["groups"] = [
+            group if isinstance(group, list) else _ingestion_contract(group)
+            for group in ingestion.groups
+        ]
     return values
 
 

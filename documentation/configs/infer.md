@@ -224,6 +224,22 @@ Consequently, `sample_from_distribution_columns` must not include a target from
 an autoregressive transformer branch. External sampling remains available for
 ordinary decoder branches.
 
+For [horizontal groups](train.md#horizontal-feature-groups), each forecast
+origin generates a complete item independently. A later group receives the
+actual sampled or greedy values of the earlier groups. The probabilities in
+the output are conditional on those choices. BERT reconstructs the groups in
+parallel. Saved backbone embeddings concatenate the group states in order,
+giving `G × model_dim` channels per layer. MLP embeddings concatenate one
+activation per group using that branch.
+
+When calling a horizontal ONNX forecast directly, consult the execution
+schema. A model with categorical feedback takes `__group_draws` of shape
+`[batch, prediction_length, K]` in feedback-column order. K counts categorical
+fields used before a later prediction. Supply a negative value for greedy
+selection or a uniform draw in `[0, 1)` for sampling. `__group_choices`
+returns the selected global IDs in `[prediction_length, batch, K]` order.
+The CLI supplies the draws and writes the usual item-level files.
+
 Autoregressive inference requires a forward-looking generative model,
 `target_offset: 1` and `prediction_length: 1`. PT and ONNX forecasts use the
 model interface's `generation_inputs` settings. Each temporal input defaults

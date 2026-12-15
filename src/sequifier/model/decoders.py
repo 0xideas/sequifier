@@ -188,6 +188,7 @@ class TargetDecoderBranch(nn.Module):
         teacher_valid_mask: Tensor | None = None,
         trace: TraceContext | None = None,
         branch_name: str = "default",
+        targets: tuple[str, ...] | None = None,
     ) -> dict[str, Tensor]:
         hidden = x
         block_index_by_end = {
@@ -208,7 +209,7 @@ class TargetDecoderBranch(nn.Module):
                     width=self.hidden_dims[block_index],
                 )
         outputs = {}
-        for target_column in self.target_columns:
+        for target_column in targets or self.target_columns:
             output = self._project_target(target_column, hidden)
             if trace is not None:
                 output = trace.emit(
@@ -252,10 +253,11 @@ class FeatureDecoderBranch(TargetDecoderBranch):
     def decode(self, target_column, x):
         return self.decode_targets(x, (target_column,))[target_column]
 
-    def forward(self, x, *, trace=None, branch_name="default", **kwargs):
-        outputs = self.decode_targets(x, tuple(self.target_columns))
+    def forward(self, x, *, trace=None, branch_name="default", targets=None, **kwargs):
+        targets = targets or tuple(self.target_columns)
+        outputs = self.decode_targets(x, targets)
         if trace is not None:
-            for name in self.target_columns:
+            for name in targets:
                 value = outputs[name]
                 axes = (
                     ("batch", "time", "depth", "channel")
@@ -822,22 +824,30 @@ class TargetDecoding(nn.Module):
         teacher_valid_mask: Tensor | None = None,
         trace: TraceContext | None = None,
         return_auxiliary: bool = False,
+        targets: tuple[str, ...] | None = None,
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, tuple[Tensor, ...]]]:
-        branch_outputs = {
-            branch_name: branch(
+        branch_outputs = {}
+        for branch_name, branch in self.branches.items():
+            selection = {}
+            if targets is not None:
+                members = tuple(
+                    t for t in targets if self.target_to_branch[t] == branch_name
+                )
+                if not members:
+                    continue
+                if isinstance(branch, TargetDecoderBranch):
+                    selection["targets"] = members
+            branch_outputs[branch_name] = branch(
                 x,
                 teacher_targets=teacher_targets,
                 teacher_valid_mask=teacher_valid_mask,
                 trace=trace,
                 branch_name=branch_name,
+                **selection,
             )
-            for branch_name, branch in self.branches.items()
-        }
         raw = {
-            target_column: branch_outputs[self.target_to_branch[target_column]][
-                target_column
-            ]
-            for target_column in self.target_columns
+            name: branch_outputs[self.target_to_branch[name]][name]
+            for name in targets or self.target_columns
         }
         for outputs in branch_outputs.values():
             raw.update(
@@ -849,6 +859,8 @@ class TargetDecoding(nn.Module):
             )
         auxiliary = {}
         for target, codec in self.hash_codecs.items():
+            if target not in raw:
+                continue
             auxiliary[target] = torch.split(raw[target], codec.widths, dim=-1)
             raw[target] = codec.resolve(auxiliary[target])
         return (raw, auxiliary) if return_auxiliary else raw
@@ -998,7 +1010,8 @@ def build_target_decoding(
 ) -> TargetDecoding:
     plan = resolve_decoding_plan(hparams)
 
-    input_dim = model_dim * hparams.decoder.support_length
+    support = hparams.decoder_support_tokens
+    input_dim = model_dim * support
     hash_codecs = {
         target: CategoricalHashCodec(
             config, hparams.n_classes[target], hparams.target_decoder_ids[target]
@@ -1039,14 +1052,10 @@ def build_target_decoding(
                 )
             elif branch_config.type == "joint_targets":
                 width = model_dim
-                readout = JointTargetsReadout(
-                    width, hparams.decoder.support_length, branch_config
-                )
+                readout = JointTargetsReadout(width, support, branch_config)
             elif branch_config.type == "temporal_conv":
                 width = branch_config.channels
-                readout = TemporalConvReadout(
-                    model_dim, hparams.decoder.support_length, branch_config
-                )
+                readout = TemporalConvReadout(model_dim, support, branch_config)
             elif branch_config.type == "grouped":
                 width = branch_config.token_dim
                 readout = GroupedReadout(input_dim, width, branch_config.groups)

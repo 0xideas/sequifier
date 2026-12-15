@@ -54,13 +54,10 @@ class PolicyGraph(nn.Module):
 
     def forward(self, *values):
         features, metadata = self.inputs.bind(values)
-        representation = self.actor.network.encode(
-            features, metadata, interface_name=self.actor.interface_name
-        )
         joint = JointActionDistribution(
             self.actor,
             None,
-            _encoded=(features, metadata, representation),
+            _encoded=(features, metadata, None),
             exporting=True,
         )
         # Column zero selects stochastic execution. Each field owns a uniform
@@ -69,9 +66,7 @@ class PolicyGraph(nn.Module):
         stochastic = draws[:, 0] != 0
         decision = ActionDecision()
         fields = {}
-        score = representation.new_zeros(
-            (representation.shape[0],), dtype=torch.float64
-        )
+        score = joint.context.new_zeros((joint.batch,), dtype=torch.float64)
         for name, distribution in joint.field_distributions(decision):
             index = joint.plan.action_names.index(name)
             uniform = draws[:, 1 + 2 * index]

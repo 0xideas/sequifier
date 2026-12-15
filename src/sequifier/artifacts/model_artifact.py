@@ -50,6 +50,11 @@ class ModelExecutionConfig:
                     (name, component_values(branch))
                     for name, branch in branches.items()
                 ]
+            if values.get("type") == "horizontal":
+                values["groups"] = [
+                    group if isinstance(group, list) else component_values(group)
+                    for group in values["groups"]
+                ]
             for name in ("groups", "image_cells"):
                 if isinstance(values.get(name), dict):
                     values[name] = list(values[name].items())

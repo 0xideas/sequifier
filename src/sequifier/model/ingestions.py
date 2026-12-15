@@ -22,6 +22,7 @@ from sequifier.model.hash_codec import HASH_PRIME, multi_hash_codes, qr_codes
 from sequifier.model.layers import RMSNorm
 from sequifier.typechecking import beartype, conditional_beartype
 
+INGESTION_POSITIONS = "__ingestion_positions"
 EMBEDDING_INDEX_DTYPES = (torch.int32, torch.int64)
 NARROW_EMBEDDING_INDEX_DTYPES = (
     torch.int8,
@@ -251,6 +252,27 @@ def _bounded_concat(tensors: list[Tensor], limit: int) -> Tensor:
     return torch.cat(tensors, dim=2)
 
 
+def _with_position(
+    x: Tensor,
+    metadata: dict[str, Tensor],
+    encoder: nn.Module | None,
+    dropout: nn.Dropout,
+    column: str | None = None,
+) -> Tensor:
+    """Use the original item index when embedding a single generated group."""
+    if encoder is not None:
+        positions = metadata.get(INGESTION_POSITIONS)
+        if positions is None:
+            positions = torch.arange(x.shape[1], device=x.device).repeat(x.shape[0], 1)
+        if column is None:
+            position = encoder(positions)
+        else:
+            assert isinstance(encoder, ModuleDict)
+            position = encoder[column](positions)
+        x = x + cast_floating_to_dtype(position, x.dtype)
+    return dropout(x)
+
+
 class EmbeddingFeatureIngestion(BaseFeatureIngestion):
     """The original sequifier per-column embedding path."""
 
@@ -345,35 +367,39 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
         else:
             self.output_projection_layer = None
 
-    def _position_encoding(self, col: str, batch_size: int, device: torch.device):
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=device)
-        pos = pos.repeat(batch_size, 1)
-        return self.pos_encoder[col](pos)  # type: ignore[index]
-
     @conditional_beartype
-    def _with_position(self, col: str, src_t: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(src_t)
-        src_p = self._position_encoding(col, src_t.shape[0], src_t.device)
-        src_p = cast_floating_to_dtype(src_p, src_t.dtype)
-        return self.drop(src_t + src_p)
-
-    @conditional_beartype
-    def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
+    def forward(
+        self,
+        src: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        positions: Tensor | None = None,
+        exclude: tuple[str, ...] = (),
+    ) -> Tensor:
+        if positions is not None:
+            metadata = {**metadata, INGESTION_POSITIONS: positions}
         srcs = []
         for col in self.categorical_columns:
             embedding = self.encoder[col]
             src_t = self._scale_embedding(
                 embedding(embedding_safe_indices(src[col])), self.embedding_dim
             )
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
         for col in self.real_columns:
             layer = cast(nn.Linear, self.encoder[col])
             inp = src[col][:, :, None].to(dtype=layer.weight.dtype)
             src_t = layer(inp)
 
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
         output = _bounded_concat(srcs, self.max_concat_tensors)
         if self.output_projection_layer is not None:
@@ -381,6 +407,59 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
                 cast_floating_to_module_dtype(output, self.output_projection_layer)
             )
         return output
+
+
+class HorizontalFeatureIngestion(BaseFeatureIngestion):
+    """Interleave group embeddings in item order, sharing them with generation."""
+
+    def __init__(
+        self,
+        groups: list[BaseFeatureIngestion],
+        inputs: list[tuple[str, ...]],
+        width: int,
+    ):
+        super().__init__()
+        self.groups = nn.ModuleList(groups)
+        self.inputs = inputs
+        self.width = width
+
+    def initialization_children(self) -> Iterable[BaseFeatureIngestion]:
+        return cast(Iterable[BaseFeatureIngestion], self.groups)
+
+    def _embed(self, index, src, metadata, exclude):
+        group = self.groups[index]
+        if isinstance(group, EmbeddingFeatureIngestion):
+            return group(src, metadata, exclude=exclude)
+        if exclude and any(key in exclude for key in self.inputs[index]):
+            # Non-embedding groups are cached or generated as a whole.
+            ref = metadata.get(INGESTION_POSITIONS)
+            if ref is None:
+                ref = metadata["attention_valid_mask"]
+            return ref.new_zeros(
+                (*ref.shape, self.width),
+                dtype=module_param_dtype(self) or torch.float32,
+            )
+        return group(src, metadata)
+
+    def forward(
+        self, src: dict[str, Tensor], metadata: dict[str, Tensor], *, exclude=()
+    ) -> Tensor:
+        tokens = [
+            self._embed(i, src, metadata, exclude) for i in range(len(self.groups))
+        ]
+        return torch.stack(tokens, dim=2).flatten(1, 2)
+
+    def embed_group(
+        self,
+        index: int,
+        values: dict[str, Tensor],
+        positions: Tensor,
+        *,
+        exclude=(),
+        metadata=None,
+    ) -> Tensor:
+        metadata = {**(metadata or {}), INGESTION_POSITIONS: positions}
+        return self._embed(index, values, metadata, exclude)
 
 
 class PassthroughFeatureIngestion(BaseFeatureIngestion):
@@ -435,26 +514,15 @@ class PassthroughFeatureIngestion(BaseFeatureIngestion):
             return self.direct_real_dtype_provider()
         return src[self.real_columns[0]].dtype
 
-    def _position_encoding(self, col: str, batch_size: int, device: torch.device):
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=device)
-        pos = pos.repeat(batch_size, 1)
-        return self.pos_encoder[col](pos)  # type: ignore[index]
-
-    @conditional_beartype
-    def _with_position(self, col: str, src_t: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(src_t)
-        src_p = self._position_encoding(col, src_t.shape[0], src_t.device)
-        src_p = cast_floating_to_dtype(src_p, src_t.dtype)
-        return self.drop(src_t + src_p)
-
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         srcs = []
         target_dtype = self._target_dtype(src)
         for col in self.real_columns:
             src_t = src[col].unsqueeze(2).to(dtype=target_dtype)
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
         output = _bounded_concat(srcs, self.max_concat_tensors)
         if self.output_projection_layer is not None:
@@ -623,16 +691,6 @@ class _ColumnTokenIngestion(BaseFeatureIngestion):
         layer = cast(nn.Linear, self.encoder[col])
         return layer(src[col][:, :, None].to(dtype=layer.weight.dtype))
 
-    @conditional_beartype
-    def _with_position(self, x: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(x)
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=x.device)
-        pos = pos.repeat(x.shape[0], 1)
-        pos_embedding = self.pos_encoder(pos)  # type: ignore[operator]
-        pos_embedding = cast_floating_to_dtype(pos_embedding, x.dtype)
-        return self.drop(x + pos_embedding)
-
 
 class FeaturePoolFeatureIngestion(_ColumnTokenIngestion):
     """Encode each feature as a token and pool feature tokens per time step."""
@@ -653,7 +711,7 @@ class FeaturePoolFeatureIngestion(_ColumnTokenIngestion):
             tokens
             + self._scale_embedding(feature_embedding, self.token_dim)[None, None, :, :]
         )
-        return self._with_position(tokens.mean(dim=2))
+        return _with_position(tokens.mean(dim=2), metadata, self.pos_encoder, self.drop)
 
 
 class GroupedFeatureIngestion(BaseFeatureIngestion):
@@ -745,16 +803,6 @@ class SiameseFeatureIngestion(BaseFeatureIngestion):
             self.pos_encoder = None
 
     @conditional_beartype
-    def _with_position(self, x: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(x)
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=x.device)
-        pos = pos.repeat(x.shape[0], 1)
-        pos_embedding = self.pos_encoder(pos)  # type: ignore[operator]
-        pos_embedding = cast_floating_to_dtype(pos_embedding, x.dtype)
-        return self.drop(x + pos_embedding)
-
-    @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         encoded = []
         for col in self.columns:
@@ -774,7 +822,7 @@ class SiameseFeatureIngestion(BaseFeatureIngestion):
                     )
                 )
         output = torch.stack(encoded, dim=2).mean(dim=2)
-        return self._with_position(output)
+        return _with_position(output, metadata, self.pos_encoder, self.drop)
 
 
 @conditional_beartype
@@ -1416,7 +1464,9 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
         dense_cells = self._apply_axis_embeddings(self._dense_cells(src, metadata))
         if not self.axis_blocks:
             axis_dims = tuple(range(2, 2 + len(self.axis_sizes)))
-            return self._with_position(dense_cells.mean(dim=axis_dims))
+            return _with_position(
+                dense_cells.mean(dim=axis_dims), metadata, self.pos_encoder, self.drop
+            )
 
         output = dense_cells
         for block in self.axis_blocks:
@@ -1426,7 +1476,7 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
             axis_dims = tuple(range(2, 2 + len(self.active_axes_after_blocks)))
             output = output.mean(dim=axis_dims)
 
-        return self._with_position(output)
+        return _with_position(output, metadata, self.pos_encoder, self.drop)
 
 
 class IngestionMerge(nn.Module):

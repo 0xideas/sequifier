@@ -119,6 +119,8 @@ class IngestionComponentBase(ConfigModel):
             values.pop("initialization_seed", None)
         if values.get("type") == "composite" and values.get("output_dim") is None:
             values.pop("output_dim", None)
+        if values.get("shared_encoder") is None:
+            values.pop("shared_encoder", None)
         return values
 
 
@@ -169,6 +171,41 @@ class EmbeddingIngestionConfig(IngestionComponentBase):
     def validate_feature_embedding_dims(cls, v):
         _validate_feature_embedding_dims(v, "embedding feature_embedding_dims")
         return v
+
+
+def horizontal_length(context_length: int, groups: int, bert: bool) -> int:
+    """Reserve the history and the prefix of the final next-item prediction."""
+    return context_length * groups + (0 if bert else groups - 1)
+
+
+class HorizontalIngestionConfig(IngestionComponentBase):
+    """One token per component. A column list denotes an embedding component."""
+
+    type: Literal["horizontal"]
+    groups: list[
+        Union[Annotated[list[str], Field(min_length=1)], "IngestionComponentConfig"]
+    ] = Field(min_length=1)
+    feature_embedding_dims: dict[str, StrictInt] | None = None
+
+    @model_validator(mode="after")
+    def validate_groups(self):
+        columns = []
+        for group in self.groups:
+            if isinstance(group, list):
+                columns.extend(group)
+            elif group.type == "horizontal":
+                raise ValueError(
+                    "horizontal ingestion must be the root of an interface"
+                )
+        _validate_column_list_unique(columns, "horizontal ingestion groups")
+        dims = self.feature_embedding_dims
+        if dims is not None:
+            _validate_feature_embedding_dims(dims, "horizontal feature_embedding_dims")
+            if set(dims) != set(columns):
+                raise ValueError(
+                    "horizontal feature_embedding_dims must cover exactly the column-list groups"
+                )
+        return self
 
 
 class PassthroughIngestionConfig(IngestionComponentBase):
@@ -436,7 +473,7 @@ class AxisEmbeddingModel(ConfigModel):
 
     type: Literal["none", "learned", "rope"] = "none"
     axes: list[str] = Field(default_factory=list)
-    rope_theta: float = Field(10000.0, gt=0.0)
+    rope_theta: float = Field(default=10000.0, gt=0.0)
 
     @field_validator("type", mode="before")
     @classmethod
@@ -496,7 +533,7 @@ class StructuredIngestionConfig(IngestionComponentBase):
 
 
 class ImageEncoderConfig(ConfigModel):
-    type: Literal["resnet", "frozen"] = "resnet"
+    type: Literal["resnet", "pretrained", "frozen"] = "resnet"
     spatial_pool_size: int = Field(default=1, gt=0)
     depth: Literal[18, 34, 50, 101, 152] = 18
     block: Literal["basic", "bottleneck"] | None = None
@@ -510,18 +547,18 @@ class ImageEncoderConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_encoder(self):
-        if self.type == "frozen":
+        if self.type in {"pretrained", "frozen"}:
             allowed = {
                 "resnet18": {"IMAGENET1K_V1"},
                 "resnet50": {"IMAGENET1K_V1", "IMAGENET1K_V2"},
             }
             if self.weights not in allowed[self.model]:
                 raise ValueError(
-                    f"Frozen {self.model} requires an explicit weight version from "
+                    f"{self.type.capitalize()} {self.model} requires an explicit weight version from "
                     f"{sorted(allowed[self.model])}"
                 )
             if (
-                self.spatial_pool_size != 1
+                (self.type == "frozen" and self.spatial_pool_size != 1)
                 or self.block is not None
                 or self.layers is not None
                 or self.groups != 1
@@ -529,10 +566,12 @@ class ImageEncoderConfig(ConfigModel):
                 or any(self.replace_stride_with_dilation)
             ):
                 raise ValueError(
-                    "Frozen backbones use the published architecture unchanged"
+                    f"{self.type.capitalize()} backbones use the published architecture unchanged"
                 )
         elif self.weights is not None:
-            raise ValueError("Trainable ResNet initialization uses weights: null")
+            raise ValueError(
+                "Use type 'pretrained' to fine-tune published ResNet weights"
+            )
         if (self.block is None) != (self.layers is None):
             raise ValueError("Custom ResNet requires both block and four stage depths")
         if self.layers is not None and any(depth <= 0 for depth in self.layers):
@@ -558,6 +597,7 @@ class ImageIngestionConfig(IngestionComponentBase):
     views: list[str] = Field(..., min_length=1)
     output_dim: int = Field(..., gt=0)
     encoder: ImageEncoderConfig = Field(default_factory=ImageEncoderConfig)
+    shared_encoder: str | None = Field(default=None, min_length=1)
     frame_pooling: Literal["mean", "attention"] = "mean"
     view_merge: Literal["mean", "concat"] = "concat"
 
@@ -757,9 +797,17 @@ class DecoderComponentBase(ConfigModel):
 
     prediction_length: int = Field(..., gt=0)
     support_length: int = Field(1, gt=0)
+    support_groups: Literal["aligned", "all"] = "aligned"
     initialization: ModelInitializationConfig = Field(
         default_factory=ModelInitializationConfig
     )
+
+    @model_serializer(mode="wrap")
+    def serialize_support(self, serializer):
+        values = serializer(self)
+        if self.support_groups == "aligned":
+            values.pop("support_groups", None)
+        return values
 
 
 class LinearDecoderComponentConfig(DecoderComponentBase, LinearDecodingConfig):
@@ -902,7 +950,7 @@ class BackboneNormalizationConfig(ConfigModel):
 
 class BackbonePositionEncodingConfig(ConfigModel):
     type: Literal["learned", "rope", "range", "range_concat", "sinusoidal"] = "learned"
-    theta: float = Field(10000.0, gt=0.0)
+    theta: float = Field(default=10000.0, gt=0.0)
 
 
 class TransformerEncoderArchitectureConfig(ConfigModel):
@@ -1063,7 +1111,11 @@ class CompositeIngestionConfig(IngestionComponentBase):
     @classmethod
     @beartype
     def validate_branch_names(cls, branches):
-        for branch_name in branches:
+        for branch_name, branch in branches.items():
+            if branch.type == "horizontal":
+                raise ValueError(
+                    "horizontal ingestion must be the root of an interface"
+                )
             validate_module_dict_key(
                 branch_name, f"Composite ingestion branch {branch_name!r}"
             )
@@ -1073,6 +1125,7 @@ class CompositeIngestionConfig(IngestionComponentBase):
 IngestionComponentConfig = Annotated[
     Union[
         EmbeddingIngestionConfig,
+        HorizontalIngestionConfig,
         PassthroughIngestionConfig,
         FeaturePoolIngestionConfig,
         GroupedIngestionConfig,
@@ -1088,6 +1141,7 @@ IngestionComponentConfig = Annotated[
 
 
 CompositeIngestionConfig.model_rebuild()
+HorizontalIngestionConfig.model_rebuild()
 BranchIngestionConfig = IngestionComponentConfig
 IngestionSpecConfig = IngestionComponentConfig | dict[str, IngestionComponentConfig]
 

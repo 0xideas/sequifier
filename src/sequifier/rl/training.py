@@ -103,7 +103,6 @@ def training_scores(actor, data, indices, objective):
 
 @torch.no_grad()
 def imitation_accounting(actor, dataset, indices, batch_size, objective):
-    actor.eval()
     accounting = MetricAccounting()
     for group in minibatches(indices, batch_size):
         batch = decision_batch(
@@ -123,7 +122,7 @@ def imitation_accounting(actor, dataset, indices, batch_size, objective):
 
 
 def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, OfflineData]):
-    actor, phase, data = context.actor.eval(), context.phase, context.data
+    actor, phase, data = context.actor.train(), context.phase, context.data
     objective = ImitationLoss(
         phase.loss,
         actor.config.actions,
@@ -156,18 +155,22 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         validation = data.validation
         evaluation = phase.evaluation
         assert validation is not None and evaluation is not None
-        session.evaluate_sources(
-            len(validation),
-            lambda indices: imitation_accounting(
-                actor,
-                validation,
-                indices,
-                evaluation.batch_size,
-                objective,
-            ),
-            epochs_completed=batches.epoch,
-            **record,
-        )
+        actor.eval()
+        try:
+            session.evaluate_sources(
+                len(validation),
+                lambda indices: imitation_accounting(
+                    actor,
+                    validation,
+                    indices,
+                    evaluation.batch_size,
+                    objective,
+                ),
+                epochs_completed=batches.epoch,
+                **record,
+            )
+        finally:
+            actor.train()
 
     session.epoch = batches.epoch
     session.evaluate_initial(evaluate)

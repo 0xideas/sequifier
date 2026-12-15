@@ -24,7 +24,8 @@ from sequifier.model.execution_schema import (
     EXECUTION_SCHEMA_KEY,
     ExecutionSchema,
 )
-from sequifier.model.generation import HISTORY_MEMORY
+from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, HISTORY_MEMORY
+from sequifier.model.horizontal import forecast_groups
 from sequifier.model.layers import SelfAttention
 from sequifier.runtime.random_state import RandomStateManager
 
@@ -49,10 +50,15 @@ class _OnnxWrapper(nn.Module):
             metadata[HISTORY_MEMORY] = (
                 memory.float() if memory.element_size() < 4 else memory
             )
-        representation = self.model.encode(
-            features, metadata, interface_name=self.interface_name
-        )
-        logits = route.decode(representation)
+        if route.horizontal:
+            logits = forecast_groups(
+                self.model, features, metadata, self.interface_name
+            )
+        else:
+            representation = self.model.encode(
+                features, metadata, interface_name=self.interface_name
+            )
+            logits = route.decode(representation)
         prediction_positions = slice(-route.prediction_length, None)
         outputs = tuple(
             (
@@ -61,6 +67,8 @@ class _OnnxWrapper(nn.Module):
                     dim=-1,
                 )
                 if route.target_column_types.get(item["key"]) == "categorical"
+                else logits[GROUP_CHOICES]
+                if item["key"] == GROUP_CHOICES
                 else logits[item["key"]][:, prediction_positions].float()
             ).transpose(0, 1)
             for item in self.schema.outputs
@@ -113,7 +121,8 @@ def validate_graph_contract(graph, schema):
                 )
     actual = {value.name for value in graph.graph.input}
     for item in schema.inputs:
-        if item.role in {"static_feature", "image"} and item.name not in actual:
+        required = item.role in {"static_feature", "image"} or item.key == GROUP_DRAWS
+        if required and item.name not in actual:
             raise ValueError(f"Required input {item.key!r} was pruned during export")
     # Layout masks with consumed deep features are semantically required.
     for item in schema.inputs:
@@ -134,7 +143,12 @@ def validate_graph_contract(graph, schema):
         raise ValueError("ONNX output order contradicts execution schema")
     policy_graph = any(item.role == "policy_control" for item in schema.inputs)
     for value, descriptor in zip(graph.graph.output, schema.outputs):
-        if not policy_graph and (
+        if descriptor["name"] == GROUP_CHOICES:
+            if descriptor["dtype"] != "int64" or len(descriptor["shape"]) != 3:
+                raise ValueError(
+                    "Horizontal choices must be sequence-major categorical IDs"
+                )
+        elif not policy_graph and (
             descriptor["dtype"] != "float32" or len(descriptor["shape"]) not in (3, 4)
         ):
             raise ValueError(
@@ -151,10 +165,13 @@ def validate_graph_contract(graph, schema):
         if len(dims) != len(descriptor["shape"]):
             raise ValueError("ONNX output rank contradicts execution schema")
         for axis, size in enumerate(descriptor["shape"]):
-            if policy_graph and size == "batch" and not dims[axis].dim_param:
-                raise ValueError(
-                    f"ONNX policy output {value.name!r} lost symbolic batch"
-                )
+            if size == "batch" and not dims[axis].dim_param:
+                if value.name == GROUP_CHOICES:
+                    raise ValueError("Horizontal choices lost symbolic batch")
+                if policy_graph:
+                    raise ValueError(
+                        f"ONNX policy output {value.name!r} lost symbolic batch"
+                    )
             if (
                 isinstance(size, int)
                 and dims[axis].HasField("dim_value")
@@ -327,6 +344,12 @@ class OnnxModelExporter:
         schema = ExecutionSchema.from_interface(
             interface, context_length, embedding=interface_name is None
         )
+        if interface_name is not None:
+            route = model.resolve_interface(interface_name)
+            if route.horizontal and route.horizontal.sampled_prefix:
+                schema = schema.with_group_sampling(
+                    route.prediction_length, route.horizontal.sampled_prefix
+                )
         return self.export_graph(
             _OnnxWrapper(model, schema, interface_name),
             schema,

@@ -13,7 +13,11 @@ from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.actions import decode_action_value
 from sequifier.io.batch import ModelEncodedPolicyInputs, SequifierInputs
-from sequifier.io.categorical import CategoricalCodec, is_hash_bucket_label
+from sequifier.io.categorical import (
+    CategoricalCodec,
+    inverse_id_map,
+    is_hash_bucket_label,
+)
 from sequifier.io.preprocessing import normalize_input_values
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
@@ -26,18 +30,26 @@ _HISTORY_DTYPES = {
 }
 
 
-def encode_value(value, column, config, *, force_raw=False, codecs=None):
+def encode_value(value, column, config, *, force_raw=False, codecs=None, storage=None):
     mapping = config.id_maps.get(column)
-    if not mapping or (config.input_encoding == "model" and not force_raw):
+    if not mapping or (not force_raw and config.input_encoding == "model"):
         return value
     if codecs is None:
         codecs = {}
     if isinstance(value, (list, tuple)):
         return [
-            encode_value(item, column, config, force_raw=force_raw, codecs=codecs)
+            encode_value(
+                item,
+                column,
+                config,
+                force_raw=force_raw,
+                codecs=codecs,
+                storage=storage,
+            )
             for item in value
         ]
-    storage = getattr(config, "raw_inputs", None)
+    if storage is None:
+        storage = getattr(config, "raw_inputs", None)
     cardinality = storage.cardinality_config if storage else None
     if force_raw:
         if (
@@ -66,6 +78,48 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None):
             )
         codecs[key] = CategoricalCodec(mapping, dtype, (cardinality or {}).get(column))
     return codecs[key].encode(value)
+
+
+def feedback_ids(interface, column, labels, *, storage=None):
+    """Translate executable categorical labels into the input column's vocabulary."""
+    if column not in interface.n_classes:
+        raise ValueError(f"{column}: categorical feedback requires a categorical input")
+    codecs = {}
+    ids = tuple(
+        encode_value(
+            label, column, interface, force_raw=True, codecs=codecs, storage=storage
+        )
+        for label in labels
+    )
+    if any(
+        not isinstance(i, int) or not 0 <= i < interface.n_classes[column] for i in ids
+    ):
+        raise ValueError(f"{column}: categorical feedback requires valid input IDs")
+    return ids
+
+
+def target_feedback_ids(interface, column, target, *, storage=None):
+    """Index the categorical feedback vocabulary by global target ID."""
+    size = interface.n_classes[target]
+    if column == target:
+        return tuple(range(size))
+    hashing = (
+        storage.cardinality_config.get(target, {}).get("hashing") if storage else None
+    )
+    labels = inverse_id_map(
+        interface.id_maps.get(target, {}),
+        interface.categorical_label_types.get(target),
+        hashing,
+    )
+    named = any(isinstance(v, str) for v in labels.values())
+    if interface.id_maps.get(column):
+        labels.update(SPECIAL_TOKEN_IDS.labels_by_id)
+    return feedback_ids(
+        interface,
+        column,
+        (labels.get(i, "[other]" if named else i) for i in range(size)),
+        storage=storage,
+    )
 
 
 @dataclass(frozen=True)

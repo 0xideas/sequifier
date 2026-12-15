@@ -115,9 +115,9 @@ features are categorical or all are real. For mixed types, specify
 `feature_embedding_dims`. If neither option is set, categorical widths use
 the existing cardinality-based default and real features use one channel.
 The concatenated features are projected to the backbone `model_dim`.
-The model creates one prefix token at runtime
-and removes its output before decoding. Set backbone `max_context_length` to
-at least `model.execution.context_length + 1`.
+The model creates one prefix token at runtime and removes its output before
+decoding. Include one extra token in the backbone's `max_context_length`,
+even when using [horizontal groups](#horizontal-feature-groups).
 
 ## Canonical configuration
 
@@ -319,13 +319,13 @@ plan:
 ```
 
 
-For a causal objective, `target_offset` sets the target position relative to
-each input position. With `target_offset: 1`, every decoded position predicts
-its next token. A decoder `prediction_length` greater than 1 selects several
-consecutive positions for inference; it does not make one position predict
-several future tokens as in LLM multi-token prediction. Training currently
-computes loss over all valid decoded positions, regardless of
-`prediction_length`. Forward prediction phases require causal attention to keep future inputs out of these predictions.
+For a causal objective, `target_offset` sets the target item relative to
+each input item. With `target_offset: 1`, every decoded position predicts
+its next item. A decoder `prediction_length` greater than 1 selects several
+consecutive positions for inference. Each prediction uses the history ending
+at its own input position. Training computes loss over all valid decoded
+positions, regardless of `prediction_length`. Forward prediction phases
+require causal attention to keep future inputs out of these predictions.
 
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action
@@ -347,6 +347,128 @@ The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
 Different phases may select different triggers. These settings define training
 and evaluation targets; they are not needed to execute an exported model.
+
+## Horizontal feature groups
+
+Use `type: horizontal` at the root of an interface's `ingestion` to represent
+each `itemPosition` with multiple tokens. The outer list sets prediction order.
+The model concatenates the embeddings in each inner list to form one token.
+For example, with `model_dim: 16`, an interface can predict the event first,
+the two coordinates together, and then a value.
+
+```yaml
+input_columns: [event, dx, dy, value]
+target_columns: [event, dx, dy, value]
+ingestion:
+  type: horizontal
+  groups: [[event], [dx, dy], [value]]
+  feature_embedding_dims: {event: 16, dx: 6, dy: 10, value: 16}
+decoder: {type: linear, prediction_length: 1}
+```
+
+The [complete training example](../example_inputs/configs/train-horizontal.yaml)
+uses this interface. Each group must be nonempty and columns must be unique
+across groups. Each group can be a list of scalar columns or an ingestion
+component, and the two forms can be mixed. Each token has width `model_dim`.
+For column lists, the optional outer `feature_embedding_dims` covers exactly
+the columns in those lists and must sum to `model_dim` within each list.
+Supply it if any list mixes real and categorical values. Explicit components
+use their own settings. A single group uses the ordinary component path.
+Static conditioning uses its own prefix.
+
+With causal next-item training, the last token of item `t` predicts the event
+at `t+1`. The recorded event at `t+1` then conditions both coordinate
+predictions. The recorded coordinates condition the value prediction.
+Generation feeds back the model's earlier predictions in the same order and
+advances the window after the full item. Each temporal target uses its input
+group. An input without a prediction before a later target group needs a
+`generation_inputs` behavior. Keep the targets of each `joint_targets` or
+`autoregressive_transformer` decoder branch together in one group.
+
+Preprocessing, `context_length`, `target_offset`, decoder `support_length`,
+`prediction_length`, and generation steps all count items. Loss weights
+apply per target and the denominator counts valid items. BERT masks whole
+items and reconstructs each group at its original position.
+
+The decoder's `support_groups` setting determines which backbone outputs it
+receives for a support length of `S` items with `G` groups per item.
+
+| Setting | Decoder input |
+| --- | --- |
+| `aligned` (default) | One representation at the same group offset in each of the `S` items. |
+| `all` | All `S × G` consecutive representations in token order. |
+
+For causal prediction, both windows end immediately before the group being
+predicted. With `all`, the first group sees every token of the last `S` complete
+items. Each subsequent group sees the window advance one token to include the
+newly supplied prefix. For BERT, `all` includes the complete corrupted item.
+Static prefixes and unused prediction slots stay outside decoder support.
+
+For `T` context items and `G` groups, the backbone needs `T × G + G − 1`
+tokens for forward prediction. The last `G − 1` slots hold earlier groups
+of the final predicted item. BERT needs `T × G` tokens. Add one slot if
+the interface uses static conditioning or a preconditioning image. With
+`T = 16` and the three groups above, this gives 50 tokens for causal training
+or 48 for BERT before any prefix. Omit `max_context_length` to let Sequifier
+reserve enough space for the largest interface.
+
+The training log records group order and the physical token count separately
+from scored items. Ordinary validation measures predictions with recorded
+prefixes. Generated training and validation use the model's own prefixes.
+For offset, final-value or next-occurrence labels that do not overlap the
+next input, each forecast origin gets a separate masked history.
+
+The policy equivalent orders action feedback before the next observation,
+for example `[[previous_move], [previous_size], [observation]]`. Bind the first
+two columns to the corresponding actions in the policy feedback mapping.
+Choose both fields before advancing the environment once. The critic reads
+the last complete history item. Any prefix needed before the decision must
+be available from executed actions.
+
+For a policy that predicts a plan jointly, observations can supply **all** the
+input groups. This example uses a backbone of width 128, at least three history
+items, a `camera` image source and four real policy actions. Each of the two
+command queries can attend directly to six representations, alternating
+between images and pusher positions. A new environment observation is needed
+only when the policy replans.
+
+```yaml
+input_columns: [current_x, current_y]
+target_columns: [target_0_x, target_0_y, target_1_x, target_1_y]
+ingestion:
+  type: horizontal
+  groups:
+    - type: images
+      views: [camera]
+      output_dim: 128
+      encoder: {type: pretrained, model: resnet18, weights: IMAGENET1K_V1}
+    - type: passthrough
+      columns: [current_x, current_y]
+      output_dim: 128
+decoder:
+  type: joint_targets
+  support_length: 3
+  support_groups: all
+  prediction_length: 1
+  num_layers: 2
+  num_heads: 8
+  feedforward_dim: 512
+  slots: [[target_0_x, target_0_y], [target_1_x, target_1_y]]
+```
+
+An explicit group can also be a `composite` with its own branches and merge.
+Its output width defaults to `model_dim`. Only the root can be horizontal.
+In supervised generation, use `hold_last` or `observed_history` for image
+views needed before a later target. For a non-embedding group, cache all its
+inputs together when using `observed_history`. A generated `temporal_conv`
+group replays its causal history at each forecast origin. A `depth_transformer`
+needs slot masks, so use it in observed history or as the final generated group.
+
+For analysis, `group.1.decoder.input` selects the second group's decoder
+context. A group-qualified backbone site such as `group.1.backbone.final_norm`
+selects that pass during free generation. Its batch contains the requested
+origins for each sample and its time axis counts physical tokens. Unqualified
+repeated captures select the first pass.
 
 ## Autoregressive generation during supervised training
 
@@ -1060,8 +1182,21 @@ images remain available as static context.
 The trainable `resnet` supports depths 18, 34, 50, 101, and 152, or a custom
 `block` (`basic` or `bottleneck`) with four `layers` depths. Bottleneck models
 also support `groups`, `width_per_group`, and `replace_stride_with_dilation`.
-Trainable ResNets use per-image group normalization so later frames cannot
+These networks start from scratch with per-image group normalization so later frames cannot
 affect earlier image embeddings during causal training.
+
+Use `encoder: {type: pretrained, model: resnet18, weights: IMAGENET1K_V1}`
+to fine-tune TorchVision weights. This trains the convolutions, BatchNorm
+affine parameters and output projection. BatchNorm uses the published running
+statistics to keep each frame independent. The image source controls resize
+and crop, including 96 × 96 inputs. Both `resnet18` and `resnet50` support
+V1 weights, and `resnet50` also supports `IMAGENET1K_V2`.
+
+To share a backbone and projection across multiple `images` components in
+one interface, give them the same `shared_encoder` name, `encoder` settings
+and `output_dim`. Each component retains its own view embeddings, frame
+pooling and merge. Omitting `shared_encoder` creates independent encoders.
+
 The `frozen` encoder supports TorchVision `resnet18` and `resnet50` with
 an explicit weight version. Its backbone stays frozen and in evaluation mode;
 its output projection trains. The default image size and normalization match
@@ -1270,14 +1405,15 @@ Composite merges do not add another temporal position stage.
 ## Feature decoder branches
 
 These types can be used as the interface decoder or as named branches of a
-`composite` decoder. The interface owns `prediction_length` and `support_length`.
+`composite` decoder. The interface owns `prediction_length`, `support_length`
+and [`support_groups`](#horizontal-feature-groups).
 
 | Type | Settings | Output |
 | --- | --- | --- |
 | `feature_pool` | `token_dim` | One learned token per target conditions a shared context projection. Each token has its own categorical or real head. |
 | `grouped` | `token_dim`, `groups` | Each named group has an independent feature-token readout. Groups partition the branch targets. |
 | `siamese` | `token_dim` | Target tokens distinguish entities. Output heads are shared between targets with the same type and output dimensions. |
-| `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states through the predicted position. Set `support_length` to at least `1 + dilation * (kernel_size - 1)`. |
+| `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states. Provide at least `1 + dilation * (kernel_size - 1)` support tokens, counting each group when `support_groups: all`. |
 | `static_readout` | `token_dim` | One prediction per target per sampled sequence window, using its final contextualized state. Training looks up the label by `sequenceId` in the prepared static table. Keep the target out of the conditioning inputs. |
 | `depth_layout` | `layout`, `architecture` | Learned physical-slot queries and a transformer produce one prediction per child column and slot. One additional `depth_occupancy:<layout>` output holds the occupancy logits. |
 

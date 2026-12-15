@@ -25,6 +25,7 @@ def validate_execution_attachment(
     from pydantic_core import to_jsonable_python
 
     from sequifier.artifacts.model_export import model_execution_config
+    from sequifier.model.horizontal import horizontal_layout
 
     source_config, _ = model_execution_from_model_config(source)
     source = model_execution_config(source_config)
@@ -74,6 +75,15 @@ def validate_execution_attachment(
             ):
                 raise ValueError(
                     f"initial model execution differs at interfaces.{name}.{key}"
+                )
+        # A policy binding can change the owner of a target even if the input
+        # groups and all parameter shapes are unchanged.
+        original = horizontal_layout(source_config.interface(name))
+        if original is not None:
+            attached = horizontal_layout(current_execution.interface(name))
+            if attached is None or attached.target_groups != original.target_groups:
+                raise ValueError(
+                    f"model attachment cannot change horizontal target groups on {name!r}"
                 )
 
 

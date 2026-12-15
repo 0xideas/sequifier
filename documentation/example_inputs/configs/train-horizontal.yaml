@@ -1,0 +1,40 @@
+run:
+  model_name: horizontal
+model:
+  execution: {context_length: 16, target_offset: 1}
+  backbone:
+    architecture:
+      model_dim: 16
+      num_layers: 2
+      attention: {num_heads: 2}
+      feed_forward: {hidden_dim: 32}
+  interfaces:
+    series:
+      input_columns: [event, dx, dy, value]
+      target_columns: [event, dx, dy, value]
+      ingestion:
+        type: horizontal
+        groups: [[event], [dx, dy], [value]]
+        feature_embedding_dims: {event: 16, dx: 6, dy: 10, value: 16}
+      decoder: {type: linear, prediction_length: 1}
+datasets:
+  events:
+    model_interface: series
+    sources:
+      table: {type: prepared, metadata_config_path: data/events/metadata.json}
+phases:
+  fit:
+    algorithm: supervised
+    budget: {epochs: 10}
+    sources: [{source: events.train}]
+    learning:
+      datasets:
+        events:
+          losses:
+            event: {criterion: CrossEntropyLoss}
+            dx: {criterion: MSELoss}
+            dy: {criterion: MSELoss}
+            value: {criterion: MSELoss}
+    evaluation:
+      sources: [{source: events.validation}]
+plan: [fit]
