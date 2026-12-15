@@ -1,5 +1,6 @@
 """Destination-scoped execution and publication for the inference command."""
 
+import json
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -74,8 +75,37 @@ def _finished_output_error(path):
     )
 
 
-def table_members(directory, extension):
-    return sorted(p for p in Path(directory).glob(f"*.{extension}") if p.is_file())
+def prepared_table_shards(directory, extension):
+    """Resolve the same ordered split inventory for planning and execution."""
+    from sequifier.io.folder_dataset import folder_shards
+
+    directory = Path(directory)
+    manifest = directory / "metadata.json"
+    metadata = json.loads(manifest.read_bytes())
+    entries = metadata.get("batch_files")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{manifest}: expected a non-empty batch_files inventory")
+
+    shards = {}
+    for entry in folder_shards(directory, metadata):
+        path = directory / entry["path"]
+        if path.suffix != f".{extension}":
+            raise ValueError(f"{path}: expected a shard with read_format={extension!r}")
+        if path in shards:
+            raise ValueError(f"{manifest}: duplicate prepared shard {path}")
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing prepared inference shard: {path}")
+        samples = entry.get("samples")
+        if not isinstance(samples, int) or samples < 0:
+            raise ValueError(f"{manifest}: invalid sample count for {path}")
+        shards[path] = samples
+    total = sum(shards.values())
+    if "total_samples" in metadata and total != metadata["total_samples"]:
+        raise ValueError(
+            f"{manifest}: batch_files declare {total} windows, "
+            f"but total_samples is {metadata['total_samples']}"
+        )
+    return metadata, shards
 
 
 def observed_inputs(project, record):
@@ -114,9 +144,9 @@ def observed_inputs(project, record):
 
             paths.extend(media_files(str(path), str(project.root)))
         else:
-            paths.extend(table_members(path, selection["format"]))
-            if selection["format"] == "pt" and (path / "metadata.json").is_file():
-                paths.append(path / "metadata.json")
+            _, shards = prepared_table_shards(path, selection["format"])
+            paths.append(path / "metadata.json")
+            paths.extend(shards)
     return project.require(paths)
 
 
@@ -155,9 +185,14 @@ class InferenceWorkspace:
             )
         return self.work / f"output-{len(self.outputs)}"
 
-    def publish_tables(self, replace):
+    def publish_tables(self, primary, replace):
         from sequifier.io.atomic import publish_directory
 
+        if primary not in self.outputs:
+            raise ValueError(f"Inference did not produce its primary table: {primary}")
+        for path, staged in self.outputs.items():
+            if not staged.is_file() or not staged.stat().st_size:
+                raise ValueError(f"Missing or empty inference table: {path}")
         for root, staged in self.table_sets.items():
             publish_directory(staged, root, replace=replace)
 
@@ -389,7 +424,7 @@ def inference_workspace(
                 if manifest:
                     work.publish_rollout(manifest, previous, replace)
                 else:
-                    work.publish_tables(replace)
+                    work.publish_tables(primary, replace)
                 record["outputs"] = project.inventory(work.outputs)
                 publish(project.root, key, primary, record)
             finally:

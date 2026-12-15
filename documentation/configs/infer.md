@@ -198,16 +198,19 @@ With `task: embedding`, aligned splits label each embedding by its target
 embedding represents the context used to predict that row. Other splits label
 embeddings by the input activation position.
 
-Folder inputs must carry `metadata.json` with matching storage and semantic
-metadata, including category maps and normalization statistics. When using
-metadata embedded in a portable artifact alone, inference can accept a wider
-stored folder window if the remaining layout and semantics match.
+Prepared PT and Parquet folders must carry `metadata.json` with matching storage
+and semantic metadata, including category maps and normalization statistics.
+Inference reads the shards listed in `batch_files` in order and ignores unlisted
+files. Each shard must match `input.read_format` and contain the declared number
+of stored windows. When using metadata embedded in a portable artifact alone,
+inference can accept a wider stored folder window if the remaining layout and
+semantics match.
 
 ### Output and runtime options
 
 | Field | Default | Purpose |
 | --- | --- | --- |
-| `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. Empty results produce no table. |
+| `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
 | `output.decode_categories` | `true` | Use class labels for categorical predictions and probability headers. Set to `false` to use global category IDs for both. [Discretized features](preprocess.md#discretizing-numeric-features) decode to bin labels such as `[bin:1]`. |
 | `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
@@ -279,8 +282,9 @@ output directory. For example, `models/demand.pt` writes predictions to
 are stored under `probabilities/<target>/` inside it.
 
 Each inference operation stages and publishes a complete result directory per
-model. Replacing a table result replaces everything in its directory. Rollout
-uses its manifest as the publication point. Use
+model. If no valid rows remain across all batches, inference fails and leaves
+any previous result in place. Replacing a table result replaces everything in
+its directory. Rollout uses its manifest as the publication point. Use
 `sequifier plan infer CONFIG_PATH --replace` to preview a new invocation and
 `sequifier infer CONFIG_PATH --replace` to publish a replacement. A failed
 invocation leaves the previous result visible. An explicit retry starts fresh.

@@ -1005,7 +1005,9 @@ and the eligible windows for static targets across all microbatches and ranks.
 With both target types, the trainer buffers one accumulation group of inputs
 to determine both counts before backpropagation. Gradient accumulation may
 cross part or source boundaries only while the dataset stays the same.
-A dataset transition flushes a partial group using its actual counts.
+A dataset transition or the end of an epoch flushes a partial group using
+its actual counts. An interruption discards unfinished gradients. Recovery
+replays the entire unfinished group from the last saved optimizer boundary.
 Dataset-specific frozen gradients are removed before
 the optimizer step, preventing momentum and weight decay from changing frozen
 parameters.

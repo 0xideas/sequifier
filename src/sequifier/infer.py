@@ -32,9 +32,9 @@ from sequifier.helpers import (
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     inference_table_writer,
+    prepared_table_shards,
     probability_table,
     publish_inference,
-    table_members,
 )
 from sequifier.io.output_paths import inference_part_path
 from sequifier.io.preprocessing import denormalize_values
@@ -206,31 +206,38 @@ def seed_inference(seed, strict):
 
 @beartype
 def load_pt_dataset(data_path: str) -> Iterator[Any]:
-    """Yield the assigned sorted top-level PT files."""
+    """Yield the declared PT shards in split order."""
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
     from sequifier.config.metadata import validate_persisted_metadata_versions
     from sequifier.io.pt_payload import load_pt_payload
 
-    pt_files = table_members(data_path, "pt")
-
-    metadata_path = Path(data_path) / "metadata.json"
-    layouts, classes = None, None
-    if metadata_path.exists():
-        metadata = json.loads(metadata_path.read_text())
-        validate_persisted_metadata_versions(metadata)
-        layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
-        classes = metadata["n_classes"]
-    for pt_file in pt_files:
-        yield load_pt_payload(pt_file, layouts=layouts, n_classes=classes)
+    metadata, shards = prepared_table_shards(data_path, "pt")
+    validate_persisted_metadata_versions(metadata)
+    layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
+    for path, expected in shards.items():
+        payload = load_pt_payload(
+            path, layouts=layouts, n_classes=metadata["n_classes"]
+        )
+        _check_shard_samples(path, expected, payload.sequence_ids.numel())
+        yield payload
 
 
 @beartype
 def load_parquet_folder_dataset(data_path: str) -> Iterator[Any]:
-    """Yield the assigned sorted top-level Parquet files."""
-    parquet_files = table_members(data_path, "parquet")
+    """Yield the declared Parquet shards in split order."""
+    from sequifier.io.sample_order import SAMPLE_KEY_COLUMNS
 
-    for parquet_file in parquet_files:
-        yield pl.read_parquet(parquet_file)
+    _, shards = prepared_table_shards(data_path, "parquet")
+    for path, expected in shards.items():
+        frame = pl.read_parquet(path, glob=False)
+        _check_shard_samples(path, expected, frame.n_unique(subset=SAMPLE_KEY_COLUMNS))
+        yield frame
+
+
+def _check_shard_samples(path, expected, actual):
+    # One stored window may produce zero or many predictions after masking.
+    if actual != expected:
+        raise ValueError(f"{path}: expected {expected} stored windows, found {actual}")
 
 
 @beartype
@@ -594,7 +601,8 @@ def infer_worker(config: ResolvedInferenceConfig):
             )
         score = infer_embedding if config.task == "embedding" else infer_generative
         batches = (score(config, inferer, data, column_types) for data in dataset)
-    write_prediction_batches(config, model_id, batches)
+    if not write_prediction_batches(config, model_id, batches):
+        raise ValueError(f"Inference produced no valid {config.task} rows")
 
     logger.info("--- Inference Complete ---")
 
@@ -771,12 +779,14 @@ def inference_output_path(
     return str(destination)
 
 
-def write_prediction_batches(config, model_id, batches):
-    """Split aligned rows only at requested output boundaries."""
+def write_prediction_batches(config, model_id, batches) -> int:
+    """Write aligned output parts and return the total number of primary rows."""
     kind = "embeddings" if config.task == "embedding" else "predictions"
     part = 0
     used = 0
     limit = config.shard_size
+    rows = 0
+    probability_targets = None
     with ExitStack() as stack:
 
         def open_table(target):
@@ -799,6 +809,21 @@ def write_prediction_batches(config, model_id, batches):
             if result is None:
                 continue
             frame, probabilities = result
+            for target, table in probabilities.items():
+                if table.height != frame.height:
+                    raise ValueError(
+                        f"Probability table for {target!r} has {table.height} rows, "
+                        f"expected {frame.height}"
+                    )
+            if frame.is_empty():
+                continue
+            if probability_targets is None:
+                probability_targets = set(probabilities)
+            elif probability_targets != probabilities.keys():
+                raise ValueError(
+                    "Probability targets changed between inference batches"
+                )
+            rows += frame.height
             offset = 0
             while offset < frame.height:
                 if not writers:
@@ -818,6 +843,7 @@ def write_prediction_batches(config, model_id, batches):
                     writers.clear()
                     used = 0
                     part += 1
+    return rows
 
 
 def infer_embedding(config, inferer, data, column_data_types):

@@ -158,7 +158,7 @@ sequifier plan infer configs/infer.yaml
 
 A plan reads the current inputs and publications. It names the work and its reason, or prints `no work` when the request is already satisfied. Running the top-level command checks again before executing.
 
-By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. A newly published Sequifier artifact at the same path can invalidate a consumer. External inputs use path and kind by default. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively, prepared inference folders use the selected top-level format, and training follows the selected split manifest.
+By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. A newly published Sequifier artifact at the same path can invalidate a consumer. External inputs use path and kind by default. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively. Training and inference read prepared folders according to the selected split manifest.
 
 Use `--strict` to compare file size, modification time and, in the same workspace and filesystem, device, inode and change time. An ordinary skip preserves the producing observations. A copied project can reuse its results in strict mode when file sizes and modification times are preserved. Keep external files reachable by their recorded relative routes.
 

@@ -411,7 +411,8 @@ def predict_policy(policy, spec, frames, config, row_key):
                 },
             )
 
-    write_prediction_batches(config, model, tables())
+    if not write_prediction_batches(config, model, tables()):
+        raise ValueError("Policy inference produced no valid decision rows")
 
 
 def _prediction_batches(histories, spec, config):

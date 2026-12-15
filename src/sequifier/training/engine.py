@@ -319,8 +319,6 @@ class TrainingEngine:
         run.optimization.zero_grad()
         boundary = capture_runtime_boundary(run)
         boundary_identity: StepIdentity | None = None
-        batch_in_progress = False
-        batch_committed = False
         update_failed = False
 
         def flush() -> None:
@@ -399,7 +397,7 @@ class TrainingEngine:
 
         def run_phase(transition):
             nonlocal access, pending, last_identity
-            nonlocal boundary, boundary_identity, batch_in_progress, batch_committed
+            nonlocal boundary, boundary_identity
             nonlocal current_epoch, current_batch, current_batches_total
             nonlocal stop_requested, completion_reason
             phase_index, phase = transition.index, transition.phase
@@ -538,8 +536,6 @@ class TrainingEngine:
                 for runtime_batch, source_state, prepared_update in _training_batches(
                     run, batches, scheduler, phase.accumulation_batches
                 ):
-                    batch_in_progress = True
-                    batch_committed = False
                     self._check_pruning(run)
                     dataset = run.datasets.resolve(runtime_batch.dataset)
                     update = phase.batch_update(
@@ -551,7 +547,6 @@ class TrainingEngine:
                         flush()
                         checkpoint_batch()
                         if stop_requested:
-                            batch_in_progress = False
                             completion_reason = "integration_requested_stop"
                             break
                     current_batch += 1
@@ -645,8 +640,6 @@ class TrainingEngine:
                     dataset.parts[runtime_batch.part].iterator_positions["training"] = (
                         state.iterator_positions[position_key]
                     )
-                    batch_committed = True
-                    batch_in_progress = False
                     window = metric_windows.setdefault(
                         dataset.name,
                         {
@@ -853,21 +846,12 @@ class TrainingEngine:
                 ),
             )
         except BaseException:
-            if committing or update_failed:
-                run.optimization.zero_grad()
-                raise
-            # A pending mixed gradient was scaled for the whole group. If an
-            # interrupt arrives between batches, replay it from the last step.
-            if (batch_in_progress and not batch_committed) or (
-                pending is not None
-                and mixed_readouts(run.datasets.resolve(pending.dataset).interface)
-            ):
-                run.optimization.zero_grad()
-                pending = None
-            else:
-                flush()
-            restore_runtime_boundary(run, boundary)
+            # Replay the entire unfinished accumulation group on recovery.
+            # Flushing here would introduce an extra, partial optimizer step.
             run.optimization.zero_grad()
+            if committing or update_failed:
+                raise
+            restore_runtime_boundary(run, boundary)
             if run.distributed.world_size == 1:
                 run.checkpoints.save(run, boundary_identity)
             raise
