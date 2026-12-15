@@ -20,6 +20,7 @@ from sequifier.config.initialization_config import (
     XavierUniformInitialization,
     ZerosInitialization,
 )
+from sequifier.model.images import ImageEncoder
 from sequifier.model.ingestions import BaseFeatureIngestion
 from sequifier.model.parameter_groups import semantic_batches
 from sequifier.typechecking import beartype
@@ -64,7 +65,17 @@ class _ModelWeightInitializer:
     ):
         self.model = model
         self.initialization = initialization or ModelInitializationConfig()
-        self.initialized_parameter_ids: set[int] = set()
+        # A fine-tuned image backbone has trainable but already initialized weights.
+        self.initialized_parameter_ids = {
+            id(parameter)
+            for parameter in model.parameters()
+            if not parameter.requires_grad
+        }
+        for module in model.modules():
+            if isinstance(module, ImageEncoder) and module.pretrained:
+                self.initialized_parameter_ids.update(
+                    map(id, module.backbone.parameters())
+                )
         self.matched_override_targets: set[InitializationTarget] = set()
 
     def initialize(self) -> None:
@@ -247,9 +258,6 @@ def initialize_model_weights(
     """Initialize parameters and return the configured targets that matched."""
 
     initializer = _ModelWeightInitializer(model, initialization)
-    initializer.initialized_parameter_ids.update(
-        id(parameter) for parameter in model.parameters() if not parameter.requires_grad
-    )
     initializer.initialize()
     unmatched = initializer.initialization.configured_targets().difference(
         initializer.matched_override_targets
@@ -324,15 +332,7 @@ def initialize_owned_ingestion(
                     stacklevel=2,
                 )
         initializer = _ModelWeightInitializer(node, effective)
-        initializer.initialized_parameter_ids = (
-            visited
-            | excluded
-            | {
-                id(parameter)
-                for parameter in node.parameters()
-                if not parameter.requires_grad
-            }
-        )
+        initializer.initialized_parameter_ids.update(visited, excluded)
         with isolated_initialization(node.initialization_seed):
             initializer.initialize()
         visited.update(id(p) for p in node.parameters() if id(p) not in excluded)

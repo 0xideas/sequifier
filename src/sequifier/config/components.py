@@ -119,6 +119,8 @@ class IngestionComponentBase(ConfigModel):
             values.pop("initialization_seed", None)
         if values.get("type") == "composite" and values.get("output_dim") is None:
             values.pop("output_dim", None)
+        if values.get("shared_encoder") is None:
+            values.pop("shared_encoder", None)
         return values
 
 
@@ -531,7 +533,7 @@ class StructuredIngestionConfig(IngestionComponentBase):
 
 
 class ImageEncoderConfig(ConfigModel):
-    type: Literal["resnet", "frozen"] = "resnet"
+    type: Literal["resnet", "pretrained", "frozen"] = "resnet"
     spatial_pool_size: int = Field(default=1, gt=0)
     depth: Literal[18, 34, 50, 101, 152] = 18
     block: Literal["basic", "bottleneck"] | None = None
@@ -545,18 +547,18 @@ class ImageEncoderConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_encoder(self):
-        if self.type == "frozen":
+        if self.type in {"pretrained", "frozen"}:
             allowed = {
                 "resnet18": {"IMAGENET1K_V1"},
                 "resnet50": {"IMAGENET1K_V1", "IMAGENET1K_V2"},
             }
             if self.weights not in allowed[self.model]:
                 raise ValueError(
-                    f"Frozen {self.model} requires an explicit weight version from "
+                    f"{self.type.capitalize()} {self.model} requires an explicit weight version from "
                     f"{sorted(allowed[self.model])}"
                 )
             if (
-                self.spatial_pool_size != 1
+                (self.type == "frozen" and self.spatial_pool_size != 1)
                 or self.block is not None
                 or self.layers is not None
                 or self.groups != 1
@@ -564,10 +566,12 @@ class ImageEncoderConfig(ConfigModel):
                 or any(self.replace_stride_with_dilation)
             ):
                 raise ValueError(
-                    "Frozen backbones use the published architecture unchanged"
+                    f"{self.type.capitalize()} backbones use the published architecture unchanged"
                 )
         elif self.weights is not None:
-            raise ValueError("Trainable ResNet initialization uses weights: null")
+            raise ValueError(
+                "Use type 'pretrained' to fine-tune published ResNet weights"
+            )
         if (self.block is None) != (self.layers is None):
             raise ValueError("Custom ResNet requires both block and four stage depths")
         if self.layers is not None and any(depth <= 0 for depth in self.layers):
@@ -593,6 +597,7 @@ class ImageIngestionConfig(IngestionComponentBase):
     views: list[str] = Field(..., min_length=1)
     output_dim: int = Field(..., gt=0)
     encoder: ImageEncoderConfig = Field(default_factory=ImageEncoderConfig)
+    shared_encoder: str | None = Field(default=None, min_length=1)
     frame_pooling: Literal["mean", "attention"] = "mean"
     view_merge: Literal["mean", "concat"] = "concat"
 

@@ -441,7 +441,7 @@ ingestion:
     - type: images
       views: [camera]
       output_dim: 128
-      encoder: {type: resnet, depth: 18}
+      encoder: {type: pretrained, model: resnet18, weights: IMAGENET1K_V1}
     - type: passthrough
       columns: [current_x, current_y]
       output_dim: 128
@@ -1182,8 +1182,21 @@ images remain available as static context.
 The trainable `resnet` supports depths 18, 34, 50, 101, and 152, or a custom
 `block` (`basic` or `bottleneck`) with four `layers` depths. Bottleneck models
 also support `groups`, `width_per_group`, and `replace_stride_with_dilation`.
-Trainable ResNets use per-image group normalization so later frames cannot
+These networks start from scratch with per-image group normalization so later frames cannot
 affect earlier image embeddings during causal training.
+
+Use `encoder: {type: pretrained, model: resnet18, weights: IMAGENET1K_V1}`
+to fine-tune TorchVision weights. This trains the convolutions, BatchNorm
+affine parameters and output projection. BatchNorm uses the published running
+statistics to keep each frame independent. The image source controls resize
+and crop, including 96 × 96 inputs. Both `resnet18` and `resnet50` support
+V1 weights, and `resnet50` also supports `IMAGENET1K_V2`.
+
+To share a backbone and projection across multiple `images` components in
+one interface, give them the same `shared_encoder` name, `encoder` settings
+and `output_dim`. Each component retains its own view embeddings, frame
+pooling and merge. Omitting `shared_encoder` creates independent encoders.
+
 The `frozen` encoder supports TorchVision `resnet18` and `resnet50` with
 an explicit weight version. Its backbone stays frozen and in evaluation mode;
 its output projection trains. The default image size and normalization match

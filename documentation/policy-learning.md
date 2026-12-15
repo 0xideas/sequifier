@@ -30,8 +30,9 @@ on optimizer steps; plateau/compound schedulers are unsupported. `OneCycleLR.tot
 an explicitly supplied value must match that budget. Unknown roles fail validation.
 
 Imitation learning, DPO and GRPO default to `batch_size: 32` and `accumulation_batches: 1`.
-Accumulation uses actual example counts, including partial batches. Network
-stochastic layers are disabled while gradients remain enabled.
+Accumulation uses actual example counts, including partial batches. Imitation
+learning enables configured dropout during optimization and switches to evaluation
+mode for validation. DPO and GRPO keep stochastic layers disabled during optimization.
 
 For causal imitation learning with an end-of-history action binding, `batch_size` counts
 history windows. Each forward scores the recorded joint action at every

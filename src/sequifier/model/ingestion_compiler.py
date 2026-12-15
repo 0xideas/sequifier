@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import torch
@@ -66,6 +66,7 @@ class IngestionBuildContext:
     max_concat_tensors: int
     add_ingestion_position: bool
     load_pretrained: bool
+    image_encoders: dict[str, Any] = field(default_factory=dict)
 
     @property
     def position_capacity(self) -> int:
@@ -347,6 +348,8 @@ def resolve_ingestion_plan(
     if layouts is None:
         layouts = DepthLayoutRegistryModel()
 
+    shared_encoders = {}
+
     def resolve_group(config, index, group, path):
         width = architecture.model_dim
         if isinstance(group, list):
@@ -450,6 +453,13 @@ def resolve_ingestion_plan(
                     "is incompatible with causal attention"
                 )
         columns, layout = handler.resolve_columns(hparams, config, root)
+        if config.type == "images" and config.shared_encoder is not None:
+            key = config.shared_encoder
+            signature = (config.encoder, config.output_dim)
+            if shared_encoders.setdefault(key, signature) != signature:
+                raise ValueError(
+                    f"{path}: shared_encoder {key!r} requires matching encoder and output_dim"
+                )
         _validate_ingestion_columns(hparams, path, columns)
         if config.type != "depth_transformer" and any(
             layouts.is_deep_column(c) for c in columns
@@ -637,12 +647,17 @@ def _image_columns(hparams, config, allow_default_columns):
 def _build_image_handler(branch, context):
     from sequifier.model.images import ImageFeatureIngestion
 
-    return ImageFeatureIngestion(
+    key = branch.config.shared_encoder
+    module = ImageFeatureIngestion(
         branch.config,
         context.position_capacity,
         context.add_ingestion_position,
         context.load_pretrained,
+        shared_encoder=context.image_encoders.get(key),
     )
+    if key is not None:
+        context.image_encoders[key] = module.encoder.encoder
+    return module
 
 
 def _depth_columns(hparams, config, allow_default_columns):
@@ -759,6 +774,9 @@ def compile_feature_ingestion(
         seed = branch.config.initialization_seed
         if seed is not None:
             inherited_seed, path = seed, ()
+        elif branch.config.type == "images" and branch.config.shared_encoder:
+            # Aliases inherit one deterministic seed regardless of their group index.
+            path = ("shared_encoder", branch.config.shared_encoder)
         if branch.config.type == "horizontal" and len(branch.children) == 1:
             # Preserve a single component's ordinary seed and parameter names.
             module = build(branch.children[0], inherited_seed, path)
