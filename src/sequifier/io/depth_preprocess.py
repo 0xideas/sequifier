@@ -520,7 +520,9 @@ class DepthFitPlan:
                     )
                 if fitting:
                     types = _observation_types(frame, [name], self.configured_types)
-                    frame = cast_input_columns(frame, [name], types)
+                    frame = cast_input_columns(
+                        frame, [name], types, self.rules.discretization
+                    )
                     features.observe(frame, [name], self.rules)
         return features
 
@@ -982,6 +984,7 @@ def preprocess_depth(owner, selected_columns):
         owner.cardinality_config,
         config.categorical_columns,
         config.real_columns,
+        owner.discretization,
     )
     fit_end = {}
     if existing is None:
@@ -1029,7 +1032,12 @@ def preprocess_depth(owner, selected_columns):
     if fitted is None:
         id_maps, stats = features.finish(rules)
         fitted = FittedColumns.resolve(
-            columns, id_maps, stats, schema_types, types=owner.config.column_data_types
+            columns,
+            id_maps,
+            stats,
+            schema_types,
+            types=owner.config.column_data_types,
+            discretization=rules.discretization,
         )
         if set(columns) - set(fitted.col_types):
             raise ValueError("Column dtypes must cover selected features")

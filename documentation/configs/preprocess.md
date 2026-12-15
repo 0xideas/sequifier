@@ -181,6 +181,7 @@ indexes remains readable through a worker-local scan.
 | `categorical_columns` | `list[str]` | No | `null` | Explicitly classify supported discrete processed columns as categorical instead of relying on dtype inference. Undeclared columns retain dtype-based inference. Columns cannot also appear in `real_columns`. When `column_data_types` is set, these columns must use an integer output dtype. |
 | `real_columns` | `list[str]` | No | `null` | Explicitly classify processed numeric columns as real-valued. This is useful for integer-valued amounts, counts, and epoch timestamps that must retain ordinal meaning. Undeclared columns retain dtype-based inference. Columns cannot also appear in `categorical_columns`. When `column_data_types` is set, these columns must use a floating-point output dtype. |
 | `cardinality_config` | `dict[str, object]` | No | `{}` | Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See [Categorical cardinality and hashing](#4-categorical-cardinality-and-hashing). |
+| `discretization_config` | `dict[str, object]` | No | `{}` | Convert numeric features into categorical bins using [fixed thresholds](#discretizing-numeric-features). |
 | `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
 | `normalize_real_columns` | `bool` | No | `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
@@ -382,6 +383,43 @@ to the split end, then steps backward by
 `prediction_alignment_steps` consecutive prediction groups. When the split
 length is not divisible by this spacing, the first window includes positions
 before the split; those predictions are masked.
+
+### Discretizing numeric features
+
+Use `discretization_config` to replace a numeric measurement with a categorical
+feature of the same name. For example, the following transaction data uses
+dollars for `amount` and seconds for `elapsed`.
+
+```yaml
+discretization_config:
+  amount: {thresholds: [10, 50, 100, 500, 1000, 5000]}
+  elapsed: {thresholds: [0.5, 1, 60, 3600]}
+```
+
+Each threshold starts a new bin. An amount below 10 maps to `[bin:0]`,
+10 through values below 50 map to `[bin:1]`, and 5000 or more maps to
+`[bin:6]`. Every bin gets its own ID even if it is empty in training.
+Decoding returns a bin label. To retain the original value as a separate
+feature, copy it to a second source column before preprocessing.
+
+- Provide a nonempty, strictly increasing list of finite numbers in the
+  source units. Comparisons use the original integer or floating-point
+  values before any output cast. Neither normalization setting affects bins.
+- Select the feature as usual. The rule implies categorical output, so
+  listing the feature in `categorical_columns` is optional. When selecting
+  static features explicitly, include it in `static_categorical_columns`.
+  Depth features use the same rule for each occupied slot.
+- Remove the feature from `real_columns` or `static_real_columns`. It cannot
+  also use `cardinality_config` or `use_precomputed_maps`. The output dtype
+  defaults to `Int64`. Any override must be an integer type large enough
+  for all bins and the reserved IDs.
+
+Preprocessing saves the thresholds in dataset metadata. When reusing
+`metadata_config_path`, omit the rules or supply the same partition.
+Exported models reuse the saved thresholds for fresh raw inputs. For a
+prediction target, use a categorical loss such as `CrossEntropyLoss`.
+To represent each transaction field as a separate token, see
+[horizontal feature groups](train.md#horizontal-feature-groups).
 
 ### 4. Categorical cardinality and hashing
 

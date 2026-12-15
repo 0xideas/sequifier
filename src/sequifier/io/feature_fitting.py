@@ -14,6 +14,7 @@ import polars as pl
 from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
+from sequifier.config.discretization import DiscretizationRule
 from sequifier.helpers import (
     is_float_dtype_name,
     is_integer_dtype_name,
@@ -255,6 +256,7 @@ class FittingRules:
     cardinality: dict = field(default_factory=dict)
     categorical: list[str] | None = None
     real: list[str] | None = None
+    discretization: dict[str, DiscretizationRule] = field(default_factory=dict)
 
 
 @dataclass
@@ -287,6 +289,8 @@ class FeatureStatistics:
         if data.is_empty():
             return
         for name in columns:
+            if name in rules.discretization:
+                continue
             values = data[name]
             dtype = values.dtype
             categorical = dtype.is_integer() or dtype in (
@@ -374,6 +378,7 @@ def cast_input_columns(
     data: pl.DataFrame,
     data_columns: list[str],
     column_data_types: dict[str, str] | None,
+    discretization: Mapping | None = None,
 ) -> pl.DataFrame:
     """Cast input columns early when the requested type defines processing semantics."""
     configured = configured_column_types(column_data_types, data_columns)
@@ -382,6 +387,8 @@ def cast_input_columns(
 
     casts = []
     for column, target_type in configured.items():
+        if discretization and column in discretization:
+            continue
         source_dtype = data.schema[column]
 
         if is_float_dtype_name(target_type):
@@ -423,9 +430,17 @@ class FittedColumns:
     n_classes: dict[str, int]
     col_types: dict[str, str]
     label_types: dict[str, str] = field(default_factory=dict)
+    discretization: dict[str, DiscretizationRule] = field(default_factory=dict)
 
     @classmethod
-    def resolve(cls, columns, maps, stats, schema, *, types=None):
+    def resolve(cls, columns, maps, stats, schema, *, types=None, discretization=None):
+        discretization = discretization or {}
+        if missing := discretization.keys() - set(columns):
+            raise ValueError(
+                f"discretization_config references unknown or unselected columns: {sorted(missing)}"
+            )
+        if discretization:
+            maps = maps | {name: rule.id_map() for name, rule in discretization.items()}
         overrides = types or {}
         types = {
             name: overrides[name]
@@ -441,7 +456,16 @@ class FittedColumns:
             ):
                 raise ValueError(f"No unmasked examples found for column {name!r}.")
         label_types = {name: categorical_label_type(schema[name]) for name in maps}
-        return cls(columns, maps, stats, vocabulary_sizes(maps), types, label_types)
+        label_types.update(dict.fromkeys(discretization, "str"))
+        return cls(
+            columns,
+            maps,
+            stats,
+            vocabulary_sizes(maps),
+            types,
+            label_types,
+            discretization,
+        )
 
     @classmethod
     def from_metadata(cls, columns, metadata, *, categorical=None, real=None):
@@ -464,6 +488,12 @@ class FittedColumns:
             classes,
             types,
             selected(metadata.get("categorical_label_types", {})),
+            {
+                name: DiscretizationRule.model_validate(rule)
+                for name, rule in selected(
+                    metadata.get("discretization_config", {})
+                ).items()
+            },
         )
 
         for name in categorical or ():
@@ -484,6 +514,10 @@ class FittedColumns:
 
     def column_transform(self, name, raw_dtype, normalize, cardinality):
         dtype = self.col_types[name]
+        if name in self.discretization:
+            return FittedFeatureTransform.discretized(
+                name, dtype, raw_dtype, self.discretization[name]
+            )
         if name in self.id_maps:
             codec = CategoricalCodec(
                 self.id_maps[name], raw_dtype, cardinality.get(name)
@@ -495,7 +529,7 @@ class FittedColumns:
         )
 
     def metadata(self):
-        return {
+        metadata = {
             "id_maps": self.id_maps,
             "categorical_label_types": self.label_types,
             "n_classes": self.n_classes,
@@ -505,6 +539,11 @@ class FittedColumns:
                 for column, values in self.statistics.items()
             },
         }
+        if self.discretization:
+            metadata["discretization_config"] = {
+                name: rule.model_dump() for name, rule in self.discretization.items()
+            }
+        return metadata
 
     def transform(
         self,
@@ -517,7 +556,9 @@ class FittedColumns:
         incoming_actions=(),
         retain_mask=False,
     ):
-        data = cast_input_columns(data, self.data_columns, input_types)
+        data = cast_input_columns(
+            data, self.data_columns, input_types, self.discretization
+        )
         validate_cardinality_values(data, cardinality)
         schema = data.schema
         mask = None
@@ -580,7 +621,8 @@ class FeatureDecoder:
             self.tokens[name] = SPECIAL_TOKEN_LABELS.union(
                 label
                 for label in metadata.id_maps[name]
-                if hashing and is_hash_bucket_label(label)
+                if name in metadata.discretization_config
+                or (hashing and is_hash_bucket_label(label))
             )
 
         # Compare in storage space so rounding a normalized zero cannot turn it

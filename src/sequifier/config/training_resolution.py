@@ -530,6 +530,11 @@ def _history_initialized_metadata(config, name, binding, source, storage, settin
         ("n_classes", metadata.n_classes, source.n_classes),
         ("id_maps", metadata.id_maps, source.id_maps),
         (
+            "discretization_config",
+            metadata.discretization_config,
+            source.discretization_config,
+        ),
+        (
             "categorical_label_types",
             metadata.categorical_label_types,
             source.categorical_label_types,

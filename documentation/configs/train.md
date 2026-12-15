@@ -1474,8 +1474,10 @@ unused slots with an explicit padding category.
 For BERT objectives, autoregressive transformer targets must not include `mask`
 in `categorical_decoder_special_tokens`. Inference excludes mask predictions,
 which would invalidate the prefix used to generate later targets. The default
-decoder vocabulary includes `other` and excludes `mask`. Configure an explicit
-empty token list for a categorical target to exclude `other` as well.
+decoder vocabulary includes `other` and excludes `mask`. For
+[discretized targets](preprocess.md#discretizing-numeric-features), the
+default vocabulary contains only the bins because they cover every finite
+value. An explicit special-token list overrides either default.
 
 Initialization overrides inherit per semantic group and per weight/bias target.
 A child overrides only the targets it specifies; `preserve` keeps the constructed

@@ -20,6 +20,7 @@ from sequifier.config.composition import (
     merge_config_fragments,
 )
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
+from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
 from sequifier.config.naming import ConfigModel
 from sequifier.config.sequence_import_config import (
@@ -182,6 +183,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     process_by_file: bool = True
 
     use_precomputed_maps: Optional[list[str]] = None
+    discretization_config: dict[str, DiscretizationRule] = Field(default_factory=dict)
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
     metadata_config_path: Optional[str] = None
     mask_column: Optional[str] = None
@@ -344,9 +346,46 @@ class PreprocessorModel(SequencePreprocessingSettings):
             ),
         )
 
+    def validate_discretization(self, rules):
+        if not rules:
+            return
+        from sequifier.config.column_names import INCOMING_ACTION_PRESENT
+        from sequifier.io.sample_order import curriculum_columns
+
+        validate_column_names(rules, "discretization_config")
+        excluded = {
+            "",
+            INCOMING_ACTION_PRESENT,
+            self.mask_column,
+            self.time_alignment_column,
+            self.split_column,
+            *self.indexed_passthrough,
+            *curriculum_columns(self.curriculum_column),
+            *(layout.position_column for _, layout in self.depth_layouts.items()),
+        }
+        if invalid := excluded.intersection(rules):
+            raise ValueError(
+                f"discretization_config requires feature columns: {sorted(invalid)}"
+            )
+        for field in (
+            "real_columns",
+            "static_real_columns",
+            "cardinality_config",
+            "use_precomputed_maps",
+        ):
+            if overlap := set(getattr(self, field) or ()).intersection(rules):
+                raise ValueError(
+                    f"discretization_config conflicts with {field}: {sorted(overlap)}"
+                )
+        for name, rule in rules.items():
+            rule.validate_output(
+                name, (self.column_data_types or {}).get(name, "Int64")
+            )
+
     @model_validator(mode="after")
     @beartype
     def validate_preprocessing_settings(self) -> "PreprocessorModel":
+        self.validate_discretization(self.discretization_config)
         categorical = set(self.categorical_columns or [])
         real = set(self.real_columns or [])
         declared = categorical | real
@@ -365,6 +404,18 @@ class PreprocessorModel(SequencePreprocessingSettings):
             self.static_categorical_columns
         )
         if self.selected_columns is not None:
+            # Inferred static fields are known only after reading the source.
+            if not (
+                self.static_data_path
+                or self.read_format == "sequence"
+                or self.preprocessing_data_path.lower().endswith(".json")
+            ):
+                if missing := self.discretization_config.keys() - set(
+                    self.selected_columns
+                ):
+                    raise ValueError(
+                        f"discretization_config columns must be selected: {sorted(missing)}"
+                    )
             unselected_cardinality = temporal_limits - set(self.selected_columns)
             if unselected_cardinality:
                 raise ValueError(

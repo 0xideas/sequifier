@@ -63,6 +63,7 @@ def _history_contract(config, interface_name):
                 "column_data_types": interface.column_data_types.get(column),
                 "n_classes": interface.n_classes.get(column),
                 "id_maps": interface.id_maps.get(column),
+                "discretization_config": interface.discretization_config.get(column),
                 "categorical_hashing": interface.categorical_hashing.get(column),
                 "selected_columns_statistics": interface.selected_columns_statistics.get(
                     column

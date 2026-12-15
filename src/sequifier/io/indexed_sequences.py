@@ -293,6 +293,7 @@ class IndexedSequenceWriter:
             "categorical_label_types",
             "n_classes",
             "cardinality_config",
+            "discretization_config",
             "selected_columns_statistics",
         ):
             metadata[field] = {
@@ -500,6 +501,8 @@ class IndexedView:
     def scan_static(self):
         if self.buffered_static is not None:
             return self.buffered_static.lazy()
+        if self.static_path is None:
+            raise ValueError(f"{self.path}: no static feature table")
         return pl.scan_parquet(self.static_path)
 
     def image_store(self, sources=None, prefix=None, *, project_root=None):

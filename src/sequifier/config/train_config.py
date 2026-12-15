@@ -839,7 +839,12 @@ def _resolve_interface(
         )
     n_classes = features.n_classes
     categorical_decoder_special_tokens = {
-        column: list(spec.categorical_decoder_special_tokens.get(column, ["other"]))
+        # Fixed bins cover every finite measurement, including both tails.
+        column: list(
+            spec.categorical_decoder_special_tokens.get(
+                column, [] if column in features.discretization_config else ["other"]
+            )
+        )
         for column in categorical_targets
     }
     target_decoder_ids = resolve_categorical_decoder_ids(
@@ -1138,6 +1143,7 @@ _INLINE_METADATA_KEYS = {
     "n_classes",
     "id_maps",
     "categorical_label_types",
+    "discretization_config",
     "special_token_ids",
     "selected_columns_statistics",
     "normalize_real_columns",
@@ -1190,6 +1196,7 @@ def _inline_metadata(
             "preconditioning_image": values.get("preconditioning_image"),
             "n_classes": values.get("n_classes", {}),
             "id_maps": values.get("id_maps", {}),
+            "discretization_config": values.get("discretization_config", {}),
             "categorical_label_types": values.get("categorical_label_types", {}),
             "special_token_ids": values.get(
                 "special_token_ids", SPECIAL_TOKEN_IDS.ids_by_label

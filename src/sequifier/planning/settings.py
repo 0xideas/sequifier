@@ -40,6 +40,7 @@ OPAQUE_FIELDS = {
     "environment_kwargs",
     "selected_columns_statistics",
     "cardinality_config",
+    "discretization_config",
     "adapter_kwargs",
     "kwargs",
     "class_share_log_columns",
