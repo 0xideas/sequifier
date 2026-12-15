@@ -971,7 +971,11 @@ def infer_generative(config, inferer, data, column_data_types):
                 decoder_ids = inferer.target_decoder_ids.get(
                     target_column, range(probs[target_column].shape[-1])
                 )
-                labels = [inferer.index_map[target_column][i] for i in decoder_ids]
+                labels = (
+                    [inferer.index_map[target_column][i] for i in decoder_ids]
+                    if inferer.decode_categories
+                    else decoder_ids
+                )
                 values = probs[target_column]
                 if values.ndim == 3:
                     layout = config.dataset_metadata.depth_layouts.layout_for_column(
@@ -981,11 +985,7 @@ def infer_generative(config, inferer, data, column_data_types):
                         raise ValueError(
                             f"Depth probabilities require a layout for {target_column}"
                         )
-                    labels = [
-                        f"{label}[{i + layout.position_base}]"
-                        for i in range(layout.max_depth_length)
-                        for label in labels
-                    ]
+                    labels = layout.output_names(labels)
                     values = values.reshape(len(values), -1)
                 tables[target_column] = probability_table(labels, values)
 
@@ -1012,9 +1012,8 @@ def infer_generative(config, inferer, data, column_data_types):
             >= 0
         )
         values = preds[target].reshape(-1, layout.max_depth_length)
-        for slot in range(layout.max_depth_length):
-            position = slot + layout.position_base
-            columns[f"{target}[{position}]"] = _nullable_prediction_column(
+        for slot, name in enumerate(layout.output_names([target])):
+            columns[name] = _nullable_prediction_column(
                 values[:, slot], occupied[:, slot]
             )
 

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+from bisect import bisect_left
 from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -2482,32 +2483,22 @@ def get_batch_limits(
 
         sequence_boundaries = np.array(new_boundaries)
 
-    interior_boundaries = sequence_boundaries[1:-1]
-    ideal_limits = np.linspace(0, data.shape[0], n_batches + 1)[1:-1]
-
-    selected_boundaries: list[int] = []
-    previous_boundary = 0
-    for batch_index, ideal_limit in enumerate(ideal_limits):
-        remaining_boundaries_needed = len(ideal_limits) - batch_index - 1
-        candidates = [
-            int(boundary)
-            for boundary in interior_boundaries
-            if boundary > previous_boundary
-            and (data.shape[0] - boundary) >= remaining_boundaries_needed
-        ]
-        if not candidates:
-            raise ValueError(
-                "Cannot create requested non-empty batches without splitting a sequence."
-            )
-
-        selected_boundary = min(
-            candidates,
-            key=lambda boundary: abs(boundary - ideal_limit),
-        )
-        selected_boundaries.append(selected_boundary)
-        previous_boundary = selected_boundary
-
-    limits = [0, *selected_boundaries, data.shape[0]]
+    limits = [0]
+    available = sequence_boundaries[1:]
+    ideal_limits = np.linspace(0, data.height, n_batches + 1)[1:-1]
+    for batch, target in enumerate(ideal_limits, start=1):
+        # Reserve one end boundary for each remaining batch.
+        remaining = n_batches - batch
+        candidates = available[:-remaining]
+        index = bisect_left(candidates, target)
+        if index and (
+            index == len(candidates)
+            or target - candidates[index - 1] <= candidates[index] - target
+        ):
+            index -= 1
+        limits.append(int(candidates[index]))
+        available = available[index + 1 :]
+    limits.append(data.height)
     return list(zip(limits[:-1], limits[1:]))
 
 

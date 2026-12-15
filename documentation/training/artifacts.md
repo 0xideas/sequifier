@@ -276,7 +276,8 @@ can place stored windows just one item apart to cover the end of a sequence.
 With `output.output_probabilities` enabled, each categorical target has a
 separate table under
 `outputs/predictions/<model>/probabilities/<target>/part-NNN.<format>`.
-Columns are decoded class labels. For a categorical policy, sum the logs of
+Columns use class labels by default. Forecasts with `output.decode_categories: false`
+use global category IDs in decoder order. For a categorical policy, sum the logs of
 the selected actions' conditional probabilities to recover the joint log
 probability. Policies with any real action also write `action_log_probability`
 in the prediction table to include the continuous density terms.

@@ -753,16 +753,13 @@ class IndexedView:
             first = record["position"]
             end = first + record["length"]
             latest = end - context
-            if right_edge:
+            # Only observed forecasts need room for a target after the input.
+            if forecast and not right_edge:
+                latest -= offset
+            if right_edge or latest < first:
                 starts = (latest,)
             else:
-                latest -= offset
-                if latest < first:
-                    starts = (latest,)
-                else:
-                    starts = range(
-                        first + (latest - first) % stride, latest + 1, stride
-                    )
+                starts = range(first + (latest - first) % stride, latest + 1, stride)
             for index, start in enumerate(starts):
                 yield {
                     "sequence": int(sequence),

@@ -1034,6 +1034,24 @@ class ResolvedInferenceConfig(
         return self.window_stride or self.context_length
 
     @model_validator(mode="after")
+    def validate_forecast_columns(self):
+        layouts = self.dataset_metadata.depth_layouts
+        if self.task != "forecast" or not layouts:
+            return self
+        targets = set(self.target_columns)
+        scalars = targets.difference(layouts.column_to_layout)
+        for name, layout in layouts.items():
+            deep = targets.intersection(layout.columns)
+            if not deep or not scalars:
+                continue
+            if conflicts := scalars.intersection(layout.output_names(deep)):
+                raise ValueError(
+                    f"Depth layout {name!r} conflicts with scalar targets "
+                    f"on output columns {sorted(conflicts)}"
+                )
+        return self
+
+    @model_validator(mode="after")
     def validate_generation_contract(self):
         if self.generation_steps is None:
             return self

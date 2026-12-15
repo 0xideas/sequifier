@@ -209,7 +209,7 @@ stored folder window if the remaining layout and semantics match.
 | --- | --- | --- |
 | `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. Empty results produce no table. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
-| `output.decode_categories` | `true` | Decode categorical predictions to their labels. [Discretized features](preprocess.md#discretizing-numeric-features) return bin labels such as `[bin:1]`. |
+| `output.decode_categories` | `true` | Use class labels for categorical predictions and probability headers. Set to `false` to use global category IDs for both. [Discretized features](preprocess.md#discretizing-numeric-features) decode to bin labels such as `[bin:1]`. |
 | `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
 | `infer_with_dropout` | `false` | Enable dropout at inference; ONNX also requires dropout-preserving export. |
 | `run.reproducibility.enforce_determinism` | `false` | Request deterministic PyTorch algorithms. |
@@ -328,6 +328,11 @@ input; it is independent of the model artifact extension. Deep inputs retain
 symbolic batch size with fixed temporal/depth capacities, including a partial
 last batch. Legacy static graphs repeat features and masks together and trim
 synthetic outputs. Empty input chunks do not invoke ONNX Runtime.
+
+Depth forecasts produce one column per slot, starting at `position_base`.
+For example, a two-slot target `price` with a zero base produces `price[0]`
+and `price[1]`. Sequifier rejects a scalar target with either of those names
+in the same forecast.
 
 New ONNX graphs have a fixed dropout mode:
 
@@ -482,7 +487,9 @@ choose the actor on a multi-interface model.
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
-data. Supply prior items when a new batch contains only a sequence fragment.
+data. For fresh embeddings, the last window ends at the newest observation
+even when the model predicts a future target. Supply prior items when a new
+batch contains only a sequence fragment.
 
 ## Repeating an inference command
 
