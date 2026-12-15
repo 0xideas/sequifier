@@ -1,5 +1,6 @@
 """Device transfer and collation for records of named or optional tensors."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import TypeVar, cast
 
@@ -68,8 +69,12 @@ class TensorRecord:
         return cast(Record, _map_tensors(self, lambda value: value.pin_memory()))
 
 
-def collate_tensor_records(values):
-    """Concatenate corresponding tensors, rejecting inconsistent record schemas."""
+def collate_tensor_records(values: Sequence[Record]) -> Record:
+    """Concatenate matching records while preserving their concrete type."""
+    return cast(Record, _collate(values))
+
+
+def _collate(values):
     if not values:
         raise ValueError("cannot collate empty tensor records")
     first = values[0]
@@ -80,16 +85,11 @@ def collate_tensor_records(values):
     if isinstance(first, dict):
         if any(value.keys() != first.keys() for value in values):
             raise ValueError("tensor records must share feature and metadata schemas")
-        return {
-            key: collate_tensor_records([value[key] for value in values])
-            for key in first
-        }
+        return {key: _collate([value[key] for value in values]) for key in first}
     if isinstance(first, TensorRecord):
         return type(first)(
             **{
-                field.name: collate_tensor_records(
-                    [vars(value)[field.name] for value in values]
-                )
+                field.name: _collate([vars(value)[field.name] for value in values])
                 for field in fields(first)
             }
         )

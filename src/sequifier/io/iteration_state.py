@@ -78,10 +78,3 @@ def resolve_resume_worker(
 
     logical_worker_id = (worker_id + start_worker) % num_workers
     return logical_worker_id, skips[logical_worker_id]
-
-
-@beartype
-def skip_samples_for_batches(
-    skip_batches: int, batch_size: int, total_samples: int
-) -> int:
-    return min(max(0, int(skip_batches)) * int(batch_size), max(0, int(total_samples)))
