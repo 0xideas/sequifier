@@ -2398,20 +2398,12 @@ def _process_batches_single_file(
     sequence_count = len(_sequence_run_bounds(data)[0])
     maximum_batches = data.height if config.allow_sequence_splitting else sequence_count
     num_workers = min(num_workers, maximum_batches)
-    if (
-        not config.normalize_on_all_data
-        and config.allow_sequence_splitting
-        and config.split_method == "within_sequence"
-        and num_workers > sequence_count
-    ):
+    if config.allow_sequence_splitting and num_workers > sequence_count:
         raise ValueError(
-            "Unsafe preprocessing configuration: normalize_on_all_data=False, "
-            "allow_sequence_splitting=True, and split_method='within_sequence' "
-            "would split sequences across worker batches "
-            f"(effective num_workers={num_workers}, sequences={sequence_count}). This "
-            "would make split-0 metadata fitting disagree with the materialized "
-            "training split. Set allow_sequence_splitting=False, reduce num_workers "
-            f"to at most {sequence_count}, or set normalize_on_all_data=True."
+            "Splitting sequences across worker batches can produce invalid windows "
+            f"(effective num_workers={num_workers}, sequences={sequence_count}). "
+            "Set allow_sequence_splitting=False or reduce num_workers "
+            f"to at most {sequence_count}."
         )
     batch_limits = get_batch_limits(data, num_workers, config.allow_sequence_splitting)
     valid_batch_limits = [(s, e) for s, e in batch_limits if (e - s) > 0]
