@@ -20,6 +20,7 @@ from sequifier.planning.artifacts import (
     ProjectFiles,
     brief,
     compare_settings,
+    differences,
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
@@ -218,6 +219,9 @@ class InferenceWorkspace:
             _remove_rollout_members(installed, root)
             raise
         published([primary, *members])
+        if not replace:
+            # Drop the staging link before recording the committed manifest's ctime.
+            manifest.unlink()
         if previous:
             obsolete = {
                 self.project.path(name) for name in previous["outputs"]
@@ -309,6 +313,7 @@ def inference_workspace(
     settings = _settings(request, authored, project)
     reason = "no previous execution"
     warnings = ()
+    inputs = None
     if previous and preview:
         from sequifier.config.command_ownership import bind_request_seed
         from sequifier.config.inference_request import REQUESTS
@@ -325,13 +330,21 @@ def inference_workspace(
 
         reason, warnings = compare_settings(previous["settings"], settings, replay)
         if not reason:
-            changes = input_changes(
-                project, previous["inputs"], observed_inputs(project, previous)
-            )
+            inputs = observed_inputs(project, previous)
+            changes = input_changes(project, previous["inputs"], inputs)
             if changes:
                 reason = f"input changed: {brief(changes)}"
-        reason = reason or "explicit inference invocation"
-    decision = Decision("run " + request.task, reason, warnings=warnings)
+        if lineage and not replace and not reason:
+            outputs = previous["outputs"]
+            # A complete publication must also have recorded the primary result.
+            current = project.inventory([primary, *outputs])
+            if changes := differences(outputs, current):
+                reason = f"output missing or changed: {brief(changes)}"
+    decision = Decision(
+        "run " + request.task,
+        reason or "explicit inference invocation",
+        warnings=warnings,
+    )
     if replace and existing:
         decision = Decision(
             "replace", f"replace outputs owned by {config_path} and run inference"
@@ -365,16 +378,11 @@ def inference_workspace(
             destination=primary,
             declared=declared,
         )
-        if (
-            previous
-            and existing
-            and not replace
-            and reason == "explicit inference invocation"
-        ):
+        if previous and existing and not replace and not reason:
             decision = Decision("skip", warnings=warnings)
-        if previous and "bindings" in previous:
+        if inputs is None and previous and "bindings" in previous:
             inputs = observed_inputs(project, previous)
-        else:
+        if inputs is None:
             from sequifier.config.infer_config import _resolve_inference_request
 
             config = _resolve_inference_request(request, config_path)

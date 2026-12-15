@@ -295,7 +295,7 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
         details.append(
             "dataset.json, items-*.parquet and optional static or media files"
         )
-    if windows:
+    if windows and isinstance(config, PreprocessorModel):
         details.append("metadata.json and optional static or media files")
         details.append(
             "Split files "
@@ -501,8 +501,6 @@ def reconcile(
             "seed": reproducibility.seed if reproducibility else None,
             "inputs": inputs,
         }
-        if decision.warnings and saved:
-            record["settings"] = dict(saved["settings"])
         record["settings"]["resolved"] = portable_settings(
             config.model_dump(mode="json"), project
         )

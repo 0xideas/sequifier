@@ -404,6 +404,10 @@ class ResolvedDatasetPart(ConfigModel):
 class ResolvedDatasetTrainingSpec(ConfigModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
+    # The role-sorted parts can include members of incomplete, unused views.
+    # Retain their original order for comparisons when extending this request.
+    _declared_parts: tuple[str, ...] = PrivateAttr(default=())
+
     name: str
     model_interface: str
     storage: ResolvedInterfaceStorage | None = None
@@ -908,6 +912,31 @@ def _resolve_interface(
     )
 
 
+def supervised_part_usage(phases):
+    """Derive loader roles and generation horizons for the given phases."""
+    roles_by_part = {}
+    horizons_by_part: dict[tuple[str, str], int] = {}
+    for phase in phases:
+        if isinstance(phase, ResolvedTrainingPhase):
+            for name, part, role in phase.part_roles():
+                roles_by_part.setdefault((name, part), set()).add(role)
+                if steps := phase.learning.generation_steps:
+                    horizons_by_part[name, part] = max(
+                        steps, horizons_by_part.get((name, part), 0)
+                    )
+    return roles_by_part, horizons_by_part
+
+
+def ordered_parts(dataset_name, parts, roles_by_part):
+    """Prefer training layouts, preserving declaration order within each role."""
+
+    def role_order(name):
+        roles = roles_by_part.get((dataset_name, name), ())
+        return 0 if "training" in roles else 1 if roles else 2
+
+    return sorted(parts, key=role_order)
+
+
 @beartype
 def resolve_supervised_datasets(
     config,
@@ -922,16 +951,7 @@ def resolve_supervised_datasets(
     """Resolve prepared dataset parts and their model compatibility contracts."""
     from sequifier.io.indexed_sequences import prepared_split_form
 
-    roles_by_part = {}
-    horizons_by_part: dict[tuple[str, str], int] = {}
-    for phase in phases:
-        if isinstance(phase, ResolvedTrainingPhase):
-            for name, part, role in phase.part_roles():
-                roles_by_part.setdefault((name, part), set()).add(role)
-                if steps := phase.learning.generation_steps:
-                    horizons_by_part[name, part] = max(
-                        steps, horizons_by_part.get((name, part), 0)
-                    )
+    roles_by_part, horizons_by_part = supervised_part_usage(phases)
     resolved_datasets: dict[str, ResolvedDatasetTrainingSpec] = {}
     inputs_by_interface = {}
 
@@ -949,14 +969,9 @@ def resolve_supervised_datasets(
         first_metadata = None
         first_layout: StoredWindowLayout | None = None
 
-        # Select the representative storage layout from training before ancillary views.
-        def role_order(item):
-            roles = roles_by_part.get((dataset_name, item[0]), ())
-            return 0 if "training" in roles else 1 if roles else 2
-
-        for part_name, part_spec in sorted(
-            sources.view_parts[dataset_name].items(), key=role_order
-        ):
+        parts = sources.view_parts[dataset_name]
+        for part_name in ordered_parts(dataset_name, parts, roles_by_part):
+            part_spec = parts[part_name]
             ref = f"{dataset_name}.{part_name}"
             if not isinstance(part_spec, (DatasetPartSpecModel, IndexedSource)):
                 if (dataset_name, part_name) not in roles_by_part:
@@ -1082,6 +1097,9 @@ def resolve_supervised_datasets(
                 if set(sources.members[f"{dataset_name}.{name}"])
                 <= resolved_parts.keys()
             },
+        )
+        resolved_datasets[dataset_name]._declared_parts = tuple(
+            name for name in parts if name in resolved_parts
         )
 
     for phase in phases:

@@ -15,7 +15,10 @@ from sequifier.artifacts.checkpoint_envelope import (
 from sequifier.artifacts.model_artifact import ModelArtifact, ModelArtifactMetadata
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhaseCommit
 from sequifier.artifacts.reports import PhaseResult
-from sequifier.artifacts.run_checkpoint import select_run_checkpoint
+from sequifier.artifacts.run_checkpoint import (
+    load_checkpoint_for_plan,
+    select_run_checkpoint,
+)
 from sequifier.contract_versions import ContractVersions
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
@@ -26,6 +29,15 @@ from sequifier.rl.run_state import (
 )
 from sequifier.rl.selection import candidate_record
 from sequifier.runtime.plan import new_run_id
+
+
+def select_policy_checkpoint(path, config):
+    selected = select_run_checkpoint(
+        Path(config.resume.checkpoint_path or path), config.resume
+    )
+    if selected is not None:
+        return load_checkpoint_for_plan(selected, config.project_root)
+    return None
 
 
 def validate_policy_resume(config, current, saved, payload):
@@ -135,22 +147,11 @@ class RunCheckpoint:
         run_id=None,
         previous_commit=None,
         envelope=None,
-        strategy=None,
     ):
         if envelope is None:
-            path = select_run_checkpoint(
-                Path(config.resume.checkpoint_path or path), config.resume
-            )
-            if path is None:
+            envelope = select_policy_checkpoint(path, config)
+            if envelope is None:
                 return None
-            from sequifier.artifacts.extension import load_for_execution
-            from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
-
-            envelope = (
-                load_for_execution(path, config.parent, strategy)
-                if strategy is not None
-                else load_checkpoint_for_plan(path, config.project_root)
-            )
         payload = recovery_payload(envelope, "policy")
         if run_id is not None and payload["run_id"] != run_id:
             if config.resume.policy == "required":

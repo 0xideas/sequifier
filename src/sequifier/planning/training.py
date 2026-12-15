@@ -374,6 +374,9 @@ def publication_observations(config, report, selection):
                 if name in old_graphs and name not in repaired
                 else list(external_tensor_files(graph))
             )
+            if name in repaired:
+                # The graph and its tensor files were published together.
+                repaired.update(project.name(p) for p in external[graph])
     from sequifier.artifacts.dependencies import portable_groups
 
     groups = portable_groups(previous if selection is None else selection, project)
@@ -512,10 +515,18 @@ def requested_exports(config, report):
     )
 
 
-def checkpoint_mismatch(config, envelope):
+def checkpoint_mismatch(config, envelope, *, extension=0):
     kind = envelope["recovery_type"]
+    if extension and config.run_mode == "coordinated" and kind != "learning":
+        from sequifier.artifacts.extension import coordinated_prefix
+
+        coordinated_prefix(config, envelope)
+        return None
     if kind == "supervised":
-        from sequifier.artifacts.dependencies import supervised_dependencies
+        from sequifier.artifacts.dependencies import (
+            add_backbone_revision,
+            supervised_dependencies,
+        )
         from sequifier.artifacts.run_checkpoint import RunCheckpoint
         from sequifier.training.checkpoint_service import CheckpointCompatibility
         from sequifier.training.runtime import PreparedSupervisedGroup
@@ -525,6 +536,9 @@ def checkpoint_mismatch(config, envelope):
         saved = RunCheckpoint.from_state_dict(envelope)
         current = PreparedSupervisedGroup.compile(config).config
         dependencies = supervised_dependencies(config)
+        add_backbone_revision(
+            dependencies, config, saved.run_state["backbone_parent_revision_id"]
+        )
         try:
             CheckpointCompatibility().validate_for_restore(saved, current, dependencies)
         except ValueError as error:
@@ -546,42 +560,22 @@ def checkpoint_mismatch(config, envelope):
         return None
     if kind == "learning" and config.run_mode == "coordinated":
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
-        from sequifier.runtime.plan import continuation_groups
         from sequifier.training.coordinator import (
+            compile_learning_plan,
             learning_resume_settings,
             validate_learning_resume,
         )
-        from sequifier.training.phase_runners import (
-            PolicyPhaseGroup,
-            SupervisedPhaseGroup,
-            compile_phase_group,
-        )
-        from sequifier.training.rollout_sources import PendingGroup
 
-        prepared = PreparedTrainingInputs.for_run(config)
+        prepared = PreparedTrainingInputs(config.project_root)
         with prepared.run_scope():
-            groups: list[PolicyPhaseGroup | SupervisedPhaseGroup | PendingGroup] = [
-                compile_phase_group(config, phases, index, prepared)
-                for index, phases in continuation_groups(
-                    config.training_plan, group_supervised=True
-                )
-            ]
-            compiled = config.model_copy(
-                update={"training_plan": [p for group in groups for p in group.phases]}
-            )
-            if compiled._rollout_plan is not None:
-                groups.extend(
-                    PendingGroup.planned(compiled, len(compiled.training_plan))
-                )
-            budgets = [
-                phase.budget.model_dump() for group in groups for phase in group.phases
-            ]
+            compiled, _, _, budgets = compile_learning_plan(config, prepared)
             try:
                 validate_learning_resume(
                     compiled,
                     envelope["recovery"],
                     learning_resume_settings(compiled),
                     budgets,
+                    extension=extension,
                 )
             except ValueError as error:
                 return str(error)
@@ -863,6 +857,8 @@ def training_plan(config, *, inspect_finished=False):
         if count := extension_size(config, envelope):
             if changed := changed_dependencies(dependencies, selection, project):
                 raise ValueError(f"Training inputs changed: {brief(changed)}")
+            if reason := checkpoint_mismatch(config, envelope, extension=count):
+                raise ValueError(f"Cannot extend the completed plan: {reason}")
             return TrainingPlan(
                 Decision("resume", "appended phases", phase_budget(config, count))
             )

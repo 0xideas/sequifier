@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +9,7 @@ from torch import Tensor
 
 from sequifier.io.output_paths import run_manifest_path
 from sequifier.planning.artifacts import TRAINING_RECEIPT_FORMAT, ProjectFiles
-from sequifier.planning.catalog import publish, restore_training_manifest
+from sequifier.planning.catalog import publish
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -182,8 +181,12 @@ def publish_training_outputs(
 
 
 def completed_run_report(config, checkpoint, run_id, commits):
-    """Reuse a completed publication only for its validated recovery boundary."""
-    from sequifier.planning.training import load_report
+    """Reconcile the requested exports only after validating the recovery boundary."""
+    from sequifier.planning.training import (
+        load_report,
+        publication_plan,
+        repair_publication,
+    )
 
     report = load_report(config, checkpoint)
     if (
@@ -192,13 +195,13 @@ def completed_run_report(config, checkpoint, run_id, commits):
         or report["checkpoint_path"] != str(checkpoint)
         or report["phases"] != _published_phases(commits, checkpoint)
         or report["model_path"] != str(config.outputs.model_path)
-        or any(not Path(path).is_file() for path in report["exports"])
     ):
         return None
-    manifest = run_manifest_path(config)
-    if not manifest.is_file():
-        restore_training_manifest(config.project_root, manifest, report["publication"])
-    return report
+    plan = publication_plan(config, report, ())
+    if plan.decision.action == "skip":
+        return report
+    repair_publication(config, plan)
+    return load_report(config, checkpoint)
 
 
 def resolved_settings(config):

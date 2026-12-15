@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from socket import gethostname
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ import torch
 
 from sequifier.artifacts.backbone_repository import load_revision, select_revision
 from sequifier.artifacts.dependencies import add_backbone_revision, add_initialization
+from sequifier.artifacts.extension import extension_size, pin_extension
 from sequifier.artifacts.model_selection import model_selections
 from sequifier.artifacts.phase import CommittedPhases, PhaseArtifacts, PhasePublication
 from sequifier.artifacts.reports import (
@@ -34,7 +36,7 @@ from sequifier.rl.preparation import (
 from sequifier.rl.prepared_inputs import PreparedTrainingInputs
 from sequifier.rl.references import PolicyReferences
 from sequifier.rl.registry import BUILTIN_ALGORITHMS
-from sequifier.rl.run_checkpoint import RunCheckpoint
+from sequifier.rl.run_checkpoint import RunCheckpoint, select_policy_checkpoint
 from sequifier.rl.run_config import ResolvedPolicyRun
 from sequifier.rl.run_state import (
     ActorRepresentation,
@@ -220,15 +222,22 @@ def execute_policy(
     )
     plan = _plan_contract(config)
     checkpoint = Path(config.checkpoint_path)
-    recovery = RunCheckpoint.load(
-        checkpoint,
-        config,
-        plan,
-        run_id=identity.run_id if identity is not None else None,
-        previous_commit=previous_commit,
-        envelope=publication.native_resume,
-        strategy=strategy,
-    )
+    envelope = publication.native_resume
+    extending = False
+    if envelope is None:
+        envelope = select_policy_checkpoint(checkpoint, config)
+        if envelope is not None:
+            extending = bool(extension_size(config.parent, envelope))
+    recovery = None
+    if envelope is not None:
+        recovery = RunCheckpoint.load(
+            checkpoint,
+            config,
+            plan,
+            run_id=identity.run_id if identity is not None else None,
+            previous_commit=previous_commit,
+            envelope=envelope,
+        )
     resuming = recovery is not None
     terminal = recovery is not None and (
         recovery.phase_index == len(config.phases) or recovery.stopped
@@ -287,6 +296,8 @@ def execute_policy(
         representation = recovery.representation
         actor = build_actor(config, initialize=False)
         recovery.validate_actor(actor)
+        if extending:
+            pin_extension(config.parent, envelope, strategy)
         actor.transfer_report = recovery.initialization["transfer"]
         restore_policy_versions(
             actor, config.phases, [commit.result for commit in recovery.completed]
@@ -310,12 +321,15 @@ def execute_policy(
     publication_checkpoint = checkpoint
     if recovery is not None and publication.standalone and terminal:
         publication_checkpoint = Path(config.resume.checkpoint_path or checkpoint)
-        report = strategy.broadcast(
-            completed_run_report(
-                config, publication_checkpoint, recovery.run_id, recovery.completed
-            )
-            if writer
-            else None
+        report = on_writer(
+            strategy,
+            partial(
+                completed_run_report,
+                config.parent,
+                publication_checkpoint,
+                recovery.run_id,
+                recovery.completed,
+            ),
         )
         if report is not None:
             return PolicyRunResult(
