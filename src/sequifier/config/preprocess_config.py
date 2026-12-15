@@ -387,6 +387,16 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_preprocessing_settings(self) -> "PreprocessorModel":
         self.validate_discretization(self.discretization_config)
         categorical = set(self.categorical_columns or [])
+        missing = (
+            self.discretization_config.keys()
+            - categorical
+            - set(self.static_categorical_columns)
+        )
+        if missing:
+            raise ValueError(
+                "discretization_config columns must be listed in categorical_columns "
+                f"or static_categorical_columns for static features. Missing: {sorted(missing)}"
+            )
         real = set(self.real_columns or [])
         declared = categorical | real
         from sequifier.config.column_names import validate_feature_rules
@@ -404,18 +414,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
             self.static_categorical_columns
         )
         if self.selected_columns is not None:
-            # Inferred static fields are known only after reading the source.
-            if not (
-                self.static_data_path
-                or self.read_format == "sequence"
-                or self.preprocessing_data_path.lower().endswith(".json")
-            ):
-                if missing := self.discretization_config.keys() - set(
-                    self.selected_columns
-                ):
-                    raise ValueError(
-                        f"discretization_config columns must be selected: {sorted(missing)}"
-                    )
             unselected_cardinality = temporal_limits - set(self.selected_columns)
             if unselected_cardinality:
                 raise ValueError(

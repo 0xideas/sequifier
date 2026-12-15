@@ -391,6 +391,7 @@ feature of the same name. For example, the following transaction data uses
 dollars for `amount` and seconds for `elapsed`.
 
 ```yaml
+categorical_columns: [amount, elapsed]
 discretization_config:
   amount: {thresholds: [10, 50, 100, 500, 1000, 5000]}
   elapsed: {thresholds: [0.5, 1, 60, 3600]}
@@ -405,9 +406,8 @@ feature, copy it to a second source column before preprocessing.
 - Provide a nonempty, strictly increasing list of finite numbers in the
   source units. Comparisons use the original integer or floating-point
   values before any output cast. Neither normalization setting affects bins.
-- Select the feature as usual. The rule implies categorical output, so
-  listing the feature in `categorical_columns` is optional. When selecting
-  static features explicitly, include it in `static_categorical_columns`.
+- List each discretized temporal or depth feature in `categorical_columns`
+  and each discretized static feature in `static_categorical_columns`.
   Depth features use the same rule for each occupied slot.
 - Remove the feature from `real_columns` or `static_real_columns`. It cannot
   also use `cardinality_config` or `use_precomputed_maps`. The output dtype

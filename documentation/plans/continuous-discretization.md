@@ -7,6 +7,7 @@ amount bins, require no extra pass over the data, and give every dataset
 the same vocabulary even when rare values are absent from training.
 
 ```yaml
+categorical_columns: [amount]
 discretization_config:
   amount: {thresholds: [10, 50, 100, 500, 1000, 5000]}
 ```
@@ -69,8 +70,9 @@ example does not imply compatibility with NVIDIA’s tokenizer IDs or checkpoint
   preprocessing, including static features and occupied depth elements.
   Keep the existing selection rules. Exclude coordinates, control columns,
   passthrough fields and recorded actions.
-- The rule implies categorical output. An explicit categorical declaration
-  is allowed. Remove the feature from `real_columns` or `static_real_columns`.
+- Require each discretized feature in `categorical_columns` or, for static
+  features, `static_categorical_columns`. Remove the feature from
+  `real_columns` or `static_real_columns`.
   Reject conflicts with those lists, `cardinality_config` or
   `use_precomputed_maps` for the same feature. Each bin already has a fixed ID.
 - Compare values before normalization or any output cast. Default to
