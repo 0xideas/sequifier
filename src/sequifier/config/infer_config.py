@@ -854,6 +854,19 @@ def _resolve_inference_config(
         }
     )
     resolved = ResolvedInferenceConfig.model_validate(values)
+    # Resolve placement before parallel workers release the indexed view.
+    if fresh:
+        resolved._subsequence_spacing = (
+            None if resolved.fresh_right_edge else resolved.fresh_stride
+        )
+    elif (
+        resolved.generation_steps is not None
+        and indexed_view is None
+        and folder_metadata is None
+        and resolved.read_format in ("csv", "parquet")
+    ):
+        # A single tabular file supplies only the first subsequence of each sequence.
+        resolved._subsequence_spacing = None
     resolved._model = model
     resolved._indexed_view = indexed_view
     return resolved
@@ -1000,6 +1013,25 @@ class ResolvedInferenceConfig(
     _static_table: Any = PrivateAttr(default=None)
     _model: ResolvedInferenceModel = PrivateAttr()
     _indexed_view: Any = PrivateAttr(default=None)
+    # Even at the default preprocessing stride, width + 1 items give starts 0, 1.
+    _subsequence_spacing: int | None = PrivateAttr(default=1)
+
+    @property
+    def forward_forecast(self) -> bool:
+        return (
+            self.task == "forecast"
+            and get_objective_class(self.training_objective).forward_looking
+        )
+
+    @property
+    def fresh_right_edge(self) -> bool:
+        if self.fresh_prediction_positions is None:
+            return self.forward_forecast
+        return self.fresh_prediction_positions == "right_edge"
+
+    @property
+    def fresh_stride(self) -> int:
+        return self.window_stride or self.context_length
 
     @model_validator(mode="after")
     def validate_generation_contract(self):
@@ -1007,10 +1039,7 @@ class ResolvedInferenceConfig(
             return self
         if self.target_offset != 1:
             raise ValueError("Autoregressive generation requires target_offset=1")
-        if (
-            self.task != "forecast"
-            or not get_objective_class(self.training_objective).forward_looking
-        ):
+        if not self.forward_forecast:
             raise ValueError(
                 "Autoregressive generation requires a forward-looking forecast"
             )

@@ -255,12 +255,23 @@ position 7 predicts the target at position 8. BERT predictions use the
 reconstructed item's position. Embeddings use numbered vector columns and
 label the input position, or the target position on a prediction-aligned split.
 
-When several forecast or embedding windows emit the same item, Sequifier
-keeps the smallest set of extra columns that distinguishes their rows.
-`subsequenceId` identifies the stored window. `windowStartOffset` identifies
-the start of the model input within that window. If either column alone
-suffices, Sequifier keeps `subsequenceId`. Every part of a run has the same
-columns, even when the overlap spans parts. Rows stay in their original order.
+Sequifier chooses forecast and embedding identifiers from the window settings
+before writing any rows. Every part has the same columns, even for short
+sequences where the configured windows never overlap. Rows stay in their
+original order.
+
+| Window placement | Identifiers beyond `sequenceId` and `itemPosition` |
+| --- | --- |
+| Prediction-aligned split or fresh right-edge prediction | None |
+| Fresh observed positions | `subsequenceId` when a window emits more positions than the stride (default `context_length`) |
+| Unaligned prepared split | `subsequenceId` when a window emits multiple positions or `input.window_stride` fits multiple model windows inside a stored window |
+| Autoregressive generation from a single prepared CSV or Parquet file | No `subsequenceId`, since only the first stored window seeds each sequence |
+
+For prepared inputs, `windowStartOffset` also identifies the model input start
+within a stored window when multiple starts fit and their stride is shorter
+than the number of emitted positions. This count is `generation_steps` for
+autoregression and `prediction_length` otherwise. Unaligned preprocessing
+can place stored windows just one item apart to cover the end of a sequence.
 
 With `output.output_probabilities` enabled, each categorical target has a
 separate table under

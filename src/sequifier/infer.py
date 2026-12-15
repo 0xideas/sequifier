@@ -32,7 +32,6 @@ from sequifier.helpers import (
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     inference_table_writer,
-    prediction_table_writers,
     probability_table,
     publish_inference,
     table_members,
@@ -322,19 +321,20 @@ class WindowedInferenceBatch:
     window_start_offsets: torch.Tensor
     split_start_positions: torch.Tensor
     split_end_positions: torch.Tensor
-    aligned: bool = False
+    # Minimum distance between stored starts, or None for disjoint outputs.
+    subsequence_spacing: int | None = 1
     stride: int | None = None
 
     def output_coordinates(self, positions, valid, length):
-        """Carry window identifiers to the writer only where outputs can overlap."""
+        """Include only identifiers needed by the configured window placement."""
         rows = np.flatnonzero(valid) // length
         coordinates = {"sequenceId": self.sequence_ids.numpy()[rows]}
-        if not self.aligned and (length > 1 or self.stride is not None):
+        if self.subsequence_spacing is not None and (
+            length > self.subsequence_spacing or self.stride is not None
+        ):
             coordinates["subsequenceId"] = self.subsequence_ids.numpy()[rows]
-            if self.stride is not None and self.stride < length:
-                coordinates["windowStartOffset"] = self.window_start_offsets.numpy()[
-                    rows
-                ]
+        if self.stride is not None and self.stride < length:
+            coordinates["windowStartOffset"] = self.window_start_offsets.numpy()[rows]
         coordinates["itemPosition"] = positions[valid]
         return coordinates
 
@@ -400,7 +400,9 @@ def _windowed_inference_batch_from_storage(
         window_start_offsets=input_starts,
         split_start_positions=payload.split_start_item_positions[stored_rows],
         split_end_positions=payload.split_end_item_positions[stored_rows],
-        aligned=config.aligned_data_path,
+        subsequence_spacing=(
+            None if config.aligned_data_path else config._subsequence_spacing
+        ),
         stride=plan.stride
         if plan.stride is not None and plan.stride <= plan.max_input_start
         else None,
@@ -491,8 +493,6 @@ def _windowed_inference_batch(
 
 
 def _indexed_inference_batches(config):
-    from sequifier.objectives import get_objective_class
-
     view = config._indexed_view
     metadata = view.metadata()
     metadata = metadata.model_copy(
@@ -504,18 +504,12 @@ def _indexed_inference_batches(config):
     )
     entries = None
     if view.view["view"] == "predict":
-        forecast = (
-            config.task == "forecast"
-            and get_objective_class(config.training_objective).forward_looking
-        )
-        selection = config.fresh_prediction_positions
-        right_edge = selection == "right_edge" or (selection is None and forecast)
         entries = view.prediction_entries(
             config.context_length,
             config.window_view.target_offset,
-            config.window_stride or config.context_length,
-            right_edge,
-            forecast,
+            config.fresh_stride,
+            config.fresh_right_edge,
+            config.forward_forecast,
         )
     return view.tensor_batches(
         metadata,
@@ -783,12 +777,9 @@ def write_prediction_batches(config, model_id, batches):
     part = 0
     used = 0
     limit = config.shard_size
-    with (
-        prediction_table_writers(config.write_format) as open_part,
-        ExitStack() as stack,
-    ):
+    with ExitStack() as stack:
 
-        def open_table(frame, target=None):
+        def open_table(target):
             path = inference_output_path(
                 config.project_root,
                 config.write_format,
@@ -799,12 +790,9 @@ def write_prediction_batches(config, model_id, batches):
                 output_path=config.output_path,
                 config=config,
             )
-            writer = (
-                open_part(path, frame)
-                if target is None
-                else inference_table_writer(path, config.write_format)
+            return stack.enter_context(
+                inference_table_writer(path, config.write_format)
             )
-            return stack.enter_context(writer)
 
         writers = {}
         for result in batches:
@@ -815,7 +803,7 @@ def write_prediction_batches(config, model_id, batches):
             while offset < frame.height:
                 if not writers:
                     writers = {
-                        name: open_table(frame, name) for name in (None, *probabilities)
+                        name: open_table(name) for name in (None, *probabilities)
                     }
                 size = frame.height - offset
                 if limit is not None:

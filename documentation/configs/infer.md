@@ -285,7 +285,9 @@ uses its manifest as the publication point. Use
 `sequifier infer CONFIG_PATH --replace` to publish a replacement. A failed
 invocation leaves the previous result visible. An explicit retry starts fresh.
 
-Prediction and embedding outputs contain sequence and window identifiers. Probability files
+Prediction and embedding outputs include `sequenceId` and `itemPosition`.
+The [window settings](../training/artifacts.md#inference-and-collection-outputs)
+determine when `subsequenceId` and `windowStartOffset` are needed. Probability files
 contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
 predictions are decoded when `output.decode_categories` is enabled, and normalized
 real predictions are restored to their original scale. Every input writes one

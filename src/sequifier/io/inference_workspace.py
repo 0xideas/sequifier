@@ -530,103 +530,27 @@ def probability_table(columns, probabilities):
 
 
 @contextmanager
-def _parquet_writer(path):
-    import pyarrow.parquet as pq
-
-    with ExitStack() as stack:
-        writer = None
-
-        def append(frame):
-            nonlocal writer
-            table = frame.to_arrow()
-            if writer is None:
-                writer = stack.enter_context(
-                    pq.ParquetWriter(path, table.schema, compression="zstd")
-                )
-            writer.write_table(table)
-
-        yield append
-
-
-@contextmanager
 def inference_table_writer(path, write_format):
     """Append frames to a staged output, publishing only on successful close."""
-    with inference_output(path) as staged:
-        if write_format == "csv":
-            with open(staged, "wb") as stream:
-
-                def append(frame):
-                    frame.write_csv(stream, include_header=stream.tell() == 0)
-
-                yield append
-        else:
-            with _parquet_writer(staged) as append:
-                yield append
-
-
-def _redundant_window_columns(rows):
-    """Choose one minimal key across all parts, preferring the stored window ID."""
-    import polars as pl
-
-    base = ["sequenceId", "itemPosition"]
-    candidates = [[], ["subsequenceId"]]
-    if "windowStartOffset" in rows.collect_schema():
-        candidates.extend(
-            [["windowStartOffset"], ["subsequenceId", "windowStartOffset"]]
-        )
-
-    # The first key with as many distinct values as the full key loses no identity.
-    counts = (
-        rows.select(
-            pl.struct(base + extra).n_unique().alias(str(index))
-            for index, extra in enumerate(candidates)
-        )
-        .collect(engine="streaming")
-        .row(0)
-    )
-    keep = candidates[counts.index(counts[-1])]
-    return set(candidates[-1]).difference(keep)
-
-
-@contextmanager
-def prediction_table_writers(write_format):
-    """Stage only potentially overlapping windows until the last part is known."""
-    from shutil import move
-    from tempfile import TemporaryDirectory
-
-    import polars as pl
     import pyarrow.parquet as pq
 
-    parts = {}
-    directory = None
-    with ExitStack() as stack:
+    destination = inference_output(path)
+    with destination as staged, ExitStack() as stack:
+        if write_format == "csv":
+            stream = stack.enter_context(open(staged, "wb"))
 
-        def open_part(path, frame):
-            nonlocal directory
-            if "subsequenceId" not in frame.columns:
-                return inference_table_writer(path, write_format)
-            if directory is None:
-                work = _active.get()
-                directory = stack.enter_context(
-                    TemporaryDirectory(dir=work.work if work else None)
-                )
-            parts[path] = Path(directory) / f"{len(parts)}.parquet"
-            return _parquet_writer(parts[path])
+            def append(frame):
+                frame.write_csv(stream, include_header=stream.tell() == 0)
+        else:
+            writer = None
 
-        yield open_part
-        if not parts:
-            return
+            def append(frame):
+                nonlocal writer
+                table = frame.to_arrow()
+                if writer is None:
+                    writer = stack.enter_context(
+                        pq.ParquetWriter(staged, table.schema, compression="zstd")
+                    )
+                writer.write_table(table)
 
-        drop = _redundant_window_columns(pl.scan_parquet(list(parts.values())))
-        for path, staged in parts.items():
-            if write_format == "parquet" and not drop:
-                with inference_output(path) as output:
-                    move(staged, output)
-                continue
-            with (
-                pq.ParquetFile(staged) as source,
-                inference_table_writer(path, write_format) as append,
-            ):
-                columns = [c for c in source.schema_arrow.names if c not in drop]
-                for batch in source.iter_batches(columns=columns):
-                    append(pl.from_arrow(batch))
+        yield append
