@@ -1,7 +1,9 @@
 """Prepare external media and bind its resources to a published dataset."""
 
+import hashlib
 import json
 import os
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,22 +160,57 @@ def _media_batch_size(row_bytes):
     return min(ROW_GROUP_SIZE, max(1, (32 * 1024**2) // row_bytes))
 
 
+def add_media_hashes(config, content):
+    """Compare external files only for sequences with matching table content."""
+    views = [(s.path, s.type, False) for s in config.image_sources.values() if s.path]
+    if prefix := config.preconditioning_image:
+        views.extend((p, "images", True) for p in (prefix.paths or {}).values())
+    for path, kind, static in views:
+        counts = Counter(content.values())
+        if len(counts) == len(content):
+            break
+        files, timing, _ = _index(
+            path, config.project_root, kind=kind, preconditioning=static
+        )
+        for sid, frames in files.items():
+            if sid not in content or counts[content[sid]] == 1:
+                continue
+            digest = hashlib.sha256()
+            for frame, file in sorted(frames.items()):
+                header = (frame, timing[sid][frame], file.stat().st_size)
+                digest.update(str(header).encode())
+                with file.open("rb") as stream:
+                    while block := stream.read(1024 * 1024):
+                        digest.update(block)
+            content[sid] = content[sid], digest.digest()
+
+
 def _coordinates(paths, time_column, max_rows, repeated, read_format):
     coordinates = ["sequenceId", "itemPosition"]
     fields = [*coordinates, time_column] if time_column else coordinates
+
+    def scan_table(source):
+        if isinstance(source, pl.LazyFrame):
+            return source
+        path = Path(source)
+        kind = read_format or path.suffix.lower().lstrip(".")
+        return pl.scan_parquet(path) if kind == "parquet" else pl.scan_csv(path)
+
+    if repeated and max_rows is not None:
+        # Depth merges files in coordinate order and counts whole outer items.
+        rows = pl.concat(
+            [scan_table(p).select(fields) for p in paths], how="vertical_relaxed"
+        )
+        items = rows.select(coordinates).unique().sort(coordinates).head(max_rows)
+        paths = [rows.join(items, on=coordinates, how="semi").unique()]
+        max_rows = None
     remaining = max_rows
     mode = None
     parts = []
     for source in paths:
         if remaining == 0:
             break
-        if isinstance(source, pl.LazyFrame):
-            scan = source
-        else:
-            path = Path(source)
-            kind = read_format or path.suffix.lower().lstrip(".")
-            scan = pl.scan_parquet(path) if kind == "parquet" else pl.scan_csv(path)
-        scan = scan.select(fields)
+        scan = scan_table(source).select(fields)
         if remaining is not None:
             scan = scan.head(remaining)
         frame = scan.collect()

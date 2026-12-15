@@ -31,9 +31,7 @@ class IndexedWindowReader:
         self.view = view
         self.config = config
         metadata = view.metadata()
-        validate_curriculum_columns(
-            config, getattr(metadata, "indexed_curriculum_columns", ()), str(view.path)
-        )
+        validate_curriculum_columns(config, view.curriculum_columns, str(view.path))
         layout = view.layout(config.window_view)
         self.sampling_plan = resolve_window_sampling_plan(
             layout,

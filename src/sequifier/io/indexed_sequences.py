@@ -32,6 +32,7 @@ from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
+from sequifier.io.sample_order import source_curriculum_column
 from sequifier.io.sequence import (
     INLINE_STATIC_LIMIT,
     inline_static_records,
@@ -494,6 +495,12 @@ class IndexedView:
     def metadata(self):
         return self._metadata.model_copy(deep=True)
 
+    @cached_property
+    def curriculum_columns(self):
+        """Public names in the order WindowIndex reads the physical columns."""
+        stored = getattr(self._metadata, "indexed_curriculum_columns", ())
+        return tuple(map(source_curriculum_column, stored))
+
     @property
     def static_path(self):
         return self._metadata.static_features_path
@@ -922,9 +929,7 @@ class IndexedView:
             split_end_item_positions=vector("high"),
             depth_valid_masks=depth_masks,
             sample_positions=vector("curriculum") if curriculum else None,
-            curriculum_columns=tuple(
-                getattr(metadata, "indexed_curriculum_columns", ())
-            ),
+            curriculum_columns=self.curriculum_columns if curriculum else (),
         )
 
 

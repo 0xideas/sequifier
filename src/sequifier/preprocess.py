@@ -66,7 +66,7 @@ from sequifier.io.feature_fitting import (
     validate_declared_column_roles,
 )
 from sequifier.io.images import media_files
-from sequifier.io.media_preparation import MediaBinding, prepare_media
+from sequifier.io.media_preparation import MediaBinding, add_media_hashes, prepare_media
 from sequifier.io.preprocess_pool import (
     create_preprocess_pool as _create_preprocess_pool,
 )
@@ -495,9 +495,9 @@ class _FolderFit:
     sequence_summaries: dict[int, list[int]]
     cutoff_counts: list[int] | None
 
-    @property
-    def spans_files(self) -> bool:
-        return any(summary[3] > 1 for summary in self.sequence_summaries.values())
+
+def _spans_files(summaries: dict[int, list[int]]) -> bool:
+    return any(summary[3] > 1 for summary in summaries.values())
 
 
 def _fit_folder_metadata_file(job: _FolderMetadataJob) -> _FolderMetadataResult:
@@ -897,6 +897,7 @@ class Preprocessor:
             content = sequence_signatures(
                 rows, static.lazy() if static is not None else None
             )
+            add_media_hashes(self.config, content)
         return self.window_plan.assign_sequences(
             lengths, groups, self.config.seed, content
         )
@@ -1229,13 +1230,6 @@ class Preprocessor:
                 sequence_split_assignments,
                 folder_sequence_summaries,
             )
-            if combine_audit_and_fit and fit.spans_files:
-                logger.info(
-                    "Sequences span files; refitting metadata with global split boundaries."
-                )
-                fit = self._get_column_metadata_across_files(
-                    selected_columns, fit.files, None, fit.sequence_summaries
-                )
 
         if (
             config.split_method == "between_sequence"
@@ -1252,7 +1246,7 @@ class Preprocessor:
         if self._static_source is not None:
             self._select_static_sequences(fit.sequence_summaries)
         self._export_metadata(fit.features)
-        if fit.spans_files:
+        if _spans_files(fit.sequence_summaries):
             logger.warning(
                 "Sequences span multiple input files; processing the folder as "
                 "one logical dataset to preserve sequence boundaries."
@@ -1621,6 +1615,15 @@ class Preprocessor:
                 consume(path, _fit_folder_metadata_file(job_for(path, row_limit)))
 
         _validate_folder_summaries(coordinate_summaries)
+        # Per-file training prefixes can all be empty even when the global one is not.
+        if (
+            sequence_summaries is None
+            and not self.config.normalize_on_all_data
+            and _spans_files(coordinate_summaries)
+        ):
+            return self._get_column_metadata_across_files(
+                selected_columns, selected_file_paths, None, coordinate_summaries
+            )
         id_maps, selected_columns_statistics = features.finish(rules)
         if data_columns is None:
             raise RuntimeError("data_columns was not initialized correctly.")
@@ -1871,9 +1874,16 @@ class Preprocessor:
             shutil.rmtree(directory)
 
     @beartype
-    def _layout_metadata(self) -> dict[str, Any]:
+    def _shared_metadata(self) -> dict[str, Any]:
+        """Keep each standalone split's feature contract identical to the dataset's."""
         tensor_kind = dataset_tensor_kind(self.config.depth_layouts)
         return {
+            **self.output_features.metadata(),
+            "cardinality_config": self.cardinality_config | self.static_cardinality,
+            "raw_mask_column": self.config.mask_column,
+            "normalize_real_columns": self.normalize_real_columns,
+            "normalize_on_all_data": self.metadata_fitted_on_all_data,
+            **self.image_manifest,
             "depth_layouts": self.config.depth_layouts.model_dump(mode="json"),
             "tensor_payload_kind": tensor_kind,
             "tensor_payload_version": dataset_tensor_version(tensor_kind),
@@ -1885,8 +1895,7 @@ class Preprocessor:
         """Write metadata config JSON for training/inference."""
         self.output_features = fitted
         data_driven_config = {
-            **fitted.metadata(),
-            "cardinality_config": self.cardinality_config | self.static_cardinality,
+            **self._shared_metadata(),
             "special_token_ids": SPECIAL_TOKEN_IDS.ids_by_label,
             **self.config.split_metadata(),
             "split_paths": [
@@ -1899,12 +1908,7 @@ class Preprocessor:
                 else split_path
                 for split_path in self.split_paths
             ],
-            "normalize_real_columns": self.normalize_real_columns,
-            "normalize_on_all_data": self.metadata_fitted_on_all_data,
-            **self.image_manifest,
-            "raw_mask_column": self.config.mask_column,
             "raw_curriculum_column": self.config.curriculum_column,
-            **self._layout_metadata(),
         }
         self.output.write_metadata(data_driven_config, fitted.data_columns)
 
@@ -2015,17 +2019,12 @@ class Preprocessor:
                 ) from e
 
         metadata = {
+            **self._shared_metadata(),
             "split_index": split_index,
-            # A split folder can be moved and checked against a model independently.
-            **self.output_features.metadata(),
-            "normalize_real_columns": self.normalize_real_columns,
-            "normalize_on_all_data": self.metadata_fitted_on_all_data,
-            **self.image_manifest,
+            "window_length": self.config.window_lengths[split_index],
             "total_samples": total_samples,
             "batch_files": batch_files_metadata,
-            **self._layout_metadata(),
         }
-        metadata["window_length"] = self.config.window_lengths[split_index]
         if self.has_sample_positions:
             metadata["curriculum_column"] = self.config.curriculum_column
 

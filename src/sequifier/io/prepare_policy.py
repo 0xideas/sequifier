@@ -26,7 +26,7 @@ from sequifier.io.feature_fitting import (
     validate_declared_column_roles,
 )
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
-from sequifier.io.media_preparation import MediaBinding, prepare_media
+from sequifier.io.media_preparation import MediaBinding, add_media_hashes, prepare_media
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
@@ -618,11 +618,10 @@ def _assign_splits(config, fit, audits, sources):
         groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
         from sequifier.trajectory.tables import episode_signatures
 
+        content = episode_signatures(sources) if len(plan.ratios) > 1 else {}
+        add_media_hashes(config, content)
         assignments = plan.assign_sequences(
-            lengths,
-            groups,
-            config.run.reproducibility.seed,
-            episode_signatures(sources) if len(plan.ratios) > 1 else None,
+            lengths, groups, config.run.reproducibility.seed, content
         )
         for audit in audits:
             audit.assigned = assignments[audit.record.sequence_id]

@@ -724,8 +724,9 @@ Omitting `window_stride` or setting it to `null` uses the training split’s win
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
 policy training. Assignment uses sequence IDs. For raw tables it keeps matching recorded rows
 (including item positions and selected static values) and explicit collection groups
-together, including transitive matches. Identity fields and `__collection` are
-excluded from the content comparison.
+together, including transitive matches. When preprocessing uses external images or
+videos, a content match also requires identical file bytes and frame timing.
+Identity fields and `__collection` are excluded from the content comparison.
 Given the same records, eligible IDs, fractions and seed, each mode fits its features
 on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.
