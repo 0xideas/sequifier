@@ -405,6 +405,11 @@ def publication_observations(config, report, selection):
                 if selected != project.name(checkpoint_path(config)):
                     report["inputs"].update(project.require([selected]))
     observations = project.inventory(outputs)
+    if report["checkpoint_path"]:
+        checkpoint = project.name(report["checkpoint_path"])
+        if checkpoint in report["inputs"]:
+            # A terminal resume can publish directly from a read-only backup.
+            observations.pop(checkpoint, None)
     if previous:
         # Keep production evidence for outputs a partial repair did not rewrite.
         observations = {

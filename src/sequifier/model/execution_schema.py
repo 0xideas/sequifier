@@ -16,6 +16,7 @@ EXECUTION_SCHEMA_KEY = "sequifier.execution_schema"
 MODEL_CONFIG_KEY = "sequifier.model_config"
 POLICY_GRAPH_KEY = "sequifier.policy_graph"
 DROPOUT_MODE_KEY = "sequifier.dropout_mode"
+EMBEDDING_OUTPUT_NAME = "embedding_out"
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ class ExecutionSchema:
         if embedding:
             outputs.append(
                 {
-                    "name": "embedding_out",
+                    "name": EMBEDDING_OUTPUT_NAME,
                     "key": "embedding",
                     "dtype": "float32",
                     "shape": (prediction_length, "batch", embedding_width),

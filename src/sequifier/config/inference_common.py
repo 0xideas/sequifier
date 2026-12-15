@@ -252,7 +252,9 @@ class ResolvedInferenceModel:
                 external_tensor_files,
                 validate_graph_contract,
             )
+            from sequifier.model.embedding import ONNX_EMBEDDING_LAYER_NAMES_KEY
             from sequifier.model.execution_schema import (
+                EMBEDDING_OUTPUT_NAME,
                 EXECUTION_SCHEMA_KEY,
                 MODEL_CONFIG_KEY,
                 POLICY_GRAPH_KEY,
@@ -262,16 +264,32 @@ class ResolvedInferenceModel:
             graph = onnx.load(path, load_external_data=False)
             external_files = external_tensor_files(path, graph)
             properties = {item.key: item.value for item in graph.metadata_props}
-            if task is None:
-                task = "policy" if POLICY_GRAPH_KEY in properties else "forecast"
-            if (task == "policy") != (POLICY_GRAPH_KEY in properties):
-                raise ValueError(
-                    "ONNX artifact and requested task disagree about policy execution"
-                )
             schema = ExecutionSchema.from_dict(
                 json.loads(properties.get(EXECUTION_SCHEMA_KEY, "null"))
             )
             validate_graph_contract(graph, schema)
+            # A forecast target can itself be named "embedding". The exported
+            # tensor name distinguishes it from the representation graph.
+            if POLICY_GRAPH_KEY in properties:
+                graph_task = "policy"
+            elif ONNX_EMBEDDING_LAYER_NAMES_KEY in properties or any(
+                output["name"] == EMBEDDING_OUTPUT_NAME for output in schema.outputs
+            ):
+                if (
+                    len(schema.outputs) != 1
+                    or schema.outputs[0]["name"] != EMBEDDING_OUTPUT_NAME
+                    or schema.outputs[0].get("key") != "embedding"
+                    or len(schema.outputs[0]["shape"]) != 3
+                ):
+                    raise ValueError("Invalid ONNX embedding output schema")
+                graph_task = "embedding"
+            else:
+                graph_task = "forecast"
+            if task is not None and task != graph_task:
+                raise ValueError(
+                    f"ONNX artifact provides {graph_task} but inference requests {task}"
+                )
+            task = graph_task
             if MODEL_CONFIG_KEY not in properties:
                 raise ValueError(
                     f"{path}: ONNX graph is missing the Sequifier model configuration"

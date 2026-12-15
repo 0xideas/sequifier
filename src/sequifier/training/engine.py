@@ -43,7 +43,7 @@ from sequifier.runtime.plan import (
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
-from sequifier.training.loss import supervised_forward
+from sequifier.training.loss import mixed_readouts, supervised_forward
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
     OptimizationBoundaryState,
@@ -97,6 +97,38 @@ def restore_runtime_boundary(run: Any, boundary: RuntimeBoundary) -> None:
         resume_from_iterator_start=not run.state.phase_epoch_complete,
     )
     run.random.restore(deepcopy(boundary.random_state))
+
+
+def _training_batches(run, batches, scheduler, accumulation_batches):
+    """Keep the original scheduler position when pooling mixed readout counts."""
+    group = []
+
+    def mixed_group():
+        dataset = run.datasets.resolve(group[0][0].dataset)
+        # Prepare lazily so the preceding optimizer step has already completed.
+        prepared = run.loss.prepare_mixed_update(
+            (batch.batch for batch, _ in group), dataset, run.distributed.device
+        )
+        try:
+            for batch, position in group:
+                yield batch, position, prepared
+        finally:
+            prepared.close()
+            group.clear()
+
+    for batch in batches:
+        if group and batch.dataset != group[0][0].dataset:
+            yield from mixed_group()
+        if accumulation_batches == 1 or not mixed_readouts(
+            run.datasets.resolve(batch.dataset).interface
+        ):
+            yield batch, None, None
+            continue
+        group.append((batch, scheduler.state_dict()))
+        if len(group) == accumulation_batches:
+            yield from mixed_group()
+    if group:
+        yield from mixed_group()
 
 
 class TrainingEngine:
@@ -206,7 +238,7 @@ class TrainingEngine:
         publish_run_report(
             run_report(
                 run.config.outputs,
-                run.checkpoints.store.latest_path,
+                run.checkpoints.publication_path,
                 run.context,
                 run.state.phase_commits,
                 resume=run.config.run.recovery.resume,
@@ -334,9 +366,10 @@ class TrainingEngine:
                 window["sums"], window["count"], dataset, allow_empty=True
             )
             if window.get("tokens"):
+                items = int(window["count"].reshape(-1)[0].item())
                 run.context.logger.info(
                     f"{dataset_name} rank {run.context.rank} processed {window['tokens']} transformer tokens "
-                    f"and scored {int(window['count'].item())} items in {window['seconds']:.3f}s"
+                    f"and scored {items} items in {window['seconds']:.3f}s"
                 )
             run.metrics.record_training(
                 TrainingMetrics(
@@ -485,22 +518,33 @@ class TrainingEngine:
                     if state.integration_stopped
                     else scheduler.iter_epoch(phase_epoch, streams)
                 )
-                for runtime_batch in batches:
+                for runtime_batch, source_state, prepared_update in _training_batches(
+                    run, batches, scheduler, phase.accumulation_batches
+                ):
                     batch_in_progress = True
                     batch_committed = False
                     self._check_pruning(run)
-                    current_batch += 1
                     dataset = run.datasets.resolve(runtime_batch.dataset)
                     update = phase.batch_update(
                         pending,
                         dataset.name,
-                        last_batch=current_batch >= current_batches_total,
+                        last_batch=current_batch + 1 >= current_batches_total,
                     )
                     if update.flush_before:
                         flush()
+                        if stop_requested and prepared_update is not None:
+                            # Do not start a pooled update we cannot finish.
+                            batch_in_progress = False
+                            completion_reason = "integration_requested_stop"
+                            break
+                    current_batch += 1
                     started = time.perf_counter()
-                    prepared = run.loss.prepare_batch(
-                        runtime_batch.batch, dataset, run.distributed.device
+                    prepared = (
+                        next(prepared_update)
+                        if prepared_update is not None
+                        else run.loss.prepare_batch(
+                            runtime_batch.batch, dataset, run.distributed.device
+                        )
                     )
                     dataset.metrics.training_batches += 1
                     identity = self._identity(
@@ -553,7 +597,7 @@ class TrainingEngine:
                                     )
                                 )
                         backward_loss = loss.backward_loss
-                        if phase.accumulation_batches > 1:
+                        if phase.accumulation_batches > 1 and prepared_update is None:
                             count = (
                                 loss.global_count
                                 if loss.global_count is not None
@@ -574,7 +618,9 @@ class TrainingEngine:
                     state.batch = current_batch
                     state.global_batch_step = identity.global_batch_step
                     state.accumulation_index = update.accumulated - 1
-                    state.source_scheduler_state = scheduler.state_dict()
+                    state.source_scheduler_state = (
+                        source_state or scheduler.state_dict()
+                    )
                     position_key = f"{runtime_batch.dataset}.{runtime_batch.part}"
                     state.iterator_positions[position_key] = (
                         state.iterator_positions.get(position_key, 0) + 1
@@ -591,8 +637,9 @@ class TrainingEngine:
                                 name: value.new_zeros(())
                                 for name, value in loss.accounting_sums.items()
                             },
-                            "count": loss.accounting_count.new_zeros(()).to(
-                                next(iter(loss.accounting_sums.values())).dtype
+                            "count": torch.zeros_like(
+                                loss.accounting_count,
+                                dtype=next(iter(loss.accounting_sums.values())).dtype,
                             ),
                             "batches": 0,
                             "seconds": 0.0,
@@ -807,7 +854,12 @@ class TrainingEngine:
             if committing or update_failed:
                 run.optimization.zero_grad()
                 raise
-            if batch_in_progress and not batch_committed:
+            # A pending mixed gradient was scaled for the whole group. If an
+            # interrupt arrives between batches, replay it from the last step.
+            if (batch_in_progress and not batch_committed) or (
+                pending is not None
+                and mixed_readouts(run.datasets.resolve(pending.dataset).interface)
+            ):
                 run.optimization.zero_grad()
                 pending = None
             else:
@@ -837,7 +889,7 @@ class TrainingEngine:
         if run.distributed.rank == 0:
             outputs = publish_training_outputs(
                 config,
-                run.checkpoints.store.latest_path,
+                run.checkpoints.publication_path,
                 state.backbone_parent_revision_id,
                 state.run_id,
                 state.phase_commits[-1].result,

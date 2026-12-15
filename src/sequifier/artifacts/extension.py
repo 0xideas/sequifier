@@ -90,6 +90,20 @@ def extension_size(config, envelope):
         and not extends_plan(identity, config._command_identity)
     ):
         raise ValueError("Cannot change completed phases when extending a run")
+    # Appending epochs would change the entire learning-rate curve, including
+    # steps already taken. Check before pinning or publishing any handoffs.
+    first = phases[len(completed)]
+    if first.algorithm == "supervised" and first.optimizer_state == "continue":
+        role = first.optimization.get("model")
+        if (
+            role is not None
+            and role.scheduler.name == "OneCycleLR"
+            and role.scheduler_step_on == "epoch"
+        ):
+            raise ValueError(
+                f"{first.name}: cannot extend a completed epoch-based OneCycleLR "
+                "schedule. Use optimizer_state: reset for the appended phase."
+            )
     return len(completed)
 
 

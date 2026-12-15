@@ -1,11 +1,32 @@
 """Preference pairs over declared episode sources."""
 
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
+
+import torch
 
 from sequifier.io.episode_corpus import EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
+from sequifier.io.policy_materialization import DESIRED_RETURN
+from sequifier.io.policy_window import PolicyWindowView
+from sequifier.trajectory.tables import episode_signatures
+
+
+def _episode_indices(data):
+    indices = {}
+    for i, episode_id in enumerate(data.episode_ids):
+        indices[episode_id] = None if episode_id in indices else i
+    return indices
+
+
+def _resolve_index(indices, span):
+    index = indices.get(span.episode_id)
+    if index is None:
+        raise ValueError(
+            f"{span.source}: preference span needs one episode named {span.episode_id!r}"
+        )
+    return index
 
 
 @dataclass(frozen=True)
@@ -40,26 +61,18 @@ class PreferenceData:
                 fitting = partition.fitting_dataset()
                 fitting.validate_features()
                 fitting.validate_normalization(interface)
+                partition.validate_histories()
 
 
 class PreferenceDataset:
     def __init__(self, pairs, corpora, config, *, held_out=False):
         self.pairs, self.corpora, self.config = tuple(pairs), corpora, config
-        self.lookup = {}
-        for name, data in corpora.items():
-            indices = {}
-            for i, episode_id in enumerate(data.episode_ids):
-                indices[episode_id] = None if episode_id in indices else i
-            self.lookup[name] = indices
+        self.lookup = {name: _episode_indices(data) for name, data in corpora.items()}
         self._fitting = None
         for pair in self.pairs:
             for span in (pair.chosen, pair.rejected):
                 corpus = self.corpora[span.source]
-                index = self.lookup[span.source].get(span.episode_id)
-                if index is None:
-                    raise ValueError(
-                        f"{span.source}: preference span needs one episode named {span.episode_id!r}"
-                    )
+                index = _resolve_index(self.lookup[span.source], span)
                 if held_out:
                     view = corpus.episodes.indexed_view(index)
                     if view is not None and (
@@ -77,6 +90,22 @@ class PreferenceDataset:
 
     def __len__(self):
         return len(self.pairs)
+
+    def validate_histories(self):
+        """Compare only the model-visible history up to each branch's first decision."""
+        view = PolicyWindowView(self.config)
+        for pair in self.pairs:
+            batch = view.batch(
+                view.episode_rows(self.episode(span), span.start, None)
+                for span in (pair.chosen, pair.rejected)
+            )
+            for name, values in (batch.inputs | batch.metadata).items():
+                # Return labels depend on the outcomes after the branches diverge.
+                if name != DESIRED_RETURN and not torch.equal(values[0], values[1]):
+                    raise ValueError(
+                        f"pair {pair.pair_id}: chosen and rejected histories differ "
+                        f"at the first decision for {name!r}"
+                    )
 
     def episode(self, span):
         corpus = self.corpora.get(span.source)
@@ -124,6 +153,30 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     config = catalog.config
     corpora = {}
 
+    @lru_cache(maxsize=None)
+    def episode_groups(source):
+        data = catalog.dataset([source])
+        content = episode_signatures(
+            data.episodes.source(i) for i in range(len(data.episodes))
+        )
+        return data, _episode_indices(data), content
+
+    def groups(pair):
+        yield "context", pair.context_id
+        if pair.group_id is not None:
+            yield "group", pair.group_id
+        # Fitting and causal histories use the episode beyond the scored span.
+        # A different context name or a nonoverlapping span cannot isolate it.
+        for span in (pair.chosen, pair.rejected):
+            data, indices, content = episode_groups(span.source)
+            index = _resolve_index(indices, span)
+            sequence = data.sequence_ids[index]
+            yield "sequence", sequence
+            if data.group_ids[index] is not None:
+                yield "group", data.group_ids[index]
+            if sequence in content:
+                yield "content", content[sequence]
+
     def select(ref):
         partition = run.partitions.get(ref.source)
         if partition is None:
@@ -143,15 +196,11 @@ def prepare_preferences(run, phase, catalog, cache, membership):
                 )
             ]
 
-            def groups(entry):
-                pair = entry[2]
-                keys = [("context", pair.context_id)]
-                if pair.group_id is not None:
-                    keys.append(("group", pair.group_id))
-                return keys
-
             subsets = split_components(
-                entries, groups, partition.validation_fraction, run.seed
+                entries,
+                lambda entry: groups(entry[2]),
+                partition.validation_fraction,
+                run.seed,
             )
             membership[identity] = tuple(
                 {(name, i) for name, i, _ in subset} for subset in subsets
@@ -185,5 +234,14 @@ def prepare_preferences(run, phase, catalog, cache, membership):
         else None,
         tuple(validation_sizes),
     )
+    if validation:
+        training_groups = {group for pair in pairs for group in groups(pair)}
+        for pair in validation:
+            for group in groups(pair):
+                if group in training_groups:
+                    raise ValueError(
+                        f"pair {pair.pair_id}: held-out preference shares "
+                        f"{group[0]} with training preferences"
+                    )
     cache[key] = result
     return result

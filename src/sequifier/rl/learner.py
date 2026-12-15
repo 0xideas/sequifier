@@ -307,10 +307,12 @@ def execute_policy(
             + actor.config.static_columns,
         )
     prepared.measure()
+    publication_checkpoint = checkpoint
     if recovery is not None and publication.standalone and terminal:
+        publication_checkpoint = Path(config.resume.checkpoint_path or checkpoint)
         report = strategy.broadcast(
             completed_run_report(
-                config, checkpoint, recovery.run_id, recovery.completed
+                config, publication_checkpoint, recovery.run_id, recovery.completed
             )
             if writer
             else None
@@ -322,7 +324,7 @@ def execute_policy(
                 representation,
                 config.outputs.model_path,
                 str(run_manifest_path(config)),
-                config.checkpoint_path,
+                report["checkpoint_path"],
             )
     logger = configure_logger(
         config.project_root,
@@ -657,7 +659,7 @@ def execute_policy(
         prepared.close()
         report = run_report(
             config.outputs,
-            checkpoint,
+            publication_checkpoint,
             identity,
             recovery.completed,
             resume=config.resume,
@@ -669,7 +671,7 @@ def execute_policy(
             backbone_parent_revision_id=parent_revision_id,
             **publish_training_outputs(
                 config.parent,
-                checkpoint,
+                publication_checkpoint,
                 parent_revision_id,
                 identity.run_id,
                 recovery.completed[-1].result,
@@ -689,7 +691,7 @@ def execute_policy(
         representation,
         config.outputs.model_path,
         str(run_manifest_path(config)),
-        config.checkpoint_path
-        if config.parent.run.recovery.save_final_checkpoint
+        str(publication_checkpoint)
+        if terminal or config.parent.run.recovery.save_final_checkpoint
         else None,
     )

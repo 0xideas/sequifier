@@ -286,7 +286,7 @@ class RunBuilder:
                         strategy.rank == 0
                         and completed_run_report(
                             config,
-                            destination,
+                            loaded.path,
                             state.run_id,
                             state.phase_commits,
                         )
@@ -489,6 +489,7 @@ class RunBuilder:
         self._construct_loaders(run)
         if loaded is not None:
             restorer.restore_runtime(loaded, run)
+            run.checkpoints.publication_path = loaded.path
 
         self._warm_up(run)
         if loaded is not None:

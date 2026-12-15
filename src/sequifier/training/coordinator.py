@@ -571,9 +571,17 @@ def _run_learning_plan(
     )
     if start == len(groups) and next_index != len(phases) and not stopped:
         raise ValueError("learning run checkpoint is between inconsistent phase groups")
-    if resuming and state["active"] is None and (start == len(groups) or stopped):
+    publication_checkpoint = checkpoint
+    if (
+        selected_checkpoint is not None
+        and state["active"] is None
+        and (start == len(groups) or stopped)
+    ):
+        publication_checkpoint = selected_checkpoint
         report = strategy.broadcast(
-            completed_run_report(config, checkpoint, identity.run_id, completed)
+            completed_run_report(
+                config, publication_checkpoint, identity.run_id, completed
+            )
             if writer
             else None
         )
@@ -614,7 +622,7 @@ def _run_learning_plan(
 
         manifest_report = run_report(
             config.outputs,
-            checkpoint,
+            publication_checkpoint,
             identity,
             completed,
             resume=resume,
@@ -636,7 +644,7 @@ def _run_learning_plan(
             backbone_parent_revision_id=state["backbone_revision"],
             **publish_training_outputs(
                 config,
-                checkpoint,
+                publication_checkpoint,
                 state["backbone_revision"],
                 identity.run_id,
                 completed[-1].result,
@@ -659,7 +667,9 @@ def published_training_result(config):
     from sequifier.rl.learner import restore_policy_versions
     from sequifier.rl.run_state import ActorRepresentation, PolicyRunResult
 
-    report = load_report(config, checkpoint_path(config))
+    report = load_report(config, checkpoint_path(config, for_read=True))
+    if not report:
+        report = load_report(config, checkpoint_path(config))
     checkpoint = report["checkpoint_path"]
     if config.run_mode == "coordinated":
         return _learning_result(config, report)

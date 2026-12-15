@@ -186,6 +186,7 @@ class CheckpointService:
     ) -> None:
         self.publication = publication
         self.store = store
+        self.publication_path = store.latest_path
         self.final_models = None
         self.distributed = distributed
         self.random_state = random_state
@@ -282,6 +283,8 @@ class CheckpointService:
             return path
 
         written = on_writer(self.distributed, publish)
+        # A resumed run publishes from the selected input until a new save.
+        self.publication_path = self.store.latest_path
         return written if self.distributed.rank == 0 else None
 
 

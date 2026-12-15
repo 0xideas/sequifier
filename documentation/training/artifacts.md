@@ -74,6 +74,12 @@ Batches accumulate across epochs in the phase. A retained batch must close an op
 
 Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history. A pin during collection or a handoff that can restart a consumer keeps the whole collection, including any parts needed by alternate replays. A pin before the producer starts does not by itself keep that producer’s rows. An explicit `sequifier purge` removes owned outputs, including retained checkpoints, while respecting other live users of a collection.
 
+If publication was interrupted after the final checkpoint, you can select a
+backup of that checkpoint to finish publication. When no training remains,
+Sequifier reads the selected file and leaves the rolling checkpoint untouched.
+The run manifest points to the selected file. Keep it available for later
+re-export or plan extension.
+
 The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.
 
 Logging directories and collection output directories are reserved

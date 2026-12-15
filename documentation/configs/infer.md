@@ -318,7 +318,8 @@ input:
   read_format: pt
 ```
 
-Use the corresponding embedding artifact with `task: embedding`, or change
+Each ONNX graph supports one task. Sequifier checks the requested task against
+the graph before inference. Use the embedding artifact with `task: embedding`, or change
 `artifact.paths` to a portable PT model. `input.read_format: pt` describes preprocessed
 input; it is independent of the model artifact extension. Deep inputs retain
 `[B,T,D]` and explicit boolean depth masks through batching. New graphs accept
