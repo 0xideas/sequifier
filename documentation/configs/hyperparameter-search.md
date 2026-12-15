@@ -235,6 +235,10 @@ identical completed or pruned parameter set is proposed again, it is recorded
 as a failed duplicate and does not consume a generated run number or count
 toward the target.
 
+If evaluation fails after training, rerun the search with the same study name.
+The failed attempt keeps its run number, model, and generated config. The next
+attempt gets a new number, and the failed attempt does not count toward `trials`.
+
 ## Custom evaluation
 
 A custom evaluation script scores the published model with the metrics and

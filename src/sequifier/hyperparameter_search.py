@@ -12,7 +12,7 @@ from collections import deque
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import groupby
+from itertools import count, groupby
 from pathlib import Path
 from typing import Any, Union
 
@@ -206,11 +206,11 @@ def set_pdeathsig():
 
 @beartype
 def objective(
-    trial: optuna.Trial, accepted_trials: int, config, run_config: Any = None
+    trial: optuna.Trial, run_index: int, config, run_config: Any = None
 ) -> Union[float, tuple[float, ...]]:
     """Run one Optuna trial through the CLI trainer and validation metrics."""
     if run_config is None:
-        run_config = config.sample_trial(trial, accepted_trials)
+        run_config = config.sample_trial(trial, run_index)
     run_name = run_config.run.model_name
     evaluations = TrialEvaluations(run_config, config.run.project_root)
 
@@ -453,21 +453,27 @@ def _trained_parameter_signatures(study: optuna.Study) -> dict[str, int]:
 
 
 @beartype
-def _trained_trial_count(study: optuna.Study) -> int:
-    """Count completed and pruned trials that consumed a training run."""
-    return len(
-        study.get_trials(
-            deepcopy=False,
-            states=(TrialState.COMPLETE, TrialState.PRUNED),
-        )
-    )
+def _trial_counts(study: optuna.Study) -> tuple[int, int]:
+    """Return the consumed trial budget and the next free run index."""
+    trained = next_run = 0
+    for trial in study.get_trials(deepcopy=False):
+        if (
+            trial.state == TrialState.WAITING
+            or _DUPLICATE_OF_USER_ATTR in trial.user_attrs
+        ):
+            continue
+        # A failed or interrupted evaluation can leave a published model and YAML.
+        next_run += 1
+        if trial.state in (TrialState.COMPLETE, TrialState.PRUNED):
+            trained += 1
+    return trained, next_run
 
 
 @beartype
 def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> None:
     """Train novel configurations until the study contains ``trials`` runs."""
     trained_signatures = _trained_parameter_signatures(study)
-    accepted_trials = _trained_trial_count(study)
+    accepted_trials, run_index = _trial_counts(study)
     consecutive_duplicates = 0
 
     if accepted_trials >= trials:
@@ -482,7 +488,7 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
     while accepted_trials < trials:
         trial = study.ask()
         try:
-            run_config = config.sample_trial(trial, accepted_trials)
+            run_config = config.sample_trial(trial, run_index)
         except (Exception, KeyboardInterrupt):
             study.tell(trial, state=TrialState.FAIL)
             raise
@@ -509,7 +515,7 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
 
         consecutive_duplicates = 0
         try:
-            value = objective(trial, accepted_trials, config, run_config=run_config)
+            value = objective(trial, run_index, config, run_config=run_config)
         except optuna.TrialPruned:
             study.tell(trial, state=TrialState.PRUNED)
         except (Exception, KeyboardInterrupt):
@@ -520,6 +526,7 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
 
         trained_signatures[signature] = trial.number
         accepted_trials += 1
+        run_index += 1
 
 
 def _bind_study_objective(study, identity):
@@ -597,19 +604,13 @@ def _run_study(config, storage_path):
         raise ValueError("trials must be specified for hyperparameter search.")
 
     if config.method == "grid":
-        accepted_trials = _trained_trial_count(study)
+        accepted_trials, run_index = _trial_counts(study)
         remaining_trials = None if trials is None else max(0, trials - accepted_trials)
+        run_indices = count(run_index)
 
         @beartype
         def grid_objective(trial: optuna.Trial):
-            nonlocal accepted_trials
-            try:
-                value = objective(trial, accepted_trials, config)
-            except optuna.TrialPruned:
-                accepted_trials += 1
-                raise
-            accepted_trials += 1
-            return value
+            return objective(trial, next(run_indices), config)
 
         if remaining_trials is None or remaining_trials > 0:
             study.optimize(grid_objective, n_trials=remaining_trials)
