@@ -30,7 +30,7 @@ from sequifier.io.window_placement import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
-from sequifier.trajectory.row_layout import TrajectoryRowLayout
+from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table
 from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS
 
@@ -207,8 +207,9 @@ class AuditEpisode:
             for field in (REWARD_COLUMN, *TRANSITION_FLAGS)
             if table[field].null_count < len(table)
         }
-        if any(episode.observation_masks):
-            retained.add(self.fit.layout.mask_column)
+        mask_column = self.fit.layout.mask_column
+        if mask_column is not None and any(episode.observation_masks):
+            retained.add(mask_column)
         audit = EpisodeAudit(ordinal, record, usable, bounds, retained)
         summary = (
             self.fit.observe(table, audit)
@@ -267,6 +268,19 @@ class EncodeEpisode:
                 ),
             )
             rows = rows.hstack(extra)
+        # Replay needs the executed values before normalization or Float32 rounding.
+        executed = [
+            pl.col(column).alias(name)
+            for name, column in fit.layout.actions.items()
+            if fit.policy.actions[name].type == "real"
+            and (
+                self.transforms[column].statistics is not None
+                or self.transforms[column].output_dtype != pl.Float64
+            )
+        ]
+        if executed:
+            aux = pl.col(ACTION_METADATA).struct.field("*")
+            rows = rows.with_columns(pl.struct(aux, *executed).alias(ACTION_METADATA))
         rows = rows.with_columns(
             pl.col(name).fill_null(value)
             for name, value in fit.policy.initial_inputs.items()

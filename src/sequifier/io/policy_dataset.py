@@ -14,7 +14,7 @@ from sequifier.io.batch import (
 )
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.episode_corpus import EpisodeCorpus, EpisodeView
-from sequifier.io.episode_features import EpisodeFeatures, return_labels
+from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import sequence_assignments
 from sequifier.io.policy_window import PolicyWindowView, action_index
 
@@ -97,12 +97,7 @@ class EpisodeDecisions(EpisodeFeatures):
             action_index(episode.decision(step).action, self.config)
             for step in range(length)
         ]
-        returns = (
-            return_labels(episode, length, self.config.returns.gamma)
-            if self.config.return_conditioned
-            else None
-        )
-        return actions, returns
+        return actions, self._episode_returns(episode, length)
 
     def locate(self, index):
         if index < 0:

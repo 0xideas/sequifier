@@ -1,5 +1,6 @@
 """Materialize policy histories with model input roles and fitted column dtypes."""
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,7 @@ from sequifier.io.categorical import (
     is_hash_bucket_label,
 )
 from sequifier.io.preprocessing import normalize_input_values
+from sequifier.io.values import domain_scalar
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
 DESIRED_RETURN = "__policy_return"
@@ -60,8 +62,15 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None, storage
             return mapping[str(value)]
     if value in SPECIAL_TOKEN_IDS.ids_by_label:
         return SPECIAL_TOKEN_IDS.ids_by_label[value]
+    transforms = getattr(config, "transforms", storage)
     if value is None or isinstance(value, str):
         dtype = pl.String
+    elif rule := getattr(transforms, "discretization_config", {}).get(column):
+        value = domain_scalar(value, column)
+        # Match preprocessing's Float64 edges while keeping integer inputs exact.
+        cast_edge = float if isinstance(value, float) else None
+        index = bisect_right(rule.thresholds, value, key=cast_edge)
+        return SPECIAL_TOKEN_IDS.user_start + index
     elif isinstance(value, (bool, np.bool_)):
         dtype = pl.Boolean
     elif isinstance(value, (int, np.integer)):

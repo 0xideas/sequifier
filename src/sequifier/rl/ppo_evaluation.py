@@ -85,7 +85,8 @@ def _serial_episodes(actor, evaluation, adapter, episodes):
             for _ in range(evaluation.max_episode_steps):
                 step = cursor.step(
                     cursor.decide(
-                        deterministic=evaluation.action_selection == "deterministic"
+                        deterministic=evaluation.action_selection == "deterministic",
+                        compute_entropy=False,
                     )
                 )
                 if cursor.ended:

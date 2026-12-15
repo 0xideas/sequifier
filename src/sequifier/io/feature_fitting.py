@@ -35,6 +35,7 @@ from sequifier.io.preprocessing import (
     normalize_input_values,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
+from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.typechecking import beartype
 
 
@@ -711,11 +712,16 @@ class FeatureDecoder:
         if not self.action_present(row, fields.values()):
             return None
 
+        executed = row.get(ACTION_METADATA) or {}
         result = {}
         for name, column in fields.items():
             if row.get(column) is None:
                 raise self.error(row, column, "incomplete incoming action")
-            value = self.value(row, column, concrete=True)
+            value = (
+                executed[name]
+                if column in self.encoded and name in executed
+                else self.value(row, column, concrete=True)
+            )
             if actions and actions[name].type == "categorical" and actions[name].values:
                 labels = actions[name].values
                 if column in self.inverse:
