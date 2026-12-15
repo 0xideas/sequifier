@@ -536,13 +536,14 @@ def infer_worker(config: ResolvedInferenceConfig):
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
         with fresh_view_from_raw(config, required_columns=config.input_columns) as view:
-            metadata = view.metadata()
-            selected = config.dataset_metadata
+            metadata = bind_indexed_input_resources(
+                config.dataset_metadata,
+                view.metadata(),
+                static_inputs=config.static_columns,
+            )
             config = config.model_copy(
                 update={
-                    "dataset_metadata": bind_indexed_input_resources(
-                        selected, metadata
-                    ),
+                    "dataset_metadata": metadata,
                     "static_features_path": metadata.static_features_path,
                 }
             )

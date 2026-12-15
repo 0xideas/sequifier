@@ -318,6 +318,12 @@ def _folder_input_files(data_path, read_format, excluded=()):
     return file_paths
 
 
+def _input_column_names(path: str, read_format: str) -> list[str]:
+    if read_format == "parquet":
+        return pq.read_schema(path).names
+    return pl.scan_csv(path).collect_schema().names()
+
+
 @beartype
 def _input_has_sample_positions(
     file_paths: list[str],
@@ -330,11 +336,7 @@ def _input_has_sample_positions(
         return False
     presence = []
     for path in file_paths:
-        columns = (
-            pq.read_schema(path).names
-            if read_format == "parquet"
-            else pl.scan_csv(path).collect_schema().names()
-        )
+        columns = _input_column_names(path, read_format)
         presence.append(all(column in columns for column in configured_columns))
     if any(presence) and not all(presence):
         raise ValueError(
@@ -917,10 +919,9 @@ class Preprocessor:
         )
         if config.split_method == "within_sequence" and config.split_ratios is not None:
             self.window_plan.validate_training_share(config.split_ratios)
-        frozen_metadata = self._frozen_metadata if self.output.indexed else None
         self.normalize_real_columns = config.normalize_real_columns
-        if frozen_metadata is not None:
-            frozen_types = frozen_metadata["column_data_types"]
+        if self.output.indexed and frozen is not None:
+            frozen_types = frozen["column_data_types"]
             if any(
                 frozen_types.get(column) != dtype
                 for column, dtype in (self.config.column_data_types or {}).items()
@@ -928,7 +929,7 @@ class Preprocessor:
                 raise ValueError(
                     "Indexed output types must match the original metadata"
                 )
-            self.normalize_real_columns = frozen_metadata["normalize_real_columns"]
+            self.normalize_real_columns = frozen["normalize_real_columns"]
         self.metadata_fitted_on_all_data = config.normalize_on_all_data
         np.random.seed(config.seed)
         self.num_workers = config.num_workers or multiprocessing.cpu_count()
@@ -955,9 +956,7 @@ class Preprocessor:
                 source_columns = (
                     self.arrivals.collect_schema().names()
                     if self.arrivals is not None
-                    else pq.read_schema(source_file).names
-                    if config.read_format == "parquet"
-                    else pl.scan_csv(source_file).collect_schema().names()
+                    else _input_column_names(source_file, config.read_format)
                 )
                 selected_columns = [
                     column
@@ -1051,9 +1050,13 @@ class Preprocessor:
         self.static_cardinality = {
             name: rule for name, rule in cardinality.items() if name in static_names
         }
-        frozen_static = set((self._frozen_metadata or {}).get("static_columns", ()))
-        if frozen_metadata is not None and (unexpected := static_names - frozen_static):
-            raise ValueError(f"Unexpected static columns: {sorted(unexpected)}")
+        frozen_static = set((frozen or {}).get("static_columns", ()))
+        if frozen is not None and (unexpected := static_names - frozen_static):
+            raise ValueError(
+                f"Unexpected static columns: {sorted(unexpected)}. "
+                "Select only static features present in the frozen metadata or "
+                "omit metadata_config_path to fit a new dataset."
+            )
         self.cardinality_config = {
             name: rule
             for name, rule in cardinality.items()
@@ -1213,14 +1216,21 @@ class Preprocessor:
         )
 
         if self._frozen_metadata is not None:
-            features = self._frozen_temporal_features()
             assert folder_sequence_summaries is not None
+            if not files_to_process:
+                raise ValueError("No input files selected for preprocessing")
+            columns = selected_columns
+            if columns is None:
+                columns = _input_column_names(files_to_process[0], config.read_format)
+            data_columns = _data_column_names(
+                columns, config.mask_column, config.curriculum_column
+            )
             validate_declared_column_roles(
-                features.data_columns, config.categorical_columns, config.real_columns
+                data_columns, config.categorical_columns, config.real_columns
             )
             fit = _FolderFit(
                 files=files_to_process,
-                features=features,
+                features=self._frozen_temporal_features(data_columns),
                 sequence_summaries=folder_sequence_summaries,
                 cutoff_counts=folder_cutoff_counts,
             )
@@ -1396,9 +1406,7 @@ class Preprocessor:
             static, columns, configured, self.static_discretization
         )
         existing = self._frozen_metadata
-        if existing is not None and set(columns) <= set(
-            existing.get("static_columns", [])
-        ):
+        if existing is not None:
             fitted = FittedColumns.from_metadata(
                 columns,
                 existing,
@@ -1436,18 +1444,11 @@ class Preprocessor:
         )
         self.output.write_static(static, fitted.metadata())
 
-    def _frozen_temporal_features(self, data_columns=None):
+    def _frozen_temporal_features(self, data_columns):
         metadata = self._frozen_metadata
         assert metadata is not None
         static = set(metadata.get("static_columns", ()))
-        if data_columns is None:
-            excluded = static.union(_reserved_input_columns(self.config.mask_column))
-            data_columns = [
-                column
-                for column in metadata["column_data_types"]
-                if column not in excluded
-            ]
-        elif overlap := static.intersection(data_columns):
+        if overlap := static.intersection(data_columns):
             raise ValueError(
                 f"Temporal inputs include frozen static columns: {sorted(overlap)}"
             )
@@ -1458,7 +1459,11 @@ class Preprocessor:
             real=self.config.real_columns,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
-        validate_cardinality_columns(self.cardinality_config, data_columns, {})
+        self.cardinality_config = {
+            name: self.cardinality_config[name]
+            for name in data_columns
+            if name in self.cardinality_config
+        }
         configured = configured_column_types(
             self.config.column_data_types, data_columns
         )
@@ -1687,13 +1692,13 @@ class Preprocessor:
                 False,
                 self.window_plan.cutoff,
             )
-            data = fit.features.transform(
+            data = _transform_folder_data(
+                self.config,
+                fit.features,
                 data,
                 self.normalize_real_columns,
                 self.cardinality_config,
-                self.config.mask_column,
-                input_types=fit.features.col_types,
-                retain_mask=self.output.indexed,
+                path,
             )
             data = self._add_indexed_passthrough(data, path)
             rows_read += data.height
@@ -2034,25 +2039,29 @@ class Preprocessor:
             json.dump(metadata, f, separators=(",", ":"))
 
 
-@beartype
-def _reserved_input_columns(mask_column: Optional[str]) -> tuple[str, ...]:
-    columns = INPUT_METADATA_COLUMNS
-    if mask_column is None:
-        return columns
-    return (*columns, mask_column)
+def _data_column_names(
+    columns: list[str],
+    mask_column: str | None,
+    curriculum_column: str | list[str] | None = None,
+) -> list[str]:
+    excluded = {
+        *INPUT_METADATA_COLUMNS,
+        mask_column,
+        SPLIT_VALUE_COLUMN,
+        *curriculum_columns(curriculum_column),
+    }
+    return [
+        name
+        for name in columns
+        if name not in excluded and not name.startswith(CURRICULUM_COLUMN_PREFIX)
+    ]
 
 
 @beartype
 def _get_data_columns(
     data: pl.DataFrame, mask_column: Optional[str] = None
 ) -> list[str]:
-    return [
-        col
-        for col in data.columns
-        if col not in _reserved_input_columns(mask_column)
-        and not col.startswith(CURRICULUM_COLUMN_PREFIX)
-        and col != SPLIT_VALUE_COLUMN
-    ]
+    return _data_column_names(data.columns, mask_column)
 
 
 @beartype
@@ -2073,11 +2082,7 @@ def _selected_columns_with_optional_mask(
         return selected_columns
     schema_columns = None
     if os.path.exists(data_path):
-        schema_columns = (
-            pq.read_schema(data_path).names
-            if read_format == "parquet"
-            else pl.scan_csv(data_path).collect_schema().names()
-        )
+        schema_columns = _input_column_names(data_path, read_format)
     optional_columns = [mask_column] if mask_column is not None else []
     optional_columns.extend(curriculum_columns(curriculum_column))
     if split_column is not None:
@@ -2322,6 +2327,23 @@ def _load_and_preprocess_data(
     return data
 
 
+def _transform_folder_data(config, features, data, normalize, cardinality, path):
+    columns = _get_data_columns(data, config.mask_column)
+    if set(columns) != set(features.data_columns):
+        raise ValueError(
+            f"Schema mismatch in file {path!r}. Expected {features.data_columns}, "
+            f"found {columns}"
+        )
+    return features.transform(
+        data,
+        normalize,
+        cardinality,
+        config.mask_column,
+        input_types=config.column_data_types,
+        retain_mask=config.storage == "indexed",
+    )
+
+
 def _process_batches_multiple_files_inner(
     plan,
     features,
@@ -2359,12 +2381,8 @@ def _process_batches_multiple_files_inner(
                 cutoff=plan.windows.cutoff,
             )
             rows_read += data.height
-            data = features.transform(
-                data,
-                normalize,
-                cardinality,
-                config.mask_column,
-                input_types=features.col_types,
+            data = _transform_folder_data(
+                config, features, data, normalize, cardinality, path
             )
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:

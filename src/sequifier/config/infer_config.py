@@ -93,7 +93,7 @@ def _comparable_value(field: str, value: Any) -> Any:
 
 
 def bind_indexed_input_resources(
-    metadata: DatasetMetadata, stored: DatasetMetadata
+    metadata: DatasetMetadata, stored: DatasetMetadata, *, static_inputs: list[str]
 ) -> DatasetMetadata:
     """Use the selected feature layout and the input dataset's local resources."""
     kind = dataset_tensor_kind(metadata.depth_layouts)
@@ -105,7 +105,7 @@ def bind_indexed_input_resources(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
             "static_features_path": stored.static_features_path
-            if metadata.static_columns
+            if static_inputs
             or (stored.indexed_inline_media and metadata.preconditioning_image)
             else None,
         }
@@ -254,9 +254,7 @@ def _model_input(config, source: InferenceMetadataSource):
         source.storage, raw=layout != "stored"
     )
     if view is not None:
-        source.validate(
-            view.metadata(), layout, prediction=view.view["view"] == "predict"
-        )
+        source.validate(view.metadata(), layout, prediction=True)
     return metadata, view, layout
 
 
@@ -292,7 +290,15 @@ def _assert_folder_metadata_matches(
             "its category and normalization meanings."
         )
 
-    fields = selection.columns, selection.images, selection.use_prefix
+    # Validate labels when supplied. A target that also feeds the model is
+    # still required, as are all static conditioning features.
+    required = set(selection.inputs) | set(selection.static)
+    columns = [
+        name
+        for name in selection.columns
+        if name in required or name in folder_metadata.column_data_types
+    ]
+    fields = columns, selection.images, selection.use_prefix
     expected = selected_metadata.feature_contract(*fields, raw_inputs=True)
     actual = folder_metadata.feature_contract(*fields, raw_inputs=True)
     mismatches = [key for key, value in expected.items() if actual[key] != value]
@@ -762,7 +768,7 @@ def _resolve_inference_config(
         )
     )
     media_metadata = bind_indexed_input_resources(
-        metadata, folder_metadata or placement_metadata
+        metadata, folder_metadata or placement_metadata, static_inputs=static_columns
     )
     split_index = (
         normalized_splits.index(normalized_data_path)

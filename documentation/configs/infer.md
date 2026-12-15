@@ -465,6 +465,10 @@ Both paths apply the same fitted maps, casting rules and statistics. The
 prepared dataset records how it encoded the columns present in the new data.
 Inference checks those transforms against the selected model, which supplies
 the output vocabulary even when the new data omits the target column.
+You can omit ground-truth labels for both temporal and static predictions.
+If a target is also a model input, supply its observed values. Prepared data
+that includes labels must use the model's fitted transforms for those labels.
+
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset
 manifest. Ordered rollout shards can supply episodes directly. External media
@@ -482,7 +486,7 @@ their original values. With a rollout manifest, policy inference uses the
 manifest's action column mapping to read the incoming action at the current position.
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
-table when the selected model uses static columns. A recorded rollout can supply these
+table when the selected model uses static conditioning inputs. A recorded rollout can supply these
 columns and an inline preconditioning image from its recorded static data.
 For repeated inference, [prepare the inputs](preprocess.md) with
 `operation: prepare_inference` and `model_path`. Add `model_interface` to
