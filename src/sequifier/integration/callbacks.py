@@ -6,6 +6,7 @@ from typing import Any, Protocol, cast, runtime_checkable
 import torch
 import torch.distributed as dist
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.integration.contexts import (
     BatchPrepared,
     GradientsUnscaled,
@@ -272,7 +273,7 @@ class IntegrationManager:
         requested = set(request.sites).union(binding.site for binding in interventions)
         unknown = requested.difference(available)
         if unknown:
-            raise ValueError(f"Unknown training trace sites: {sorted(unknown)!r}.")
+            raise InputError(f"Unknown training trace sites: {brief(sorted(unknown))}.")
         return TraceContext(
             request,
             interventions=tuple(interventions),

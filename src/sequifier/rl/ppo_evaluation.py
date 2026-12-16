@@ -8,6 +8,7 @@ from contextlib import ExitStack, contextmanager
 
 import torch
 
+from sequifier.diagnostics import InputError, mapping_diff
 from sequifier.io.actions import action_record, decode_action
 from sequifier.rl.collection import PolicyCursor, PolicyDecision, stream_seed
 from sequifier.rl.environment import adapter_identity, load_online_adapter
@@ -202,8 +203,8 @@ def evaluate_policy(
     """
     require_evaluation_timer()
     if evaluation.environment.units != actor.units:
-        raise ValueError(
-            "evaluation environment units differ from the portable actor representation"
+        raise InputError(
+            f"Evaluation environment units differ from the policy: {mapping_diff(actor.units, evaluation.environment.units)}"
         )
     saved_random = capture_rng_state(actor.device)
     training_modes = {module: module.training for module in actor.modules()}

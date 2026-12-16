@@ -30,6 +30,7 @@ from sequifier.config.sequence_import_config import (
 )
 from sequifier.config.splits import SequencePreprocessingSettings
 from sequifier.config.splits import WindowSplit as WindowSplit
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import try_catch_excess_keys
 from sequifier.typechecking import beartype
 
@@ -364,8 +365,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
             *(layout.position_column for _, layout in self.depth_layouts.items()),
         }
         if invalid := excluded.intersection(rules):
-            raise ValueError(
-                f"discretization_config requires feature columns: {sorted(invalid)}"
+            raise InputError(
+                f"discretization_config requires feature columns: {brief(sorted(invalid))}"
             )
         for field in (
             "real_columns",
@@ -374,8 +375,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
             "use_precomputed_maps",
         ):
             if overlap := set(getattr(self, field) or ()).intersection(rules):
-                raise ValueError(
-                    f"discretization_config conflicts with {field}: {sorted(overlap)}"
+                raise InputError(
+                    f"discretization_config conflicts with {field}: {brief(sorted(overlap))}"
                 )
         for name, rule in rules.items():
             rule.validate_output(
@@ -393,9 +394,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
             - set(self.static_categorical_columns)
         )
         if missing:
-            raise ValueError(
+            raise InputError(
                 "discretization_config columns must be listed in categorical_columns "
-                f"or static_categorical_columns for static features. Missing: {sorted(missing)}"
+                f"or static_categorical_columns for static features. Missing: {brief(sorted(missing))}"
             )
         real = set(self.real_columns or [])
         declared = categorical | real
@@ -416,16 +417,16 @@ class PreprocessorModel(SequencePreprocessingSettings):
         if self.selected_columns is not None:
             unselected_cardinality = temporal_limits - set(self.selected_columns)
             if unselected_cardinality:
-                raise ValueError(
+                raise InputError(
                     "cardinality_config columns must be selected columns. "
-                    f"Not selected: {sorted(unselected_cardinality)}"
+                    f"Not selected: {brief(sorted(unselected_cardinality))}"
                 )
         if self.selected_columns is not None:
             unknown = declared - set(self.selected_columns)
             if unknown:
-                raise ValueError(
+                raise InputError(
                     "categorical_columns and real_columns must be selected columns. "
-                    f"Not selected: {sorted(unknown)}"
+                    f"Not selected: {brief(sorted(unknown))}"
                 )
 
         self.validate_split_method()

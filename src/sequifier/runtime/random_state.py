@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from sequifier.artifacts.run_checkpoint import DistributedRandomState
+from sequifier.diagnostics import InputError
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,9 @@ class RandomStateManager:
                 not torch.cuda.is_available()
                 or len(state.cuda) != torch.cuda.device_count()
             ):
-                raise ValueError("checkpoint CUDA RNG topology differs")
+                raise InputError(
+                    f"Checkpoint CUDA RNG topology differs: saved {len(state.cuda)} devices, available {torch.cuda.device_count()}"
+                )
             if state.mps is not None and not torch.backends.mps.is_available():
                 raise ValueError("checkpoint requires the saved MPS RNG")
         random.setstate(state.python)

@@ -15,6 +15,7 @@ from sequifier.config.cardinality import CardinalityLimitModel
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.discretization import DiscretizationRule
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import (
     is_float_dtype_name,
     is_integer_dtype_name,
@@ -60,19 +61,19 @@ def validate_cardinality_columns(
 ) -> None:
     missing = set(cardinality_config) - set(data_columns)
     if missing:
-        raise ValueError(
+        raise InputError(
             "cardinality_config references columns not present in the data: "
-            f"{sorted(missing)}"
+            f"{brief(sorted(missing))}"
         )
     if missing_maps := set(precomputed_id_maps) - set(data_columns):
-        raise ValueError(
-            f"Precomputed maps refer to unknown columns: {sorted(missing_maps)}"
+        raise InputError(
+            f"Precomputed maps refer to unknown columns: {brief(sorted(missing_maps))}"
         )
     overlap = set(cardinality_config) & set(precomputed_id_maps)
     if overlap:
-        raise ValueError(
+        raise InputError(
             "cardinality_config cannot be combined with precomputed maps for the "
-            f"same columns: {sorted(overlap)}"
+            f"same columns: {brief(sorted(overlap))}"
         )
 
 
@@ -86,9 +87,9 @@ def validate_declared_column_roles(
     declared = set(categorical_columns or []) | set(real_columns or [])
     unknown = declared - set(data_columns)
     if unknown:
-        raise ValueError(
+        raise InputError(
             "categorical_columns and real_columns must refer to to-be-processed "
-            f"columns. Unknown: {sorted(unknown)}"
+            f"columns. Unknown: {brief(sorted(unknown))}"
         )
 
 
@@ -439,8 +440,8 @@ class FittedColumns:
     def resolve(cls, columns, maps, stats, schema, *, types=None, discretization=None):
         discretization = discretization or {}
         if missing := discretization.keys() - set(columns):
-            raise ValueError(
-                f"discretization_config references unknown or unselected columns: {sorted(missing)}"
+            raise InputError(
+                f"discretization_config references unknown or unselected columns: {brief(sorted(missing))}"
             )
         if discretization:
             maps = maps | {name: rule.id_map() for name, rule in discretization.items()}
@@ -477,12 +478,14 @@ class FittedColumns:
 
         types = selected(metadata["column_data_types"])
         if missing := set(columns) - types.keys():
-            raise ValueError(f"Frozen metadata lacks column dtypes: {sorted(missing)}")
+            raise InputError(
+                f"Frozen metadata lacks column dtypes: {brief(sorted(missing))}"
+            )
         maps = selected(metadata["id_maps"])
         classes = selected(metadata["n_classes"])
         if missing := maps.keys() - classes.keys():
-            raise ValueError(
-                f"Frozen metadata lacks vocabulary sizes: {sorted(missing)}"
+            raise InputError(
+                f"Frozen metadata lacks vocabulary sizes: {brief(sorted(missing))}"
             )
         fitted = cls(
             columns,

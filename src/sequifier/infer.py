@@ -18,6 +18,7 @@ from sequifier.config.inference_common import (
     InferenceExecutionConfig,
     ResolvedInferenceModel,
 )
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.helpers import (
     PANDAS_TO_TORCH_TYPES,
     configure_determinism,
@@ -111,10 +112,8 @@ def load_onnx_target_decoder_ids(
         if target_column_types[column] == "categorical"
     }
     if set(loaded_codecs) != categorical_targets:
-        raise ValueError(
-            "ONNX categorical target codecs must match the configured categorical "
-            f"targets: expected {sorted(categorical_targets)}, "
-            f"found {sorted(loaded_codecs)}."
+        raise InputError(
+            f"ONNX categorical target codecs do not match configured targets: {field_diff(categorical_targets, loaded_codecs)}"
         )
 
     target_decoder_ids: dict[str, list[int]] = {}
@@ -708,15 +707,15 @@ def _autoregressive_seed_dataframe(
     ):
         found_columns = set(sequence_data.get_column("inputCol").to_list())
         if found_columns != expected_columns:
-            raise ValueError(
-                "The first autoregressive subsequence must contain every input "
-                f"column exactly once for sequenceId={sequence_id!r}; expected "
-                f"{sorted(expected_columns)}, found {sorted(found_columns)}."
+            raise InputError(
+                f"First autoregressive subsequence for sequenceId={sequence_id!r}: "
+                f"{field_diff(expected_columns, found_columns)}"
             )
         if sequence_data.height != len(expected_columns):
-            raise ValueError(
-                "The first autoregressive subsequence contains duplicate input "
-                f"rows for sequenceId={sequence_id!r}."
+            columns = sequence_data.get_column("inputCol")
+            duplicates = columns.filter(columns.is_duplicated()).unique().to_list()
+            raise InputError(
+                f"Duplicate autoregressive inputs for sequenceId={sequence_id!r}: {brief(sorted(duplicates))}"
             )
 
     return seed_data
@@ -1696,7 +1695,15 @@ class Inferer:
             return []
         size = next(iter(x.values())).shape[0]
         if any(value.shape[0] != size for value in x.values()):
-            raise ValueError("Inference arrays disagree on batch size")
+            first = next(iter(x))
+            others = (
+                f"{name}={value.shape[0]}"
+                for name, value in x.items()
+                if value.shape[0] != size
+            )
+            raise InputError(
+                f"Inference arrays disagree on batch size: {first}={size}, {brief(others)}"
+            )
         return [
             {
                 key: value[start : start + self.inference_batch_size]

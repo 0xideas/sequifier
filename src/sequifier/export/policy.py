@@ -8,6 +8,7 @@ from torch import nn
 
 from sequifier.artifacts.model_export import onnx_model_config
 from sequifier.contract_versions import ContractVersions
+from sequifier.diagnostics import InputError
 from sequifier.export.onnx import OnnxModelExporter
 from sequifier.io.batch import SequifierInputs
 from sequifier.model.execution_schema import (
@@ -126,12 +127,21 @@ class PolicyGraph(nn.Module):
 
 
 def _check_output(name, actual, expected):
-    if actual.shape != expected.shape or not (
-        torch.allclose(actual, expected, rtol=2e-4, atol=2e-5)
-        if expected.is_floating_point()
-        else torch.equal(actual, expected)
-    ):
-        raise ValueError(f"ONNX output {name!r} differs from native policy execution")
+    message = f"ONNX output {name!r} differs from native policy execution"
+    if actual.shape != expected.shape:
+        raise InputError(
+            f"{message}: expected shape {tuple(expected.shape)}, found {tuple(actual.shape)}"
+        )
+    if expected.is_floating_point():
+        rtol, atol = 2e-4, 2e-5
+        if not torch.allclose(actual, expected, rtol=rtol, atol=atol):
+            maximum = (actual - expected).abs().max().item()
+            raise InputError(
+                f"{message}: max absolute error {maximum:.6g} ({rtol=}, {atol=})"
+            )
+    elif not torch.equal(actual, expected):
+        count = (actual != expected).sum().item()
+        raise InputError(f"{message}: {count} of {expected.numel()} values differ")
 
 
 def export_policy_graph(config, artifact, name, path):

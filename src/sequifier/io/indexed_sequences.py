@@ -28,6 +28,7 @@ from sequifier.config.metadata import (
     resolve_dataset_metadata,
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
@@ -390,7 +391,7 @@ class IndexedView:
             name = next(iter(splits))
         if name not in splits:
             raise ValueError(
-                f"{manifest}: select an indexed split using #<name>; available splits are {list(splits)}"
+                f"{manifest}: select an indexed split using #<name>; available splits are {brief(splits)}"
             )
         prediction = splits[name] is None
         ranges = splits[name] or []
@@ -623,14 +624,14 @@ class IndexedView:
         if missing := resources - {
             self.root / name for name in self.dataset["members"]
         }:
-            raise ValueError(
-                f"{self.path}: unlisted dataset resources: {sorted(missing)}"
+            raise InputError(
+                f"{self.path}: unlisted dataset resources: {brief(sorted(missing))}"
             )
 
         columns = set(metadata.static_columns)
         if missing := columns - metadata.column_data_types.keys():
-            raise ValueError(
-                f"{self.path}: static features lack dtypes: {sorted(missing)}"
+            raise InputError(
+                f"{self.path}: static features lack dtypes: {brief(sorted(missing))}"
             )
         if prefix and metadata.indexed_inline_media:
             columns.add(PREFIX_IMAGE)
@@ -640,8 +641,8 @@ class IndexedView:
             return
         static = self.scan_static()
         if missing := (columns | {"sequenceId"}) - set(static.collect_schema().names()):
-            raise ValueError(
-                f"{self.path}: static table lacks columns: {sorted(missing)}"
+            raise InputError(
+                f"{self.path}: static table lacks columns: {brief(sorted(missing))}"
             )
         select_static_rows(static.select("sequenceId").collect(), locations)
 
@@ -661,7 +662,9 @@ class IndexedView:
             if missing := {
                 name for name in required if aliases.get(name, name) not in schema
             }:
-                raise ValueError(f"{location} lacks stored features: {sorted(missing)}")
+                raise InputError(
+                    f"{location} lacks stored features: {brief(sorted(missing))}"
+                )
             for column in required:
                 dtype = schema[aliases.get(column, column)]
                 if column in masks or metadata.depth_layouts.is_deep_column(column):

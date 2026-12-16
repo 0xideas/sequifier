@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from sequifier.artifacts.model_artifact import ModelArtifact
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError
 
 
 def phase_boundary(run_id, *, selected=None, active=None):
@@ -106,4 +107,9 @@ def recovery_payload(payload, recovery_type):
 
 def require_phase_boundary(payload, expected):
     if payload.get("phase_boundary") != expected:
-        raise ValueError("Phase boundary disagrees with checkpoint recovery")
+        from sequifier.planning.artifacts import setting_difference
+
+        diff = setting_difference(
+            payload.get("phase_boundary"), expected, "phase_boundary"
+        )
+        raise InputError(f"Phase boundary disagrees with checkpoint recovery: {diff}")

@@ -7,6 +7,7 @@ import torch
 from torch import Tensor
 
 from sequifier.config.policy_config import ActionFieldConfig
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import decode_action_value, inactive_action, real_action_dtype
@@ -174,8 +175,8 @@ class ActionExecutionPlan:
             if name in actions
         }
         if missing := actions.keys() - indices.keys():
-            raise ValueError(
-                f"Horizontal policy actions need temporal groups: {sorted(missing)}"
+            raise InputError(
+                f"Horizontal policy actions need temporal groups: {brief(sorted(missing))}"
             )
         for name, index in indices.items():
             for other in actions[name].active_when:

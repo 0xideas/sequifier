@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from sequifier.config.initialization_config import ModelInitializationConfig
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import get_torch_dtype
 from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.decoders import build_target_decoding
@@ -207,9 +208,9 @@ def _build_composable_network(
             set(interface.categorical_hashing) & set(interface.input_columns)
         ) - applied_hash_columns
         if missing_hash_inputs:
-            raise ValueError(
+            raise InputError(
                 "categorical_hashing input columns require an embedding ingestion "
-                f"branch: {sorted(missing_hash_inputs)}"
+                f"branch: {brief(sorted(missing_hash_inputs))}"
             )
         with isolated_initialization(
             derived_seed(

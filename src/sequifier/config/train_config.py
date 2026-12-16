@@ -74,6 +74,7 @@ from sequifier.config.policy_train_config import (
 )
 from sequifier.config.run_capabilities import RunMode
 from sequifier.config.sources import SourceReference, TrainingSourceSpecModel
+from sequifier.diagnostics import InputError, brief, mapping_diff
 
 # Reusable schemas are independent of the canonical root configuration.
 from sequifier.helpers import (
@@ -217,8 +218,8 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
             ref.dataset for ref in (self.evaluation.sources if self.evaluation else [])
         }
         if unknown := self.learning.datasets.keys() - learning_datasets:
-            raise ValueError(
-                f"learning declarations require training/evaluation datasets: {sorted(unknown)}"
+            raise InputError(
+                f"learning declarations require training/evaluation datasets: {brief(sorted(unknown))}"
             )
         if self.mode == "sequential":
             if self.selection is not None:
@@ -667,8 +668,8 @@ class ResolvedSequifierConfig(ConfigModel):
                     phase.evaluation_environment,
                 ):
                     if environment and environment.units != binding.units:
-                        raise ValueError(
-                            f"{phase.name}: environment units differ from policy units"
+                        raise InputError(
+                            f"{phase.name}: environment units differ from policy units: {mapping_diff(binding.units, environment.units)}"
                         )
         self.validate_next_occurrence_phases()
         self.execution.validate()
@@ -834,16 +835,16 @@ def _resolve_interface(
         set(spec.categorical_decoder_special_tokens) - categorical_targets
     )
     if invalid_token_columns:
-        raise ValueError(
+        raise InputError(
             "categorical_decoder_special_tokens may only reference categorical "
-            f"targets, found {sorted(invalid_token_columns)}"
+            f"targets, found {brief(sorted(invalid_token_columns))}"
         )
     categorical = (
         set(categorical_columns) | set(static_categorical_columns) | categorical_targets
     )
     if missing_classes := categorical - metadata.n_classes.keys():
-        raise ValueError(
-            f"Metadata lacks categorical vocabulary sizes: {sorted(missing_classes)}"
+        raise InputError(
+            f"Metadata lacks categorical vocabulary sizes: {brief(sorted(missing_classes))}"
         )
     n_classes = features.n_classes
     categorical_decoder_special_tokens = {
@@ -864,8 +865,8 @@ def _resolve_interface(
     hashing = dict(spec.categorical_hashing)
     allowed_hash_columns = set(categorical_columns) | categorical_targets
     if invalid := set(hashing) - allowed_hash_columns:
-        raise ValueError(
-            f"categorical_hashing requires categorical input or target columns: {sorted(invalid)}"
+        raise InputError(
+            f"categorical_hashing requires categorical input or target columns: {brief(sorted(invalid))}"
         )
     from sequifier.model.hash_codec import CategoricalHashCodec, HashCodeCollision
 
@@ -892,8 +893,8 @@ def _resolve_interface(
         for index in range(hashing[column].num_hashes)
     }
     if collision := generated_metric_names & set(spec.target_columns):
-        raise ValueError(
-            f"Target names conflict with hash component metrics: {sorted(collision)}"
+        raise InputError(
+            f"Target names conflict with hash component metrics: {brief(sorted(collision))}"
         )
     return ResolvedModelInterface(
         name=name,
@@ -1268,7 +1269,7 @@ def load_training_request(
     }
     raw = merge_config_fragments((raw, overrides))
     if args:
-        raise ValueError(f"Unsupported training CLI overrides: {sorted(args)}")
+        raise InputError(f"Unsupported training CLI overrides: {brief(sorted(args))}")
 
     authored = try_catch_excess_keys(config_path, SequifierConfig, raw)
 

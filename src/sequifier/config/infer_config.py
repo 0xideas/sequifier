@@ -36,6 +36,7 @@ from sequifier.config.policy_infer_config import (
     ResolvedPolicyInferenceConfig,
 )
 from sequifier.config.rollout_config import RolloutConfig
+from sequifier.diagnostics import InputError, brief, mapping_diff
 from sequifier.helpers import (
     ModelWindowView,
     StoredWindowLayout,
@@ -120,13 +121,23 @@ def _merge_loaded_execution_values(
 
     for field, loaded_value in loaded.items():
         configured_value = values.get(field)
-        if configured_value is not None and _comparable_value(
-            field, configured_value
-        ) != _comparable_value(field, loaded_value):
-            raise ValueError(
-                f"Inference config field {field!r} does not match {source}: "
-                f"configured {configured_value!r}, loaded {loaded_value!r}."
-            )
+        if configured_value is not None:
+            loaded_field = _comparable_value(field, loaded_value)
+            configured_field = _comparable_value(field, configured_value)
+            if configured_field != loaded_field:
+                from sequifier.planning.artifacts import setting_difference
+
+                if isinstance(loaded_field, dict) and isinstance(
+                    configured_field, dict
+                ):
+                    diff = mapping_diff(loaded_field, configured_field)
+                    raise InputError(
+                        f"Inference config field {field!r} does not match {source}: {diff}"
+                    )
+                diff = setting_difference(loaded_field, configured_field, field)
+                raise InputError(
+                    f"Inference config does not match {source}. {diff or field}"
+                )
         values[field] = loaded_value
 
 
@@ -208,7 +219,9 @@ class InferenceMetadataSource:
                 )
                 - metadata.column_data_types.keys()
             ):
-                raise ValueError(f"Metadata lacks selected columns: {sorted(missing)}")
+                raise InputError(
+                    f"Metadata lacks selected columns: {brief(sorted(missing))}"
+                )
             stored = metadata.column_data_types
             selection = FeatureSelection(
                 [name for name in selection.inputs if name in stored],
@@ -364,7 +377,9 @@ def _resolve_policy_inference(
         request.rollout is not None
         and request.rollout.environment.units != policy.units
     ):
-        raise ValueError("rollout environment units differ from policy artifact")
+        raise InputError(
+            f"Rollout environment units differ from policy artifact: {mapping_diff(policy.units, request.rollout.environment.units)}"
+        )
     reserved = set(PREDICTION_COORDINATES)
     if reserved & set(policy.actions) or (
         request.output_probabilities and "action_log_probability" in policy.actions
@@ -498,8 +513,8 @@ def _policy_training_route(values):
     if view is None and values.get("data_path"):
         view = next(iter(dataset.views))
     if view not in dataset.views:
-        raise ValueError(
-            f"Select an input.training_route.view from {list(dataset.views)}"
+        raise InputError(
+            f"Select an input.training_route.view from {brief(dataset.views)}"
         )
     refs = sources.members[f"{name}.{view}"]
     if len(refs) != 1 and not values.get("data_path"):
@@ -582,8 +597,8 @@ def _resolve_inference_request(public_request, config_path):
                 part_name = next(iter(dataset.views))
             if part_name is None:
                 if request.data_path is None:
-                    raise ValueError(
-                        f"Select an input.training_route.view from {list(dataset.views)}"
+                    raise InputError(
+                        f"Select an input.training_route.view from {brief(dataset.views)}"
                     )
                 # Use the route to check the selected interface against the model.
                 part = next(iter(dataset.parts.values()))
@@ -628,11 +643,11 @@ def _resolve_inference_request(public_request, config_path):
         config.sample_from_distribution_columns or ()
     )
     if sampled_autoregressive:
-        raise ValueError(
+        raise InputError(
             "External per-column sampling is unsupported for autoregressive "
             "transformer decoder targets because later distributions depend on "
             "the internally generated prefix; requested "
-            f"{sorted(sampled_autoregressive)!r}."
+            f"{brief(sorted(sampled_autoregressive))}."
         )
     source = InferenceMetadataSource.from_model(model)
     metadata, indexed_view, layout = _model_input(config, source)
@@ -655,10 +670,14 @@ def _metadata_input_path(storage: ResolvedInterfaceStorage, split: str | None) -
         raise ValueError("Select input.path because the model records no named splits")
     if split is None:
         if len(names) != 1:
-            raise ValueError(f"Select input.path or a named input.split from {names}")
+            raise InputError(
+                f"Select input.path or a named input.split from {brief(names)}"
+            )
         return storage.split_paths[0]
     if split not in names:
-        raise ValueError(f"Unknown model split {split!r}; available splits are {names}")
+        raise InputError(
+            f"Unknown model split {split!r}. Available splits: {brief(names)}"
+        )
     return storage.split_paths[names.index(split)]
 
 
@@ -989,7 +1008,9 @@ class InferenceConfig(
         if self.task == "embedding" and (
             invalid := self.model_fields_set & generative_fields
         ):
-            raise ValueError(f"embedding inference does not support {sorted(invalid)}")
+            raise InputError(
+                f"embedding inference does not support {brief(sorted(invalid))}"
+            )
         return self
 
     training_objective: str | None = None
@@ -1048,9 +1069,9 @@ class ResolvedInferenceConfig(
             if not deep or not scalars:
                 continue
             if conflicts := scalars.intersection(layout.output_names(deep)):
-                raise ValueError(
+                raise InputError(
                     f"Depth layout {name!r} conflicts with scalar targets "
-                    f"on output columns {sorted(conflicts)}"
+                    f"on output columns {brief(sorted(conflicts))}"
                 )
         return self
 
@@ -1077,8 +1098,8 @@ class ResolvedInferenceConfig(
                 and self.dataset_metadata.depth_layouts.is_deep_column(col)
             }
             if deep:
-                raise ValueError(
-                    f"Custom generation behaviors require scalar columns or image views: {sorted(deep)}"
+                raise InputError(
+                    f"Custom generation behaviors require scalar columns or image views: {brief(sorted(deep))}"
                 )
         return self
 
@@ -1280,9 +1301,9 @@ class ResolvedInferenceConfig(
             column for column in input_columns if column not in normalized
         ]
         if missing_input_columns:
-            raise ValueError(
+            raise InputError(
                 "column_data_types must include every input column. "
-                f"Missing: {missing_input_columns}"
+                f"Missing: {brief(sorted(missing_input_columns))}"
             )
         return normalized
 
@@ -1297,8 +1318,8 @@ class ResolvedInferenceConfig(
             *self.static_columns,
         ]
         if missing := set(self.target_columns) - self.column_data_types.keys():
-            raise ValueError(
-                f"column_data_types must include every target: {sorted(missing)}"
+            raise InputError(
+                f"column_data_types must include every target: {brief(sorted(missing))}"
             )
         _reject_temporal_model_columns(selected_columns, self.column_data_types)
         return self

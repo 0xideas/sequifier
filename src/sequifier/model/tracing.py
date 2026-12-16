@@ -10,6 +10,7 @@ import torch
 from torch import Tensor
 from torch._dynamo import OptimizedModule
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
 
@@ -220,7 +221,7 @@ def analysis_execution(
     )
     unknown = requested.difference(available)
     if unknown:
-        raise ValueError(f"Unknown analysis trace sites: {sorted(unknown)!r}.")
+        raise InputError(f"Unknown analysis trace sites: {brief(sorted(unknown))}.")
     context = TraceContext(
         trace,
         interventions=interventions,

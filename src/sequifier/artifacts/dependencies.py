@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-from sequifier.planning.artifacts import ProjectFiles, differences
+from sequifier.diagnostics import InputError, brief, field_diff
+from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
 
 GROUPS = ("folders", "views", "media", "sequences")
 
@@ -77,9 +78,9 @@ class DependencyManifest:
     def _record(self, path, resolved, version):
         name = str(path)
         if self._paths.setdefault(path, resolved) != resolved:
-            raise ValueError(f"Training dependency moved: {path}")
+            raise InputError(f"Training dependency moved: {path}")
         if self.identity.setdefault(name, version) != version:
-            raise ValueError(f"Training dependency changed during preparation: {path}")
+            raise InputError(f"Training dependency changed during preparation: {path}")
 
     def add(self, path, version=None):
         path = Path(path).absolute()
@@ -191,27 +192,38 @@ class DependencyManifest:
             from sequifier.artifacts.extension import prefix_items
 
             actual = prefix_items(expected, actual)
-        if changed := differences(expected, actual):
-            raise ValueError(
-                f"Training dependencies differ from checkpoint: {changed[:10]}"
-            )
+        require_same_inputs(
+            expected, actual, "Training dependencies differ from checkpoint"
+        )
 
     def revalidate(self):
         from sequifier.io.images import media_files
 
         for directory, files in self._media.items():
             current = media_files(str(directory), str(directory.parent))
-            if tuple(file.name for file in current) != files:
-                raise ValueError(f"Training media directory changed: {directory}")
+            names = tuple(file.name for file in current)
+            if names != files:
+                raise InputError(
+                    f"Training media directory changed: {directory}. {field_diff(files, names)}"
+                )
         for path, resolved in self._paths.items():
             if path.resolve() != resolved:
-                raise ValueError(f"Training dependency moved: {path}")
+                raise InputError(f"Training dependency moved: {path}")
         for path, version in self.identity.items():
             current = self.project.inventory([path])[self.project.name(path)]
             if current is None and path in self._embedded_references:
                 continue
             if current != version:
-                raise ValueError(f"Training dependency changed: {path}")
+                reason = (
+                    "missing"
+                    if current is None
+                    else brief(
+                        key
+                        for key in sorted(version.keys() | current.keys())
+                        if version.get(key) != current.get(key)
+                    )
+                )
+                raise InputError(f"Training dependency changed: {path} ({reason})")
 
 
 def add_initialization(manifest, config, incoming=None):

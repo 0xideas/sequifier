@@ -22,6 +22,7 @@ import yaml
 from loguru import logger
 from optuna.trial import TrialState
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
 torch._dynamo.config.suppress_errors = True
@@ -401,25 +402,22 @@ def objective(
 
         with open(eval_json_path, "r") as f:
             eval_results = json.load(f)
-            eval_results_keys = set(list(eval_results.keys()))
+            eval_results_keys = set(eval_results)
             evaluation_metrics = set(config.evaluation_metrics)
             missing_metrics = evaluation_metrics.difference(eval_results_keys)
             excess_metrics = eval_results_keys.difference(evaluation_metrics)
-            if len(missing_metrics):
-                raise ValueError(
-                    f"Some of the configured evaluation metrics are not in the script output: {missing_metrics}"
+            if missing_metrics:
+                raise InputError(
+                    f"Missing evaluation metrics in {eval_json_path}: {brief(sorted(missing_metrics))}. "
+                    f"Available ({len(eval_results)}): {brief(eval_results) or 'none'}"
                 )
             if len(excess_metrics):
                 warnings.warn(
-                    f"Some metrics output by the script are not used in hyperparameter optimization: {excess_metrics}"
+                    f"Some metrics output by the script are not used in hyperparameter optimization: {brief(sorted(excess_metrics))}"
                 )
 
         metrics = []
         for metric in config.evaluation_metrics:
-            if metric not in eval_results:
-                raise KeyError(
-                    f"Metric '{metric}' missing in {eval_json_path}. Found keys: {list(eval_results.keys())}"
-                )
             value = eval_results[metric]
             metrics.append(float("nan") if value is None else float(value))
 

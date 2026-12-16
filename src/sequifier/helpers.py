@@ -13,6 +13,7 @@ from loguru import logger
 from pydantic import ValidationError
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.tensors import gather_tensor
 from sequifier.logging_paths import model_log_directory
 from sequifier.objectives import (
@@ -103,7 +104,7 @@ FLOAT_EXACT_INTEGER_LIMITS = {
 def canonicalize_polars_dtype_name(dtype_name: str) -> str:
     dtype_name = dtype_name.strip()
     if dtype_name.lower() not in POLARS_NUMERIC_DTYPE_ALIASES:
-        raise ValueError(
+        raise InputError(
             f"Unsupported column type '{dtype_name}'. "
             f"Supported types are: {sorted(POLARS_NUMERIC_DTYPES)}"
         )
@@ -611,8 +612,8 @@ def try_catch_excess_keys(
         ]
 
         if extra_fields:
-            raise ValueError(
-                f"Found {len(extra_fields)} unrecognized configuration keys: {extra_fields}"
+            raise InputError(
+                f"{config_path}: {len(extra_fields)} unrecognized configuration keys: {brief(extra_fields)}"
             ) from None
 
         raise e

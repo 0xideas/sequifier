@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from sequifier.config.naming import ConfigModel
+from sequifier.diagnostics import InputError, brief
 
 DEFAULT_MAX_CONCAT_TENSORS = 12
 ConcatLimit = Annotated[int, Field(ge=2)]
@@ -37,9 +38,13 @@ class ModelExecutionOptions(ConfigModel):
         allowed_keys = {"embedding", "linear", "conv", "norm", "decoder"}
         allowed_types = _TRANSFORMER_DTYPES | {"float8_e4m3fn", "float8_e5m2"}
         if invalid := set(value) - allowed_keys:
-            raise ValueError(f"Invalid layer_type_dtypes keys: {sorted(invalid)}")
+            raise InputError(
+                f"Invalid layer_type_dtypes keys: {brief(sorted(invalid))}"
+            )
         if invalid := set(value.values()) - allowed_types:
-            raise ValueError(f"Invalid layer_type_dtypes values: {sorted(invalid)}")
+            raise InputError(
+                f"Invalid layer_type_dtypes values: {brief(sorted(invalid))}"
+            )
         return value
 
     def validate_transformer_decoder_dtypes(self) -> None:

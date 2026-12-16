@@ -7,6 +7,8 @@ from typing import Annotated, Any, TypeAlias
 
 from pydantic import BeforeValidator, FiniteFloat, StrictInt, StrictStr
 
+from sequifier.diagnostics import InputError, field_diff
+
 DomainValue: TypeAlias = Annotated[
     StrictInt | FiniteFloat | StrictStr,
     BeforeValidator(lambda value: domain_scalar(value, "domain value")),
@@ -56,10 +58,10 @@ def domain_scalar(value, label: str):
 
 
 def domain_fields(values, expected: set[str], label: str) -> dict:
-    if not isinstance(values, Mapping) or set(values) != expected:
-        raise ValueError(
-            f"{label} must supply exactly these fields: {sorted(expected)}"
-        )
+    if not isinstance(values, Mapping):
+        raise InputError(f"{label} must be a mapping, got {type(values).__name__}")
+    if set(values) != expected:
+        raise InputError(f"{label} fields: {field_diff(expected, values)}")
     return {
         key: domain_scalar(values[key], f"{label}.{key}") for key in sorted(expected)
     }

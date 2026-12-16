@@ -13,6 +13,7 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.metadata import DatasetMetadata
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.io.feature_fitting import FeatureDecoder
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.sequence import (
@@ -275,7 +276,7 @@ class EpisodeRows:
 
     def columns_at(self, positions, columns):
         if missing := set(columns) - set(self.rows.columns):
-            raise ValueError(f"Missing recorded columns: {sorted(missing)}")
+            raise InputError(f"Missing recorded columns: {brief(sorted(missing))}")
         offset = positions[0] - self.rows["itemPosition"][0]
         if offset < 0 or offset + len(positions) > len(self.rows):
             raise ValueError("Source columns do not cover the requested observations")
@@ -453,16 +454,25 @@ def table_episode(
     if data["itemPosition"][0] != 0 and not allow_fragment:
         raise ValueError("Trajectory tables must start at itemPosition zero")
     action_fields = action_mapping or {name: name for name in action_names}
-    if set(action_fields) != set(action_names) or len(
-        set(action_fields.values())
-    ) != len(action_fields):
-        raise ValueError("Recorded action columns differ from policy actions")
+    if set(action_fields) != set(action_names):
+        raise InputError(
+            f"Recorded action columns differ from policy actions: {field_diff(action_names, action_fields)}"
+        )
+    if len(set(action_fields.values())) != len(action_fields):
+        from collections import Counter
+
+        duplicates = (
+            name for name, count in Counter(action_fields.values()).items() if count > 1
+        )
+        raise InputError(
+            f"Multiple actions use the same recorded column: {brief(duplicates)}"
+        )
     action_columns = set(action_fields.values())
     inputs = set(observations) | (set(static_inputs) if static_data is None else set())
     if action_columns & inputs:
         raise ValueError("Action and observation columns must be distinct")
     if missing := (inputs | action_columns | {"itemPosition"}) - set(data.columns):
-        raise ValueError(f"policy table is missing columns: {sorted(missing)}")
+        raise InputError(f"policy table is missing columns: {brief(sorted(missing))}")
     masks = (
         data.select(
             observation_mask(
@@ -495,9 +505,9 @@ def table_episode(
         if action is None and row["itemPosition"] == 0:
             return None
         if action is None or any(value is None for value in action.values()):
-            raise ValueError(
+            raise InputError(
                 f"Every arrival requires a complete action and a preceding observation: "
-                f"sequenceId={sequence_id}, itemPosition={row['itemPosition']}, fields={sorted(action_columns)}"
+                f"sequenceId={sequence_id}, itemPosition={row['itemPosition']}, fields={brief(sorted(action_columns))}"
             )
         return {
             **{
@@ -553,7 +563,9 @@ def table_episode(
         if len(static_data) != 1:
             raise ValueError("static data requires exactly one row per sequenceId")
         if missing := set(static_inputs) - set(static_data.columns):
-            raise ValueError(f"static table is missing columns: {sorted(missing)}")
+            raise InputError(
+                f"static table is missing columns: {brief(sorted(missing))}"
+            )
     else:
         static_data = data
 

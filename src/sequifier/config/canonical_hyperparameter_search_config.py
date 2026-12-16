@@ -35,6 +35,7 @@ from sequifier.config.training_resolution import (
     initialization_model_config,
     resolve_execution_settings,
 )
+from sequifier.diagnostics import InputError, brief, validation_message
 from sequifier.planning.artifacts import ProjectFiles
 from sequifier.typechecking import beartype
 
@@ -480,8 +481,8 @@ def _compile_value(expression: Any, base: Any, path: ComponentPath) -> _Compiled
             key for key in expression if isinstance(key, str) and key.startswith("$")
         } - {"$variants"}
         if unsupported:
-            raise ValueError(
-                f"{_path_name(path)}: invalid search operator combination {sorted(unsupported)}"
+            raise InputError(
+                f"{_path_name(path)}: invalid search operator combination {brief(sorted(unsupported))}"
             )
 
     if isinstance(base, list) and isinstance(expression, dict):
@@ -657,9 +658,9 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             self.parameters.get("run", {})
         )
         if reserved_parameters:
-            raise ValueError(
+            raise InputError(
                 "Search parameters cannot set run-controlled "
-                f"fields: {sorted(reserved_parameters)}"
+                f"fields: {brief(sorted(reserved_parameters))}"
             )
         warmups = (
             self.pruning_warmup_epochs,
@@ -817,7 +818,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             except (ValidationError, ValueError) as error:
                 raise ValueError(
                     "Search parameters produce an invalid "
-                    f"training config for {description}:\n{error}"
+                    f"training config for {description}:\n{validation_message(error)}"
                 ) from error
 
         if self.method == "grid":
@@ -894,9 +895,10 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 parameters = trial.params
             except AttributeError:
                 parameters = {}
-            raise ValueError(
-                "Sampled hyperparameters produce an invalid canonical training "
-                f"config for parameters {parameters!r}:\n{error}"
+            sample = brief(parameters, render=lambda key: f"{key}={parameters[key]!r}")
+            raise InputError(
+                f"Invalid training config for run {run_index} ({sample or 'no sampled parameters'}).\n"
+                f"{validation_message(error)}"
             ) from error
 
 
@@ -959,8 +961,8 @@ def compile_canonical_hyperparameter_search_config(
         )
         search_config.validate_compiled_search()
     except (ValidationError, ValueError, TypeError) as error:
-        raise ValueError(
-            f"Invalid canonical hyperparameter search config {config_path!r}:\n{error}"
+        raise InputError(
+            f"Invalid canonical hyperparameter search config {config_path!r}:\n{validation_message(error)}"
         ) from error
     return search_config
 

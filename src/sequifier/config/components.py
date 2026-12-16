@@ -20,6 +20,7 @@ from sequifier.config.identifiers import validate_module_dict_key
 from sequifier.config.initialization_config import ModelInitializationConfig
 from sequifier.config.naming import ConfigModel, SeedInteger, directory_name
 from sequifier.config.probabilities import ProbabilityDistribution
+from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
 AnyType = str | int | float
@@ -560,7 +561,7 @@ class ImageEncoderConfig(ConfigModel):
                 "resnet50": {"IMAGENET1K_V1", "IMAGENET1K_V2"},
             }
             if self.weights not in allowed[self.model]:
-                raise ValueError(
+                raise InputError(
                     f"{self.type.capitalize()} {self.model} requires an explicit weight version from "
                     f"{sorted(allowed[self.model])}"
                 )
@@ -701,9 +702,9 @@ class AutoregressiveTransformerDecodingConfig(ConfigModel):
             )
             unknown = set(group).difference(self.target_columns)
             if unknown:
-                raise ValueError(
+                raise InputError(
                     "shared categorical groups reference targets outside "
-                    f"target_columns: {sorted(unknown)}"
+                    f"target_columns: {brief(sorted(unknown))}"
                 )
             grouped.extend(group)
         _validate_column_list_unique(grouped, "shared categorical target groups")
@@ -1007,8 +1008,8 @@ class TransformerEncoderArchitectureConfig(ConfigModel):
                 )
             overlap = seen_layers & set(group)
             if overlap:
-                raise ValueError(
-                    f"shared_layer_groups cannot overlap: {sorted(overlap)}"
+                raise InputError(
+                    f"shared_layer_groups cannot overlap: {brief(sorted(overlap))}"
                 )
             seen_layers.update(group)
         return self

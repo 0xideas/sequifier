@@ -23,6 +23,7 @@ from sequifier.config.depth_layout import (
     DepthLayoutRegistryModel,
     depth_mask_metadata_key,
 )
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
@@ -39,7 +40,7 @@ from sequifier.io.pt_payload import (
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
-from sequifier.planning.artifacts import ProjectFiles, differences
+from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
 
 
 @dataclass
@@ -828,8 +829,8 @@ def preprocess_depth(owner, selected_columns):
         if not columns:
             columns = [c for c in schema if c not in reserved_columns]
         if missing := set(configured_curriculum_columns) - set(schema):
-            raise ValueError(
-                f"{filename} is missing curriculum columns {sorted(missing)}"
+            raise InputError(
+                f"{filename} is missing curriculum columns {brief(sorted(missing))}"
             )
         for curriculum_column in configured_curriculum_columns:
             if not schema[curriculum_column].is_integer():
@@ -853,7 +854,7 @@ def preprocess_depth(owner, selected_columns):
         )
         missing = set(required) - set(schema)
         if missing:
-            raise ValueError(f"{filename}: missing columns {sorted(missing)}")
+            raise InputError(f"{filename}: missing columns {brief(sorted(missing))}")
         for coordinate in ("sequenceId", "itemPosition"):
             dtype = schema[coordinate]
             assert (
@@ -881,8 +882,12 @@ def preprocess_depth(owner, selected_columns):
         current = project.inventory(
             Path(path).absolute() for path in owner.raw_table_files()
         )
-        if differences(source_snapshot, current, strict=True):
-            raise ValueError("Depth source files changed during preprocessing")
+        require_same_inputs(
+            source_snapshot,
+            current,
+            "Depth source files changed during preprocessing",
+            strict=True,
+        )
 
     sequence_counts = Counter()
     first_positions = {}

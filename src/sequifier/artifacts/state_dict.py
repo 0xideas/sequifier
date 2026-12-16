@@ -7,6 +7,8 @@ from typing import TypeVar
 
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief
+
 T = TypeVar("T")
 
 
@@ -48,7 +50,7 @@ def validate_model_state_contract(state_dict: Mapping[str, Tensor]) -> None:
         or name != canonical_parameter_name(name)
     ]
     if invalid:
-        raise ValueError(
+        raise InputError(
             "Portable model state contains keys outside the stable contract: "
-            f"{invalid[:5]!r}."
+            f"{brief(invalid)}."
         )

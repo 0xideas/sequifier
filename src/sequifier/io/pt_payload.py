@@ -7,6 +7,7 @@ from torch import Tensor
 
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.io.tensors import TensorChecks
 
 
@@ -54,8 +55,8 @@ def validate_tensor_inputs(
     if checks is None:
         pending.validate()
     if set(masks) != set(layouts.root):
-        raise ValueError(
-            f"Depth masks must match layouts: expected {sorted(layouts.root)}, got {sorted(masks)}"
+        raise InputError(
+            f"Depth masks must match layouts: {field_diff(layouts.root, masks)}"
         )
     if attention_valid_mask is not None:
         if attention_valid_mask.dtype != torch.bool or tuple(
@@ -126,8 +127,8 @@ class StoredTensorBatch:
         layouts = DepthLayoutRegistryModel.model_validate(layouts or {})
         missing = set(layouts.deep_columns) - set(self.sequences)
         if missing:
-            raise ValueError(
-                f"Stored payload is missing layout features: {sorted(missing)}"
+            raise InputError(
+                f"Stored payload is missing layout features: {brief(sorted(missing))}"
             )
         if not self.sequences:
             raise ValueError("Stored tensor batch has no features")
@@ -350,15 +351,23 @@ def concatenate_pt_batches(batches: list[StoredTensorBatch]) -> StoredTensorBatc
     if not batches:
         raise ValueError("Cannot concatenate an empty batch collection")
     first = batches[0]
-    for batch in batches:
-        if set(batch.sequences) != set(first.sequences) or set(
-            batch.depth_valid_masks
-        ) != set(first.depth_valid_masks):
-            raise ValueError("Cannot concatenate different tensor payload schemas")
+    for index, batch in enumerate(batches):
+        for label, expected, actual in (
+            ("features", first.sequences, batch.sequences),
+            ("depth masks", first.depth_valid_masks, batch.depth_valid_masks),
+        ):
+            if expected.keys() != actual.keys():
+                raise InputError(
+                    f"Batch {index} {label} differ from batch 0: {field_diff(expected, actual)}"
+                )
         if (batch.sample_positions is None) != (first.sample_positions is None):
-            raise ValueError("Cannot concatenate mixed curriculum payloads")
+            raise InputError(
+                f"Batch {index} and batch 0 disagree on whether sample positions are present"
+            )
         if batch.curriculum_columns != first.curriculum_columns:
-            raise ValueError("Cannot concatenate different curriculum columns")
+            raise InputError(
+                f"Curriculum columns in batch {index} differ from batch 0: {field_diff(first.curriculum_columns, batch.curriculum_columns)}"
+            )
     return StoredTensorBatch(
         sequences={
             key: torch.cat([b.sequences[key] for b in batches])

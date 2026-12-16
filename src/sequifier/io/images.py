@@ -19,6 +19,7 @@ from sequifier.config.image_config import (
     image_columns,
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import normalize_path
 from sequifier.io.sequence import validate_sequence_ids
 from sequifier.planning.artifacts import comparison
@@ -582,7 +583,9 @@ class ImageStore:
             return found
         index = self._video_index(path)
         if index is not None and max(missing) >= len(index.pts):
-            raise ValueError(f"Missing decoded frames {sorted(missing)[:10]} in {path}")
+            raise InputError(
+                f"Missing decoded frames {brief(sorted(missing))} in {path}"
+            )
         if index is not None:
             groups: dict[int, set[int]] = {}
             for frame in missing:

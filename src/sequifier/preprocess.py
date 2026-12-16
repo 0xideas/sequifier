@@ -35,6 +35,7 @@ from sequifier.config.preprocess_config import (
     preprocessing_request,
     resolve_preprocessing_request,
 )
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.helpers import (
     FLOAT_TYPE_ORDER,
     PANDAS_TO_TORCH_TYPES,
@@ -1013,8 +1014,8 @@ class Preprocessor:
         if rules and self.sequence_table_provenance.get("action_columns"):
             actions = self.sequence_table_provenance["action_columns"].values()
             if invalid := rules.keys() & {*actions, *ARRIVAL_AUXILIARY_COLUMNS}:
-                raise ValueError(
-                    f"discretization_config cannot encode recorded actions or outcomes: {sorted(invalid)}"
+                raise InputError(
+                    f"discretization_config cannot encode recorded actions or outcomes: {brief(sorted(invalid))}"
                 )
         self.static_discretization = {
             name: rule for name, rule in rules.items() if name in static_names
@@ -1052,8 +1053,8 @@ class Preprocessor:
         }
         frozen_static = set((frozen or {}).get("static_columns", ()))
         if frozen is not None and (unexpected := static_names - frozen_static):
-            raise ValueError(
-                f"Unexpected static columns: {sorted(unexpected)}. "
+            raise InputError(
+                f"Unexpected static columns: {brief(sorted(unexpected))}. "
                 "Select only static features present in the frozen metadata or "
                 "omit metadata_config_path to fit a new dataset."
             )
@@ -1341,8 +1342,8 @@ class Preprocessor:
         ]
         missing_columns = set(declared) - set(columns)
         if missing_columns:
-            raise ValueError(
-                f"Static column roles reference missing columns: {sorted(missing_columns)}"
+            raise InputError(
+                f"Static column roles reference missing columns: {brief(sorted(missing_columns))}"
             )
         if not columns:
             raise ValueError("Static data must contain at least one feature column")
@@ -1373,8 +1374,8 @@ class Preprocessor:
                     self.config.selected_columns or ()
                 )
             if overlap:
-                raise ValueError(
-                    f"Static columns also occur in sequence data: {sorted(overlap)}"
+                raise InputError(
+                    f"Static columns also occur in sequence data: {brief(sorted(overlap))}"
                 )
         return static
 
@@ -1449,8 +1450,8 @@ class Preprocessor:
         assert metadata is not None
         static = set(metadata.get("static_columns", ()))
         if overlap := static.intersection(data_columns):
-            raise ValueError(
-                f"Temporal inputs include frozen static columns: {sorted(overlap)}"
+            raise InputError(
+                f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
         fitted = FittedColumns.from_metadata(
             data_columns,
@@ -1467,11 +1468,16 @@ class Preprocessor:
         configured = configured_column_types(
             self.config.column_data_types, data_columns
         )
-        if self.config.depth_layouts and any(
-            fitted.col_types[name] != dtype
-            for name, dtype in (configured or {}).items()
-        ):
-            raise ValueError("Configured output types differ from reused metadata")
+        if self.config.depth_layouts and configured:
+            conflicts = [
+                f"{name}: configured {dtype}, stored {fitted.col_types[name]}"
+                for name, dtype in configured.items()
+                if fitted.col_types[name] != dtype
+            ]
+            if conflicts:
+                raise InputError(
+                    f"Configured output types differ from reused metadata. {brief(conflicts)}"
+                )
         return (
             replace(fitted, col_types=fitted.col_types | configured)
             if configured
@@ -1581,14 +1587,8 @@ class Preprocessor:
                 col_types = result.source_col_types
             else:
                 if set(result.data_columns) != set(col_types):
-                    missing = set(col_types) - set(result.data_columns)
-                    extra = set(result.data_columns) - set(col_types)
-                    raise ValueError(
-                        f"Schema mismatch in file '{path}'.\n"
-                        f"Expected columns: {list(col_types)}\n"
-                        f"Found columns: {result.data_columns}\n"
-                        f"Missing: {missing}\n"
-                        f"Extra: {extra}"
+                    raise InputError(
+                        f"Schema mismatch in file {path!r}. {field_diff(col_types, result.data_columns)}"
                     )
                 for col in result.data_columns:
                     if (
@@ -2230,9 +2230,12 @@ def _load_and_preprocess_data(
             missing &= pl.col("itemPosition") != 0
         elif name in observations and actions:
             missing &= ~hidden
-        invalid.append(missing)
+        invalid.append(missing.alias(name))
     if data.select(pl.any_horizontal(invalid).any()).item():
-        raise ValueError(f"NaN or null values not accepted: {data.null_count()}")
+        counts = data.select(expr.sum() for expr in invalid).row(0, named=True)
+        raise InputError(
+            _invalid_value_counts("Invalid null values", data_path, counts)
+        )
 
     if selected_columns:
         selected_columns_filtered = [
@@ -2267,9 +2270,9 @@ def _load_and_preprocess_data(
         and column not in extra
     ]
     if unsupported_temporal_columns:
-        raise ValueError(
+        raise InputError(
             "Timestamp columns are only supported as the value_cutoff "
-            f"split_column; found {unsupported_temporal_columns} in {data_path}"
+            f"split_column; found {brief(unsupported_temporal_columns)} in {data_path}"
         )
     if split_column is not None and not output_split_column:
         data = data.drop(split_column)
@@ -2294,9 +2297,10 @@ def _load_and_preprocess_data(
         column: count for column, count in non_finite_counts.items() if count > 0
     }
     if non_finite_counts:
-        raise ValueError(
-            f"non-finite real values are not accepted in {data_path}: "
-            f"{non_finite_counts}"
+        raise InputError(
+            _invalid_value_counts(
+                "Non-finite real values", data_path, non_finite_counts
+            )
         )
     for column in curriculum_storage_columns(data.columns):
         position_dtype = data.schema[column]
@@ -2327,12 +2331,17 @@ def _load_and_preprocess_data(
     return data
 
 
+def _invalid_value_counts(label, path, counts):
+    affected = {name: count for name, count in counts.items() if count}
+    examples = brief(affected, render=lambda name: f"{name}={affected[name]}")
+    return f"{label} in {path} (total: {sum(affected.values())}). Counts by column: {examples}"
+
+
 def _transform_folder_data(config, features, data, normalize, cardinality, path):
     columns = _get_data_columns(data, config.mask_column)
     if set(columns) != set(features.data_columns):
-        raise ValueError(
-            f"Schema mismatch in file {path!r}. Expected {features.data_columns}, "
-            f"found {columns}"
+        raise InputError(
+            f"Schema mismatch in file {path!r}. {field_diff(features.data_columns, columns)}"
         )
     return features.transform(
         data,
@@ -2947,9 +2956,9 @@ def _sequence_windows_to_long_dataframe(
     schema_columns = set(schema) if isinstance(schema, dict) else set(schema.names)
     missing_schema_columns = required_schema_columns - schema_columns
     if missing_schema_columns:
-        raise ValueError(
+        raise InputError(
             "Preprocessed window schema is missing required position columns: "
-            f"{sorted(missing_schema_columns)}"
+            f"{brief(sorted(missing_schema_columns))}"
         )
     output_parts: dict[str, list[np.ndarray]] = {
         "sequenceId": [],

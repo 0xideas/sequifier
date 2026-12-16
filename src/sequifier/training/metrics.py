@@ -14,6 +14,7 @@ import numpy as np
 from loguru import logger
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.logging_paths import model_metric_prefix
 from sequifier.typechecking import beartype
 
@@ -216,9 +217,9 @@ class _CsvAppender:
                 reader = csv.DictReader(file)
                 existing = reader.fieldnames
             if existing != self.fields:
-                raise ValueError(
+                raise InputError(
                     f"Structured metric schema mismatch in {self.path}: "
-                    f"expected {self.fields!r}, found {existing!r}."
+                    f"{field_diff(self.fields, existing or [])}"
                 )
             return
 
@@ -386,7 +387,9 @@ class StructuredMetricWriters:
         if not class_distributions:
             return
         if unexpected := class_distributions.keys() - self.class_share_columns:
-            raise ValueError(f"Unconfigured class-share targets: {sorted(unexpected)}")
+            raise InputError(
+                f"Unconfigured class-share targets: {brief(sorted(unexpected))}"
+            )
         rows = []
         for target, distribution in class_distributions.items():
             context = dict(

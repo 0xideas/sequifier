@@ -9,6 +9,7 @@ from sequifier.artifacts.dependencies import (
     add_backbone_revision,
     policy_dependencies,
 )
+from sequifier.diagnostics import InputError, validation_message
 from sequifier.io.output_paths import validate_training_destinations
 from sequifier.io.prepared_policy_data import PreparedPolicyData
 from sequifier.model.factory import build_transformer_network, validate_hash_contracts
@@ -68,7 +69,9 @@ def validate_data(phases, data, interface):
         try:
             item.validate(interface)
         except (ValueError, KeyError) as error:
-            raise ValueError(f"phases.{phase.name}: {error}") from error
+            raise InputError(
+                f"phases.{phase.name}: {validation_message(error)}"
+            ) from error
         validated.add(id(item))
 
 

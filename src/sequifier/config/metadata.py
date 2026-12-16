@@ -23,6 +23,7 @@ from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.image_config import ImageSourceConfig, PreconditioningImageConfig
 from sequifier.config.naming import ConfigModel
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import (
     StoredWindowLayout,
     canonicalize_polars_dtype_name,
@@ -151,7 +152,7 @@ class FeatureMetadata(FeatureTransforms):
 
     def select_media(self, names: Collection[str], use_prefix: bool) -> dict[str, Any]:
         if missing := set(names) - self.image_sources.keys():
-            raise ValueError(f"Metadata lacks image views: {sorted(missing)}")
+            raise InputError(f"Metadata lacks image views: {brief(sorted(missing))}")
         if use_prefix and self.preconditioning_image is None:
             raise ValueError(
                 "Metadata lacks the configured preconditioning image source"
@@ -216,12 +217,16 @@ class FeatureSelection:
     def resolve(self, metadata: DatasetMetadata) -> FeatureMetadata:
         columns = self.columns
         if missing := set(columns) - metadata.column_data_types.keys():
-            raise ValueError(f"Metadata lacks selected columns: {sorted(missing)}")
+            raise InputError(
+                f"Metadata lacks selected columns: {brief(sorted(missing))}"
+            )
         if missing := set(self.static) - set(metadata.static_columns):
-            raise ValueError(f"Metadata lacks static features: {sorted(missing)}")
+            raise InputError(
+                f"Metadata lacks static features: {brief(sorted(missing))}"
+            )
         if image_targets := set(self.targets).intersection(self.images):
-            raise ValueError(
-                f"Image views cannot be target columns: {sorted(image_targets)}"
+            raise InputError(
+                f"Image views cannot be target columns: {brief(sorted(image_targets))}"
             )
 
         return metadata.select_features(
@@ -299,8 +304,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     def named_split_index(self, name):
         names = self.split_names
         if name not in names:
-            raise ValueError(
-                f"Unknown metadata split {name!r}; available splits are {names}"
+            raise InputError(
+                f"Unknown metadata split {name!r}. Available splits: {brief(names) or 'none'}"
             )
         return names.index(name)
 

@@ -45,6 +45,7 @@ from sequifier.artifacts.run_checkpoint import (
     write_checkpoint,
 )
 from sequifier.config.components import ResumeConfig
+from sequifier.diagnostics import InputError
 from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.artifacts import setting_difference
 from sequifier.runtime.plan import (
@@ -261,8 +262,8 @@ def validate_learning_resume(config, state, settings, budgets, *, extension=0):
     if not same_command and (
         diff := setting_difference(state["resume_settings"], settings, ordered=True)
     ):
-        raise ValueError(
-            f"learning run checkpoint differs from the requested plan: {diff}"
+        raise InputError(
+            f"Learning run checkpoint differs from the requested plan: {diff}"
         )
     completed = state["completed"]
     active = (
@@ -378,13 +379,14 @@ def _run_learning_plan(
     )
     if resuming:
         manifest.validate(state["dependencies"], extending=bool(extension))
-    from sequifier.planning.artifacts import ProjectFiles, differences
+    from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
 
     project = ProjectFiles(config.project_root)
     for recorded in state["deferred_dependencies"].values():
         expected = {project.name(path): stamp for path, stamp in recorded.items()}
-        if changed := differences(expected, project.inventory(expected)):
-            raise ValueError(f"Deferred training inputs changed: {changed}")
+        require_same_inputs(
+            expected, project.inventory(expected), "Deferred training inputs changed"
+        )
     validate_training_destinations(config, checkpoint, manifest.protected_paths)
 
     # Pin only after preflight, before loading the updated handoff and rollout paths.

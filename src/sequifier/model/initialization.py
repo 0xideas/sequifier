@@ -2,6 +2,7 @@
 
 import math
 import warnings
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Optional
 
@@ -20,6 +21,7 @@ from sequifier.config.initialization_config import (
     XavierUniformInitialization,
     ZerosInitialization,
 )
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.images import ImageEncoder
 from sequifier.model.ingestions import BaseFeatureIngestion
 from sequifier.model.parameter_groups import semantic_batches
@@ -188,10 +190,11 @@ class _ModelWeightInitializer:
             else:
                 raise ValueError(f"Unknown initialization method: {config.method}")
         except (RuntimeError, ValueError) as error:
-            shapes = [tuple(parameter.shape) for parameter in tensors]
-            raise ValueError(
+            shapes = Counter(tuple(parameter.shape) for parameter in tensors)
+            summary = brief(f"{shape} x{count}" for shape, count in shapes.items())
+            raise InputError(
                 f"Cannot apply {config.method!r} to {group}.{parameter_kind} "
-                f"with tensor shapes {shapes}: {error}"
+                f"with tensor shapes {summary}: {error}"
             ) from error
 
     @staticmethod

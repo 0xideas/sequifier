@@ -1,5 +1,7 @@
 """Settings that determine the next training update during exact recovery."""
 
+from sequifier.diagnostics import InputError
+
 
 def normalize_loader_settings(execution, *, folder_inputs):
     offline = execution.get("offline")
@@ -73,7 +75,9 @@ def normalize_run(values, *, folder_inputs):
 def validate_budget_changes(saved, current, active, progress=0):
     """Only an unfinished active phase can move its end to a future boundary."""
     if len(saved) != len(current):
-        raise ValueError("Phase count changed on resume")
+        raise InputError(
+            f"Phase count changed on resume: checkpoint has {len(saved)}, requested {len(current)}"
+        )
     for index, (previous, requested) in enumerate(zip(saved, current)):
         if previous == requested:
             continue

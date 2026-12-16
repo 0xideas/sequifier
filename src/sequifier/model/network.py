@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.decoder_features import DepthReadout
 from sequifier.model.decoders import (
@@ -318,7 +319,9 @@ class ModelInterfaceModule(nn.Module):
         targets = request.target_columns or self.target_columns
         unknown = set(targets).difference(self.target_columns)
         if unknown:
-            raise ValueError(f"Unknown decoder target columns: {sorted(unknown)!r}.")
+            raise InputError(
+                f"Unknown decoder target columns: {brief(sorted(unknown))}."
+            )
         outputs = {target: decoded[0][target] for target in targets}
         if request.target_columns is None:
             outputs.update(
@@ -822,7 +825,7 @@ class ComposableTransformerNetwork(nn.Module):
         requested = set(request.sites).union(binding.site for binding in interventions)
         unknown = requested.difference(available)
         if unknown:
-            raise ValueError(f"Unknown trace sites: {sorted(unknown)!r}.")
+            raise InputError(f"Unknown trace sites: {brief(sorted(unknown))}.")
         context = TraceContext(
             request,
             interventions=interventions,

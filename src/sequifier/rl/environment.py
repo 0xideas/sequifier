@@ -11,6 +11,7 @@ from sequifier.contract_versions import (
     ContractVersions,
     require_contract_version,
 )
+from sequifier.diagnostics import InputError, mapping_diff
 from sequifier.integration.factories import load_factory
 from sequifier.io.values import (
     DomainValue,
@@ -208,9 +209,13 @@ def _observation_fields(values, compact_images):
 
 
 def validate_reset(result, units, *, compact_images=False):
-    if not isinstance(result, OnlineResetResult) or dict(result.units) != units:
-        raise ValueError(
-            "online reset requires an initial observation with the frozen units"
+    if not isinstance(result, OnlineResetResult):
+        raise InputError(
+            f"Online reset requires OnlineResetResult, found {type(result).__name__}"
+        )
+    if dict(result.units) != units:
+        raise InputError(
+            f"Online reset units differ: {mapping_diff(units, result.units)}"
         )
     return OnlineResetResult(
         _observation_fields(result.observation, compact_images),
@@ -229,7 +234,9 @@ def validate_step(result, units, *, compact_images=False):
     ):
         raise ValueError("online boundary flags must be booleans")
     if dict(result.units) != units:
-        raise ValueError("online observation units changed")
+        raise InputError(
+            f"Online observation units changed: {mapping_diff(units, result.units)}"
+        )
     numeric_scalar(result.reward, "online reward")
     if result.observation is None:
         raise ValueError(
@@ -270,5 +277,10 @@ def adapter_identity(adapter, expected=None):
         "capabilities": asdict(adapter.capabilities),
     }
     if expected is not None and identity != expected:
-        raise ValueError("Environment adapter identity changed since preflight")
+        from sequifier.planning.artifacts import setting_difference
+
+        diff = setting_difference(expected, identity, "adapter")
+        raise InputError(
+            f"Environment adapter identity changed since preflight: {diff}"
+        )
     return identity

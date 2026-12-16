@@ -1,5 +1,6 @@
 """Compatibility and weight copying for the model's decision-history path."""
 
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.model.execution import ModelExecution
 from sequifier.model.execution_schema import ExecutionSchema
 
@@ -124,13 +125,17 @@ def copy_history_weights(source, destination, interface_name, *, phase_handoff=F
     source_modules = history_components(source, interface_name)
     destination_modules = history_components(destination, interface_name)
     if source_modules.keys() != destination_modules.keys():
-        raise ValueError(f"history transfer components differ at {interface_name}")
+        raise InputError(
+            f"History transfer components differ at {interface_name}: {field_diff(destination_modules, source_modules)}"
+        )
     weights = {}
     for path, module in destination_modules.items():
         incoming = source_modules[path].state_dict()
         expected = module.state_dict()
         if incoming.keys() != expected.keys():
-            raise ValueError(f"history transfer tensor keys differ at {path}")
+            raise InputError(
+                f"History transfer tensor keys differ at {path}: {field_diff(expected, incoming)}"
+            )
         for name, tensor in expected.items():
             if (
                 tensor.shape != incoming[name].shape
@@ -141,7 +146,10 @@ def copy_history_weights(source, destination, interface_name, *, phase_handoff=F
                     and incoming[name].is_floating_point()
                 )
             ):
-                raise ValueError(f"history transfer tensor differs at {path}.{name}")
+                raise InputError(
+                    f"History transfer tensor differs at {path}.{name}: expected {tuple(tensor.shape)} {tensor.dtype}, "
+                    f"found {tuple(incoming[name].shape)} {incoming[name].dtype}"
+                )
         weights[path] = incoming
     for path, module in destination_modules.items():
         module.load_state_dict(weights[path], strict=True)

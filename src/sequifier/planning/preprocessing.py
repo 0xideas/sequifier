@@ -26,6 +26,7 @@ from sequifier.planning.artifacts import (
     brief,
     compare_settings,
     differences,
+    require_same_inputs,
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
@@ -343,8 +344,12 @@ def source_inventory(config, binding):
 
 
 def verify_inputs(config, inputs):
-    if differences(inputs, source_inventory(config, {}), strict=True):
-        raise ValueError("Preprocessing inputs changed during execution")
+    require_same_inputs(
+        inputs,
+        source_inventory(config, {}),
+        "Preprocessing inputs changed during execution",
+        strict=True,
+    )
 
 
 def prepare_rollout(source, config_path, seed, directory, *, reuse=False):

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, model_validator
 
 from sequifier.config.naming import ConfigModel
+from sequifier.diagnostics import InputError, brief
 
 
 class ParameterSelector(ConfigModel):
@@ -86,12 +87,14 @@ class TrainabilityConfig(RolePolicies):
     def validate_roles(self, roles, *, datasets=None):
         for policy in [self, *self.by_dataset.values()]:
             if unknown := policy.roles.keys() - set(roles):
-                raise ValueError(f"unsupported trainability roles: {sorted(unknown)}")
+                raise InputError(
+                    f"unsupported trainability roles: {brief(sorted(unknown))}"
+                )
         if self.by_dataset and datasets is None:
             raise ValueError(
                 "source-dependent trainability requires supervised updates"
             )
         if datasets is not None and (unknown := self.by_dataset.keys() - set(datasets)):
-            raise ValueError(
-                f"trainability overrides require training datasets: {sorted(unknown)}"
+            raise InputError(
+                f"trainability overrides require training datasets: {brief(sorted(unknown))}"
             )

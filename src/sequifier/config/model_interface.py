@@ -30,6 +30,7 @@ from sequifier.config.metadata import (
 from sequifier.config.naming import ConfigModel
 from sequifier.config.policy_config import PolicyBinding
 from sequifier.config.prediction_config import PredictionDistributionConfig
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
 from sequifier.special_tokens import SPECIAL_TOKEN_NAMES
 from sequifier.typechecking import beartype
@@ -48,8 +49,8 @@ def validate_generation_inputs(
         if behaviors.get(name, "prediction") == "prediction" and name not in targets
     }
     if missing:
-        raise ValueError(
-            f"Prediction feedback requires matching targets. Missing targets: {sorted(missing)}. "
+        raise InputError(
+            f"Prediction feedback requires matching targets. Missing targets: {brief(sorted(missing))}. "
             "Set hold_last or observed_history for observed inputs."
         )
 
@@ -212,7 +213,7 @@ class ModelInterfaceSpecModel(ConfigModel):
         input_columns = set(self.input_columns)
         views = image_views(self.ingestion)
         if unknown := self.generation_inputs.keys() - (input_columns | views):
-            raise ValueError(f"Unknown generation_inputs: {sorted(unknown)}")
+            raise InputError(f"Unknown generation_inputs: {brief(sorted(unknown))}")
         if self.generation_inputs.keys() & input_columns & views:
             raise ValueError(
                 "generation_inputs names must distinguish image views and columns"
@@ -223,8 +224,8 @@ class ModelInterfaceSpecModel(ConfigModel):
                     f"{name}: prediction feedback requires a matching target"
                 )
         if image_targets := set(self.target_columns) & views:
-            raise ValueError(
-                f"Image views cannot be target columns: {sorted(image_targets)}"
+            raise InputError(
+                f"Image views cannot be target columns: {brief(sorted(image_targets))}"
             )
         if self.static_conditioning is not None:
             static_columns = set(self.static_conditioning.columns)
@@ -244,9 +245,9 @@ class ModelInterfaceSpecModel(ConfigModel):
             raise ValueError("Static targets cannot also be temporal inputs")
         auxiliary_columns = set(self.ingestion.auxiliary_input_columns)
         if missing := auxiliary_columns - input_columns:
-            raise ValueError(
+            raise InputError(
                 "ingestion.auxiliary_input_columns references unknown input "
-                f"columns: {sorted(missing)}"
+                f"columns: {brief(sorted(missing))}"
             )
         if self.feature_layout is not None:
             image_cells = {
@@ -261,9 +262,9 @@ class ModelInterfaceSpecModel(ConfigModel):
                 )
             for layout_name, layout in self.feature_layout.items():
                 if missing := set(layout.columns) - input_columns - image_cells:
-                    raise ValueError(
+                    raise InputError(
                         f"feature_layout {layout_name!r} references unknown "
-                        f"columns outside input_columns: {sorted(missing)}"
+                        f"columns outside input_columns: {brief(sorted(missing))}"
                     )
         branches = (
             self.decoder.branches.items()
@@ -406,12 +407,12 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
         if declaration.source == "identity":
             expected = dict.fromkeys(real_inputs, identity)
         if unknown := expected.keys() - real_inputs:
-            raise ValueError(
-                f"{self.name}: normalization references non-real inputs {sorted(unknown)}"
+            raise InputError(
+                f"{self.name}: normalization references non-real inputs {brief(sorted(unknown))}"
             )
         if missing := (real_inputs.intersection(required_columns) - expected.keys()):
-            raise ValueError(
-                f"{self.name}: missing normalization for {sorted(missing)}"
+            raise InputError(
+                f"{self.name}: missing normalization for {brief(sorted(missing))}"
             )
         for column, values in expected.items():
             effective = (

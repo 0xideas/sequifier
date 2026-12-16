@@ -8,6 +8,7 @@ from pydantic import Field, StrictInt, field_validator, model_validator
 
 from sequifier.config.identifiers import identifier
 from sequifier.config.naming import ConfigModel
+from sequifier.diagnostics import InputError, brief
 
 
 class WindowSplit(ConfigModel):
@@ -220,15 +221,15 @@ def validate_preprocessing_columns(config):
     if len(set(names)) != len(names) or reserved.intersection(names):
         raise ValueError("Indexed passthrough must name distinct auxiliary columns")
     if conflicts := set(names).intersection(config.selected_columns or ()):
-        raise ValueError(
-            f"Columns cannot be selected features and passthrough: {sorted(conflicts)}"
+        raise InputError(
+            f"Columns cannot be selected features and passthrough: {brief(sorted(conflicts))}"
         )
 
 
 def validate_disjoint_roles(categorical, real):
     if overlap := set(categorical) & set(real):
-        raise ValueError(
-            f"Columns cannot be both categorical and real: {sorted(overlap)}"
+        raise InputError(
+            f"Columns cannot be both categorical and real: {brief(sorted(overlap))}"
         )
 
 
