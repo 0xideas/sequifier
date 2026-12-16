@@ -22,6 +22,7 @@ from loguru import logger
 
 from sequifier.config.metadata import validate_persisted_metadata_versions
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, normalize_path
+from sequifier.io.images import ImageStore
 
 if TYPE_CHECKING:
     from sequifier.config.train_config import SelectedDatasetPartConfig
@@ -142,6 +143,15 @@ def _batch_bytes(config: Any, target_length: int) -> int:
     return config.batch_size * (values + 64)
 
 
+def _frame_cache_bytes(config: SelectedDatasetPartConfig) -> int:
+    """Each image store shares one cache across all temporal and prefix views."""
+    sources = list(config.image_sources.values())
+    if config.preconditioning_image is not None:
+        sources.append(config.preconditioning_image)
+    largest = max((source.crop_size for source in sources), default=0)
+    return ImageStore.MAX_CACHED_FRAMES * 3 * largest**2
+
+
 @dataclass(frozen=True)
 class LoaderMemoryEstimate:
     resident: int
@@ -217,10 +227,7 @@ def _estimate_loader(
             normalize_path(config.static_features_path, config.project_root)
         )
         static = 3 * _parquet_size(static_path, string_width)[0]
-    image_sources = list(config.image_sources.values())
-    if config.preconditioning_image is not None:
-        image_sources.append(config.preconditioning_image)
-    cache = 128 * max((3 * item.crop_size**2 for item in image_sources), default=0)
+    cache = _frame_cache_bytes(config)
     workers = config.data_loading.num_workers
     copies = max(1, workers)
     # PyTorch's worker queue has four prefetched batches per worker. Pinning
@@ -294,9 +301,12 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
         )
     chunk = 4 * min(rows, WINDOW_CHUNK_SIZE) * (row_bytes + 256) + 8_000_000
     chunk += min(rows, WINDOW_CHUNK_SIZE) * (64 + 8 * len(index.curriculum))
+    cache = (
+        0 if config.part.metadata.indexed_inline_media else _frame_cache_bytes(config)
+    )
     return LoaderMemoryEstimate(
         resident,
-        max(1, workers) * chunk + 2 * (4 * workers + 1) * batch_bytes,
+        max(1, workers) * (chunk + cache) + 2 * (4 * workers + 1) * batch_bytes,
         chunk,
     )
 

@@ -99,8 +99,10 @@ input:
     view: test
 ```
 
-The training route selects the input data. To use an input file directly, set
-`input.path` and omit the route.
+The training route selects the input data. For forecasts and embeddings, set
+`input.training_route.dataset` when you specify both `artifact.interface` and
+`input.training_route.view`. To use an input file directly, set `input.path`
+and omit the route.
 
 All table routes accept `output.path` for one selected model. Its filename stem names the result directory and each prediction or embedding part. For example, `reports/scores.csv` publishes `reports/scores/scores-part-000.csv`.
 Prediction identity and probability-file layouts are described in
@@ -164,8 +166,8 @@ fragments or define the same field twice.
 | `run.execution.device` | `cpu` | ONNX: `cpu` or `cuda`; PT also supports `mps`. ONNX CUDA requires an installed runtime exposing `CUDAExecutionProvider`. |
 | `run.project_root` | `.` | Base for project paths; normally `.`. |
 | `run.inference_name` | null | Optional suffix for generated inference output directories. |
-| `input.path` | Model-recorded test or sole split, if available | Path to an input file, folder, or indexed manifest. Required for raw input. |
-| `input.split` | Test or sole split, if available | Select a named split recorded in the model. Omit the path and training route. |
+| `input.path` | `null` | Path to an input file, folder, or indexed manifest. Required for raw input. |
+| `input.split` | Implicit when unique | Select a named split recorded in the model. Omit the path and training route. |
 | `input.layout` | `auto` | Set `raw` to apply the model's preprocessing to fresh input, or `indexed` to require an indexed manifest. |
 | `input.image_paths` | `null` | View-to-folder mapping for every selected temporal view. Required when the model consumes temporal images. |
 | `input.preconditioning_image_paths` | `null` | View-to-folder mapping for all preconditioning views. Required when the model uses preconditioning images. |
@@ -435,7 +437,11 @@ input:
   split: validation
 ```
 
-With a named split, the model supplies the path. Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
+With a named split, the model supplies the path. If the model records several
+splits, select one explicitly, including `input.split: test` for the test split.
+Only a sole recorded split is selected automatically.
+
+Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
 a named split uses each covered target with an available predecessor. A policy
 decision from row 7 emits `itemPosition=8`, matching a one-step forecast.
 Join predictions to recorded actions on `sequenceId` and `itemPosition`.

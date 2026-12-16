@@ -77,6 +77,50 @@ class OfflineData:
                     transitions.validate_normalization(interface)
 
 
+def _validate_holdout(phase, catalog, training, validation):
+    """Compare only selected episodes, using the same identities as DPO."""
+    sequences = {seq for _, part in training for seq in part.sequence_ids}
+    groups = {
+        group for _, part in training for group in part.group_ids if group is not None
+    }
+    for name, part in validation:
+        if not len(part):
+            continue
+        view = catalog.sources[name].view
+        if view is not None and (
+            view.is_fitting_split
+            or not view.fitted_sequences.isdisjoint(part.sequence_ids)
+        ):
+            raise ValueError(
+                f"{phase.name}: the frozen metadata was fitted on held-out {name}"
+            )
+        if not sequences.isdisjoint(part.sequence_ids):
+            raise ValueError(
+                f"{phase.name}: held-out {name} shares an episode with training"
+            )
+        if not groups.isdisjoint(part.group_ids):
+            raise ValueError(
+                f"{phase.name}: held-out {name} shares a group with training"
+            )
+
+    # The partitioner already groups duplicate rows within one physical source.
+    if len({name for name, _ in training + validation}) == 1:
+        return
+
+    def signatures(parts):
+        for _, part in parts:
+            # A table scan can also return rows outside the selected partition.
+            content = part.content_signatures()
+            for sequence in part.sequence_ids:
+                if sequence in content:
+                    yield content[sequence]
+
+    if not set(signatures(training)).isdisjoint(signatures(validation)):
+        raise ValueError(
+            f"{phase.name}: held-out episodes share recorded content with training"
+        )
+
+
 def prepare_offline(run, phase, catalog, cache, membership):
     # The cache belongs to one run: budgets and optimizers do not affect partitions.
     evaluation = phase.data_sources.evaluation
@@ -88,17 +132,13 @@ def prepare_offline(run, phase, catalog, cache, membership):
     if key in cache:
         return cache[key]
 
-    validation_sizes = []
-
-    def select(refs, *, held_out=False):
-        from sequifier.io.episode_corpus import EpisodeView
-
-        views = []
+    def select(refs):
+        parts = []
         for ref in refs:
             partition = run.partitions.get(ref.source)
-            if partition is None:
-                part = catalog.dataset([ref.source])
-            else:
+            name = partition.part if partition is not None else ref.source
+            part = catalog.dataset([name])
+            if partition is not None:
                 population = catalog.dataset(partition.sources)
                 validate_reward_coverage(population)
                 identity = (
@@ -118,36 +158,36 @@ def prepare_offline(run, phase, catalog, cache, membership):
                         for subset in indices
                     )
                 allowed = membership[identity][int(partition.split == "validation")]
-                part = catalog.dataset([partition.part])
                 part = part.subset(
                     i
                     for i, sequence in enumerate(part.sequence_ids)
                     if sequence in allowed
                 )
-                if held_out and len(part.episodes):
-                    view = part.episodes.indexed_view(0)
-                    if view is not None and view.is_fitting_split:
-                        raise ValueError(
-                            f"{phase.name}: the frozen metadata was fitted on held-out {ref.source}"
-                        )
             validate_reward_coverage(part)
-            views.append(part.episodes)
-            if held_out:
-                validation_sizes.append(len(part))
+            parts.append((name, part))
+        return parts
+
+    def combine(parts):
+        from sequifier.io.episode_corpus import EpisodeView
+
         return EpisodeDecisions(
-            EpisodeView.combine(views),
+            EpisodeView.combine([part.episodes for _, part in parts]),
             catalog.config,
             episode_cache_size=catalog.cache_size,
             cache_owner=catalog.cache_owner,
         )
 
-    training = select(phase.sources)
-    validation = select(evaluation, held_out=True) if evaluation else None
+    selected = select(phase.sources)
+    held_out = select(evaluation)
+    if held_out:
+        _validate_holdout(phase, catalog, selected, held_out)
+    training = combine(selected)
+    validation = combine(held_out) if held_out else None
     if not len(training):
         raise ValueError(f"phases.{phase.name}: training partition must be nonempty")
     if validation is not None and not len(validation):
         raise ValueError(f"phases.{phase.name}: evaluation partition must be nonempty")
-    data = OfflineData(training, validation, tuple(validation_sizes))
+    data = OfflineData(training, validation, tuple(len(part) for _, part in held_out))
     cache[key] = data
     return data
 

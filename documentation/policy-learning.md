@@ -96,6 +96,12 @@ windows are constructed on demand. `import_sequences` exports a canonical raw
 Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
+Imitation learning and IQL require disjoint training and evaluation `sequenceId`
+and `groupId` values across explicit sources and generated partitions. Sequifier
+also rejects duplicate raw episodes across sources and indexed evaluation
+episodes used to fit the frozen metadata. Use a shared `groupId` for related
+episodes stored under different manifests.
+
 Set `sampling_order: global` on a `policy_imitation` phase to shuffle training
 examples across episodes without replacement each epoch. Each example is a
 decision or a causal window, depending on the training view. The default,

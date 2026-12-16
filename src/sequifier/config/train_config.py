@@ -228,6 +228,8 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
             if any(source.selection_weight is not None for source in self.sources):
                 raise ValueError("selection_weight is invalid in sequential phases")
         else:
+            if len({ref.source for ref in self.sources}) != len(self.sources):
+                raise ValueError("Interleaved training sources must be unique")
             self.selection = self.selection or "round_robin"
             if self.selection == "round_robin" and any(
                 source.selection_weight is not None for source in self.sources

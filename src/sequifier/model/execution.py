@@ -68,6 +68,8 @@ class ModelExecution:
         from sequifier.model.ingestion_compiler import resolve_ingestion_plan
 
         for interface in self.interfaces.values():
+            if interface.decoder.type == "joint_targets":
+                self.options.validate_transformer_decoder_dtypes()
             interface.validate_backbone_capacity(
                 self.options.context_length,
                 self.options.training_objective == "bert",

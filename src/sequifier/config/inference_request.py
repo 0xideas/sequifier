@@ -165,15 +165,33 @@ class InferenceRequest(ConfigModel):
         return values
 
 
-class ForecastRequest(InferenceRequest):
-    task: Literal["forecast"]
+class PredictionRequest(InferenceRequest):
     input: PredictionInput
     assertions: ForecastAssertions = Field(default_factory=ForecastAssertions)
+    infer_with_dropout: bool = False
+
+    @model_validator(mode="after")
+    def validate_training_view(self):
+        route = self.input.training_route
+        if (
+            self.artifact.interface is not None
+            and route is not None
+            and route.view is not None
+            and route.dataset is None
+        ):
+            raise ValueError(
+                "Set input.training_route.dataset when selecting both "
+                "artifact.interface and input.training_route.view"
+            )
+        return self
+
+
+class ForecastRequest(PredictionRequest):
+    task: Literal["forecast"]
     output: ForecastOutput | None = None
     rollout: RolloutConfig | None = None
     generation_steps: int | None = Field(default=None, gt=0)
     sample_from_distribution_columns: list[str] | None = None
-    infer_with_dropout: bool = False
 
     @model_validator(mode="after")
     def select_output(self):
@@ -182,12 +200,9 @@ class ForecastRequest(InferenceRequest):
         return self
 
 
-class EmbeddingRequest(InferenceRequest):
+class EmbeddingRequest(PredictionRequest):
     task: Literal["embedding"]
-    input: PredictionInput
-    assertions: ForecastAssertions = Field(default_factory=ForecastAssertions)
     output: TableOutput | None = None
-    infer_with_dropout: bool = False
 
 
 class PolicyRequest(InferenceRequest):

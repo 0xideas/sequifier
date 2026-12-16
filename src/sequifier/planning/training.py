@@ -1057,7 +1057,6 @@ def repair_publication(config, plan):
                     p != canonical and p.suffix.lower() == ".pt" for p in requested
                 ),
                 optional=replace_graphs,
-                replace=True,
             )
     report.update(
         model_path=config.outputs.model_path,

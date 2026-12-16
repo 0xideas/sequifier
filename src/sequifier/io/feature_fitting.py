@@ -390,12 +390,14 @@ def cast_input_columns(
     for column, target_type in configured.items():
         if discretization and column in discretization:
             continue
-        source_dtype = data.schema[column]
-
-        if is_float_dtype_name(target_type):
-            casts.append(pl.col(column).cast(polars_dtype_from_name(target_type)))
-        elif is_integer_dtype_name(target_type) and source_dtype.is_numeric():
-            casts.append(pl.col(column).cast(polars_dtype_from_name(target_type)))
+        source = data.schema[column]
+        nested = isinstance(source, (pl.List, pl.Array))
+        values = source.inner if nested else source
+        if is_float_dtype_name(target_type) or (
+            is_integer_dtype_name(target_type) and values.is_numeric()
+        ):
+            dtype = polars_dtype_from_name(target_type)
+            casts.append(pl.col(column).cast(pl.List(dtype) if nested else dtype))
 
     if not casts:
         return data

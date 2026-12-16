@@ -25,6 +25,11 @@ only one file. Every configured graph uses the same rule, for example
 `weather.exports/weather-last-prediction-main.onnx`. The manifest maps
 equivalent roles to the same files.
 
+When replacing or retiring a graph directory, Sequifier checks that the previous
+run report for the same configuration and model path lists every graph and
+external tensor file. Unrelated entries and symlinks block replacement. A
+PT-only update leaves an unrelated graph directory untouched.
+
 ### Recovery and handoff
 
 All three runners write active progress to `<model>-latest.pt`. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner's recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A compatible successor can carry the best candidate even across an optimizer reset. Exact recovery preserves the last update's optimizer and weights together. A historical best needs only its weights, metric and origin.

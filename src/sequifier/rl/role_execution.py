@@ -8,6 +8,7 @@ from time import perf_counter
 import torch
 from torch import nn
 
+from sequifier.rl.distributions import action_generator
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.training.distributed_strategy import FullyShardedStrategy
 
@@ -128,46 +129,54 @@ class InferenceRounds:
 
     @torch.no_grad()
     def submit(self, name, inputs, args, kwargs):
+        # Sampled entropy replays the horizontal action groups through the
+        # sharded backbone. Every rank must perform the same number of passes.
+        request = (name, kwargs.get("entropy", False)) if name is not None else None
         while True:
-            pending = self.strategy.gather_objects(name)
-            for rank, request in enumerate(pending):
-                if isinstance(request, _RankFailure):
+            pending = self.strategy.gather_objects(request)
+            for rank, remote in enumerate(pending):
+                if isinstance(remote, _RankFailure):
                     # Collector cleanup may wrap the exception before scope sees it.
                     self.failure_reported = True
                     raise RuntimeError(
-                        f"Inference rank {rank} failed: {request.message}"
+                        f"Inference rank {rank} failed: {remote.message}"
                     )
-            chosen = next((role for role in pending if role is not None), None)
+            chosen = next((item for item in pending if item is not None), None)
             if chosen is None:
                 return None
-            if any(role != chosen for role in pending):
+            role, entropy = chosen
+            if any(item != chosen for item in pending):
                 source = pending.index(chosen)
                 template = None
                 if self.strategy.rank == source:
                     action = (
                         {key: val.cpu() for key, val in args[0].items()}
-                        if chosen == "critic"
+                        if role == "critic"
                         else None
                     )
                     template = inputs.to("cpu"), action
                     if self.strategy.device.type == "cuda":
                         torch.cuda.current_stream(self.strategy.device).synchronize()
                 history, action = self.strategy.broadcast(template, source)
-                if name != chosen:
-                    # An idle rank runs a deterministic forward on a valid history.
-                    # Its output is discarded and its stream generator stays untouched.
-                    dummy = history.to(self.strategy.device)
-                    if chosen == "critic":
-                        self.modules[chosen](
-                            dummy,
-                            {
-                                key: val.to(self.strategy.device)
-                                for key, val in action.items()
-                            },
-                        )
-                    elif chosen == "value":
-                        self.modules[chosen](dummy)
-                    else:
-                        self.modules[chosen](dummy, deterministic=True)
+                if request != chosen:
+                    self._dummy_forward(role, history, action, entropy)
                     continue
-            return self.forward(self.modules[chosen], inputs, *args, **kwargs)
+            return self.forward(self.modules[role], inputs, *args, **kwargs)
+
+    def _dummy_forward(self, role, history, action, entropy):
+        device = self.strategy.device
+        module = self.modules[role]
+        inputs = history.to(device)
+        if role == "critic":
+            self.forward(module, inputs, {k: v.to(device) for k, v in action.items()})
+        elif role == "value":
+            self.forward(module, inputs)
+        else:
+            # Entropy may sample even when the primary decision is deterministic.
+            self.forward(
+                module,
+                inputs,
+                deterministic=True,
+                entropy=entropy,
+                generator=action_generator(device, 0) if entropy else None,
+            )

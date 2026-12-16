@@ -31,7 +31,6 @@ from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
     PolicyFit,
-    _action_features,
     episode_results,
     matching_action_aliases,
 )
@@ -381,9 +380,6 @@ def _prepare_policy(config, writer, resolved, original):
         metadata = dict(frozen) if frozen is not None else {}
         for field, values in fitted_values.items():
             metadata[field] = {**metadata.get(field, {}), **values}
-        raw_schema = _action_features(
-            pl.from_arrow(schema.empty_table()), policy, action_columns
-        ).schema
         # Transition scalars already have domain values in the canonical table.
         auxiliary = [
             name
@@ -414,9 +410,10 @@ def _prepare_policy(config, writer, resolved, original):
             stored, metadata, categorical=categorical, real=real
         )
 
+        input_schema = fit.feature_schema(schema, fitted.discretization)
         transforms = {}
         for name in columns:
-            dtype = raw_schema[name]
+            dtype = input_schema[name]
             if layouts.is_deep_column(name):
                 if not isinstance(dtype, (pl.List, pl.Array)):
                     raise ValueError(f"{name}: depth values require a list or array")
@@ -661,9 +658,7 @@ def _finish_fit(fit, schema, statistics):
         fit.columns,
         maps,
         stats,
-        _action_features(
-            pl.from_arrow(schema.empty_table()), fit.policy, fit.layout.actions
-        ).schema,
+        fit.feature_schema(schema),
         types=fit.types,
     )
     return fitted.metadata()

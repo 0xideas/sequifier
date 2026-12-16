@@ -652,14 +652,11 @@ def _resolve_inference_request(public_request, config_path):
 def _metadata_input_path(storage: ResolvedInterfaceStorage, split: str | None) -> str:
     names = storage.split_names
     if not names:
-        raise ValueError("Select input.path; the model records no named splits")
+        raise ValueError("Select input.path because the model records no named splits")
     if split is None:
-        if len(names) == 1:
-            split = names[0]
-        elif "test" in names:
-            split = "test"
-        else:
+        if len(names) != 1:
             raise ValueError(f"Select input.path or a named input.split from {names}")
+        return storage.split_paths[0]
     if split not in names:
         raise ValueError(f"Unknown model split {split!r}; available splits are {names}")
     return storage.split_paths[names.index(split)]

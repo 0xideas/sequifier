@@ -159,6 +159,12 @@ class PolicyObjective(CausalObjective):
         if target_offset != NEXT_ACTION_OFFSET:
             raise ValueError("Policy views require target_offset=1")
 
+    @beartype
+    def build_loss_mask(self, metadata: dict[str, Tensor]) -> Tensor:
+        # A valid action target needs a real observation at the decision position.
+        valid = super().build_loss_mask(metadata)
+        return valid & metadata["attention_valid_mask"].bool()
+
 
 class FinalValueObjective(CausalObjective):
     name = "final_value"

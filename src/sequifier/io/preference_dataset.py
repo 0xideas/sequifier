@@ -10,7 +10,6 @@ from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
 from sequifier.io.policy_materialization import DESIRED_RETURN
 from sequifier.io.policy_window import PolicyWindowView
-from sequifier.trajectory.tables import episode_signatures
 
 
 def _episode_indices(data):
@@ -156,10 +155,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     @lru_cache(maxsize=None)
     def episode_groups(source):
         data = catalog.dataset([source])
-        content = episode_signatures(
-            data.episodes.source(i) for i in range(len(data.episodes))
-        )
-        return data, _episode_indices(data), content
+        return data, _episode_indices(data), data.content_signatures()
 
     def groups(pair):
         yield "context", pair.context_id

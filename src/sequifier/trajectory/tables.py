@@ -346,7 +346,7 @@ class TableEpisodeReference:
             if owned.is_empty():
                 raise ValueError("prepared episode contains no split-owned decisions")
             owned_start = max(low - 1, data["itemPosition"][0])
-            if low > 0 and data["itemPosition"][0] >= low:
+            if low > record["position"] and data["itemPosition"][0] >= low:
                 raise ValueError(
                     "Split lacks the observation preceding its first target"
                 )

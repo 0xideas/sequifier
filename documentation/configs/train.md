@@ -995,9 +995,10 @@ durable model execution facts have separate owners; see [ownership](ownership.md
 
 ## Training plans
 
-A sequential phase exhausts each source in listed order. An interleaved phase
+A sequential phase exhausts each source in listed order and permits repeated
+entries. An interleaved phase requires unique `dataset.view` references and
 uses `round_robin` or `weighted_random`. Each selection consumes at most
-`batches_per_selection`; every source is still exhausted once per phase epoch.
+`batches_per_selection`. Every source is exhausted once per phase epoch.
 Source `selection_weight` values affect order and burst frequency, not the amount of data consumed.
 
 Supervised gradient accumulation pools the valid positions for temporal targets

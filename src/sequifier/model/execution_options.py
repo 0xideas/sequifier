@@ -10,6 +10,7 @@ from sequifier.config.naming import ConfigModel
 
 DEFAULT_MAX_CONCAT_TENSORS = 12
 ConcatLimit = Annotated[int, Field(ge=2)]
+_TRANSFORMER_DTYPES = {"float16", "bfloat16", "float32", "float64"}
 
 
 class ModelExecutionOptions(ConfigModel):
@@ -34,19 +35,31 @@ class ModelExecutionOptions(ConfigModel):
         if value is None:
             return value
         allowed_keys = {"embedding", "linear", "conv", "norm", "decoder"}
-        allowed_types = {
-            "float32",
-            "float16",
-            "bfloat16",
-            "float64",
-            "float8_e4m3fn",
-            "float8_e5m2",
-        }
+        allowed_types = _TRANSFORMER_DTYPES | {"float8_e4m3fn", "float8_e5m2"}
         if invalid := set(value) - allowed_keys:
             raise ValueError(f"Invalid layer_type_dtypes keys: {sorted(invalid)}")
         if invalid := set(value.values()) - allowed_types:
             raise ValueError(f"Invalid layer_type_dtypes values: {sorted(invalid)}")
         return value
+
+    def validate_transformer_decoder_dtypes(self) -> None:
+        # MultiheadAttention's fused input projection uses the linear dtype,
+        # while its output projection inherits the decoder override.
+        dtypes = self.layer_type_dtypes or {}
+        linear = dtypes.get("linear", "float32")
+        decoder = dtypes.get("decoder", linear)
+        norm = dtypes.get("norm", "float32")
+        if decoder != linear or linear not in _TRANSFORMER_DTYPES:
+            raise ValueError(
+                "joint_targets requires matching linear and decoder layer_type_dtypes "
+                f"of float16, bfloat16, float32 or float64, got {linear} and {decoder}"
+            )
+        fp32_norm = norm == "float32" and linear in {"float16", "bfloat16"}
+        if norm != linear and not fp32_norm:
+            raise ValueError(
+                "joint_targets requires matching norm and decoder dtypes or float32 "
+                f"norm with reduced precision, got norm={norm} and decoder={decoder}"
+            )
 
     @property
     def attention(self) -> Literal["causal", "bidirectional"]:

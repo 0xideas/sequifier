@@ -213,6 +213,7 @@ class TrainingEngine:
         result: EvaluationResult,
         phase: Any,
     ) -> float:
+        run.state.last_validation_metric = None
         monitor = phase.evaluation_monitor
         if monitor is None or monitor.source not in result.sources:
             return float("nan")
