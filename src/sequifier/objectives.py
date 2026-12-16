@@ -478,10 +478,13 @@ def apply_bert_masking(
 
     depth_layouts = config.depth_layouts
     depth_column_layout = depth_layouts.column_to_layout if depth_layouts else {}
+    target_layouts = set()
     for target_name, target in targets_batch.items():
         expected = tuple(valid_mask.shape)
         if target_name in depth_column_layout:
-            layout = depth_layouts[depth_column_layout[target_name]]
+            layout_name = depth_column_layout[target_name]
+            target_layouts.add(layout_name)
+            layout = depth_layouts[layout_name]
             expected = (*expected, layout.max_depth_length)
         if target.shape != expected:
             raise ValueError(
@@ -534,6 +537,18 @@ def apply_bert_masking(
         & (replacement_probs < (p_masked + p_random))
     )
 
+    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
+    if target_layouts:
+        # A depth target includes occupancy. Corrupt every physical slot together
+        # so the input attention mask cannot reveal which children are labels.
+        replaced = mask_token_mask | random_token_mask
+        if "observation_mask" in metadata_batch:
+            replaced &= ~metadata_batch["observation_mask"]
+        for layout_name in target_layouts:
+            key = depth_mask_metadata_key(layout_name)
+            if key in output_metadata:
+                output_metadata[key] = output_metadata[key] | replaced.unsqueeze(-1)
+
     masked_data = dict(data_batch)
     for col, tensor in data_batch.items():
         if col.startswith("__image:"):
@@ -566,7 +581,7 @@ def apply_bert_masking(
             random = random & ~hidden
         if col in depth_column_layout:
             layout_name = depth_column_layout[col]
-            slot_valid = metadata_batch[depth_mask_metadata_key(layout_name)].bool()
+            slot_valid = output_metadata[depth_mask_metadata_key(layout_name)].bool()
             masked = masked[:, :, None] & slot_valid
             random = random[:, :, None] & slot_valid
 
@@ -597,7 +612,6 @@ def apply_bert_masking(
             masked_data[col] = output
 
     detached_targets = {col: tensor.detach() for col, tensor in targets_batch.items()}
-    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
     output_metadata["bert_mask"] = bert_mask
     output_metadata["attention_valid_mask"] = valid_mask
 

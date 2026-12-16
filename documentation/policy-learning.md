@@ -163,6 +163,14 @@ these decision losses. Without a horizon layout, regression averages all fields
 at the current step. Setting the same layout with `criterion: NLLLoss` applies
 the same weighting and reduction to the field NLLs.
 
+For `NLLLoss`, every action used to predict another field must be available
+whenever that field is scored. This applies to autoregressive decoder prefixes,
+horizontal feedback and `active_when` conditions. The prerequisite's offset must
+lie between zero and the dependent field's offset, inclusive. For example, a
+field at offset `-2` may depend on offsets `0`, `-1` or `-2`. A field at offset
+`0` may only depend on other fields at offset `0`. Sequifier rejects incompatible
+layouts before training so padding cannot influence the likelihood.
+
 Imitation learning monitors the matching validation loss (`validation_action_nll`,
 `validation_action_l1`, `validation_action_mse`, or `validation_action_huber`)
 with direction `min`. IQL monitors `validation_action_nll` and DPO monitors

@@ -109,7 +109,10 @@ parameters:
 
 Intermediate values come from the final phase. Policy trials report at phase-local
 iteration numbers, so changing the length of an earlier phase does not shift the
-pruner’s comparison points. Unavailable evaluations, such as a return with no
+pruner’s comparison points. For offline policy phases with multiple evaluation
+sources, pruning uses the same pooled metric as model selection. Individual
+source metrics remain available in the full validation table.
+Unavailable evaluations, such as a return with no
 completed episodes, supply no intermediate value. The default objective requires
 a finite selected metric in the run manifest’s final phase summary. The phase’s `best` or `last`
 handoff determines which actor and score are selected.

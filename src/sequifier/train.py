@@ -96,7 +96,7 @@ def train(
             from sequifier.config.command_ownership import bind_request_seed
             from sequifier.config.train_config import SequifierConfig
 
-            seed = read_resume_seed(authored.run)
+            seed = read_resume_seed(authored.run, identity=identity)
             authored = SequifierConfig.model_validate(
                 bind_request_seed(request, 0 if seed is None else seed)
             )

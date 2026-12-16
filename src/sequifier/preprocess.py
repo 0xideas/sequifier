@@ -1173,11 +1173,13 @@ class Preprocessor:
                 rules,
                 mask_column=config.mask_column,
             )
-            features.observe(
-                fitting_data.filter(pl.col("itemPosition") > 0),
-                [name for name in data_columns if name in actions],
-                rules,
-            )
+            # A continuation can carry real feedback at position zero. Only
+            # resets lack an incoming action, independently of target eligibility.
+            action_columns = [name for name in data_columns if name in actions]
+            if action_columns:
+                features.observe(
+                    fitting_data.drop_nulls(action_columns), action_columns, rules
+                )
             id_maps, selected_columns_statistics = features.finish(rules)
             fitted = FittedColumns.resolve(
                 data_columns,
@@ -1300,19 +1302,6 @@ class Preprocessor:
                 selected_columns,
                 self.output.worker_plan(sequence_split_assignments),
             )
-
-    def _add_indexed_passthrough(self, data, path):
-        if not self.config.indexed_passthrough:
-            return data
-        coordinates = ["sequenceId", "itemPosition"]
-        auxiliary = read_data(
-            path,
-            self.config.read_format,
-            columns=coordinates + self.config.indexed_passthrough,
-        ).with_columns(pl.col(coordinates).cast(pl.Int64))
-        return data.join(
-            auxiliary, on=coordinates, how="left", validate="1:1", maintain_order="left"
-        )
 
     def _prepare_media(self) -> MediaBinding | None:
         if not self.config.image_sources and self.config.preconditioning_image is None:
@@ -1705,6 +1694,7 @@ class Preprocessor:
                 self.config.curriculum_column,
                 False,
                 self.window_plan.cutoff,
+                passthrough=self.config.indexed_passthrough,
                 csv_schema=self.csv_schema,
             )
             data = _transform_folder_data(
@@ -1715,7 +1705,6 @@ class Preprocessor:
                 self.cardinality_config,
                 path,
             )
-            data = self._add_indexed_passthrough(data, path)
             rows_read += data.height
             yield path, data
 
@@ -2381,9 +2370,10 @@ def _invalid_value_counts(label, path, counts):
 
 def _transform_folder_data(config, features, data, normalize, cardinality, path):
     columns = _get_data_columns(data, config.mask_column)
-    if set(columns) != set(features.data_columns):
+    expected = [*features.data_columns, *config.indexed_passthrough]
+    if set(columns) != set(expected):
         raise InputError(
-            f"Schema mismatch in file {path!r}. {field_diff(features.data_columns, columns)}"
+            f"Schema mismatch in file {path!r}. {field_diff(expected, columns)}"
         )
     return features.transform(
         data,

@@ -19,6 +19,7 @@ from sequifier.logging_paths import model_metric_prefix
 from sequifier.typechecking import beartype
 
 TOTAL_TARGET = "__total__"
+SOURCE_EVALUATION_PREFIX = "source_"
 
 COMMON_FIELDS = [
     "phase",
@@ -496,7 +497,7 @@ class StructuredMetricWriters:
         if validation:
             kind = "initial" if initial else "iteration_end"
             if source_detail:
-                kind = f"source_{kind}"
+                kind = f"{SOURCE_EVALUATION_PREFIX}{kind}"
             evaluation_id = uuid.uuid4().hex
             metadata.update(
                 evaluation_id=evaluation_id,

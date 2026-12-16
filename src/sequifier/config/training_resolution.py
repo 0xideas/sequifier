@@ -1121,7 +1121,7 @@ def prepare_locked_run(config, seed=None):
     if seed is None:
         from sequifier.artifacts.run_checkpoint import read_resume_seed
 
-        seed = read_resume_seed(config.run)
+        seed = read_resume_seed(config.run, identity=config._command_identity)
     if seed is None or seed == config.seed:
         return config
     authored, metadata = config._random_seed_inputs

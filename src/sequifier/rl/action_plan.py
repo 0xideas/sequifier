@@ -76,9 +76,14 @@ class ActionExecutionPlan:
                     tuple(name for name in targets if name in group) for group in groups
                 )
 
+        self.dependencies = dependencies
         resolved = set()
         self.groups = []
-        for group in groups:
+        for index, group in enumerate(groups):
+            # Each horizontal group consumes the previous group's feedback.
+            if index:
+                for name in group:
+                    dependencies[name].update(self.feedback[index - 1].values())
             pending = [name for name in actor.config.action_order if name in group]
             order = []
             while pending:

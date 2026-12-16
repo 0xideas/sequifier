@@ -284,7 +284,7 @@ def load_checkpoint_for_plan(path, project_root):
     return checkpoint_paths(payload, project_root, loading=True)
 
 
-def read_resume_seed(run) -> int | None:
+def read_resume_seed(run, *, identity=None) -> int | None:
     """Read the saved run seed before resolving seed-dependent inputs."""
     resume = run.recovery.resume
     path = select_run_checkpoint(
@@ -292,6 +292,7 @@ def read_resume_seed(run) -> int | None:
     )
     if path is None:
         return None
+    from sequifier.artifacts.extension import extends_plan
     from sequifier.planning.artifacts import ProjectFiles
     from sequifier.planning.training import checkpoint_matches, load_report
 
@@ -302,7 +303,13 @@ def read_resume_seed(run) -> int | None:
             ProjectFiles(run.project_root), report["checkpoint_path"], publication
         ):
             return publication["seed"]
-        if resume.policy != "required":
+        # An interrupted append advances latest before replacing the old report.
+        # Only the CLI's fresh-run path can ignore a changed checkpoint.
+        if (
+            identity
+            and resume.policy != "required"
+            and not extends_plan(report["settings"], identity)
+        ):
             return None
     envelope = load_checkpoint_for_plan(path, run.project_root)
     recovery = envelope["recovery"]

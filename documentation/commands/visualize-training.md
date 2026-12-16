@@ -32,8 +32,11 @@ Unlike other commands that rely on a YAML config, `visualize-training` is config
 
 The command groups rows by dataset and reads `logs/[MODEL_NAME]/[MODEL_NAME]-training-full.csv` and adds evaluation results from `[MODEL_NAME]-validation-full.csv` in the same directory when available. Runs with training metrics alone produce a training curve. When requested, the corresponding files without `-full` contain only condensed global-loss records.
 
-For a mixed run, pass the parent model name. The report shows a plot for each phase
-so supervised loss and policy metrics retain their own scales.
+For a mixed run, pass the parent model name. The report separates phases so
+supervised loss and policy metrics retain their own scales. Each supervised
+evaluation view gets its own plot with the corresponding training curve,
+baseline and per-target losses. Evaluation-only datasets appear alongside
+each training dataset in that phase. Policy plots use the pooled monitor.
 
 ## Outputs
 

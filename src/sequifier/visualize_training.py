@@ -3,6 +3,7 @@ import csv
 import html
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -15,7 +16,11 @@ from plotly.subplots import make_subplots
 
 from sequifier.helpers import configure_logger
 from sequifier.logging_paths import model_log_directory
-from sequifier.training.metrics import TOTAL_TARGET, validate_metrics_csv_header
+from sequifier.training.metrics import (
+    SOURCE_EVALUATION_PREFIX,
+    TOTAL_TARGET,
+    validate_metrics_csv_header,
+)
 from sequifier.typechecking import beartype
 
 
@@ -24,12 +29,34 @@ class DataContinuityError(Exception):
 
 
 @dataclass
-class TrainingMetrics:
-    """Parsed validation, baseline, variable, and training losses."""
+class EvaluationMetrics:
+    """Losses measured on one evaluation source."""
 
     val_losses: dict[float, float] = field(default_factory=dict)
     baseline_losses: dict[float, float] = field(default_factory=dict)
-    var_losses: dict[str, dict[Optional[float], float]] = field(default_factory=dict)
+    var_losses: dict[str, dict[float, float]] = field(default_factory=dict)
+
+    def plot_data(self):
+        steps = sorted(self.val_losses)
+        return {
+            "val_x": steps,
+            "val_y": [self.val_losses[step] for step in steps],
+            "base_y": (
+                [self.baseline_losses[step] for step in steps]
+                if self.val_losses.keys() <= self.baseline_losses.keys()
+                else []
+            ),
+            "var_losses": self.var_losses,
+        }
+
+
+@dataclass
+class TrainingMetrics:
+    """One training curve and the evaluation sources for its phase."""
+
+    evaluations: dict[str, EvaluationMetrics] = field(
+        default_factory=lambda: defaultdict(EvaluationMetrics)
+    )
     train_losses: dict[float, dict[int, tuple[int, float]]] = field(
         default_factory=dict
     )
@@ -37,6 +64,10 @@ class TrainingMetrics:
     use_iterations: bool = False
     training_label: str = "Training Loss"
     validation_label: str = "Validation Loss"
+
+
+def _source_name(row):
+    return ".".join(filter(None, (row["dataset"], row["part"])))
 
 
 class StructuredMetricsParser:
@@ -61,7 +92,9 @@ class StructuredMetricsParser:
         validation_rows = [
             row
             for row in validation_rows
-            if not (row.get("evaluation_kind") or "").startswith("source_")
+            if not (row.get("evaluation_kind") or "").startswith(
+                SOURCE_EVALUATION_PREFIX
+            )
         ]
         total_training_rows = [
             row
@@ -136,6 +169,8 @@ class StructuredMetricsParser:
         for row in validation_rows:
             if row["run_id"] != run_id or row["value"] == "":
                 continue
+            source = "" if policy_rows else _source_name(row)
+            evaluation = metrics.evaluations[source]
             epoch_position = (
                 int(row["iteration"]) if policy_rows else self._epoch_position(row)
             )
@@ -146,32 +181,33 @@ class StructuredMetricsParser:
                 metric == validation_metric
                 and (not policy_rows or row.get("is_primary", "").lower() == "true")
             ) and target == TOTAL_TARGET:
-                metrics.val_losses[epoch_position] = value
+                evaluation.val_losses[epoch_position] = value
                 if policy_rows:
                     metrics.validation_label = metric
             elif metric == "baseline_loss" and target == TOTAL_TARGET:
-                metrics.baseline_losses[epoch_position] = value
+                evaluation.baseline_losses[epoch_position] = value
             elif metric == validation_metric and target and target != TOTAL_TARGET:
-                metrics.var_losses.setdefault(target, {})[epoch_position] = value
+                evaluation.var_losses.setdefault(target, {})[epoch_position] = value
 
         if (allow_training_only and not validation_rows) or (
-            policy_rows and validation_metric and not metrics.val_losses
+            policy_rows and validation_metric
         ):
             return metrics
-        if not metrics.val_losses:
+        if not metrics.evaluations:
             raise DataContinuityError(
                 f"[{self.model}]: No valid validation loss data found."
             )
-        if not metrics.baseline_losses and not policy_rows:
-            raise DataContinuityError(f"[{self.model}]: No baseline loss data found.")
-        missing_baselines = sorted(
-            set(metrics.val_losses).difference(metrics.baseline_losses)
-        )
-        if missing_baselines and not policy_rows:
-            raise DataContinuityError(
-                f"[{self.model}]: Missing baseline loss data for validation "
-                f"positions {missing_baselines!r}."
-            )
+        for source, evaluation in metrics.evaluations.items():
+            if not evaluation.val_losses:
+                raise DataContinuityError(
+                    f"[{self.model}]: No valid validation loss data for {source!r}."
+                )
+            missing = evaluation.val_losses.keys() - evaluation.baseline_losses.keys()
+            if missing:
+                raise DataContinuityError(
+                    f"[{self.model}]: Missing baseline loss data for {source!r} at "
+                    f"validation positions {sorted(missing)!r}."
+                )
         return metrics
 
     @staticmethod
@@ -189,8 +225,7 @@ class StructuredMetricsParser:
         epoch = int(row["epoch"])
         batch = int(row["batch"])
         batches_total = int(row["batches_total"])
-        if row.get("evaluation_kind") == "initial":
-            return 0.0
+        # A phase's initial evaluation records the number of completed epochs.
         if batch > 0 and batches_total > 0:
             return round(epoch - 1 + batch / batches_total, 8)
         return float(epoch)
@@ -249,69 +284,51 @@ def _model_plot_data(args, model, study_name=None):
             f"No training metrics found for {model!r} in {parent}"
         )
     run_id = rows[-1]["run_id"]
-    validation = parent / f"{model}-validation-full.csv"
-    evaluations = parser._read_rows(str(validation)) if validation.is_file() else []
-    series = []
-    for dataset in dict.fromkeys(
-        row["dataset"] for row in rows if row["run_id"] == run_id
-    ):
-        series.append(
-            (
-                dataset,
-                [
-                    row
-                    for row in rows
-                    if row["run_id"] == run_id and row["dataset"] == dataset
-                ],
-                [
-                    row
-                    for row in evaluations
-                    if row["run_id"] == run_id and row["dataset"] == dataset
-                ],
-            )
-        )
+    path = parent / f"{model}-validation-full.csv"
+    evaluations = parser._read_rows(str(path)) if path.is_file() else []
+    training = defaultdict(list)
+    for row in rows:
+        if row["run_id"] == run_id:
+            training[row["phase"], row["dataset"]].append(row)
+    validation = defaultdict(list)
+    for row in evaluations:
+        if row["run_id"] == run_id:
+            validation[row["phase"]].append(row)
 
-    if len(series) == 1:
-        _, rows, evaluations = series[0]
-        if (
-            all(row["algorithm"] == "supervised" for row in rows)
-            or len({row["phase"] for row in rows}) == 1
-        ):
-            metrics = parser.parse_rows(rows, evaluations, allow_training_only=True)
-            return format_plot_data(metrics, args.bucket_training_batches, model)
-
+    # Evaluation-only datasets and pooled policy scores belong to the phase.
+    # Keep a dataset's own evaluation views with its training curve.
     phases = {}
-    for dataset, rows, evaluations in series:
-        for phase in dict.fromkeys(row["phase"] for row in rows):
-            label = " / ".join(filter(None, (model, phase, dataset)))
-            training = [row for row in rows if row["phase"] == phase]
-            validation = [row for row in evaluations if row["phase"] == phase]
-            metrics = parser.parse_rows(training, validation, allow_training_only=True)
-            phases[label] = (
-                training[0]["timestamp_utc"],
-                format_plot_data(metrics, args.bucket_training_batches, label),
-            )
-    return {
-        "phases": {
-            label: data
-            for label, (_, data) in sorted(phases.items(), key=lambda item: item[1][0])
-        }
-    }
+    for (phase, dataset), records in training.items():
+        sources = [
+            row
+            for row in validation[phase]
+            if row["dataset"] == dataset or (phase, row["dataset"]) not in training
+        ]
+        metrics = parser.parse_rows(records, sources, allow_training_only=True)
+        name = " / ".join(filter(None, (model, phase, dataset)))
+        curve = _training_plot_data(metrics, args.bucket_training_batches, name)
+        panels = metrics.evaluations or {"": EvaluationMetrics()}
+        for source, evaluation in panels.items():
+            label = f"{name} / {source}" if source else name
+            phases[label] = {
+                **curve,
+                **evaluation.plot_data(),
+                "validation_label": (
+                    f"Validation Loss ({source})"
+                    if source
+                    else metrics.validation_label
+                ),
+            }
+    if len(phases) == 1:
+        return next(iter(phases.values()))
+    return {"phases": phases}
 
 
 @beartype
-def format_plot_data(
+def _training_plot_data(
     metrics: TrainingMetrics, bucket_batches: Optional[int], model: str
 ) -> dict[str, Any]:
-    """Convert parsed metrics into Plotly-ready arrays."""
-    val_x = sorted(list(metrics.val_losses.keys()))
-    val_y = [metrics.val_losses[e] for e in val_x]
-    base_y = (
-        [metrics.baseline_losses[e] for e in val_x]
-        if all(e in metrics.baseline_losses for e in val_x)
-        else []
-    )
-
+    """Bucket a training curve once for all of its evaluation views."""
     train_x, train_y = [], []
 
     def position(epoch, batch, total):
@@ -386,14 +403,9 @@ def format_plot_data(
 
     return {
         "progress_label": "Iteration" if metrics.use_iterations else "Epoch",
-        "val_x": val_x,
-        "val_y": val_y,
-        "base_y": base_y,
         "train_x": train_x,
         "train_y": train_y,
-        "var_losses": metrics.var_losses,
         "training_label": metrics.training_label,
-        "validation_label": metrics.validation_label,
     }
 
 

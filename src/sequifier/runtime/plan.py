@@ -80,10 +80,12 @@ def validate_continuation(previous, phase, *, resolved=False):
         raise ValueError("optimizer continuation cannot change model_interface")
 
 
-def continuation_groups(phases, *, group_supervised=False):
-    """Group optimizer continuations, optionally sharing a supervised runtime across resets."""
+def continuation_groups(phases, *, group_supervised=False, native_prefix=0):
+    """Keep a saved native prefix together, then group optimizer continuations."""
     start = 0
     for index, phase in enumerate(phases[1:], 1):
+        if index < native_prefix:
+            continue
         supervised_pair = (
             group_supervised
             and phase.algorithm == phases[index - 1].algorithm == "supervised"

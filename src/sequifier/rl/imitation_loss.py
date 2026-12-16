@@ -105,6 +105,21 @@ class ImitationLoss:
                 )
             self.criterion = unreduced_criterion(config.criterion)
 
+    def validate_dependencies(self, plan):
+        """A scored field must never condition on an out-of-episode label."""
+        if self.criterion is not None or self.config.horizons is None:
+            return
+        offsets = tuple(self.offsets(lookback=None))
+        for name in plan.order:
+            offset = offsets[self.slots[name]]
+            for parent in sorted(plan.dependencies[name]):
+                previous = offsets[self.slots[parent]]
+                if not min(0, offset) <= previous <= max(0, offset):
+                    raise ValueError(
+                        f"NLL action {name!r} at offset {offset} depends on "
+                        f"{parent!r} at offset {previous}, which can be outside the episode"
+                    )
+
     def offsets(self, lookback):
         for slot, horizon in enumerate(self.horizons):
             if horizon.offset == "lookback":

@@ -563,7 +563,9 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
 
         prepared = PreparedTrainingInputs(config.project_root)
         with prepared.run_scope():
-            compiled, _, _, budgets = compile_learning_plan(config, prepared)
+            compiled, _, _, budgets = compile_learning_plan(
+                config, prepared, envelope=envelope
+            )
             if kind != "learning":
                 coordinated_prefix(compiled, envelope)
                 return None

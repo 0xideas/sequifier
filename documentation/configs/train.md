@@ -1468,9 +1468,13 @@ differences between `architecture.model_dim` and `output_dim`.
 
 CLS occupies position zero, and physical slot `s` occupies position `s+1`.
 Empty collections have a learnable CLS-only representation. Use a
-`depth_layout` decoder to predict child columns and physical slot occupancy. BERT training masks
-valid child slots at selected outer time steps, using the configured masked,
-random, or unchanged replacement; padded child slots stay untouched.
+`depth_layout` decoder to predict child columns and physical slot occupancy.
+When BERT reconstructs a depth layout, masked and random replacements cover
+every physical slot at that time step, including empty slots. The encoder sees
+a full set of replacement slots. The original slot mask supplies the occupancy
+labels and selects the child values for the loss. Identical replacements retain
+the original collection. For layouts used only as inputs, BERT replaces values
+in occupied slots and preserves the slot mask.
 For autoregressive forecasting, predict each depth input with a `depth_layout`
 decoder for its layout. Its predicted occupancy supplies the next slot-validity mask.
 

@@ -42,7 +42,10 @@ from sequifier.planning.ownership import (  # noqa: E402
     output_directory,
     published,
 )
-from sequifier.training.metrics import validate_metrics_csv_header  # noqa: E402
+from sequifier.training.metrics import (  # noqa: E402
+    SOURCE_EVALUATION_PREFIX,
+    validate_metrics_csv_header,
+)
 
 _search_config: ContextVar[str | None] = ContextVar("search_config", default=None)
 
@@ -142,6 +145,9 @@ class TrialEvaluations:
                 if row["algorithm"] != self.phase.algorithm:
                     continue
                 if row["phase"] != self.phase.name:
+                    continue
+                # Only the pooled policy observation participates in model selection.
+                if row["evaluation_kind"].startswith(SOURCE_EVALUATION_PREFIX):
                     continue
                 if self.supervised and (
                     row["dataset"] != self.monitor.dataset

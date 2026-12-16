@@ -552,13 +552,13 @@ class DepthFitPlan:
             for name in self.columns if fitting else self.rules.cardinality:
                 if not self.policy.observed(name, hidden):
                     continue
-                if name in self.policy.actions and item.position == 0:
-                    continue
                 values = (
                     [raw[name] for _, raw in rows]
                     if name in self.layout.columns
                     else [rows[0][1][name]]
                 )
+                if name in self.policy.actions and values[0] is None:
+                    continue
                 frame = pl.DataFrame({name: values}, schema={name: self.schema[name]})
                 if name in self.rules.cardinality:
                     validate_cardinality_values(

@@ -144,8 +144,7 @@ class PolicyFit:
         features_fit = FeatureStatistics()
         for frame, selected in (
             (rows.filter(~pl.col(self.layout.mask_column)), self.features),
-            (rows.slice(1), self.actions + self.feedback),
-            (rows, [INCOMING_ACTION_PRESENT]),
+            (rows, [*self.actions, *self.feedback, INCOMING_ACTION_PRESENT]),
             (rows.head(1), self.static),
         ):
             if frame.is_empty():

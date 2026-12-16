@@ -200,14 +200,28 @@ def _prepare_plan(config, groups, revision, state, completed, stopped):
     return manifest, last_data_phase
 
 
-def compile_learning_plan(config, prepared):
+def _native_policy_prefix(envelope):
+    """Preserve the original policy runner across promotion and later retries."""
+    if envelope and envelope["recovery_type"] == "learning":
+        envelope = envelope["recovery"]["native_checkpoint"]
+    if envelope and envelope["recovery_type"] == "policy":
+        plan = envelope["recovery"]["plan"]
+        if plan["phase_offset"] == 0:
+            # A standalone policy run can include several optimizer resets.
+            return len(plan["phases"])
+    return 0
+
+
+def compile_learning_plan(config, prepared, *, envelope=None):
     """Resolve the same phase groups and scheduler budgets for preview and recovery."""
     # Policy groups retain this parent, including resolved supervised budgets.
     config = config.model_copy()
     groups: list[PolicyPhaseGroup | SupervisedPhaseGroup | PendingGroup] = [
         compile_phase_group(config, phases, index, prepared)
         for index, phases in continuation_groups(
-            config.training_plan, group_supervised=True
+            config.training_plan,
+            group_supervised=True,
+            native_prefix=_native_policy_prefix(envelope),
         )
     ]
     config.training_plan = [phase for group in groups for phase in group.phases]
@@ -307,7 +321,9 @@ def _run_learning_plan(
         envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         extension = extension_size(config, envelope)
     # Compare completed prefixes only after resolving loader-derived schedules.
-    config, groups, phases, budgets = compile_learning_plan(config, prepared)
+    config, groups, phases, budgets = compile_learning_plan(
+        config, prepared, envelope=envelope
+    )
     if envelope is not None:
         state = (
             coordinated_prefix(config, envelope)
