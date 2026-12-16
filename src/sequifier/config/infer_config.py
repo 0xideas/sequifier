@@ -242,6 +242,11 @@ class InferenceMetadataSource:
         actual = selection.resolve(metadata).signature()
         expected.update(self.storage.raw_input_contract(columns))
         actual.update(metadata.raw_input_contract(columns))
+        if prediction and layout == "raw":
+            # A prediction view may add a mask just as direct raw input can.
+            expected["raw_mask_column"] = self.storage.resolve_mask_column(
+                metadata.raw_mask_column
+            )
         for field, value in expected.items():
             if value != actual[field]:
                 raise ValueError(
@@ -774,10 +779,6 @@ def _resolve_inference_config(
     normalized_data_path = normalize_path(data_path, config.project_root)
     if config.input_layout == "raw":
         normalized_data_path = os.path.abspath(normalized_data_path)
-    normalized_splits = [
-        normalize_path(path, config.project_root)
-        for path in placement_metadata.split_paths
-    ]
     folder_metadata = (
         None
         if config.input_layout == "raw"
@@ -791,11 +792,11 @@ def _resolve_inference_config(
     media_metadata = bind_indexed_input_resources(
         metadata, folder_metadata or placement_metadata, static_inputs=static_columns
     )
-    split_index = (
-        normalized_splits.index(normalized_data_path)
-        if normalized_data_path in normalized_splits
-        else placement_metadata.split_index
+    split_index = placement_metadata.split_index_for_path(
+        data_path, config.project_root
     )
+    if split_index is None:
+        split_index = placement_metadata.split_index
     if split_index is None and folder_metadata is not None:
         split_index = folder_metadata.split_index
     if split_index is not None and not fresh and indexed_view is None:
@@ -817,7 +818,7 @@ def _resolve_inference_config(
     if (
         not fresh
         and placement_metadata.prediction_aligned_splits
-        and not normalized_splits
+        and not placement_metadata.split_paths
     ):
         folder_index = None
         if os.path.isdir(normalized_data_path):

@@ -728,11 +728,9 @@ class LoadedTrainConfig:
 def _layout_for_part_path(
     metadata: DatasetMetadata, path: str, project_root: str
 ) -> StoredWindowLayout:
-    split_paths = [
-        normalize_path(split_path, project_root) for split_path in metadata.split_paths
-    ]
-    if path in split_paths:
-        return metadata.layout_for_split(split_paths.index(path))
+    index = metadata.split_index_for_path(path, project_root)
+    if index is not None:
+        return metadata.layout_for_split(index)
     folder_metadata_path = os.path.join(path, "metadata.json")
     if os.path.isfile(folder_metadata_path):
         return load_dataset_metadata(folder_metadata_path).storage_layout

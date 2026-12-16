@@ -50,6 +50,7 @@ def gather_window_inputs(
     rows: Tensor,
     offsets: Tensor,
     image_store: ImageStore | IndexedImageStore | None,
+    mask_exempt_columns: Sequence[str] = (),
 ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
     """Gather model inputs and masks for an already selected set of windows."""
     inputs = {
@@ -65,6 +66,9 @@ def gather_window_inputs(
     if batch.observation_mask is not None:
         hidden = plan.gather(batch.observation_mask, rows, offsets)
         metadata["observation_mask"] = hidden
+        for name in columns:
+            if name not in mask_exempt_columns:
+                metadata[f"input_observation_mask:{name}"] = hidden
         visible = visible & ~hidden
     if image_store is not None:
         positions = starts + torch.arange(plan.resolved_view.view.context_length)
@@ -91,7 +95,7 @@ def build_window_batch(
     plan = chunk.sample_index.plan
     rows, offsets = chunk.sample_index.resolve(indices)
     inputs, metadata = gather_window_inputs(
-        batch, input_columns, plan, rows, offsets, image_store
+        batch, input_columns, plan, rows, offsets, image_store, mask_exempt_columns
     )
     static = (
         static_table.lookup(batch.sequence_ids[rows])
@@ -110,11 +114,6 @@ def build_window_batch(
     if batch.observation_mask is not None:
         # A hidden measurement still occupies a timestep. Do not mask an
         # independently recorded action or a window's static label with it.
-        for name in input_columns:
-            if name not in mask_exempt_columns:
-                metadata[f"input_observation_mask:{name}"] = metadata[
-                    "observation_mask"
-                ]
         hidden = plan.gather(batch.observation_mask, rows, offsets, target=True)
         for name in target_columns:
             if name not in static and name not in mask_exempt_columns:

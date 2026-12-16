@@ -28,6 +28,7 @@ from sequifier.helpers import (
     StoredWindowLayout,
     canonicalize_polars_dtype_name,
     is_integer_dtype_name,
+    normalize_path,
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
@@ -331,6 +332,14 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 f"Unknown metadata split {name!r}. Available splits: {brief(names) or 'none'}"
             )
         return names.index(name)
+
+    def split_index_for_path(self, path: str, project_root: str) -> int | None:
+        """Match a stored split independently of how its path was spelled."""
+        selected = Path(normalize_path(path, project_root)).resolve()
+        for index, candidate in enumerate(self.split_paths):
+            if Path(normalize_path(candidate, project_root)).resolve() == selected:
+                return index
+        return None
 
     @model_validator(mode="after")
     def validate_layout_metadata(self, info: ValidationInfo):

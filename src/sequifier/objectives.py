@@ -500,11 +500,16 @@ def apply_bert_masking(
         raise ValueError("bert_spec must be configured for BERT training")
 
     # Spend the corruption budget only where at least one label is available.
-    eligible = valid_mask
-    if "observation_mask" in metadata_batch and all(
-        f"target_observation_mask:{name}" in metadata_batch for name in targets_batch
-    ):
-        eligible = valid_mask & ~metadata_batch["observation_mask"]
+    eligible = valid_mask & metadata_batch.get("target_valid_mask", valid_mask).bool()
+    unavailable = None
+    for name in targets_batch:
+        hidden = metadata_batch.get(f"target_observation_mask:{name}")
+        if hidden is None:
+            break  # This target is available at every valid position.
+        unavailable = hidden if unavailable is None else unavailable & hidden
+    else:
+        if unavailable is not None:
+            eligible &= ~unavailable
     bert_mask = _build_bert_span_mask(
         eligible,
         bert_spec.masking_probability,

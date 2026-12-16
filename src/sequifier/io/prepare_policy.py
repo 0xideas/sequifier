@@ -194,7 +194,9 @@ def _prepare_policy(config, writer, resolved, original):
                 }
             ),
         )
-    external = _external_media(config, resolved, writer, media, time_column, layouts)
+    external = _external_media(
+        config, resolved, writer, media, time_column, layouts, frozen
+    )
     raw_inputs = frozen or policy.raw_inputs or resolved.metadata
     if config.mask_column:
         raw_inputs = raw_inputs or RawInputMetadata()
@@ -514,7 +516,7 @@ def _prepare_policy(config, writer, resolved, original):
     )
 
 
-def _external_media(config, resolved, writer, media, time_column, layouts):
+def _external_media(config, resolved, writer, media, time_column, layouts, frozen):
     """Use authored paths for raw tables and the source binding for an indexed view."""
     images, prefix = media.sources, media.prefix
     if any(source.path for source in config.image_sources.values()) or (
@@ -535,6 +537,12 @@ def _external_media(config, resolved, writer, media, time_column, layouts):
             if config.embed_media
             else writer.root / "video-indexes",
             repeated=bool(layouts),
+            fitted_timing={
+                name: source.timing_mode
+                for name, source in frozen.image_sources.items()
+            }
+            if frozen
+            else None,
         )
         if set(images) != set(external.sources) or bool(prefix) != bool(
             external.prefix

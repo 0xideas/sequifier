@@ -65,6 +65,7 @@ from sequifier.io.feature_fitting import (
     mask_expression,
     normalize_cardinality_config,
     precomputed_map_paths,
+    preserve_executed_actions,
     validate_cardinality_columns,
     validate_cardinality_values,
     validate_declared_column_roles,
@@ -699,6 +700,13 @@ class Preprocessor:
                     ]
                 passthrough = self.config.indexed_passthrough
                 if self.config.storage == "indexed":
+                    schema = arrivals.collect_schema()
+                    executed = {
+                        name: column
+                        for name, column in manifest["action_columns"].items()
+                        if column in columns and schema[column].is_float()
+                    }
+                    arrivals = preserve_executed_actions(arrivals, executed)
                     available = arrivals.collect_schema()
                     passthrough = list(
                         dict.fromkeys(
@@ -1293,6 +1301,12 @@ class Preprocessor:
             max_rows=self.config.max_rows,
             repeated=bool(self.config.depth_layouts),
             read_format=self.config.read_format,
+            fitted_timing={
+                name: source["timing_mode"]
+                for name, source in (self._frozen_metadata or {})
+                .get("image_sources", {})
+                .items()
+            },
         )
 
     def _load_static_source(self) -> Optional[pl.DataFrame]:

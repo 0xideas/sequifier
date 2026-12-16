@@ -632,6 +632,16 @@ class FittedColumns:
         return data.drop(mask_column) if mask_column is not None else data
 
 
+def preserve_executed_actions(rows, actions):
+    """Keep replay values in action units before feature casting or normalization."""
+    if not actions:
+        return rows
+    fields = [pl.col(column).alias(name) for name, column in actions.items()]
+    if ACTION_METADATA in rows.collect_schema():
+        fields.insert(0, pl.col(ACTION_METADATA).struct.field("*"))
+    return rows.with_columns(pl.struct(*fields).alias(ACTION_METADATA))
+
+
 class FeatureDecoder:
     """Project the encoded columns of one storage view back into input space."""
 

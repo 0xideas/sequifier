@@ -19,6 +19,7 @@ from sequifier.io.feature_fitting import (
     FittedColumns,
     FittingRules,
     cast_input_columns,
+    preserve_executed_actions,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.sequence import seed_metadata
@@ -30,7 +31,7 @@ from sequifier.io.window_placement import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
-from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
+from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table
 from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS
 
@@ -276,19 +277,16 @@ class EncodeEpisode:
                 ),
             )
             rows = rows.hstack(extra)
-        # Replay needs the executed values before normalization or Float32 rounding.
-        executed = [
-            pl.col(column).alias(name)
+        executed = {
+            name: column
             for name, column in fit.layout.actions.items()
             if fit.policy.actions[name].type == "real"
             and (
                 self.transforms[column].statistics is not None
                 or self.transforms[column].output_dtype != pl.Float64
             )
-        ]
-        if executed:
-            aux = pl.col(ACTION_METADATA).struct.field("*")
-            rows = rows.with_columns(pl.struct(aux, *executed).alias(ACTION_METADATA))
+        }
+        rows = preserve_executed_actions(rows, executed)
         rows = rows.with_columns(
             pl.col(name).fill_null(value)
             for name, value in fit.policy.initial_inputs.items()

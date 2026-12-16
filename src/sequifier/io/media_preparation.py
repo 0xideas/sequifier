@@ -252,6 +252,7 @@ def prepare_media(
     max_rows=None,
     repeated=False,
     read_format=None,
+    fitted_timing: dict[str, str | None] | None = None,
 ):
     """Discover timing from filenames before selecting the table columns to scan."""
     from PIL import Image
@@ -261,10 +262,20 @@ def prepare_media(
         if source.path is None:
             raise ValueError(f"Image view {name!r} needs a source path")
         indexes[name] = _index(source.path, project_root, kind=source.type)
-    timed_views = [name for name, (_, _, mode) in indexes.items() if mode != "none"]
+    timed_views = {
+        name: mode.rsplit(":", 1)[-1]
+        for name, (_, _, mode) in indexes.items()
+        if mode != "none"
+    }
+    for name, expected in (fitted_timing or {}).items():
+        if name in indexes and timed_views.get(name) != expected:
+            raise InputError(
+                f"Image view {name!r} timing differs from fitted metadata. "
+                f"Expected {expected or 'untimed'}, found {timed_views.get(name, 'untimed')}"
+            )
     if timed_views and not time_column:
         raise ValueError(
-            f"Image view {timed_views[0]!r} requires time_alignment_column"
+            f"Image view {next(iter(timed_views))!r} requires time_alignment_column"
         )
     sequence_lengths, starts, time_mode, time_index = _coordinates(
         tables, time_column if timed_views else None, max_rows, repeated, read_format
@@ -275,8 +286,8 @@ def prepare_media(
         index, timing, filename_mode = indexes.pop(name)
         video_paths = {}
         records = {}
-        timed = filename_mode != "none"
-        representation = filename_mode.rsplit(":", 1)[-1] if timed else None
+        representation = timed_views.get(name)
+        timed = representation is not None
         if timed and representation != time_mode:
             raise ValueError(
                 f"Image view {name!r} uses {representation} time but "

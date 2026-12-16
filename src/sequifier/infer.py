@@ -395,6 +395,7 @@ def _windowed_inference_batch_from_storage(
         stored_rows,
         input_starts,
         config.image_store(),
+        config.dataset_metadata.mask_exempt_columns,
     )
     static = config._static_table or table_for_config(config)
     if static is not None:

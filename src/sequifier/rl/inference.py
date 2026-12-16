@@ -110,8 +110,8 @@ def _policy_input_frames(spec, config):
     if config.input_layout == "raw":
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
-        uses_feedback = config.rollout is not None or spec.uses_incoming_actions
-        auxiliary = set(config.action_columns.values()) if uses_feedback else set()
+        # Recorded actions are nullable at reset even for actors without feedback.
+        auxiliary = set(config.action_columns.values())
         if (
             spec.return_conditioned
             and config.desired_return is None
@@ -126,7 +126,7 @@ def _policy_input_frames(spec, config):
                 if name in spec.transforms.column_data_types
             ),
             passthrough_columns=auxiliary - set(spec.observation_columns),
-            optional_passthrough=tuple(spec.actions) if uses_feedback else (),
+            optional_passthrough=tuple(spec.actions),
         ) as view:
             yield _indexed_policy_frames(view, spec, config)
     else:
@@ -500,10 +500,9 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
     for data, context, info in frames:
         action_columns, mask_column, seed_context, decoder = info
         recorded_actions = any(name in data.columns for name in action_columns.values())
-        use_actions = (
-            spec.uses_incoming_actions
-            or (config.rollout is not None and INCOMING_ACTION_PRESENT in data.columns)
-            or recorded_actions
+        use_actions = spec.uses_incoming_actions or (
+            config.rollout is not None
+            and (recorded_actions or INCOMING_ACTION_PRESENT in data.columns)
         )
         presence_only = (
             config.rollout is None
