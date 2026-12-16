@@ -214,6 +214,7 @@ class PassthroughIngestionConfig(IngestionComponentBase):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["passthrough"]
+    shared_encoder: str | None = Field(default=None, min_length=1)
     columns: Optional[list[str]] = Field(default=None, min_length=1)
     output_dim: int = Field(..., gt=0)
 
@@ -533,6 +534,8 @@ class StructuredIngestionConfig(IngestionComponentBase):
 
 
 class ImageEncoderConfig(ConfigModel):
+    lora_rank: StrictInt | None = Field(default=None, gt=0)
+    lora_init_std: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     type: Literal["resnet", "pretrained", "frozen"] = "resnet"
     spatial_pool_size: int = Field(default=1, gt=0)
     depth: Literal[18, 34, 50, 101, 152] = 18
@@ -547,6 +550,10 @@ class ImageEncoderConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_encoder(self):
+        if self.lora_init_std is not None and self.lora_rank is None:
+            raise ValueError("lora_init_std requires lora_rank")
+        if self.lora_rank is not None and self.type != "pretrained":
+            raise ValueError("lora_rank requires a pretrained image encoder")
         if self.type in {"pretrained", "frozen"}:
             allowed = {
                 "resnet18": {"IMAGENET1K_V1"},
@@ -859,6 +866,8 @@ class DepthLayoutDecoderComponentConfig(
 class JointTargetsConfig(DecoderComponentBase, ColumnDecoderConfig):
     """One parallel query per slot of real or categorical targets."""
 
+    memory_prefix_tokens: int = Field(default=0, ge=0)
+
     type: Literal["joint_targets"]
     slots: list[list[str]] = Field(min_length=1)
     num_layers: int = Field(gt=0)
@@ -1012,6 +1021,7 @@ AutoregressiveTransformerDecoderComponentConfig.model_rebuild()
 
 
 class BackboneArchitectureConfig(TransformerEncoderArchitectureConfig):
+    num_layers: int = Field(ge=0)
     max_context_length: int = Field(..., gt=0)
     position_encoding_scope: Literal["per_feature", "global"] = "per_feature"
 

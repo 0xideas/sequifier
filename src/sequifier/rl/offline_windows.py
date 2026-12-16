@@ -13,6 +13,8 @@ from sequifier.io.policy_dataset import EpisodeWindowSampler
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
 from sequifier.io.window_placement import WindowRange
+from sequifier.rl.imitation_loss import horizon_targets
+from sequifier.training.augmentation import augment_history
 from sequifier.trajectory.tables import IndexedEpisodeTable, TableEpisodeReference
 
 
@@ -33,6 +35,7 @@ class RecordedActionBatch(TensorRecord):
     history: SequifierInputs
     actions: dict[str, torch.Tensor]
     remaining: torch.Tensor
+    elapsed: torch.Tensor
     rows: torch.Tensor
     positions: torch.Tensor
 
@@ -130,20 +133,23 @@ class ImitationWindows:
     def decision_count(self, indices):
         return sum(len(self.windows[index].steps) for index in indices)
 
-    def batch(self, indices):
+    def batch(self, indices, *, lookback=None, sources=()):
         context = self.view.config.context_length
         histories, labels, rows, positions, remaining = [], [], [], [], []
+        elapsed = []
         for row, index in enumerate(indices):
             window = self.windows[index]
             episode = self.decisions.episodes[window.episode]
             actions, returns = self.decisions._episode_labels(window.episode)
             count = len(window.steps)
-            histories.append(
-                self.view.episode_rows(
-                    episode, window.end, returns, history_start=window.history_start
-                )
+            history = self.view.episode_rows(
+                episode, window.end, returns, history_start=window.history_start
             )
-            labels.extend(actions[window.first_decision : window.end + 1])
+            histories.append(augment_history(history, episode, window.end, lookback))
+            labels.extend(
+                horizon_targets(actions, step, sources) for step in window.steps
+            )
+            elapsed.extend(window.steps)
             remaining.extend(len(episode.actions) - step for step in window.steps)
             rows.extend([row] * count)
             positions.extend(range(context - count, context))
@@ -151,6 +157,7 @@ class ImitationWindows:
             self.view.batch(histories),
             action_batch(labels, self.decisions.config, omit_missing=True),
             torch.tensor(remaining),
+            torch.tensor(elapsed),
             torch.tensor(rows),
             torch.tensor(positions),
         )

@@ -13,6 +13,7 @@ from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.decoders import build_target_decoding
 from sequifier.model.execution import ModelExecution
 from sequifier.model.horizontal import horizontal_layout
+from sequifier.model.images import LoRAConv2d
 from sequifier.model.ingestion_compiler import compile_feature_ingestion
 from sequifier.model.ingestions import BaseFeatureIngestion, IngestionOutputProjection
 from sequifier.model.initialization import (
@@ -88,7 +89,7 @@ def _apply_layer_dtypes(network: nn.Module, config: Any) -> None:
                 module.to(dtype=get_torch_dtype(layer_config["linear"]))
         elif isinstance(module, nn.Embedding) and "embedding" in layer_config:
             module.to(dtype=get_torch_dtype(layer_config["embedding"]))
-        elif isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
+        elif isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d, LoRAConv2d)):
             dtype_name = (
                 layer_config.get("conv")
                 or layer_config.get("linear")
@@ -184,9 +185,13 @@ def _build_composable_network(
             hparams=interface,
             architecture=config.backbone.architecture,
             causal_attention=config.options.attention == "causal",
-            direct_real_dtype_provider=lambda: cast(
-                SequifierEncoderLayer, backbone.layers[0]
-            ).ff.get_first_layer_dtype(),
+            direct_real_dtype_provider=lambda: (
+                cast(
+                    SequifierEncoderLayer, backbone.layers[0]
+                ).ff.get_first_layer_dtype()
+                if len(backbone.layers)
+                else torch.float32
+            ),
             max_concat_tensors=config.options.max_concat_tensors,
             load_pretrained=load_pretrained,
         )

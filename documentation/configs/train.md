@@ -457,6 +457,19 @@ decoder:
   slots: [[target_0_x, target_0_y], [target_1_x, target_1_y]]
 ```
 
+Set `model.backbone.architecture.num_layers: 0` to feed positioned input tokens
+directly to the readout. This skips backbone attention, feed-forward layers
+and final normalization. Use learned or sinusoidal positions when token order
+matters. RoPE operates inside attention. Static conditioning prefixes require
+at least one backbone layer. A `joint_targets` decoder can prepend its own
+learned vectors to the cross-attention memory with `memory_prefix_tokens`
+(default zero). They do not occupy history positions.
+
+To share the same linear projection across `passthrough` groups, set
+`shared_encoder` to the same name on each group. Use matching input widths
+and the same `output_dim`, different from the input width. Column order
+determines which values use the same weights.
+
 An explicit group can also be a `composite` with its own branches and merge.
 Its output width defaults to `model_dim`. Only the root can be horizontal.
 In supervised generation, use `hold_last` or `observed_history` for image
@@ -470,6 +483,39 @@ context. A group-qualified backbone site such as `group.1.backbone.final_norm`
 selects that pass during free generation. Its batch contains the requested
 origins for each sample and its time axis counts physical tokens. Unqualified
 repeated captures select the first pass.
+
+## Training input augmentation
+
+Configure `augmentation` on a `supervised` or `policy_imitation` phase.
+Both transforms are optional. The example uses destination names on the left
+and source names on the right.
+
+```yaml
+augmentation:
+  lookback:
+    min_steps: 5
+    max_steps: 15
+    columns: {distant_x: current_x, distant_y: current_y}
+    views: {distant: current}
+  noise:
+    columns: [distant_x, distant_y, current_x, current_y]
+    amplitude: 0.01
+    decay: 0.999995
+```
+
+Each training minibatch draws one integer lag uniformly from the inclusive
+range. The same lag applies to every mapped column, image and frame mask.
+Use real temporal columns in the same units and image views of matching shape.
+Supervised batches read within each input window. Imitation batches can read
+back to the first decision of the episode even with a one-row context.
+Earlier requests repeat the first available observation.
+
+After lookback, each selected scalar gets independent uniform noise in
+`[-a, a]`, where `a = amplitude * decay ** completed_optimizer_steps`.
+The default decay is 1. Padding and BERT prediction positions keep their
+prepared values. Validation and inference do not sample either transform.
+For action labels that follow the same lag, see
+[policy horizons](../policy-learning.md).
 
 ## Autoregressive generation during supervised training
 
@@ -1202,6 +1248,13 @@ affine parameters and output projection. BatchNorm uses the published running
 statistics to keep each frame independent. The image source controls resize
 and crop, including 96 × 96 inputs. Both `resnet18` and `resnet50` support
 V1 weights, and `resnet50` also supports `IMAGENET1K_V2`.
+
+Add `lora_rank: 20` to a `pretrained` encoder to adapt every convolution
+with a rank-20 update to its flattened kernel. The update starts at zero by default. Set `lora_init_std: 0.02` to initialize
+both factors with independent zero-mean normal draws of that standard deviation.
+The original kernels, BatchNorm parameters and running statistics stay
+fixed. The two factors and the output projection train. Checkpoints and
+exports contain the base weights and adapters together.
 
 To share a backbone and projection across multiple `images` components in
 one interface, give them the same `shared_encoder` name, `encoder` settings

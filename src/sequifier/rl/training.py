@@ -1,7 +1,7 @@
 """Imitation learning from recorded joint actions, including return conditioning."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 import torch
@@ -13,11 +13,16 @@ from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
-from sequifier.rl.imitation_loss import ImitationLoss
+from sequifier.rl.imitation_loss import ImitationLoss, horizon_targets
 from sequifier.rl.metric_accounting import MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
+from sequifier.training.augmentation import (
+    augment_history,
+    noisy_features,
+    sample_lookback,
+)
 
 
 def action_nll(actor, batch):
@@ -34,12 +39,15 @@ class DecisionBatch(TensorRecord):
     history: SequifierInputs
     actions: dict[str, torch.Tensor]
     remaining: torch.Tensor
+    elapsed: torch.Tensor
     previous: dict[str, torch.Tensor] | None = None
 
 
-def decision_batch(dataset, indices, *, baseline_position=None):
+def decision_batch(
+    dataset, indices, *, baseline_position=None, lookback=None, sources=()
+):
     view = PolicyWindowView(dataset.config)
-    histories, labels, remaining = [], [], []
+    histories, labels, remaining, elapsed = [], [], [], []
     previous = {
         action: []
         for action in dataset.config.previous_action_inputs.values()
@@ -49,8 +57,10 @@ def decision_batch(dataset, indices, *, baseline_position=None):
     for index in indices:
         episode, step = dataset.locate(index)
         actions, returns = dataset._episode_labels(episode)
-        histories.append(view.episode_rows(dataset.episodes[episode], step, returns))
-        labels.append(actions[step])
+        sequence = dataset.episodes[episode]
+        rows = view.episode_rows(sequence, step, returns)
+        histories.append(augment_history(rows, sequence, step, lookback))
+        labels.append(horizon_targets(actions, step, sources))
         if previous and baseline_position is not None:
             history = histories[-1].previous
             prior = (
@@ -58,13 +68,15 @@ def decision_batch(dataset, indices, *, baseline_position=None):
                 if len(history) >= -baseline_position
                 else None
             )
-            for name in previous:
-                previous[name].append(float(prior[name]) if prior else float("nan"))
+            for name, values in previous.items():
+                values.append(float(prior[name]) if prior else float("nan"))
+        elapsed.append(step)
         remaining.append(dataset.episodes.metadata(episode).length - step)
     return DecisionBatch(
         view.batch(histories),
         action_batch(labels, dataset.config, omit_missing=True),
         torch.tensor(remaining),
+        torch.tensor(elapsed),
         {
             name: torch.tensor(values, dtype=torch.float64)
             for name, values in previous.items()
@@ -75,6 +87,7 @@ def decision_batch(dataset, indices, *, baseline_position=None):
 
 
 def decision_losses(actor, batch, objective, positions=None):
+    objective = partial(objective, elapsed=batch.elapsed)
     if actor.role_call is None:
         distribution = actor.distribution(batch.history, positions=positions)
         return objective(distribution, batch.actions, batch.remaining)
@@ -88,26 +101,40 @@ def decision_losses(actor, batch, objective, positions=None):
 
 
 @contextmanager
-def training_scores(actor, data, indices, objective):
-    if data.windows is not None:
-        with device_batch(data.windows.batch(indices), actor.device) as batch:
-            yield decision_losses(
-                actor, batch, objective, (batch.rows, batch.positions)
+def training_scores(
+    actor, data, indices, objective, augmentation=None, step=0, accounting=None
+):
+    lookback = sample_lookback(augmentation)
+    distance = lookback[1] if lookback else None
+    sources = objective.sources(distance)
+    records = (
+        data.windows.batch(indices, lookback=lookback, sources=sources)
+        if data.windows is not None
+        else decision_batch(data.training, indices, lookback=lookback, sources=sources)
+    )
+    with device_batch(records, actor.device) as batch:
+        if augmentation is not None:
+            history = batch.history
+            inputs = noisy_features(
+                history.inputs, history.metadata, augmentation, step
             )
-    else:
-        with device_batch(
-            decision_batch(data.training, indices), actor.device
-        ) as batch:
-            yield decision_losses(actor, batch, objective)
+            batch = replace(batch, history=replace(history, inputs=inputs))
+        positions = (batch.rows, batch.positions) if data.windows is not None else None
+        measured = partial(objective, accounting=accounting, lookback=distance)
+        yield decision_losses(actor, batch, measured, positions)
 
 
 @torch.no_grad()
-def imitation_accounting(actor, dataset, indices, batch_size, objective):
+def imitation_accounting(actor, dataset, indices, batch_size, objective, lookback=None):
     accounting = MetricAccounting()
+    distance = lookback[1] if lookback else None
+    sources = objective.sources(distance)
     for group in minibatches(indices, batch_size):
         batch = decision_batch(
             dataset,
             group,
+            sources=sources,
+            lookback=lookback,
             baseline_position=actor.config.decision_position
             if objective.criterion is not None
             else None,
@@ -116,7 +143,12 @@ def imitation_accounting(actor, dataset, indices, batch_size, objective):
             decision_losses(
                 actor,
                 device,
-                partial(objective, accounting=accounting, previous=device.previous),
+                partial(
+                    objective,
+                    accounting=accounting,
+                    previous=device.previous,
+                    lookback=distance,
+                ),
             )
     return accounting
 
@@ -155,6 +187,11 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         validation = data.validation
         evaluation = phase.evaluation
         assert validation is not None and evaluation is not None
+        spec = phase.augmentation.lookback if phase.augmentation else None
+        lookback = None
+        if spec and phase.uses_lookback_targets:
+            # Paired reconstruction needs a deterministic, aligned observation and label.
+            lookback = (spec, (spec.min_steps + spec.max_steps) // 2)
         actor.eval()
         try:
             session.evaluate_sources(
@@ -165,6 +202,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
                     indices,
                     evaluation.batch_size,
                     objective,
+                    lookback,
                 ),
                 epochs_completed=batches.epoch,
                 **record,
@@ -186,8 +224,15 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         for microbatch in minibatches(group, phase.batch_size):
             indices, scale = session.partition(microbatch, position)
             position += len(microbatch)
-            measured = partial(objective, accounting=local if scale else None)
-            with training_scores(actor, data, indices, measured) as scores:
+            with training_scores(
+                actor,
+                data,
+                indices,
+                objective,
+                phase.augmentation,
+                session.steps["actor"],
+                accounting=local if scale else None,
+            ) as scores:
                 loss = scores.sum() * scale / count
                 if not torch.isfinite(loss):
                     raise ValueError("non-finite imitation learning action loss")

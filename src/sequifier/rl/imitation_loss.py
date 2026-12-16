@@ -7,17 +7,30 @@ from sequifier.io.preprocessing import normalize_values
 from sequifier.training.criteria import unreduced_criterion
 
 
+def horizon_targets(actions, step, sources):
+    """Gather requested regression labels without changing the feedback history."""
+    if not sources:
+        return actions[step]
+    record = dict(actions[step])
+    for offset, pairs in sources:
+        index = step + offset
+        if 0 <= index < len(actions):
+            for dest, source in pairs:
+                record[dest] = actions[index][source]
+    return record
+
+
 class ImitationLoss:
     def __init__(self, config, actions, *, class_share_columns=()):
         self.class_share_columns = frozenset(class_share_columns)
         self.config = config
         self.horizons = config.horizons or [ActionHorizon(fields=list(actions))]
-        self.offsets = {
-            name: offset
-            for offset, horizon in enumerate(self.horizons)
+        self.slots = {
+            name: slot
+            for slot, horizon in enumerate(self.horizons)
             for name in horizon.fields
         }
-        if self.offsets.keys() != actions.keys():
+        if self.slots.keys() != actions.keys():
             raise ValueError(
                 "imitation learning horizons must cover exactly the actor's fields"
             )
@@ -33,6 +46,22 @@ class ImitationLoss:
                 raise ValueError("unit_interval requires two finite bounds per action")
             self.criterion = unreduced_criterion(config.criterion)
 
+    def offsets(self, lookback):
+        for slot, horizon in enumerate(self.horizons):
+            if horizon.offset == "lookback":
+                if lookback is None:
+                    raise ValueError("lookback horizon needs a sampled lookback")
+                yield -lookback
+            else:
+                yield slot if horizon.offset is None else horizon.offset
+
+    def sources(self, lookback):
+        return [
+            (offset, tuple(zip(h.fields, h.source_fields, strict=True)))
+            for h, offset in zip(self.horizons, self.offsets(lookback), strict=True)
+            if h.source_fields
+        ]
+
     def _coordinates(self, value, name, distribution):
         if self.config.coordinates == "unit_interval":
             field = distribution.plan.fields[name].spec
@@ -42,12 +71,29 @@ class ImitationLoss:
         return value
 
     def __call__(
-        self, distribution, actions, remaining, *, accounting=None, previous=None
+        self,
+        distribution,
+        actions,
+        remaining,
+        *,
+        elapsed=None,
+        lookback=None,
+        accounting=None,
+        previous=None,
     ):
         evaluating = not torch.is_grad_enabled()
         metric = ("validation_" if evaluating else "training_") + self.config.metric
         expert = distribution.plan.from_record(actions)
-        valid = [remaining > offset for offset in range(len(self.horizons))]
+        valid = []
+        for offset in self.offsets(lookback):
+            if offset < 0:
+                if elapsed is None:
+                    raise ValueError(
+                        "negative horizon offsets require episode positions"
+                    )
+                valid.append(elapsed >= -offset)
+            else:
+                valid.append(remaining > offset)
         losses, modes = {}, {}
         baseline_fields = {}
         baseline_available = torch.ones_like(remaining, dtype=torch.bool)
@@ -66,7 +112,7 @@ class ImitationLoss:
                     field,
                     expert,
                     distribution.active_mask(name, expert),
-                    valid[self.offsets[name]],
+                    valid[self.slots[name]],
                 )
                 if name in distribution.support:
                     modes[name] = field.mode()
@@ -74,7 +120,7 @@ class ImitationLoss:
             predicted = distribution.select_decision(True, None)
             for name, value in predicted.values.items():
                 target = torch.where(
-                    valid[self.offsets[name]], expert.values[name], value.detach()
+                    valid[self.slots[name]], expert.values[name], value.detach()
                 )
                 target = self._coordinates(target, name, distribution)
                 losses[name] = self.criterion(
@@ -82,12 +128,12 @@ class ImitationLoss:
                 )
                 if accounting is not None and previous and name in previous:
                     prior = previous[name]
-                    available = torch.isfinite(prior) & valid[self.offsets[name]]
+                    available = torch.isfinite(prior) & valid[self.slots[name]]
                     baseline = self.criterion(
                         self._coordinates(prior, name, distribution), target
                     )
                     baseline_fields[name] = torch.where(available, baseline, 0)
-                    baseline_available &= available | ~valid[self.offsets[name]]
+                    baseline_available &= available | ~valid[self.slots[name]]
                     accounting.add(
                         "baseline_loss",
                         baseline_fields[name].sum(),
@@ -111,7 +157,7 @@ class ImitationLoss:
             return joint
         accounting.add(metric, joint.detach().sum(), joint.numel())
         for name, loss in losses.items():
-            mask = valid[self.offsets[name]]
+            mask = valid[self.slots[name]]
             active = distribution.active_mask(name, expert)
             if active is not None:
                 mask = mask & active

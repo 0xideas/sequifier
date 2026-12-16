@@ -43,6 +43,7 @@ from sequifier.runtime.plan import (
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
+from sequifier.training.augmentation import augment_supervised
 from sequifier.training.loss import mixed_readouts, supervised_forward
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
@@ -559,6 +560,12 @@ class TrainingEngine:
                             runtime_batch.batch, dataset, run.distributed.device
                         )
                     )
+                    if phase.augmentation is not None:
+                        prepared = augment_supervised(
+                            prepared,
+                            phase.augmentation,
+                            run.optimization.optimizer_step,
+                        )
                     dataset.metrics.training_batches += 1
                     identity = self._identity(
                         run, current_epoch, current_batch, update.accumulated - 1

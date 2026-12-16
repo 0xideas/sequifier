@@ -21,6 +21,43 @@ def _per_image_norm(channels: int) -> nn.GroupNorm:
     return nn.GroupNorm(math.gcd(32, channels), channels)
 
 
+class LoRAConv2d(nn.Module):
+    """Add a low-rank update to the flattened, frozen convolution kernel."""
+
+    def __init__(self, base: nn.Conv2d, rank: int, std: float | None):
+        super().__init__()
+        self.base = base
+        weight = base.weight
+        self.left = nn.Parameter(weight.new_zeros(weight.size(0), rank))
+        self.right = nn.Parameter(weight.new_empty(rank, weight.flatten(1).size(1)))
+        if std is None:
+            nn.init.kaiming_uniform_(self.right, a=math.sqrt(5))
+        else:
+            nn.init.normal_(self.left, std=std)
+            nn.init.normal_(self.right, std=std)
+
+    def forward(self, x: Tensor) -> Tensor:
+        conv = self.base
+        update = (self.left @ self.right).reshape_as(conv.weight)
+        return nn.functional.conv2d(
+            x,
+            conv.weight + update,
+            conv.bias,
+            conv.stride,
+            conv.padding,
+            conv.dilation,
+            conv.groups,
+        )
+
+
+def _adapt_convolutions(module: nn.Module, rank: int, std: float | None) -> None:
+    for name, child in module.named_children():
+        if isinstance(child, nn.Conv2d):
+            setattr(module, name, LoRAConv2d(child, rank, std))
+        else:
+            _adapt_convolutions(child, rank, std)
+
+
 class ImageEncoder(nn.Module):
     pretrained = False
 
@@ -88,8 +125,10 @@ class ImageEncoder(nn.Module):
             torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1),
             persistent=False,
         )
-        if self.frozen:
+        if self.frozen or config.lora_rank is not None:
             self.backbone.requires_grad_(False)
+        if config.lora_rank is not None:
+            _adapt_convolutions(self.backbone, config.lora_rank, config.lora_init_std)
         if self.pretrained:
             self.train()
 
@@ -99,7 +138,7 @@ class ImageEncoder(nn.Module):
             self.backbone.eval()
         elif self.pretrained and mode:
             # Use ImageNet running statistics so later frames cannot affect earlier
-            # ones. BatchNorm's affine parameters remain trainable.
+            # ones. Full fine-tuning also trains the affine parameters.
             for layer in self.backbone.modules():
                 if isinstance(layer, nn.BatchNorm2d):
                     layer.eval()

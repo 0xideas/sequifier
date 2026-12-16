@@ -101,6 +101,11 @@ class JointTargetsReadout(nn.Module):
 
         self.width = width
         self.support = support
+        self.memory_prefix = (
+            nn.Parameter(torch.randn(1, config.memory_prefix_tokens, width))
+            if config.memory_prefix_tokens
+            else None
+        )
         self.slot_index = {
             name: index for index, slot in enumerate(config.slots) for name in slot
         }
@@ -127,6 +132,9 @@ class JointTargetsReadout(nn.Module):
     def forward(self, x, targets):
         memory = cast_floating_to_module_dtype(x, self.decoder)
         memory = memory.reshape(-1, self.support, self.width)
+        if self.memory_prefix is not None:
+            prefix = self.memory_prefix.to(memory.dtype).expand(memory.size(0), -1, -1)
+            memory = torch.cat((prefix, memory), dim=1)
         queries = self.queries.to(memory.dtype).expand(memory.shape[0], -1, -1)
         hidden = self.decoder(queries, memory).reshape(
             *x.shape[:-1], len(self.queries), self.width
