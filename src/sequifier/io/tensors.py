@@ -1,6 +1,6 @@
-"""Device transfer and collation for records of named or optional tensors."""
+"""Validation, device transfer and collation for records of named or optional tensors."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, fields
 from typing import TypeVar, cast
 
@@ -13,6 +13,33 @@ _SIGNED_INDEX_VIEWS = {
     torch.uint32: torch.int32,
     torch.uint64: torch.int64,
 }
+
+
+class TensorChecks:
+    """Read one flag per device and recover specific diagnostics only on failure."""
+
+    def __init__(self):
+        self._checks: dict[torch.device, list[tuple[torch.Tensor, str]]] = {}
+
+    def require(self, condition: torch.Tensor, message: str):
+        self._checks.setdefault(condition.device, []).append((condition, message))
+
+    def validate(self):
+        for checks in self._checks.values():
+            flags = torch.stack([condition for condition, _ in checks])
+            if not flags.all().item():
+                for valid, (_, message) in zip(flags.tolist(), checks, strict=True):
+                    if not valid:
+                        raise ValueError(message)
+
+
+@torch.no_grad()
+def all_finite(tensors: Iterable[torch.Tensor]) -> bool:
+    """Reduce on the device so validation only reads one flag per device."""
+    checks: dict[torch.device, list[torch.Tensor]] = {}
+    for tensor in tensors:
+        checks.setdefault(tensor.device, []).append(torch.isfinite(tensor).all())
+    return all(torch.stack(flags).all().item() for flags in checks.values())
 
 
 def gather_tensor(value: torch.Tensor, indices) -> torch.Tensor:

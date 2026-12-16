@@ -240,8 +240,41 @@ class FeatureDecoderBranch(TargetDecoderBranch):
                 self.output_layers[name] = shared.setdefault(
                     signature, self.output_layers[name]
                 )
+        elif isinstance(readout, JointTargetsReadout):
+            # Only real coordinates share a head across slots. Each categorical
+            # target keeps its own vocabulary or hash projection.
+            self.shared_axes = []
+            for axis in readout.axes:
+                real = tuple(n for n in axis if self.target_column_types[n] == "real")
+                if len(real) > 1:
+                    self.shared_axes.append(real)
+                    for name in real[1:]:
+                        self.output_layers[name] = self.output_layers[real[0]]
+
+    def _project_slots(self, slots, targets):
+        requested = set(targets)
+        indices = self.readout.slot_index
+        outputs = {}
+        for axis in self.shared_axes:
+            names = [name for name in axis if name in requested]
+            if len(names) < 2:
+                continue
+            # A complete axis can use the decoder's slot tensor directly.
+            hidden = slots
+            if len(names) != slots.size(-2):
+                hidden = torch.stack([slots[..., indices[n], :] for n in names], dim=-2)
+            values = self._project_target(names[0], hidden)
+            outputs.update(zip(names, values.unbind(-2), strict=True))
+        return {
+            name: outputs[name]
+            if name in outputs
+            else self._project_target(name, slots[..., indices[name], :])
+            for name in targets
+        }
 
     def decode_targets(self, x, targets):
+        if isinstance(self.readout, JointTargetsReadout):
+            return self._project_slots(self.readout(x), targets)
         hidden = self.readout(x, targets)
         return {
             name: self._project_target(name, value)
@@ -1078,18 +1111,6 @@ def build_target_decoding(
                     name: hash_codecs[name] for name in targets if name in hash_codecs
                 },
             )
-            if branch_config.type == "joint_targets":
-                # Real coordinates at the same slot position share a regression head.
-                # Categorical targets retain their own vocabulary or hash projection.
-                heads = branches[branch.name].output_layers
-                for axis in zip(*branch_config.slots, strict=True):
-                    real_targets = [
-                        name
-                        for name in axis
-                        if hparams.target_column_types[name] == "real"
-                    ]
-                    for name in real_targets[1:]:
-                        heads[name] = heads[real_targets[0]]
         else:
             branches[branch.name] = TargetDecoderBranch(
                 target_columns=list(branch.target_columns),

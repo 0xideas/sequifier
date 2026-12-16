@@ -21,12 +21,15 @@ class EpisodeCache:
             if self.storage is not None:
                 self.storage.resize(self.bytes)
             if len(self.entries) > self.capacity:
-                _, (_, evicted) = self.entries.popitem(last=False)
-                self.bytes -= evicted
-                if self.storage is not None:
-                    self.storage.resize(self.bytes)
+                self.discard(next(iter(self.entries)))
         self.entries.move_to_end(key)
         return self.entries[key][0]
+
+    def discard(self, key):
+        _, size = self.entries.pop(key, (None, 0))
+        self.bytes -= size
+        if self.storage is not None:
+            self.storage.resize(self.bytes)
 
     def clear(self):
         self.entries.clear()

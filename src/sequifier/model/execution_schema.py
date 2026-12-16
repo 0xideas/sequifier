@@ -307,7 +307,7 @@ class ExecutionSchema:
             destination[item.key] = value
         return features, metadata
 
-    def validate(self, features, metadata):
+    def validate(self, features, metadata, *, checks=None):
         from sequifier.io.pt_payload import (
             valid_categorical_ids,
             validate_tensor_inputs,
@@ -352,6 +352,7 @@ class ExecutionSchema:
                 layouts,
                 n_classes=self.n_classes,
                 attention_valid_mask=metadata.get("attention_valid_mask"),
+                checks=checks,
             )
 
 

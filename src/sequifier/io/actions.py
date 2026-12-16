@@ -1,6 +1,6 @@
 """Typed action conversion shared by datasets, collection, and algorithms."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 import torch
 
@@ -56,6 +56,11 @@ def real_action_dtype(device):
         if device is not None and torch.device(device).type == "mps"
         else torch.float64
     )
+
+
+def stack_action_fields(values: Mapping[str, torch.Tensor], names: Sequence[str]):
+    """Pack named scalar batches in the requested decoder or horizon order."""
+    return torch.stack([values[name] for name in names], dim=-1)
 
 
 def action_batch(values, config, *, device=None, encoded=True, omit_missing=False):

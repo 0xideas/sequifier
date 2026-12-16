@@ -130,8 +130,30 @@ loss:
   reduction: fixed_mean
 ```
 
+An explicit signed `offset` selects which episode positions are valid for
+that horizon. Omit it to use the zero-based slot index. By default the named
+fields already contain the aligned labels. For regression, use `source_fields`
+to gather labels directly from the indicated decision. Each destination
+still needs a declared action field and a finite placeholder in the dataset.
+Gathering leaves recorded feedback unchanged.
+
+```yaml
+loss:
+  criterion: L1Loss
+  horizons:
+    - {fields: [past_x, past_y], offset: lookback, source_fields: [x, y]}
+    - {fields: [prev_x, prev_y], offset: -1, source_fields: [x, y]}
+    - {fields: [x, y], offset: 0}
+    - {fields: [next_x, next_y], offset: 1, source_fields: [x, y]}
+```
+
+`offset: lookback` requires [phase lookback](configs/train.md#training-input-augmentation)
+and uses the same past step as the sampled inputs. For this paired objective,
+validation uses the integer midpoint of the range for both inputs and labels.
+For example, 5 through 15 gives a validation lag of 10.
+
 Each horizon averages its field losses and multiplies by its weight (default 1).
-Horizons beyond the remaining episode decisions contribute zero. Per decision,
+Horizons before the first or after the last decision contribute zero. Per decision,
 `fixed_mean` divides by the configured number of horizons, while `valid_mean`
 (the default) divides by the number within the episode. The phase averages
 these decision losses. Without a horizon layout, regression averages all fields

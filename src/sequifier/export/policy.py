@@ -65,7 +65,7 @@ class PolicyGraph(nn.Module):
         draws = values[-1]
         stochastic = draws[:, 0] != 0
         decision = ActionDecision()
-        fields = {}
+        batches = []
         score = joint.context.new_zeros((joint.batch,), dtype=torch.float64)
         for name, distribution in joint.field_distributions(decision):
             index = joint.plan.action_names.index(name)
@@ -83,13 +83,13 @@ class PolicyGraph(nn.Module):
                     distribution, stochastic, uniform
                 )
             active = joint.active_mask(name, decision)
-            fields[name] = distribution, active
+            batches.append(((name,), distribution))
             if active is not None:
                 value = torch.where(active, value, joint.plan.fields[name].inactive)
                 log_prob = torch.where(active, log_prob, 0.0)
             decision.values[name] = value
             score = score + log_prob
-        probabilities = joint.field_probabilities(fields)
+        probabilities = joint.field_probabilities(decision, batches)
         return (
             *(decision.values[name] for name in joint.plan.action_names),
             score.float(),

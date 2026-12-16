@@ -1,6 +1,7 @@
 """Scalar prediction distributions, independent of the learning objective."""
 
 import math
+from functools import cached_property
 from types import SimpleNamespace
 
 import torch
@@ -62,16 +63,23 @@ class RealPredictionDistribution:
             if field is not None
             else SimpleNamespace(lower=None, upper=None, atoms={})
         )
-        if validate and (
-            not torch.isfinite(self.location).all()
-            or not torch.isfinite(self.scale).all()
-            or (self.scale <= 0).any()
+        self.validate = validate
+        if validate and not (
+            torch.isfinite(self.location).all()
+            & torch.isfinite(self.scale).all()
+            & (self.scale > 0).all()
         ):
             raise ValueError(
                 "real prediction locations and positive scales must be finite"
             )
-        self.normal = torch.distributions.Normal(
-            self.location, self.scale, validate_args=None if validate else False
+        # Broadcast now so a first score under no_grad cannot detach learned scales.
+        self._normal_parameters = torch.broadcast_tensors(self.location, self.scale)
+
+    @cached_property
+    def normal(self):
+        # Deterministic actions only need the transformed location.
+        return torch.distributions.Normal(
+            *self._normal_parameters, validate_args=None if self.validate else False
         )
 
     def _transform(self, latent):

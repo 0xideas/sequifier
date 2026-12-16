@@ -13,6 +13,7 @@ from torch import Tensor
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.network import ComposableTransformerNetwork, ModelOutput
+from sequifier.training.loss_plan import LossPlan, LossRows
 from sequifier.training.runtime import DatasetRuntime
 
 
@@ -230,9 +231,7 @@ class LossService:
         missing = set(target_names).difference(batch.targets)
         if missing:
             raise RuntimeError(f"Missing target columns: {sorted(missing)!r}.")
-        targets = batch.loss_targets
         decoded_length = max(value.shape[1] for value in output.logits.values())
-        static_targets = set(getattr(interface, "static_target_columns", ()))
         local_count = _loss_counts(batch.loss_valid_mask, decoded_length, interface)
         sums: dict[str, Tensor] = {}
         components: dict[str, Tensor] = {}
@@ -247,203 +246,54 @@ class LossService:
             else 1
         )
         denominators = global_count.clamp_min(1)
+        accounting_dtype = (
+            torch.float32 if local_count.device.type == "mps" else torch.float64
+        )
         total: Tensor | None = None
-        for target in target_names:
-            kind = interface.target_column_types[target]
-            if (
-                target in interface.categorical_hashing
-                and target not in output.auxiliary_logits
-            ):
-                raise RuntimeError(
-                    f"Hashed target {target!r} is missing auxiliary component logits; "
-                    "resolved candidate scores cannot be used for loss."
+        plan = getattr(dataset, "loss_plan", None)
+        if plan is None or plan.device != local_count.device:
+            # Evaluation may run first. Cached constants must be usable in backward.
+            with torch.inference_mode(False):
+                plan = dataset.loss_plan = LossPlan(dataset, local_count.device)
+        masks = {}
+        for (static, layout), readout in plan.readouts.items():
+            if static not in masks:
+                masks[static] = target_mask(
+                    batch.loss_valid_mask, decoded_length, static
                 )
-            logits = output.logits[target]
-            static = target in static_targets
-            valid_mask = target_mask(batch.loss_valid_mask, decoded_length, static)
+            valid = masks[static]
+            if layout is None:
+                rows = LossRows(valid.flatten())
+            else:
+                slots = batch.metadata[f"target_depth_valid_mask:{layout}"][
+                    :, -decoded_length:
+                ]
+                presence = output.logits[f"depth_occupancy:{layout}"].squeeze(-1)
+                rows = LossRows.from_depth(valid, slots, presence)
             denominator = (
                 denominators[int(static)] if denominators.ndim else denominators
             )
-            flat_mask = valid_mask.reshape(-1).bool()
-            slot_weights = None
-            occupancy_sum = None
-            if logits.ndim == 4:
-                layout_name = interface.depth_layouts.column_to_layout[target]
-                mask_key = f"target_depth_valid_mask:{layout_name}"
-                slot_mask = batch.metadata[mask_key]
-                slot_mask = slot_mask[:, -decoded_length:]
-                occupied = slot_mask & valid_mask.unsqueeze(-1)
-                slot_weights = (
-                    slot_mask.sum(-1, keepdim=True)
-                    .clamp_min(1)
-                    .reciprocal()
-                    .expand_as(slot_mask)[occupied]
-                )
-                flat_mask = occupied.flatten()
-                presence = output.logits[f"depth_occupancy:{layout_name}"].squeeze(-1)
-                occupancy_sum = (
-                    torch.nn.functional.binary_cross_entropy_with_logits(
-                        presence[valid_mask],
-                        slot_mask[valid_mask].float(),
-                        reduction="sum",
-                    )
-                    / slot_mask.shape[-1]
-                )
-            target_values = targets[target][:, -valid_mask.shape[1] :].reshape(-1)
-            excluded: Tensor | None = None
-            if kind == "categorical":
-                global_ids = target_values.to(torch.int64)
-                # A masked position has no target. Keep its placeholder ID in
-                # range before the decoder lookup and any hash-code encoding.
-                safe_global_ids = global_ids.masked_fill(~flat_mask, 0)
-                lookup = torch.tensor(
-                    dataset.interface.target_global_to_decoder[target],
-                    device=global_ids.device,
-                )
-                target_for_loss = lookup[safe_global_ids]
-                excluded = target_for_loss < 0
-                if target in output.auxiliary_logits:
-                    codec = (
-                        network.resolve_interface(dataset.interface_name)
-                        .require_decoder()
-                        .hash_codec(target)
-                    )
-                    if bool((excluded & flat_mask).any()):
-                        raise ValueError(
-                            f"Categorical target {target!r} contains excluded special "
-                            "tokens at valid loss positions."
-                        )
-                    safe_ids = safe_global_ids.masked_fill(excluded, 0)
-                    codes = codec.encode(safe_ids)
-                    component_sums = []
-                    for index, component_logits in enumerate(
-                        output.auxiliary_logits[target]
-                    ):
-                        flat_logits = component_logits.float().reshape(
-                            -1, codec.widths[index]
-                        )
-                        label = codes[:, index]
-                        if flat_logits.shape[0] != flat_mask.numel():
-                            raise RuntimeError(
-                                f"Loss/mask size mismatch for {target!r}"
-                            )
-                        criterion = dataset.criteria[target]
-                        losses = criterion(flat_logits[flat_mask], label[flat_mask])
-                        if slot_weights is not None:
-                            losses = losses * slot_weights
-                        component_sums.append(
-                            losses.sum()
-                            + (occupancy_sum if occupancy_sum is not None else 0)
-                        )
-                    sums[target] = sum(component_sums) / len(component_sums)
-                    for index, value in enumerate(component_sums):
-                        sums[f"@hash/{target}/{index}"] = value
-                    weight = float(
-                        (dataset.learning.loss_weights or {}).get(target, 1.0)
-                    )
-                    scaled = tuple(
-                        value
-                        * (weight / len(component_sums))
-                        * world_size
-                        / denominator.to(value.dtype)
-                        for value in component_sums
-                    )
-                    hash_component_losses[target] = scaled
-                    components[target] = sum(scaled)
-                    if weight > 0:
-                        total = (
-                            components[target]
-                            if total is None
-                            else total + components[target]
-                        )
-                    continue
-                logits_for_loss = logits.float().reshape(
-                    -1, dataset.interface.target_n_classes[target]
-                )
-            elif kind == "real":
-                logits_for_loss = logits.reshape(-1)
-                target_for_loss = target_values
-            else:
-                raise ValueError(f"Unknown target column type {kind!r}.")
-            output_count = logits_for_loss.shape[0]
-            if (
-                output_count != target_for_loss.numel()
-                or output_count != flat_mask.numel()
-            ):
-                raise RuntimeError(
-                    f"Loss/mask size mismatch for {target!r}: "
-                    f"output={output_count}, target={target_for_loss.numel()}, "
-                    f"mask={flat_mask.numel()}."
-                )
-            if excluded is not None:
-                if bool((excluded & flat_mask).any()):
-                    raise ValueError(
-                        f"Categorical target {target!r} contains excluded special "
-                        "tokens at valid loss positions."
-                    )
-                target_for_loss = target_for_loss.masked_fill(excluded, 0)
-            criterion = dataset.criteria[target]
-            # Invalid rows must be outside the criterion's backward graph.
-            predictions = logits_for_loss[flat_mask]
-            labels = target_for_loss[flat_mask]
-            if isinstance(criterion, torch.nn.GaussianNLLLoss):
-                from sequifier.io.preprocessing import NORMALIZATION_EPSILON
-                from sequifier.model.prediction_distribution import (
-                    RealPredictionDistribution,
-                )
-
-                field = interface.prediction_distributions.get(target)
-                if field is None or field.type != "real":
-                    raise ValueError(
-                        f"{target}: GaussianNLLLoss requires a real prediction_distributions entry"
-                    )
-                dtype = (
-                    torch.float32 if predictions.device.type == "mps" else torch.float64
-                )
-                residual = labels.to(dtype) - predictions.to(dtype)
-                statistics = interface.selected_columns_statistics.get(target)
-                if statistics is not None and interface.normalize_real_columns:
-                    # Translation cancels in a Gaussian density. Scale the residual
-                    # directly to preserve small differences at large physical offsets.
-                    residual = residual * (statistics["std"] + NORMALIZATION_EPSILON)
-                scale = output.prediction_scales.get(target)
-                if scale is None:
-                    # Fixed scales and callers supplying their own ModelOutput.
-                    route = network.resolve_interface(dataset.interface_name)
-                    scale = route.prediction_scale(target)
-                distribution = RealPredictionDistribution(
-                    torch.zeros_like(residual), scale
-                )
-                raw = -distribution.log_prob(residual)
-                sums[target] = (
-                    raw * slot_weights if slot_weights is not None else raw
-                ).sum()
-            else:
-                predictions = predictions.float()
-                if kind == "real":
-                    labels = labels.to(predictions.dtype)
-                elif isinstance(criterion, torch.nn.NLLLoss):
-                    predictions = predictions.log_softmax(dim=-1)
-                raw = criterion(predictions, labels)
-                if raw.numel() != labels.numel():
-                    raise RuntimeError(
-                        f"Loss/mask size mismatch for {target!r}: "
-                        f"{raw.numel()} != {labels.numel()}."
-                    )
-                sums[target] = (
-                    raw * slot_weights if slot_weights is not None else raw
-                ).sum()
-            if occupancy_sum is not None:
-                sums[target] = sums[target] + occupancy_sum
-            weight = float((dataset.learning.loss_weights or {}).get(target, 1.0))
-            if weight == 0.0:
-                components[target] = sums[target].detach().new_zeros(())
-                continue
-            component = (
-                sums[target] * weight * world_size / denominator.to(sums[target].dtype)
+            logits, labels = readout.inputs(
+                output, batch, rows, valid.shape[1], network
             )
-            components[target] = component
-            total = component if total is None else total + component
+            for group in readout.groups:
+                raw = group.sums(logits, labels, rows, output, network)
+                measured = raw.detach().to(accounting_dtype)
+                sums.update(zip(group.names, measured.unbind(), strict=True))
+                if group.enabled:
+                    scaled = (
+                        raw * group.weights * world_size / denominator.to(raw.dtype)
+                    )
+                    subtotal = scaled.sum()
+                    total = subtotal if total is None else total + subtotal
+                else:
+                    scaled = torch.zeros_like(raw)
+                components.update(zip(group.names, scaled.unbind(), strict=True))
+            for name, keys in readout.hashes.items():
+                sums[name] = torch.stack([sums[key] for key in keys]).mean()
+                parts = tuple(components.pop(key) for key in keys)
+                hash_component_losses[name] = parts
+                components[name] = torch.stack(parts).sum()
         if total is None:
             raise RuntimeError("Loss calculation requires a positive-weight target.")
         regularization = output.regularization
@@ -452,16 +302,10 @@ class LossService:
         if update is not None:
             regularization = regularization / update.batches
         backward_loss: Tensor = total + regularization
-        accounting_dtype = (
-            torch.float32 if backward_loss.device.type == "mps" else torch.float64
-        )
         return LossResult(
             backward_loss=backward_loss,
-            target_losses=components,
-            accounting_sums={
-                name: value.detach().to(accounting_dtype)
-                for name, value in sums.items()
-            },
+            target_losses={name: components[name] for name in target_names},
+            accounting_sums=sums,
             accounting_count=local_count.detach(),
             component_losses=hash_component_losses,
             global_count=global_count,
@@ -517,29 +361,20 @@ class LossService:
                 raise RuntimeError("No valid loss tokens found.")
             zero = next(iter(sums.values())).new_zeros(())
             return zero, {target: zero.clone() for target in targets}
-        target_losses = {}
+        configured = dataset.learning.loss_weights or {}
         static_targets = set(getattr(dataset.interface, "static_target_columns", ()))
+        owners = logical_targets.copy()
+        weights = [configured.get(name, 1.0) for name in logical_targets]
+        for key in targets[len(logical_targets) :]:
+            owner = key[len("@hash/") :].rsplit("/", 1)[0]
+            widths = dataset.interface.categorical_hash_contracts[owner]["widths"]
+            owners.append(owner)
+            weights.append(configured.get(owner, 1.0) / len(widths))
         denominators = count.clamp_min(1)
-        for target in targets:
-            if target in logical_targets:
-                logical = target
-                weight = float((dataset.learning.loss_weights or {}).get(target, 1.0))
-            else:
-                logical = target[len("@hash/") :].rsplit("/", 1)[0]
-                width_count = len(
-                    dataset.interface.categorical_hash_contracts[logical]["widths"]
-                )
-                weight = (
-                    float((dataset.learning.loss_weights or {}).get(logical, 1.0))
-                    / width_count
-                )
-            denominator = (
-                denominators[int(logical in static_targets)]
-                if denominators.ndim
-                else denominators
-            )
-            target_losses[target] = sums[target] / denominator * weight
-        zero = next(iter(sums.values())).new_zeros(())
-        return sum(
-            (target_losses[target] for target in logical_targets), start=zero
-        ), target_losses
+        if denominators.ndim:
+            static = [int(name in static_targets) for name in owners]
+            denominators = denominators[static]
+        values = torch.stack([sums[name] for name in targets])
+        losses = values / denominators * values.new_tensor(weights)
+        total = losses[: len(logical_targets)].sum()
+        return total, dict(zip(targets, losses.unbind(), strict=True))

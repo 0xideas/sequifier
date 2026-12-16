@@ -19,7 +19,6 @@ from sequifier.model.decoders import (
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
 from sequifier.model.horizontal import HorizontalLayout, group_state, predict_groups
-from sequifier.model.layers import SequifierEncoderLayer
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.model.tracing import (
     CaptureRequest,
@@ -427,12 +426,12 @@ class ComposableTransformerNetwork(nn.Module):
             )
             for name, branch in decoder.branches.items()
         }
-        first_attention = cast(SequifierEncoderLayer, self.backbone.layers[0]).attn
+        architecture = self.backbone.architecture
         sites = list(
             trace_sites(
                 num_layers=len(self.backbone.layers),
                 model_width=self.model_dim,
-                attention_width=int(first_attention.head_dim),
+                attention_width=self.model_dim // architecture.attention.num_heads,
                 decoder_input_width=route.decoder_input_width,
                 decoder_branches=branch_counts,
                 target_branches=dict(decoder.target_to_branch),
@@ -595,7 +594,11 @@ class ComposableTransformerNetwork(nn.Module):
         )
 
     def _encode_tokens(self, route, hidden, valid, prefix, trace):
-        attention = self._attention(route, hidden, valid, prefix)
+        attention = (
+            self._attention(route, hidden, valid, prefix)
+            if len(self.backbone.layers)
+            else None
+        )
         hidden = self.backbone(
             hidden.masked_fill(~valid[:, :, None], 0.0),
             attention,

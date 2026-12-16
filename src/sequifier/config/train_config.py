@@ -24,6 +24,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from sequifier.config.augmentation import InputAugmentation
 from sequifier.config.components import BackboneComponentConfig
 from sequifier.config.identifiers import identifier as _identifier
 from sequifier.config.image_config import MediaPath, bind_image_paths, ingestion_leaves
@@ -175,6 +176,7 @@ class EvaluationSpecModel(EvaluationTriggers):
 
 
 class SupervisedPhaseSettings(PhaseControls):
+    augmentation: InputAugmentation | None = None
     algorithm: Literal["supervised"] = "supervised"
     name: SkipJsonSchema[str]
     budget: EpochBudget

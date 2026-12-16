@@ -66,6 +66,7 @@ class IngestionBuildContext:
     max_concat_tensors: int
     add_ingestion_position: bool
     load_pretrained: bool
+    projections: dict[str, Any] = field(default_factory=dict)
     image_encoders: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -453,9 +454,15 @@ def resolve_ingestion_plan(
                     "is incompatible with causal attention"
                 )
         columns, layout = handler.resolve_columns(hparams, config, root)
-        if config.type == "images" and config.shared_encoder is not None:
+        if (
+            config.type in {"images", "passthrough"}
+            and config.shared_encoder is not None
+        ):
             key = config.shared_encoder
-            signature = (config.encoder, config.output_dim)
+            signature = (
+                config.encoder if config.type == "images" else len(columns),
+                config.output_dim,
+            )
             if shared_encoders.setdefault(key, signature) != signature:
                 raise ValueError(
                     f"{path}: shared_encoder {key!r} requires matching encoder and output_dim"
@@ -556,7 +563,15 @@ def _build_passthrough_module(
 def _build_passthrough_handler(
     branch: ResolvedIngestionBranch, context: IngestionBuildContext
 ) -> BaseFeatureIngestion:
-    return _build_passthrough_module(branch, context, projection_dim=branch.width)
+    module = _build_passthrough_module(branch, context, projection_dim=branch.width)
+    key = branch.config.shared_encoder
+    if key is not None:
+        if module.output_projection_layer is None:
+            raise ValueError("shared_encoder requires a passthrough projection")
+        module.output_projection_layer = context.projections.setdefault(
+            key, module.output_projection_layer
+        )
+    return module
 
 
 @beartype
@@ -774,7 +789,10 @@ def compile_feature_ingestion(
         seed = branch.config.initialization_seed
         if seed is not None:
             inherited_seed, path = seed, ()
-        elif branch.config.type == "images" and branch.config.shared_encoder:
+        elif (
+            branch.config.type in {"images", "passthrough"}
+            and branch.config.shared_encoder
+        ):
             # Aliases inherit one deterministic seed regardless of their group index.
             path = ("shared_encoder", branch.config.shared_encoder)
         if branch.config.type == "horizontal" and len(branch.children) == 1:

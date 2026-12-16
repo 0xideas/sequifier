@@ -68,6 +68,13 @@ class ModelExecution:
         from sequifier.model.ingestion_compiler import resolve_ingestion_plan
 
         for interface in self.interfaces.values():
+            if self.backbone.architecture.num_layers == 0 and (
+                interface.static_conditioning is not None
+                or interface.preconditioning_image_encoder is not None
+            ):
+                raise ValueError(
+                    "Static conditioning prefixes require backbone attention"
+                )
             if interface.decoder.type == "joint_targets":
                 self.options.validate_transformer_decoder_dtypes()
             interface.validate_backbone_capacity(

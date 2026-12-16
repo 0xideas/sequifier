@@ -36,7 +36,7 @@ class TransformerEncoderStack(nn.Module):
                 layers[layer_index] = shared_layer
         self.layers = nn.ModuleList(layers)
 
-        if architecture.normalization.norm_first:
+        if layers and architecture.normalization.norm_first:
             normalization_type = architecture.normalization.type
             norm_class = RMSNorm if normalization_type == "rmsnorm" else nn.LayerNorm
             norm_eps = 1e-6 if normalization_type == "rmsnorm" else 1e-3

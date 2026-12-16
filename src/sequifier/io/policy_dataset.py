@@ -97,6 +97,12 @@ class EpisodeDecisions(EpisodeFeatures):
     def _episode_labels(self, index: int):
         return self._labels.get(index, self._load_labels)
 
+    def release_episode(self, index):
+        """Release both decoded representations after copying a decision block."""
+        self._labels.discard(index)
+        corpus, position = self.episodes.entries[index]
+        corpus.cache.discard(position)
+
     def _load_labels(self, index):
         episode = self.episodes[index]
         length = self.lengths[index]

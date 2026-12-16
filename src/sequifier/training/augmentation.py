@@ -1,0 +1,106 @@
+"""Sample once per training minibatch. Never modify stored rows or targets."""
+
+from dataclasses import replace
+
+import torch
+
+from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
+
+
+def sample_lookback(config):
+    if config is None or config.lookback is None:
+        return None
+    spec = config.lookback
+    steps = torch.randint(spec.min_steps, spec.max_steps + 1, ()).item()
+    return spec, steps
+
+
+def lookback_pairs(spec, available):
+    yield from spec.columns.items()
+    for dest, source in spec.views.items():
+        for prefix in ("__image:", "__image_mask:", IMAGE_CACHE_PREFIX):
+            if prefix == IMAGE_CACHE_PREFIX and prefix + dest not in available:
+                continue
+            yield prefix + dest, prefix + source
+
+
+def augment_history(history, episode, end, lookback):
+    """Read from the episode even when the policy context is a single row."""
+    if lookback is None:
+        return history
+    spec, steps = lookback
+    rows = []
+    start = end + 1 - len(history.observations)
+    for position, row in enumerate(history.observations, start):
+        index = max(0, position - steps)
+        if position < 0 or episode.observation_masks[index]:
+            rows.append(row)
+            continue
+        past = episode.observation(index)
+        updated = dict(row)
+        for dest, source in lookback_pairs(spec, row):
+            if dest not in row or source not in past:
+                raise ValueError(f"Unknown lookback mapping {dest} <- {source}")
+            updated[dest] = past[source]
+        rows.append(updated)
+    return replace(history, observations=rows)
+
+
+def noisy_features(features, metadata, config, step):
+    if config is None or config.noise is None:
+        return features
+    spec = config.noise
+    amplitude = spec.amplitude * spec.decay**step
+    valid = metadata["attention_valid_mask"].bool()
+    if "bert_mask" in metadata:
+        valid = valid & ~metadata["bert_mask"]
+    result = dict(features)
+    for name in spec.columns:
+        value = features.get(name)
+        if value is None or not value.is_floating_point() or value.shape != valid.shape:
+            raise ValueError(f"noise requires a real temporal column: {name}")
+        delta = torch.empty_like(value).uniform_(-amplitude, amplitude)
+        result[name] = torch.where(valid, value + delta, value)
+    return result
+
+
+def augment_supervised(batch, config, step):
+    features, metadata = batch.features, batch.metadata
+    lookback = sample_lookback(config)
+    if lookback is not None:
+        spec, steps = lookback
+        valid = metadata["attention_valid_mask"].bool()
+        rows, time = valid.shape
+        # Repeat the earliest available observation at the left boundary.
+        positions = torch.arange(time, device=valid.device)
+        first = valid.long().argmax(1, keepdim=True)
+        indices = torch.maximum(positions - steps, first)
+        row = torch.arange(rows, device=valid.device)[:, None]
+        selected = valid & valid[row, indices]
+        if "bert_mask" in metadata:
+            selected = selected & ~metadata["bert_mask"]
+        features, metadata = dict(features), dict(metadata)
+        for dest, source in lookback_pairs(spec, metadata):
+            is_mask = dest.startswith(("__image_mask:", IMAGE_CACHE_PREFIX))
+            original = batch.metadata if is_mask else batch.features
+            output = metadata if is_mask else features
+            if dest not in original or source not in original:
+                raise ValueError(f"Unknown lookback mapping {dest} <- {source}")
+            value, past = original[dest], original[source]
+            if (
+                value.shape[:2] != valid.shape
+                or value.shape != past.shape
+                or value.dtype != past.dtype
+                or (
+                    dest in spec.columns
+                    and (value.ndim != 2 or not value.is_floating_point())
+                )
+            ):
+                raise ValueError(f"Incompatible lookback mapping {dest} <- {source}")
+            mask = selected.reshape(rows, time, *([1] * (value.ndim - 2)))
+            output[dest] = torch.where(mask, past[row, indices], value)
+    return replace(
+        batch,
+        features=noisy_features(features, metadata, config, step),
+        metadata=metadata,
+    )

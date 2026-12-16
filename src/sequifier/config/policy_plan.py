@@ -6,12 +6,14 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    StrictInt,
     field_validator,
     model_serializer,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from sequifier.config.augmentation import InputAugmentation
 from sequifier.config.identifiers import identifier
 from sequifier.config.naming import ConfigModel
 from sequifier.config.normalization_config import (  # noqa: F401
@@ -124,6 +126,8 @@ class OfflinePhaseConfig(PhaseConfig):
 
 class ActionHorizon(ConfigModel):
     fields: list[str] = Field(min_length=1)
+    offset: StrictInt | Literal["lookback"] | None = None
+    source_fields: list[str] | None = None
     weight: float = Field(default=1.0, ge=0, allow_inf_nan=False)
 
 
@@ -143,6 +147,17 @@ class ImitationLossConfig(ConfigModel):
             names = [name for horizon in self.horizons for name in horizon.fields]
             if len(names) != len(set(names)):
                 raise ValueError("each action field must belong to one horizon")
+            for horizon in self.horizons:
+                sources = horizon.source_fields
+                if horizon.offset == "lookback" and sources is None:
+                    raise ValueError("lookback horizons require source_fields")
+                if sources is not None:
+                    if self.criterion == "NLLLoss":
+                        raise ValueError("source_fields requires action regression")
+                    if len(sources) != len(horizon.fields) or set(sources) - set(names):
+                        raise ValueError(
+                            "source_fields must name one action per horizon field"
+                        )
             if not any(horizon.weight for horizon in self.horizons):
                 raise ValueError("at least one horizon must have positive weight")
         if self.criterion == "NLLLoss" and self.coordinates != "interface":
@@ -168,14 +183,23 @@ class ImitationEvaluationConfig(PolicyEvaluationTriggers):
 
 
 class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
+    augmentation: InputAugmentation | None = None
     algorithm: Literal["policy_imitation"]
     sampling_order: Literal["episode_grouped", "global"] = "episode_grouped"
     budget: EpochBudget
     loss: ImitationLossConfig = Field(default_factory=ImitationLossConfig)
     evaluation: ImitationEvaluationConfig | None = None
 
+    @property
+    def uses_lookback_targets(self) -> bool:
+        return any(h.offset == "lookback" for h in self.loss.horizons or [])
+
     @model_validator(mode="after")
-    def resolve_loss_monitor(self):
+    def validate_imitation(self):
+        if self.uses_lookback_targets and (
+            self.augmentation is None or self.augmentation.lookback is None
+        ):
+            raise ValueError("lookback horizons require augmentation.lookback")
         if self.evaluation is None:
             return self
         metric = f"validation_{self.loss.metric}"
