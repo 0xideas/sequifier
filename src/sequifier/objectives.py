@@ -8,6 +8,7 @@ from torch import Tensor
 
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.depth_layout import depth_mask_metadata_key
+from sequifier.io.tensors import gather_tensor
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
@@ -124,12 +125,6 @@ class Objective(ABC):
             targets[target_column], SPECIAL_TOKEN_IDS.unknown
         ).transpose(0, 1)
 
-    @beartype
-    def baseline_target_values(
-        self, target_column: str, targets: dict[str, Tensor]
-    ) -> Tensor:
-        return targets[target_column]
-
     @classmethod
     @beartype
     def item_positions(
@@ -164,6 +159,12 @@ class PolicyObjective(CausalObjective):
         if target_offset != NEXT_ACTION_OFFSET:
             raise ValueError("Policy views require target_offset=1")
 
+    @beartype
+    def build_loss_mask(self, metadata: dict[str, Tensor]) -> Tensor:
+        # A valid action target needs a real observation at the decision position.
+        valid = super().build_loss_mask(metadata)
+        return valid & metadata["attention_valid_mask"].bool()
+
 
 class FinalValueObjective(CausalObjective):
     name = "final_value"
@@ -196,15 +197,19 @@ class NextOccurrenceObjective(CausalObjective):
         targets: dict[str, Tensor],
         valid_mask: Tensor,
     ) -> tuple[dict[str, Tensor], Tensor]:
-        trigger_values = targets[self.next_occurrence_column]
+        column = self.next_occurrence_column
+        trigger_values = targets[column].long()
         target_ids = torch.tensor(
-            self.next_occurrence_target_ids,
-            device=trigger_values.device,
-            dtype=trigger_values.dtype,
+            self.next_occurrence_target_ids, device=trigger_values.device
         )
-        occurrence_mask = (
-            trigger_values.unsqueeze(-1) == target_ids.view(1, 1, -1)
-        ).any(dim=-1) & valid_mask.bool()
+        matches = (trigger_values.unsqueeze(-1) == target_ids).any(dim=-1)
+        if matches.ndim == 3:
+            if self.config is None:
+                raise ValueError("Depth-aware next occurrence targets require a config")
+            layout = self.config.depth_layouts.column_to_layout[column]
+            slots = targets[f"target_depth_valid_mask:{layout}"]
+            matches = (matches & slots).any(dim=-1)
+        occurrence_mask = matches & valid_mask.bool()
 
         batch_size, seq_len = occurrence_mask.shape
         position_ids = torch.arange(
@@ -227,14 +232,11 @@ class NextOccurrenceObjective(CausalObjective):
         next_occurrence_mask = valid_mask.bool() & has_next_occurrence
         gather_indices = next_positions.clamp_max(seq_len - 1)
 
-        projected_targets = {}
-        for target_column, target_tensor in targets.items():
-            indices = gather_indices.reshape(
-                *gather_indices.shape, *([1] * (target_tensor.ndim - 2))
-            )
-            projected_targets[target_column] = target_tensor.gather(
-                1, indices.expand_as(target_tensor)
-            )
+        rows = torch.arange(batch_size, device=trigger_values.device)[:, None]
+        projected_targets = {
+            name: gather_tensor(tensor, (rows, gather_indices))
+            for name, tensor in targets.items()
+        }
 
         return projected_targets, next_occurrence_mask
 
@@ -472,11 +474,17 @@ def apply_bert_masking(
     batch_size, seq_len = valid_mask.shape
     device = valid_mask.device
 
+    depth_layouts = config.depth_layouts
+    depth_column_layout = depth_layouts.column_to_layout if depth_layouts else {}
     for target_name, target in targets_batch.items():
-        if target.shape != valid_mask.shape:
+        expected = tuple(valid_mask.shape)
+        if target_name in depth_column_layout:
+            layout = depth_layouts[depth_column_layout[target_name]]
+            expected = (*expected, layout.max_depth_length)
+        if target.shape != expected:
             raise ValueError(
                 f"BERT target {target_name!r} has shape {target.shape}; "
-                f"expected {valid_mask.shape}"
+                f"expected {expected}"
             )
 
     generator: Optional[torch.Generator] = None
@@ -514,9 +522,6 @@ def apply_bert_masking(
     )
 
     masked_data = dict(data_batch)
-    depth_layouts = config.depth_layouts
-    depth_column_layout = depth_layouts.column_to_layout if depth_layouts else {}
-
     for col, tensor in data_batch.items():
         if col.startswith("__image:"):
             view = col.removeprefix("__image:")

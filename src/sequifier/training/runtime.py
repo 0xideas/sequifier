@@ -646,7 +646,11 @@ class SourceScheduler:
 
     @beartype
     def iter_epoch(
-        self, epoch: int, iterators: Sequence[Iterator[BatchItem]]
+        self,
+        epoch: int,
+        iterators: Sequence[Iterator[BatchItem]],
+        *,
+        synchronize: bool = True,
     ) -> Iterator[BatchItem]:
         if self.epoch != epoch:
             self.epoch = epoch
@@ -678,21 +682,19 @@ class SourceScheduler:
             for index in range(len(iterators))
             if index not in self.exhausted_sources
         ]
+        distributed = synchronize and dist.is_initialized()
+        choose_locally = not distributed or dist.get_rank() == 0
         while active:
             if self.pending_source is None or self.pending_batches == 0:
-                selected = (
-                    self._choose(active)
-                    if not dist.is_initialized() or dist.get_rank() == 0
-                    else 0
-                )
+                selected = self._choose(active) if choose_locally else 0
                 record = self.selections[selected]
-                if dist.is_initialized():
+                if distributed:
                     from sequifier.training.distributed import (
                         broadcast_source_selection,
                     )
 
                     record = broadcast_source_selection(
-                        record if dist.get_rank() == 0 else None
+                        record if choose_locally else None
                     )
                     selected = record[1]
                     if (

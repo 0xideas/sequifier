@@ -345,8 +345,9 @@ learning:
 
 The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
-Different phases may select different triggers. These settings define training
-and evaluation targets; they are not needed to execute an exported model.
+For a depth column, a match in any occupied slot selects the whole item.
+Different phases may use different triggers. Only training and evaluation
+use these settings.
 
 ## Horizontal feature groups
 
@@ -827,6 +828,9 @@ Frozen normalization is an interface input contract or inherited artifact fact.
 To extend a completed run, append uniquely named phases to `plan` in the
 original config. Keep the completed phases unchanged and retain the final
 checkpoint. The new phase receives the preceding phase's selected model.
+If the completed phase used an epoch-based OneCycleLR schedule, use
+`optimizer_state: reset` for the first appended phase. To share a single cycle
+across phases, declare the full continuation chain before starting training.
 Use a new name to repeat a phase's settings. To train independently, choose
 a new model name and set `initialize_from` to a portable PT or checkpoint.
 
@@ -991,14 +995,21 @@ durable model execution facts have separate owners; see [ownership](ownership.md
 
 ## Training plans
 
-A sequential phase exhausts each source in listed order. An interleaved phase
+A sequential phase exhausts each source in listed order and permits repeated
+entries. An interleaved phase requires unique `dataset.view` references and
 uses `round_robin` or `weighted_random`. Each selection consumes at most
-`batches_per_selection`; every source is still exhausted once per phase epoch.
+`batches_per_selection`. Every source is exhausted once per phase epoch.
 Source `selection_weight` values affect order and burst frequency, not the amount of data consumed.
 
-Supervised gradient accumulation weights each microbatch by its global valid-token count so the update matches the pooled masked loss. Gradient accumulation may cross part or source boundaries only while the
-dataset stays the same. A dataset transition flushes a partial window using its
-actual microbatch count. Dataset-specific frozen gradients are removed before
+Supervised gradient accumulation pools the valid positions for temporal targets
+and the eligible windows for static targets across all microbatches and ranks.
+With both target types, the trainer buffers one accumulation group of inputs
+to determine both counts before backpropagation. Gradient accumulation may
+cross part or source boundaries only while the dataset stays the same.
+A dataset transition or the end of an epoch flushes a partial group using
+its actual counts. An interruption discards unfinished gradients. Recovery
+replays the entire unfinished group from the last saved optimizer boundary.
+Dataset-specific frozen gradients are removed before
 the optimizer step, preventing momentum and weight decay from changing frozen
 parameters.
 
@@ -1416,6 +1427,10 @@ and [`support_groups`](#horizontal-feature-groups).
 | `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states. Provide at least `1 + dilation * (kernel_size - 1)` support tokens, counting each group when `support_groups: all`. |
 | `static_readout` | `token_dim` | One prediction per target per sampled sequence window, using its final contextualized state. Training looks up the label by `sequenceId` in the prepared static table. Keep the target out of the conditioning inputs. |
 | `depth_layout` | `layout`, `architecture` | Learned physical-slot queries and a transformer produce one prediction per child column and slot. One additional `depth_occupancy:<layout>` output holds the occupancy logits. |
+
+When an interface mixes static and temporal targets, each eligible window
+contributes once to the static loss and accuracy, regardless of its length.
+Temporal targets still contribute once per valid position.
 
 For depth targets the training window gathers slot validity at the **target**
 offset. Each valid outer position contributes the mean loss over its occupied

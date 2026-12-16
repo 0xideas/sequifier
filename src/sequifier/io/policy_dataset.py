@@ -14,7 +14,7 @@ from sequifier.io.batch import (
 )
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.episode_corpus import EpisodeCorpus, EpisodeView
-from sequifier.io.episode_features import EpisodeFeatures, return_labels
+from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import sequence_assignments
 from sequifier.io.policy_window import PolicyWindowView, action_index
 
@@ -87,6 +87,13 @@ class EpisodeDecisions(EpisodeFeatures):
             cache_owner=self.cache_owner,
         )
 
+    def content_signatures(self):
+        from sequifier.trajectory.tables import episode_signatures
+
+        return episode_signatures(
+            self.episodes.source(i) for i in range(len(self.episodes))
+        )
+
     def _episode_labels(self, index: int):
         return self._labels.get(index, self._load_labels)
 
@@ -97,12 +104,7 @@ class EpisodeDecisions(EpisodeFeatures):
             action_index(episode.decision(step).action, self.config)
             for step in range(length)
         ]
-        returns = (
-            return_labels(episode, length, self.config.returns.gamma)
-            if self.config.return_conditioned
-            else None
-        )
-        return actions, returns
+        return actions, self._episode_returns(episode, length)
 
     def locate(self, index):
         if index < 0:
@@ -147,16 +149,13 @@ def assign_policy_splits(sequences, groups, fractions, seed, content=None):
 def episode_partition_indices(dataset, validation_fraction=0.2, seed=1010):
     if not 0 < validation_fraction < 1:
         raise ValueError("validation_fraction must be in (0,1)")
-    from sequifier.trajectory.tables import episode_signatures
 
     assignments = assign_policy_splits(
         dataset.sequence_ids,
         dataset.group_ids,
         [1 - validation_fraction, validation_fraction],
         seed,
-        episode_signatures(
-            dataset.episodes.source(i) for i in range(len(dataset.episodes))
-        ),
+        dataset.content_signatures(),
     )
     return tuple(
         tuple(i for i, part in enumerate(assignments) if part == split)

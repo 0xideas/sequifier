@@ -43,7 +43,7 @@ from sequifier.runtime.plan import (
 from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
-from sequifier.training.loss import supervised_forward
+from sequifier.training.loss import mixed_readouts, supervised_forward
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
     OptimizationBoundaryState,
@@ -97,6 +97,38 @@ def restore_runtime_boundary(run: Any, boundary: RuntimeBoundary) -> None:
         resume_from_iterator_start=not run.state.phase_epoch_complete,
     )
     run.random.restore(deepcopy(boundary.random_state))
+
+
+def _training_batches(run, batches, scheduler, accumulation_batches):
+    """Keep the original scheduler position when pooling mixed readout counts."""
+    group = []
+
+    def mixed_group():
+        dataset = run.datasets.resolve(group[0][0].dataset)
+        # Prepare lazily so the preceding optimizer step has already completed.
+        prepared = run.loss.prepare_mixed_update(
+            (batch.batch for batch, _ in group), dataset, run.distributed.device
+        )
+        try:
+            for batch, position in group:
+                yield batch, position, prepared
+        finally:
+            prepared.close()
+            group.clear()
+
+    for batch in batches:
+        if group and batch.dataset != group[0][0].dataset:
+            yield from mixed_group()
+        if accumulation_batches == 1 or not mixed_readouts(
+            run.datasets.resolve(batch.dataset).interface
+        ):
+            yield batch, None, None
+            continue
+        group.append((batch, scheduler.state_dict()))
+        if len(group) == accumulation_batches:
+            yield from mixed_group()
+    if group:
+        yield from mixed_group()
 
 
 class TrainingEngine:
@@ -181,6 +213,7 @@ class TrainingEngine:
         result: EvaluationResult,
         phase: Any,
     ) -> float:
+        run.state.last_validation_metric = None
         monitor = phase.evaluation_monitor
         if monitor is None or monitor.source not in result.sources:
             return float("nan")
@@ -206,7 +239,7 @@ class TrainingEngine:
         publish_run_report(
             run_report(
                 run.config.outputs,
-                run.checkpoints.store.latest_path,
+                run.checkpoints.publication_path,
                 run.context,
                 run.state.phase_commits,
                 resume=run.config.run.recovery.resume,
@@ -287,8 +320,6 @@ class TrainingEngine:
         run.optimization.zero_grad()
         boundary = capture_runtime_boundary(run)
         boundary_identity: StepIdentity | None = None
-        batch_in_progress = False
-        batch_committed = False
         update_failed = False
 
         def flush() -> None:
@@ -334,9 +365,10 @@ class TrainingEngine:
                 window["sums"], window["count"], dataset, allow_empty=True
             )
             if window.get("tokens"):
+                items = int(window["count"].reshape(-1)[0].item())
                 run.context.logger.info(
                     f"{dataset_name} rank {run.context.rank} processed {window['tokens']} transformer tokens "
-                    f"and scored {int(window['count'].item())} items in {window['seconds']:.3f}s"
+                    f"and scored {items} items in {window['seconds']:.3f}s"
                 )
             run.metrics.record_training(
                 TrainingMetrics(
@@ -366,7 +398,7 @@ class TrainingEngine:
 
         def run_phase(transition):
             nonlocal access, pending, last_identity
-            nonlocal boundary, boundary_identity, batch_in_progress, batch_committed
+            nonlocal boundary, boundary_identity
             nonlocal current_epoch, current_batch, current_batches_total
             nonlocal stop_requested, completion_reason
             phase_index, phase = transition.index, transition.phase
@@ -375,6 +407,23 @@ class TrainingEngine:
             latest = phase.latest_checkpoints
             last_checkpoint = time.monotonic()
             batch_due = False
+
+            def checkpoint_batch(retained=None):
+                nonlocal last_checkpoint, batch_due
+                if (
+                    retained
+                    or batch_due
+                    or timed_checkpoint_due(
+                        run.distributed,
+                        time.monotonic(),
+                        last_checkpoint,
+                        latest.minutes,
+                    )
+                ):
+                    run.checkpoints.save(run, last_identity, retained=retained)
+                    last_checkpoint = time.monotonic()
+                    batch_due = False
+
             if (
                 phase_index == state.phase_index
                 and state.phase_epoch_complete
@@ -485,22 +534,30 @@ class TrainingEngine:
                     if state.integration_stopped
                     else scheduler.iter_epoch(phase_epoch, streams)
                 )
-                for runtime_batch in batches:
-                    batch_in_progress = True
-                    batch_committed = False
+                for runtime_batch, source_state, prepared_update in _training_batches(
+                    run, batches, scheduler, phase.accumulation_batches
+                ):
                     self._check_pruning(run)
-                    current_batch += 1
                     dataset = run.datasets.resolve(runtime_batch.dataset)
                     update = phase.batch_update(
                         pending,
                         dataset.name,
-                        last_batch=current_batch >= current_batches_total,
+                        last_batch=current_batch + 1 >= current_batches_total,
                     )
                     if update.flush_before:
                         flush()
+                        checkpoint_batch()
+                        if stop_requested:
+                            completion_reason = "integration_requested_stop"
+                            break
+                    current_batch += 1
                     started = time.perf_counter()
-                    prepared = run.loss.prepare_batch(
-                        runtime_batch.batch, dataset, run.distributed.device
+                    prepared = (
+                        next(prepared_update)
+                        if prepared_update is not None
+                        else run.loss.prepare_batch(
+                            runtime_batch.batch, dataset, run.distributed.device
+                        )
                     )
                     dataset.metrics.training_batches += 1
                     identity = self._identity(
@@ -553,7 +610,7 @@ class TrainingEngine:
                                     )
                                 )
                         backward_loss = loss.backward_loss
-                        if phase.accumulation_batches > 1:
+                        if phase.accumulation_batches > 1 and prepared_update is None:
                             count = (
                                 loss.global_count
                                 if loss.global_count is not None
@@ -574,7 +631,9 @@ class TrainingEngine:
                     state.batch = current_batch
                     state.global_batch_step = identity.global_batch_step
                     state.accumulation_index = update.accumulated - 1
-                    state.source_scheduler_state = scheduler.state_dict()
+                    state.source_scheduler_state = (
+                        source_state or scheduler.state_dict()
+                    )
                     position_key = f"{runtime_batch.dataset}.{runtime_batch.part}"
                     state.iterator_positions[position_key] = (
                         state.iterator_positions.get(position_key, 0) + 1
@@ -582,8 +641,6 @@ class TrainingEngine:
                     dataset.parts[runtime_batch.part].iterator_positions["training"] = (
                         state.iterator_positions[position_key]
                     )
-                    batch_committed = True
-                    batch_in_progress = False
                     window = metric_windows.setdefault(
                         dataset.name,
                         {
@@ -591,8 +648,9 @@ class TrainingEngine:
                                 name: value.new_zeros(())
                                 for name, value in loss.accounting_sums.items()
                             },
-                            "count": loss.accounting_count.new_zeros(()).to(
-                                next(iter(loss.accounting_sums.values())).dtype
+                            "count": torch.zeros_like(
+                                loss.accounting_count,
+                                dtype=next(iter(loss.accounting_sums.values())).dtype,
                             ),
                             "batches": 0,
                             "seconds": 0.0,
@@ -628,17 +686,7 @@ class TrainingEngine:
                         flush()
                     position = (phase_epoch - 1) * current_batches_total + current_batch
                     retained_batch = artifacts.snapshot("batch", position, keep.batches)
-                    if cadence_due(position, latest.batches):
-                        batch_due = True
-                    latest_due = update.step_after and (
-                        batch_due
-                        or timed_checkpoint_due(
-                            run.distributed,
-                            time.monotonic(),
-                            last_checkpoint,
-                            latest.minutes,
-                        )
-                    )
+                    batch_due |= cadence_due(position, latest.batches)
                     if phase.evaluation and cadence_due(
                         position, phase.evaluation.interval_batches
                     ):
@@ -665,14 +713,8 @@ class TrainingEngine:
                                 current_batch,
                                 current_batches_total,
                             )
-                    if latest_due or retained_batch:
-                        run.checkpoints.save(
-                            run,
-                            identity,
-                            retained=retained_batch,
-                        )
-                        last_checkpoint = time.monotonic()
-                        batch_due = False
+                    if update.step_after or retained_batch:
+                        checkpoint_batch(retained_batch)
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
                         break
@@ -717,7 +759,8 @@ class TrainingEngine:
                     )
                     run.optimization.step_scheduler(metric)
                 state.iterator_positions = {}
-                state.source_scheduler_state = scheduler.state_dict()
+                if not state.integration_stopped:
+                    state.source_scheduler_state = scheduler.state_dict()
                 monitored = self._update_monitor(run, evaluation, phase)
                 phase_stop = phase_stopping.observe(
                     phase.stopping,
@@ -804,16 +847,12 @@ class TrainingEngine:
                 ),
             )
         except BaseException:
-            if committing or update_failed:
-                run.optimization.zero_grad()
-                raise
-            if batch_in_progress and not batch_committed:
-                run.optimization.zero_grad()
-                pending = None
-            else:
-                flush()
-            restore_runtime_boundary(run, boundary)
+            # Replay the entire unfinished accumulation group on recovery.
+            # Flushing here would introduce an extra, partial optimizer step.
             run.optimization.zero_grad()
+            if committing or update_failed:
+                raise
+            restore_runtime_boundary(run, boundary)
             if run.distributed.world_size == 1:
                 run.checkpoints.save(run, boundary_identity)
             raise
@@ -837,7 +876,7 @@ class TrainingEngine:
         if run.distributed.rank == 0:
             outputs = publish_training_outputs(
                 config,
-                run.checkpoints.store.latest_path,
+                run.checkpoints.publication_path,
                 state.backbone_parent_revision_id,
                 state.run_id,
                 state.phase_commits[-1].result,

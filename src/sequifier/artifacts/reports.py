@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -10,7 +9,7 @@ from torch import Tensor
 
 from sequifier.io.output_paths import run_manifest_path
 from sequifier.planning.artifacts import TRAINING_RECEIPT_FORMAT, ProjectFiles
-from sequifier.planning.catalog import publish, restore_training_manifest
+from sequifier.planning.catalog import publish
 from sequifier.runtime.plan import NORMAL_COMPLETION, metric_improved
 
 
@@ -102,6 +101,15 @@ class PhaseResult(BaseModel):
         )
 
 
+def _published_phases(commits, checkpoint):
+    phases = [commit.result for commit in commits]
+    if checkpoint is not None:
+        # A recovered terminal checkpoint can be a copy at a different path.
+        # Keep the original commit intact for recovery boundary validation.
+        phases[-1] = {**phases[-1], "model_path": str(checkpoint)}
+    return phases
+
+
 def run_report(
     outputs,
     checkpoint,
@@ -114,13 +122,13 @@ def run_report(
     exports=None,
     **details,
 ):
+    if commits[-1].model_path == str(outputs.model_path):
+        checkpoint = None
     return {
         "artifact_type": "sequifier_run_manifest",
         "model_path": str(outputs.model_path),
-        "checkpoint_path": str(checkpoint)
-        if commits[-1].model_path == str(checkpoint)
-        else None,
-        "phases": [commit.result for commit in commits],
+        "checkpoint_path": str(checkpoint) if checkpoint is not None else None,
+        "phases": _published_phases(commits, checkpoint),
         "run_id": identity.run_id,
         "session_id": identity.session_id,
         "status": "complete",
@@ -142,14 +150,21 @@ def publish_training_outputs(
     config, checkpoint, parent_revision, run_id, phase, *, selections=None
 ):
     from sequifier.artifacts.backbone_repository import publish_selected_backbone
+    from sequifier.artifacts.checkpoint_envelope import (
+        phase_boundary,
+        require_phase_boundary,
+        selected_model_identity,
+    )
     from sequifier.artifacts.model_selection import checkpoint_exports
     from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
     from sequifier.export.service import export_paths_by_selection, publish_exports
 
     if selections is None:
-        selections = checkpoint_exports(
-            load_checkpoint_for_plan(checkpoint, config.project_root)
+        envelope = load_checkpoint_for_plan(checkpoint, config.project_root)
+        require_phase_boundary(
+            envelope, phase_boundary(run_id, selected=selected_model_identity(phase))
         )
+        selections = checkpoint_exports(envelope)
     identities, artifact_for = selections
     return {
         "exports": publish_exports(config, identities, artifact_for),
@@ -166,22 +181,27 @@ def publish_training_outputs(
 
 
 def completed_run_report(config, checkpoint, run_id, commits):
-    """Reuse a completed publication only for its validated recovery boundary."""
-    from sequifier.planning.training import load_report
+    """Reconcile the requested exports only after validating the recovery boundary."""
+    from sequifier.planning.training import (
+        load_report,
+        publication_plan,
+        repair_publication,
+    )
 
     report = load_report(config, checkpoint)
     if (
         not report
         or report["run_id"] != run_id
-        or report["phases"] != [c.result for c in commits]
+        or report["checkpoint_path"] != str(checkpoint)
+        or report["phases"] != _published_phases(commits, checkpoint)
         or report["model_path"] != str(config.outputs.model_path)
-        or any(not Path(path).is_file() for path in report["exports"])
     ):
         return None
-    manifest = run_manifest_path(config)
-    if not manifest.is_file():
-        restore_training_manifest(config.project_root, manifest, report["publication"])
-    return report
+    plan = publication_plan(config, report, ())
+    if plan.decision.action == "skip":
+        return report
+    repair_publication(config, plan)
+    return load_report(config, checkpoint)
 
 
 def resolved_settings(config):

@@ -26,12 +26,11 @@ from sequifier.io.feature_fitting import (
     validate_declared_column_roles,
 )
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
-from sequifier.io.media_preparation import MediaBinding, prepare_media
+from sequifier.io.media_preparation import MediaBinding, add_media_hashes, prepare_media
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
     PolicyFit,
-    _action_features,
     episode_results,
     matching_action_aliases,
 )
@@ -381,9 +380,6 @@ def _prepare_policy(config, writer, resolved, original):
         metadata = dict(frozen) if frozen is not None else {}
         for field, values in fitted_values.items():
             metadata[field] = {**metadata.get(field, {}), **values}
-        raw_schema = _action_features(
-            pl.from_arrow(schema.empty_table()), policy, action_columns
-        ).schema
         # Transition scalars already have domain values in the canonical table.
         auxiliary = [
             name
@@ -414,9 +410,10 @@ def _prepare_policy(config, writer, resolved, original):
             stored, metadata, categorical=categorical, real=real
         )
 
+        input_schema = fit.feature_schema(schema, fitted.discretization)
         transforms = {}
         for name in columns:
-            dtype = raw_schema[name]
+            dtype = input_schema[name]
             if layouts.is_deep_column(name):
                 if not isinstance(dtype, (pl.List, pl.Array)):
                     raise ValueError(f"{name}: depth values require a list or array")
@@ -618,11 +615,10 @@ def _assign_splits(config, fit, audits, sources):
         groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
         from sequifier.trajectory.tables import episode_signatures
 
+        content = episode_signatures(sources) if len(plan.ratios) > 1 else {}
+        add_media_hashes(config, content)
         assignments = plan.assign_sequences(
-            lengths,
-            groups,
-            config.run.reproducibility.seed,
-            episode_signatures(sources) if len(plan.ratios) > 1 else None,
+            lengths, groups, config.run.reproducibility.seed, content
         )
         for audit in audits:
             audit.assigned = assignments[audit.record.sequence_id]
@@ -662,9 +658,7 @@ def _finish_fit(fit, schema, statistics):
         fit.columns,
         maps,
         stats,
-        _action_features(
-            pl.from_arrow(schema.empty_table()), fit.policy, fit.layout.actions
-        ).schema,
+        fit.feature_schema(schema),
         types=fit.types,
     )
     return fitted.metadata()

@@ -32,10 +32,9 @@ from sequifier.helpers import (
 from sequifier.io.inference_workspace import (
     bind_inference_inputs,
     inference_table_writer,
-    prediction_table_writers,
+    prepared_table_shards,
     probability_table,
     publish_inference,
-    table_members,
 )
 from sequifier.io.output_paths import inference_part_path
 from sequifier.io.preprocessing import denormalize_values
@@ -207,31 +206,38 @@ def seed_inference(seed, strict):
 
 @beartype
 def load_pt_dataset(data_path: str) -> Iterator[Any]:
-    """Yield the assigned sorted top-level PT files."""
+    """Yield the declared PT shards in split order."""
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
     from sequifier.config.metadata import validate_persisted_metadata_versions
     from sequifier.io.pt_payload import load_pt_payload
 
-    pt_files = table_members(data_path, "pt")
-
-    metadata_path = Path(data_path) / "metadata.json"
-    layouts, classes = None, None
-    if metadata_path.exists():
-        metadata = json.loads(metadata_path.read_text())
-        validate_persisted_metadata_versions(metadata)
-        layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
-        classes = metadata["n_classes"]
-    for pt_file in pt_files:
-        yield load_pt_payload(pt_file, layouts=layouts, n_classes=classes)
+    metadata, shards = prepared_table_shards(data_path, "pt")
+    validate_persisted_metadata_versions(metadata)
+    layouts = DepthLayoutRegistryModel.model_validate(metadata["depth_layouts"])
+    for path, expected in shards.items():
+        payload = load_pt_payload(
+            path, layouts=layouts, n_classes=metadata["n_classes"]
+        )
+        _check_shard_samples(path, expected, payload.sequence_ids.numel())
+        yield payload
 
 
 @beartype
 def load_parquet_folder_dataset(data_path: str) -> Iterator[Any]:
-    """Yield the assigned sorted top-level Parquet files."""
-    parquet_files = table_members(data_path, "parquet")
+    """Yield the declared Parquet shards in split order."""
+    from sequifier.io.sample_order import SAMPLE_KEY_COLUMNS
 
-    for parquet_file in parquet_files:
-        yield pl.read_parquet(parquet_file)
+    _, shards = prepared_table_shards(data_path, "parquet")
+    for path, expected in shards.items():
+        frame = pl.read_parquet(path, glob=False)
+        _check_shard_samples(path, expected, frame.n_unique(subset=SAMPLE_KEY_COLUMNS))
+        yield frame
+
+
+def _check_shard_samples(path, expected, actual):
+    # One stored window may produce zero or many predictions after masking.
+    if actual != expected:
+        raise ValueError(f"{path}: expected {expected} stored windows, found {actual}")
 
 
 @beartype
@@ -322,19 +328,20 @@ class WindowedInferenceBatch:
     window_start_offsets: torch.Tensor
     split_start_positions: torch.Tensor
     split_end_positions: torch.Tensor
-    aligned: bool = False
+    # Minimum distance between stored starts, or None for disjoint outputs.
+    subsequence_spacing: int | None = 1
     stride: int | None = None
 
     def output_coordinates(self, positions, valid, length):
-        """Carry window identifiers to the writer only where outputs can overlap."""
+        """Include only identifiers needed by the configured window placement."""
         rows = np.flatnonzero(valid) // length
         coordinates = {"sequenceId": self.sequence_ids.numpy()[rows]}
-        if not self.aligned and (length > 1 or self.stride is not None):
+        if self.subsequence_spacing is not None and (
+            length > self.subsequence_spacing or self.stride is not None
+        ):
             coordinates["subsequenceId"] = self.subsequence_ids.numpy()[rows]
-            if self.stride is not None and self.stride < length:
-                coordinates["windowStartOffset"] = self.window_start_offsets.numpy()[
-                    rows
-                ]
+        if self.stride is not None and self.stride < length:
+            coordinates["windowStartOffset"] = self.window_start_offsets.numpy()[rows]
         coordinates["itemPosition"] = positions[valid]
         return coordinates
 
@@ -400,7 +407,9 @@ def _windowed_inference_batch_from_storage(
         window_start_offsets=input_starts,
         split_start_positions=payload.split_start_item_positions[stored_rows],
         split_end_positions=payload.split_end_item_positions[stored_rows],
-        aligned=config.aligned_data_path,
+        subsequence_spacing=(
+            None if config.aligned_data_path else config._subsequence_spacing
+        ),
         stride=plan.stride
         if plan.stride is not None and plan.stride <= plan.max_input_start
         else None,
@@ -491,8 +500,6 @@ def _windowed_inference_batch(
 
 
 def _indexed_inference_batches(config):
-    from sequifier.objectives import get_objective_class
-
     view = config._indexed_view
     metadata = view.metadata()
     metadata = metadata.model_copy(
@@ -504,18 +511,12 @@ def _indexed_inference_batches(config):
     )
     entries = None
     if view.view["view"] == "predict":
-        forecast = (
-            config.task == "forecast"
-            and get_objective_class(config.training_objective).forward_looking
-        )
-        selection = config.fresh_prediction_positions
-        right_edge = selection == "right_edge" or (selection is None and forecast)
         entries = view.prediction_entries(
             config.context_length,
             config.window_view.target_offset,
-            config.window_stride or config.context_length,
-            right_edge,
-            forecast,
+            config.fresh_stride,
+            config.fresh_right_edge,
+            config.forward_forecast,
         )
     return view.tensor_batches(
         metadata,
@@ -535,13 +536,14 @@ def infer_worker(config: ResolvedInferenceConfig):
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
         with fresh_view_from_raw(config, required_columns=config.input_columns) as view:
-            metadata = view.metadata()
-            selected = config.dataset_metadata
+            metadata = bind_indexed_input_resources(
+                config.dataset_metadata,
+                view.metadata(),
+                static_inputs=config.static_columns,
+            )
             config = config.model_copy(
                 update={
-                    "dataset_metadata": bind_indexed_input_resources(
-                        selected, metadata
-                    ),
+                    "dataset_metadata": metadata,
                     "static_features_path": metadata.static_features_path,
                 }
             )
@@ -600,7 +602,8 @@ def infer_worker(config: ResolvedInferenceConfig):
             )
         score = infer_embedding if config.task == "embedding" else infer_generative
         batches = (score(config, inferer, data, column_types) for data in dataset)
-    write_prediction_batches(config, model_id, batches)
+    if not write_prediction_batches(config, model_id, batches):
+        raise ValueError(f"Inference produced no valid {config.task} rows")
 
     logger.info("--- Inference Complete ---")
 
@@ -777,18 +780,17 @@ def inference_output_path(
     return str(destination)
 
 
-def write_prediction_batches(config, model_id, batches):
-    """Split aligned rows only at requested output boundaries."""
+def write_prediction_batches(config, model_id, batches) -> int:
+    """Write aligned output parts and return the total number of primary rows."""
     kind = "embeddings" if config.task == "embedding" else "predictions"
     part = 0
     used = 0
     limit = config.shard_size
-    with (
-        prediction_table_writers(config.write_format) as open_part,
-        ExitStack() as stack,
-    ):
+    rows = 0
+    probability_targets = None
+    with ExitStack() as stack:
 
-        def open_table(frame, target=None):
+        def open_table(target):
             path = inference_output_path(
                 config.project_root,
                 config.write_format,
@@ -799,23 +801,35 @@ def write_prediction_batches(config, model_id, batches):
                 output_path=config.output_path,
                 config=config,
             )
-            writer = (
-                open_part(path, frame)
-                if target is None
-                else inference_table_writer(path, config.write_format)
+            return stack.enter_context(
+                inference_table_writer(path, config.write_format)
             )
-            return stack.enter_context(writer)
 
         writers = {}
         for result in batches:
             if result is None:
                 continue
             frame, probabilities = result
+            for target, table in probabilities.items():
+                if table.height != frame.height:
+                    raise ValueError(
+                        f"Probability table for {target!r} has {table.height} rows, "
+                        f"expected {frame.height}"
+                    )
+            if frame.is_empty():
+                continue
+            if probability_targets is None:
+                probability_targets = set(probabilities)
+            elif probability_targets != probabilities.keys():
+                raise ValueError(
+                    "Probability targets changed between inference batches"
+                )
+            rows += frame.height
             offset = 0
             while offset < frame.height:
                 if not writers:
                     writers = {
-                        name: open_table(frame, name) for name in (None, *probabilities)
+                        name: open_table(name) for name in (None, *probabilities)
                     }
                 size = frame.height - offset
                 if limit is not None:
@@ -830,6 +844,7 @@ def write_prediction_batches(config, model_id, batches):
                     writers.clear()
                     used = 0
                     part += 1
+    return rows
 
 
 def infer_embedding(config, inferer, data, column_data_types):
@@ -983,7 +998,11 @@ def infer_generative(config, inferer, data, column_data_types):
                 decoder_ids = inferer.target_decoder_ids.get(
                     target_column, range(probs[target_column].shape[-1])
                 )
-                labels = [inferer.index_map[target_column][i] for i in decoder_ids]
+                labels = (
+                    [inferer.index_map[target_column][i] for i in decoder_ids]
+                    if inferer.decode_categories
+                    else decoder_ids
+                )
                 values = probs[target_column]
                 if values.ndim == 3:
                     layout = config.dataset_metadata.depth_layouts.layout_for_column(
@@ -993,11 +1012,7 @@ def infer_generative(config, inferer, data, column_data_types):
                         raise ValueError(
                             f"Depth probabilities require a layout for {target_column}"
                         )
-                    labels = [
-                        f"{label}[{i + layout.position_base}]"
-                        for i in range(layout.max_depth_length)
-                        for label in labels
-                    ]
+                    labels = layout.output_names(labels)
                     values = values.reshape(len(values), -1)
                 tables[target_column] = probability_table(labels, values)
 
@@ -1024,9 +1039,8 @@ def infer_generative(config, inferer, data, column_data_types):
             >= 0
         )
         values = preds[target].reshape(-1, layout.max_depth_length)
-        for slot in range(layout.max_depth_length):
-            position = slot + layout.position_base
-            columns[f"{target}[{position}]"] = _nullable_prediction_column(
+        for slot, name in enumerate(layout.output_names([target])):
+            columns[name] = _nullable_prediction_column(
                 values[:, slot], occupied[:, slot]
             )
 

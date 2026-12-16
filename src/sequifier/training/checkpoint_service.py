@@ -38,6 +38,21 @@ class LoadedRunCheckpoint:
     path: Path
 
 
+def supervised_dataset_settings(config):
+    """Bindings and loader order shared by native and coordinated recovery."""
+    return {
+        name: {
+            "model_interface": dataset.model_interface,
+            "parts": list(dataset.parts),
+            "part_inputs": {
+                key: part.model_dump(mode="python", exclude={"metadata"})
+                for key, part in dataset.parts.items()
+            },
+        }
+        for name, dataset in config.dataset_training.items()
+    }
+
+
 class CheckpointCompatibility:
     """Validate the current schema and exact-resume runtime compatibility."""
 
@@ -59,15 +74,13 @@ class CheckpointCompatibility:
         )
         dependencies.validate(checkpoint.dependencies, extending=extending)
         if extending:
-            from sequifier.artifacts.extension import prefix_items
+            from sequifier.artifacts.extension import prefix_config
 
-            current_config = current_config.model_copy(
-                update={
-                    "training_plan": current_config.training_plan[:active],
-                    "dataset_training": prefix_items(
-                        previous.dataset_training, current_config.dataset_training
-                    ),
-                }
+            current_config = prefix_config(
+                current_config,
+                active,
+                previous.dataset_training,
+                inherited=bool(state["phase_offset"]),
             )
         progress = 0
         if active == state["phase_index"]:
@@ -128,17 +141,6 @@ class CheckpointCompatibility:
             # The loader paths are compared with their owning dataset parts.
             interface.pop("split_paths", None)
             interface.pop("split_names", None)
-        datasets = {
-            name: {
-                "model_interface": dataset.model_interface,
-                "parts": list(dataset.parts),
-                "part_inputs": {
-                    name: part.model_dump(mode="python", exclude={"metadata"})
-                    for name, part in dataset.parts.items()
-                },
-            }
-            for name, dataset in config.dataset_training.items()
-        }
         phases = [phase_contract(phase) for phase in config.training_plan]
         normalize_phases(phases, callbacks=callbacks)
         owned_execution = config.run.execution.model_dump(
@@ -169,7 +171,7 @@ class CheckpointCompatibility:
                 for name, value in config.normalization_by_interface.items()
             },
             "seed": config.seed,
-            "datasets": datasets,
+            "datasets": supervised_dataset_settings(config),
             "training_plan": phases,
         }
 
@@ -186,6 +188,7 @@ class CheckpointService:
     ) -> None:
         self.publication = publication
         self.store = store
+        self.publication_path = store.latest_path
         self.final_models = None
         self.distributed = distributed
         self.random_state = random_state
@@ -282,6 +285,8 @@ class CheckpointService:
             return path
 
         written = on_writer(self.distributed, publish)
+        # A resumed run publishes from the selected input until a new save.
+        self.publication_path = self.store.latest_path
         return written if self.distributed.rank == 0 else None
 
 

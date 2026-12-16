@@ -26,7 +26,9 @@ def _phase_update_budget(config, parts, phase):
     for epoch in range(1, phase.budget.epochs + 1):
         pending = None
         streams = [repeat(dataset, count) for dataset, count in sources]
-        for batch, dataset in enumerate(scheduler.iter_epoch(epoch, streams), 1):
+        # During checkpoint planning only rank zero may be simulating the epoch.
+        order = scheduler.iter_epoch(epoch, streams, synchronize=False)
+        for batch, dataset in enumerate(order, 1):
             update = phase.batch_update(
                 pending,
                 dataset,

@@ -14,7 +14,7 @@ Values passed on the command line override the YAML before validation.
 
 | Flag | Overrides / Action |
 | :--- | :--- |
-| `--seed` | Integer run seed, or `random` to resolve a fresh seed once. Affects `between_sequence` split assignment. |
+| `--seed` | Integer run seed, or `random` to draw a fresh seed for each new build. Affects `between_sequence` split assignment. |
 | `--preprocessing-data-path` | Overrides `preprocessing_data_path`. For `import_sequences` and `prepare_policy`, replaces the configured source location while preserving feature bindings. A committed sequence manifest supplies its own encoding and episode boundaries. |
 | `--storage` | Select `windows` or `indexed` for supervised preparation. |
 | `--output-path` | Override the destination of the selected operation. |
@@ -191,6 +191,12 @@ indexes remains readable through a worker-local scan.
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
 | `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
 
+With `metadata_config_path`, files and folders can use a subset of the fitted
+features. Set `selected_columns` for temporal features and
+`static_categorical_columns` or `static_real_columns` for static features.
+Both storage formats reject new static features to preserve the fitted category
+IDs. To fit a new vocabulary, omit `metadata_config_path`.
+
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns
 so that a later training run can select any one of them. The values are stored
@@ -283,7 +289,7 @@ PT output.
 
 | Field | Type | Mandatory | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `run.reproducibility.seed` | `int` | No | `1010` | Random seed for reproducibility. |
+| `run.reproducibility.seed` | `int` or `random` | No | `1010` | With `random`, preprocessing records the chosen integer in the run receipt. Reusing an existing dataset preserves its seed and splits. |
 | `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Depth preprocessing supports multi-file CSV and Parquet inputs and uncapped single Parquet files with multiple row groups. |
 | `batches_per_file` | `int` | No | `1024` | Buffer flush threshold per split. For flat input, counts sequence-window groups in PT and Parquet output (including merged output); a byte limit can flush earlier. For depth input, counts windows in PT output. |
 | `process_by_file` | `bool` | No | `true` | Memory optimization. If `true`, processes one input file at a time. |
@@ -724,8 +730,9 @@ Omitting `window_stride` or setting it to `null` uses the training split’s win
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
 policy training. Assignment uses sequence IDs. For raw tables it keeps matching recorded rows
 (including item positions and selected static values) and explicit collection groups
-together, including transitive matches. Identity fields and `__collection` are
-excluded from the content comparison.
+together, including transitive matches. When preprocessing uses external images or
+videos, a content match also requires identical file bytes and frame timing.
+Identity fields and `__collection` are excluded from the content comparison.
 Given the same records, eligible IDs, fractions and seed, each mode fits its features
 on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.
@@ -781,7 +788,14 @@ metadata_config_path: data/events-indexed/dataset.json
 output_path: data/new-events-indexed
 ```
 
-Pass `static_data_path` for static columns used by the fitted contract and supply media locations for external images. A structured rollout can supply a preconditioning image in its recorded static table. Preparation reads the selected fields and writes a static table only when the prediction dataset uses it.
+With `model_path`, supply `static_data_path` when the model uses static
+conditioning inputs. You can omit static prediction labels, including the
+entire table if it only contains labels. With `metadata_config_path` alone,
+preparation keeps the fitted static fields you supply. Inference checks for
+required inputs when you select a model.
+
+Supply media locations for external images. A structured rollout can supply a
+preconditioning image in its recorded static table.
 Use `passthrough_columns` for auxiliary policy inputs such as a desired-return
 column that is absent from the training feature metadata.
 You can point `preprocessing_data_path` at a rollout manifest and reuse the same

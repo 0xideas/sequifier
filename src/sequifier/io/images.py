@@ -290,6 +290,8 @@ def _source_frame_times(
 class ImageStore:
     """Worker-local media lookup with a bounded decoded-frame cache."""
 
+    MAX_CACHED_FRAMES = 128
+
     def __init__(
         self,
         sources: dict[str, ImageSourceConfig],
@@ -416,7 +418,7 @@ class ImageStore:
     ) -> None:
         self.cache[key] = tensor
         self.cache.move_to_end(key)
-        if len(self.cache) > 128:
+        if len(self.cache) > self.MAX_CACHED_FRAMES:
             self.cache.popitem(last=False)
 
     def _video_index(self, path: Path) -> _VideoIndex | None:

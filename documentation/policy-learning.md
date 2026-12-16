@@ -96,6 +96,12 @@ windows are constructed on demand. `import_sequences` exports a canonical raw
 Parquet observation table and its manifest. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
+Imitation learning and IQL require disjoint training and evaluation `sequenceId`
+and `groupId` values across explicit sources and generated partitions. Sequifier
+also rejects duplicate raw episodes across sources and indexed evaluation
+episodes used to fit the frozen metadata. Use a shared `groupId` for related
+episodes stored under different manifests.
+
 Set `sampling_order: global` on a `policy_imitation` phase to shuffle training
 examples across episodes without replacement each epoch. Each example is a
 decision or a causal window, depending on the training view. The default,
@@ -155,6 +161,18 @@ A preference manifest declares `format: sequifier.preference-pairs` and
 `pairs`. Each pair has `pair_id`, `context_id`, optional `group_id`, and
 `chosen`/`rejected` spans `{source, episode_id, start, end}`. Bounds are zero-based,
 start-inclusive/end-exclusive within loaded episode rows. Each span must resolve to one eligible episode in its source. Rewards do not imply preferences.
+
+The chosen and rejected branches must present the same input history at the
+first scored decision. Sequifier compares the policy's context window, including
+static inputs, masks and configured action feedback. It excludes return-to-go
+labels because the two branches can have different future rewards.
+
+Generated preference partitions keep pairs together when they share a
+`context_id`, a declared group, a sequence on either branch or duplicate raw
+episode content. These links are transitive. Even disjoint spans of the same
+episode stay together because fitting uses the episode and each decision can
+depend on earlier rows. Explicit training and evaluation views must also keep
+these groups separate.
 
 DPO minimizes `-logsigmoid(beta * ((s_actor_chosen-s_actor_rejected) -
 (s_ref_chosen-s_ref_rejected)))`, where each score sums valid decision log likelihoods.

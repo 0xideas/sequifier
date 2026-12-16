@@ -68,6 +68,24 @@ def preparation_metadata(config):
     metadata = interface.preprocessing_metadata(
         model.execution.interface_storage[model.interface_name], raw=True
     )
+    if config.operation == "prepare_inference" and (
+        labels := set(interface.static_target_columns)
+    ):
+        # Exclude readout labels from both the static table and the pool of
+        # temporal features. Inference decodes them with the model's vocabulary.
+        columns = [name for name in metadata.column_data_types if name not in labels]
+        features = metadata.select_features(
+            columns, metadata.image_sources, metadata.preconditioning_image is not None
+        )
+        metadata = metadata.model_copy(
+            update={
+                **features.feature_values(),
+                **metadata.raw_input_contract(columns),
+                "static_columns": [
+                    name for name in metadata.static_columns if name not in labels
+                ],
+            }
+        )
     return metadata, (path, *model.external_files)
 
 
@@ -155,6 +173,15 @@ def _prepare_inference(
         arrivals = projection.apply(scan_tables(projection.paths))
         static_path = static_path or recorded_static
     recorded_manifest = None if configured_static else manifest
+    if static_columns and getattr(config, "metadata_config_path", None):
+        # Dataset metadata alone has no input/target roles. As for temporal
+        # features, retain the supplied fields and validate inputs at model binding.
+        available_static = (
+            scan_static((Path(static_path),), recorded_manifest).collect_schema()
+            if static_path is not None
+            else {}
+        )
+        static_columns = [name for name in static_columns if name in available_static]
     if static_columns and static_path is None:
         raise ValueError(
             "Raw inference with static model inputs requires a static data table"

@@ -114,7 +114,7 @@ def export_paths_by_selection(config, selections):
 
 
 def _previous_exports(config):
-    """Only retire alternatives from the same publication owner."""
+    """Only retire models, graphs and external tensors from the same owner."""
     from sequifier.planning.artifacts import ProjectFiles
     from sequifier.planning.catalog import current_receipt
 
@@ -126,19 +126,33 @@ def _previous_exports(config):
         == (config._command_identity or {}).get("config_path")
         and project.path(report["model_path"]) == Path(config.outputs.model_path)
     ):
-        return {project.path(name) for name in report["exports"]}
+        owned = {project.path(name) for name in report["exports"]}
+        for files in report["computation"]["external_files"].values():
+            owned.update(project.path(name) for name in files)
+        return owned
     return set()
 
 
+def _validate_graph_directory(destination, owned):
+    if destination.is_symlink():
+        raise FileExistsError(f"Model export directory is a symlink: {destination}")
+    if not destination.exists():
+        return
+    if not owned or not destination.is_dir():
+        raise FileExistsError(f"Unowned model export directory: {destination}")
+    # Graphs and their tensor files are published as a flat directory.
+    for path in destination.iterdir():
+        if path not in owned or path.is_symlink() or not path.is_file():
+            raise FileExistsError(f"Unowned model export entry: {path}")
+
+
 @contextmanager
-def export_set(config, *, replace=False):
+def export_set(destination, owned):
     """Replace the graph directory once all configured members are ready."""
     from sequifier.io.atomic import publish_directory
     from sequifier.planning.ownership import output_directory
 
-    destination = model_export_directory(config)
-    if destination.exists() and not replace:
-        raise FileExistsError(destination)
+    _validate_graph_directory(destination, owned)
     output_directory(destination.parent)
     with TemporaryDirectory(
         prefix=f".{destination.name}-", dir=destination.parent
@@ -146,8 +160,10 @@ def export_set(config, *, replace=False):
         stage = Path(work) / "exports"
         stage.mkdir()
         yield stage
+        # Tracing can take a while. Check again before retiring the old tree.
+        _validate_graph_directory(destination, owned)
         if any(stage.iterdir()):
-            publish_directory(stage, destination, replace=replace)
+            publish_directory(stage, destination, replace=bool(owned))
         elif destination.exists():
             destination.rename(Path(work) / "retired")
 
@@ -212,7 +228,6 @@ def publish_exports(
     canonical=True,
     portable=True,
     optional=True,
-    replace=False,
 ):
     """Publish each distinct state once, with the canonical PT written last."""
     destinations = {}
@@ -225,8 +240,8 @@ def publish_exports(
     if graph_directory.exists() or any(path.exists() for path in alternatives):
         previous = _previous_exports(config)
     if portable:
-        for path in alternatives.intersection(destinations):
-            if path.exists() and path not in previous and not replace:
+        for path in alternatives.intersection(destinations.keys() | previous):
+            if path.is_symlink() or (path.exists() and path not in previous):
                 raise FileExistsError(path)
 
     groups = {}
@@ -236,13 +251,12 @@ def publish_exports(
             enabled = canonical if path == model_path else portable
         if enabled:
             groups.setdefault(target.selection, []).append((path, target))
+    owned_graphs = {path for path in previous if path.parent == graph_directory}
     stage_graphs = optional and (
-        graph_directory.exists() or any(path.suffix == ".onnx" for path in destinations)
+        bool(owned_graphs) or any(path.suffix == ".onnx" for path in destinations)
     )
     publication = (
-        export_set(config, replace=replace or bool(previous))
-        if stage_graphs
-        else nullcontext(None)
+        export_set(graph_directory, owned_graphs) if stage_graphs else nullcontext(None)
     )
     models = {}
     with publication as directory:

@@ -808,9 +808,6 @@ def preprocess_depth(owner, selected_columns):
         *config.indexed_passthrough,
     }
     columns = [c for c in selected_columns or [] if c not in reserved_columns]
-    validate_declared_column_roles(
-        columns, config.categorical_columns, config.real_columns
-    )
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
     schema_types = None
     required: list[str] = []
@@ -871,6 +868,9 @@ def preprocess_depth(owner, selected_columns):
     owner.has_sample_positions = bool(configured_curriculum_columns)
     if not schema_types:
         raise ValueError("Depth preprocessing source is empty")
+    validate_declared_column_roles(
+        columns, config.categorical_columns, config.real_columns
+    )
 
     # The first pass audits every source item, including the part after max_rows.
     # Distinct keys in each file must increase; the merge rejects cross-file duplicates.

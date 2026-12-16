@@ -4,6 +4,7 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+from sequifier.config.naming import resolve_run_seed
 from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
     PrepareInferenceConfig,
@@ -294,7 +295,7 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
         details.append(
             "dataset.json, items-*.parquet and optional static or media files"
         )
-    if windows:
+    if windows and isinstance(config, PreprocessorModel):
         details.append("metadata.json and optional static or media files")
         details.append(
             "Split files "
@@ -483,6 +484,14 @@ def reconcile(
                 recorded=[dest] if saved.get("outputs") else [],
             )
             return
+        # The CLI binds "random" to a placeholder during planning. Programmatic
+        # requests already drew their seed when the configuration was validated.
+        if (
+            authored is not None
+            and reproducibility is not None
+            and settings["effective"]["run"]["reproducibility"]["seed"] == "random"
+        ):
+            reproducibility.seed = resolve_run_seed("random")
         record = {
             "format": RECEIPT_FORMAT,
             "stage": "preprocess",
@@ -492,12 +501,9 @@ def reconcile(
             "seed": reproducibility.seed if reproducibility else None,
             "inputs": inputs,
         }
-        if decision.warnings and saved:
-            record["settings"] = saved["settings"]
-        else:
-            record["settings"]["resolved"] = portable_settings(
-                config.model_dump(mode="json"), project
-            )
+        record["settings"]["resolved"] = portable_settings(
+            config.model_dump(mode="json"), project
+        )
         replace_publication(config, execute, dest, inputs)
         if directory:
             metadata = dest / ("metadata.json" if windows else "dataset.json")

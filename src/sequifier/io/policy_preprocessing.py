@@ -30,7 +30,7 @@ from sequifier.io.window_placement import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
-from sequifier.trajectory.row_layout import TrajectoryRowLayout
+from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table
 from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS
 
@@ -109,6 +109,22 @@ class PolicyFit:
         )
         return cast_episode_table(table, schema)
 
+    def cast_inputs(self, rows, discretization=None):
+        if not self.types:
+            return rows
+        # Integer action dtypes apply to encoded IDs. The binding defines the labels.
+        labels = set(self.actions + self.feedback).intersection(
+            self.rules.categorical or ()
+        )
+        columns = [name for name in rows.columns if name not in labels]
+        return cast_input_columns(rows, columns, self.types, discretization)
+
+    def feature_schema(self, schema, discretization=None):
+        rows = _action_features(
+            pl.from_arrow(schema.empty_table()), self.policy, self.layout.actions
+        )
+        return self.cast_inputs(rows, discretization).schema
+
     def observe(self, table, audit):
         length = audit.usable + 1
         if not self.all_data and audit.assigned is None:
@@ -153,15 +169,7 @@ class PolicyFit:
                 feature = feature.drop_nulls()
                 if feature.is_empty():
                     continue
-                features_fit.observe(
-                    cast_input_columns(
-                        feature,
-                        [name],
-                        {name: self.types[name]} if name in self.types else None,
-                    ),
-                    [name],
-                    self.rules,
-                )
+                features_fit.observe(self.cast_inputs(feature), [name], self.rules)
         return features_fit
 
     def __call__(self, source, audit):
@@ -207,8 +215,9 @@ class AuditEpisode:
             for field in (REWARD_COLUMN, *TRANSITION_FLAGS)
             if table[field].null_count < len(table)
         }
-        if any(episode.observation_masks):
-            retained.add(self.fit.layout.mask_column)
+        mask_column = self.fit.layout.mask_column
+        if mask_column is not None and any(episode.observation_masks):
+            retained.add(mask_column)
         audit = EpisodeAudit(ordinal, record, usable, bounds, retained)
         summary = (
             self.fit.observe(table, audit)
@@ -267,11 +276,25 @@ class EncodeEpisode:
                 ),
             )
             rows = rows.hstack(extra)
+        # Replay needs the executed values before normalization or Float32 rounding.
+        executed = [
+            pl.col(column).alias(name)
+            for name, column in fit.layout.actions.items()
+            if fit.policy.actions[name].type == "real"
+            and (
+                self.transforms[column].statistics is not None
+                or self.transforms[column].output_dtype != pl.Float64
+            )
+        ]
+        if executed:
+            aux = pl.col(ACTION_METADATA).struct.field("*")
+            rows = rows.with_columns(pl.struct(aux, *executed).alias(ACTION_METADATA))
         rows = rows.with_columns(
             pl.col(name).fill_null(value)
             for name, value in fit.policy.initial_inputs.items()
             if name in fit.actions + fit.feedback
         )
+        rows = fit.cast_inputs(rows, self.fitted.discretization)
         rows = rows.with_columns(
             _encoded_observation(rows, name, fit.layouts, transform)
             for name, transform in self.transforms.items()

@@ -33,7 +33,8 @@ def computation(record, destination, project):
     if stage == "train":
         config_files = record["settings"].get("config_files", {})
         saved = record["computation"]
-        outputs = {**outputs, **saved["checkpoint"]}
+        if record["checkpoint_path"] not in inputs:
+            outputs = {**outputs, **saved["checkpoint"]}
         output_roles = dict.fromkeys(record["exports"], "model export")
         output_roles.update({p["model_path"]: "phase model" for p in record["phases"]})
         if record["checkpoint_path"]:

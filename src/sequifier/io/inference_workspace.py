@@ -1,5 +1,6 @@
 """Destination-scoped execution and publication for the inference command."""
 
+import json
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -19,6 +20,7 @@ from sequifier.planning.artifacts import (
     ProjectFiles,
     brief,
     compare_settings,
+    differences,
     settings_snapshot,
 )
 from sequifier.planning.catalog import current_receipt, input_changes, publish
@@ -74,8 +76,37 @@ def _finished_output_error(path):
     )
 
 
-def table_members(directory, extension):
-    return sorted(p for p in Path(directory).glob(f"*.{extension}") if p.is_file())
+def prepared_table_shards(directory, extension):
+    """Resolve the same ordered split inventory for planning and execution."""
+    from sequifier.io.folder_dataset import folder_shards
+
+    directory = Path(directory)
+    manifest = directory / "metadata.json"
+    metadata = json.loads(manifest.read_bytes())
+    entries = metadata.get("batch_files")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{manifest}: expected a non-empty batch_files inventory")
+
+    shards = {}
+    for entry in folder_shards(directory, metadata):
+        path = directory / entry["path"]
+        if path.suffix != f".{extension}":
+            raise ValueError(f"{path}: expected a shard with read_format={extension!r}")
+        if path in shards:
+            raise ValueError(f"{manifest}: duplicate prepared shard {path}")
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing prepared inference shard: {path}")
+        samples = entry.get("samples")
+        if not isinstance(samples, int) or samples < 0:
+            raise ValueError(f"{manifest}: invalid sample count for {path}")
+        shards[path] = samples
+    total = sum(shards.values())
+    if "total_samples" in metadata and total != metadata["total_samples"]:
+        raise ValueError(
+            f"{manifest}: batch_files declare {total} windows, "
+            f"but total_samples is {metadata['total_samples']}"
+        )
+    return metadata, shards
 
 
 def observed_inputs(project, record):
@@ -114,9 +145,9 @@ def observed_inputs(project, record):
 
             paths.extend(media_files(str(path), str(project.root)))
         else:
-            paths.extend(table_members(path, selection["format"]))
-            if selection["format"] == "pt" and (path / "metadata.json").is_file():
-                paths.append(path / "metadata.json")
+            _, shards = prepared_table_shards(path, selection["format"])
+            paths.append(path / "metadata.json")
+            paths.extend(shards)
     return project.require(paths)
 
 
@@ -155,9 +186,14 @@ class InferenceWorkspace:
             )
         return self.work / f"output-{len(self.outputs)}"
 
-    def publish_tables(self, replace):
+    def publish_tables(self, primary, replace):
         from sequifier.io.atomic import publish_directory
 
+        if primary not in self.outputs:
+            raise ValueError(f"Inference did not produce its primary table: {primary}")
+        for path, staged in self.outputs.items():
+            if not staged.is_file() or not staged.stat().st_size:
+                raise ValueError(f"Missing or empty inference table: {path}")
         for root, staged in self.table_sets.items():
             publish_directory(staged, root, replace=replace)
 
@@ -183,6 +219,9 @@ class InferenceWorkspace:
             _remove_rollout_members(installed, root)
             raise
         published([primary, *members])
+        if not replace:
+            # Drop the staging link before recording the committed manifest's ctime.
+            manifest.unlink()
         if previous:
             obsolete = {
                 self.project.path(name) for name in previous["outputs"]
@@ -274,6 +313,7 @@ def inference_workspace(
     settings = _settings(request, authored, project)
     reason = "no previous execution"
     warnings = ()
+    inputs = None
     if previous and preview:
         from sequifier.config.command_ownership import bind_request_seed
         from sequifier.config.inference_request import REQUESTS
@@ -290,13 +330,21 @@ def inference_workspace(
 
         reason, warnings = compare_settings(previous["settings"], settings, replay)
         if not reason:
-            changes = input_changes(
-                project, previous["inputs"], observed_inputs(project, previous)
-            )
+            inputs = observed_inputs(project, previous)
+            changes = input_changes(project, previous["inputs"], inputs)
             if changes:
                 reason = f"input changed: {brief(changes)}"
-        reason = reason or "explicit inference invocation"
-    decision = Decision("run " + request.task, reason, warnings=warnings)
+        if lineage and not replace and not reason:
+            outputs = previous["outputs"]
+            # A complete publication must also have recorded the primary result.
+            current = project.inventory([primary, *outputs])
+            if changes := differences(outputs, current):
+                reason = f"output missing or changed: {brief(changes)}"
+    decision = Decision(
+        "run " + request.task,
+        reason or "explicit inference invocation",
+        warnings=warnings,
+    )
     if replace and existing:
         decision = Decision(
             "replace", f"replace outputs owned by {config_path} and run inference"
@@ -330,16 +378,11 @@ def inference_workspace(
             destination=primary,
             declared=declared,
         )
-        if (
-            previous
-            and existing
-            and not replace
-            and reason == "explicit inference invocation"
-        ):
+        if previous and existing and not replace and not reason:
             decision = Decision("skip", warnings=warnings)
-        if previous and "bindings" in previous:
+        if inputs is None and previous and "bindings" in previous:
             inputs = observed_inputs(project, previous)
-        else:
+        if inputs is None:
             from sequifier.config.infer_config import _resolve_inference_request
 
             config = _resolve_inference_request(request, config_path)
@@ -389,7 +432,7 @@ def inference_workspace(
                 if manifest:
                     work.publish_rollout(manifest, previous, replace)
                 else:
-                    work.publish_tables(replace)
+                    work.publish_tables(primary, replace)
                 record["outputs"] = project.inventory(work.outputs)
                 publish(project.root, key, primary, record)
             finally:
@@ -530,103 +573,27 @@ def probability_table(columns, probabilities):
 
 
 @contextmanager
-def _parquet_writer(path):
-    import pyarrow.parquet as pq
-
-    with ExitStack() as stack:
-        writer = None
-
-        def append(frame):
-            nonlocal writer
-            table = frame.to_arrow()
-            if writer is None:
-                writer = stack.enter_context(
-                    pq.ParquetWriter(path, table.schema, compression="zstd")
-                )
-            writer.write_table(table)
-
-        yield append
-
-
-@contextmanager
 def inference_table_writer(path, write_format):
     """Append frames to a staged output, publishing only on successful close."""
-    with inference_output(path) as staged:
-        if write_format == "csv":
-            with open(staged, "wb") as stream:
-
-                def append(frame):
-                    frame.write_csv(stream, include_header=stream.tell() == 0)
-
-                yield append
-        else:
-            with _parquet_writer(staged) as append:
-                yield append
-
-
-def _redundant_window_columns(rows):
-    """Choose one minimal key across all parts, preferring the stored window ID."""
-    import polars as pl
-
-    base = ["sequenceId", "itemPosition"]
-    candidates = [[], ["subsequenceId"]]
-    if "windowStartOffset" in rows.collect_schema():
-        candidates.extend(
-            [["windowStartOffset"], ["subsequenceId", "windowStartOffset"]]
-        )
-
-    # The first key with as many distinct values as the full key loses no identity.
-    counts = (
-        rows.select(
-            pl.struct(base + extra).n_unique().alias(str(index))
-            for index, extra in enumerate(candidates)
-        )
-        .collect(engine="streaming")
-        .row(0)
-    )
-    keep = candidates[counts.index(counts[-1])]
-    return set(candidates[-1]).difference(keep)
-
-
-@contextmanager
-def prediction_table_writers(write_format):
-    """Stage only potentially overlapping windows until the last part is known."""
-    from shutil import move
-    from tempfile import TemporaryDirectory
-
-    import polars as pl
     import pyarrow.parquet as pq
 
-    parts = {}
-    directory = None
-    with ExitStack() as stack:
+    destination = inference_output(path)
+    with destination as staged, ExitStack() as stack:
+        if write_format == "csv":
+            stream = stack.enter_context(open(staged, "wb"))
 
-        def open_part(path, frame):
-            nonlocal directory
-            if "subsequenceId" not in frame.columns:
-                return inference_table_writer(path, write_format)
-            if directory is None:
-                work = _active.get()
-                directory = stack.enter_context(
-                    TemporaryDirectory(dir=work.work if work else None)
-                )
-            parts[path] = Path(directory) / f"{len(parts)}.parquet"
-            return _parquet_writer(parts[path])
+            def append(frame):
+                frame.write_csv(stream, include_header=stream.tell() == 0)
+        else:
+            writer = None
 
-        yield open_part
-        if not parts:
-            return
+            def append(frame):
+                nonlocal writer
+                table = frame.to_arrow()
+                if writer is None:
+                    writer = stack.enter_context(
+                        pq.ParquetWriter(staged, table.schema, compression="zstd")
+                    )
+                writer.write_table(table)
 
-        drop = _redundant_window_columns(pl.scan_parquet(list(parts.values())))
-        for path, staged in parts.items():
-            if write_format == "parquet" and not drop:
-                with inference_output(path) as output:
-                    move(staged, output)
-                continue
-            with (
-                pq.ParquetFile(staged) as source,
-                inference_table_writer(path, write_format) as append,
-            ):
-                columns = [c for c in source.schema_arrow.names if c not in drop]
-                for batch in source.iter_batches(columns=columns):
-                    append(pl.from_arrow(batch))
+        yield append

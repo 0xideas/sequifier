@@ -125,7 +125,8 @@ class JointTargetsReadout(nn.Module):
         )
 
     def forward(self, x, targets):
-        memory = x.reshape(-1, self.support, self.width)
+        memory = cast_floating_to_module_dtype(x, self.decoder)
+        memory = memory.reshape(-1, self.support, self.width)
         queries = self.queries.to(memory.dtype).expand(memory.shape[0], -1, -1)
         hidden = self.decoder(queries, memory).reshape(
             *x.shape[:-1], len(self.queries), self.width

@@ -191,7 +191,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                         "update_seconds": update_seconds,
                     }
                 )
-                del buffer, scores
+                del buffer, trajectories, details, scores
 
             def training_metrics():
                 record.update(image_cache_statistics(actor, context.reference))
@@ -216,6 +216,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     **(sequences.checkpoint() if sequences is not None else {}),
                 ),
             )
+            del lengths, cutoffs, tokens
             logger.debug(
                 "GRPO iteration {}: {} steps, collection {:.2f}s ({:.1f} steps/s), "
                 "update {:.2f}s",

@@ -25,6 +25,11 @@ only one file. Every configured graph uses the same rule, for example
 `weather.exports/weather-last-prediction-main.onnx`. The manifest maps
 equivalent roles to the same files.
 
+When replacing or retiring a graph directory, Sequifier checks that the previous
+run report for the same configuration and model path lists every graph and
+external tensor file. Unrelated entries and symlinks block replacement. A
+PT-only update leaves an unrelated graph directory untouched.
+
 ### Recovery and handoff
 
 All three runners write active progress to `<model>-latest.pt`. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner's recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A compatible successor can carry the best candidate even across an optimizer reset. Exact recovery preserves the last update's optimizer and weights together. A historical best needs only its weights, metric and origin.
@@ -73,6 +78,12 @@ checkpoints:
 Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase's batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use `checkpoints.keep.iterations`, for example `[25, 100]`, to keep completed policy transactions. Early stopping can end a phase before a requested position.
 
 Select a retained file or an intermediate handoff with `run.recovery.resume.checkpoint_path` and `policy: required`. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with `--replace` preserves checkpoint history. A pin during collection or a handoff that can restart a consumer keeps the whole collection, including any parts needed by alternate replays. A pin before the producer starts does not by itself keep that producer’s rows. An explicit `sequifier purge` removes owned outputs, including retained checkpoints, while respecting other live users of a collection.
+
+If publication was interrupted after the final checkpoint, you can select a
+backup of that checkpoint to finish publication. When no training remains,
+Sequifier reads the selected file and leaves the rolling checkpoint untouched.
+The run manifest points to the selected file. Keep it available for later
+re-export or plan extension.
 
 The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.
 
@@ -249,17 +260,29 @@ position 7 predicts the target at position 8. BERT predictions use the
 reconstructed item's position. Embeddings use numbered vector columns and
 label the input position, or the target position on a prediction-aligned split.
 
-When several forecast or embedding windows emit the same item, Sequifier
-keeps the smallest set of extra columns that distinguishes their rows.
-`subsequenceId` identifies the stored window. `windowStartOffset` identifies
-the start of the model input within that window. If either column alone
-suffices, Sequifier keeps `subsequenceId`. Every part of a run has the same
-columns, even when the overlap spans parts. Rows stay in their original order.
+Sequifier chooses forecast and embedding identifiers from the window settings
+before writing any rows. Every part has the same columns, even for short
+sequences where the configured windows never overlap. Rows stay in their
+original order.
+
+| Window placement | Identifiers beyond `sequenceId` and `itemPosition` |
+| --- | --- |
+| Prediction-aligned split or fresh right-edge prediction | None |
+| Fresh observed positions | `subsequenceId` when a window emits more positions than the stride (default `context_length`) |
+| Unaligned prepared split | `subsequenceId` when a window emits multiple positions or `input.window_stride` fits multiple model windows inside a stored window |
+| Autoregressive generation from a single prepared CSV or Parquet file | No `subsequenceId`, since only the first stored window seeds each sequence |
+
+For prepared inputs, `windowStartOffset` also identifies the model input start
+within a stored window when multiple starts fit and their stride is shorter
+than the number of emitted positions. This count is `generation_steps` for
+autoregression and `prediction_length` otherwise. Unaligned preprocessing
+can place stored windows just one item apart to cover the end of a sequence.
 
 With `output.output_probabilities` enabled, each categorical target has a
 separate table under
 `outputs/predictions/<model>/probabilities/<target>/part-NNN.<format>`.
-Columns are decoded class labels. For a categorical policy, sum the logs of
+Columns use class labels by default. Forecasts with `output.decode_categories: false`
+use global category IDs in decoder order. For a categorical policy, sum the logs of
 the selected actions' conditional probabilities to recover the joint log
 probability. Policies with any real action also write `action_log_probability`
 in the prediction table to include the continuous density terms.

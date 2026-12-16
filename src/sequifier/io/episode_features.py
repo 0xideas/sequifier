@@ -31,7 +31,7 @@ class EpisodeFeatures:
         self.lengths = (
             lengths
             if lengths is not None
-            else [episodes.metadata(i).length for i in range(len(episodes))]
+            else [episodes.metadata(i).eligible_length for i in range(len(episodes))]
         )
         self.selection = [
             [episodes.metadata(i).episode_id, episodes.metadata(i).sequence_id, length]
@@ -102,6 +102,11 @@ class EpisodeFeatures:
 
         self._features_validated = True
 
+    def _episode_returns(self, episode, length):
+        if self.config.return_conditioned:
+            return return_labels(episode, length, self.config.returns.gamma)
+        return None
+
     def validate_normalization(self, interface):
         """Check fitted transforms at the input columns' stored precision."""
         statistics = interface.selected_columns_statistics
@@ -112,14 +117,16 @@ class EpisodeFeatures:
 
         view = PolicyWindowView(self.config)
         for episode, length in zip(self.episodes, self.lengths):
-            for step in range(length):
-                try:
-                    inputs = view.episode_inputs(episode, step, None)
+            step = 0
+            try:
+                returns = self._episode_returns(episode, length)
+                for step in range(length):
+                    inputs = view.episode_inputs(episode, step, returns)
                     checked_policy_features(inputs, interface)
-                except ValueError as error:
-                    raise ValueError(
-                        f"episode {episode.episode_id}, item {episode.first_position + step}: {error}"
-                    ) from error
+            except ValueError as error:
+                raise ValueError(
+                    f"episode {episode.episode_id}, item {episode.first_position + step}: {error}"
+                ) from error
         self._validated_statistics = deepcopy(signature)
 
     def normalization_statistics(self):

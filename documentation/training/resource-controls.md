@@ -70,6 +70,12 @@ Supervised phases can select FP16 autocast with an FP16 linear dtype.
 mixed plan load the handed-off weights at their standard parameter precision. MPS autocast requires macOS 14
 or newer and uses BF16. Backward runs outside autocast.
 
+For `joint_targets`, the `linear` and `decoder` projections must use the same
+dtype. Choose `float16`, `bfloat16`, `float32` or `float64`. The `decoder` dtype
+defaults to `linear`. The `norm` dtype must match the projections, except that
+FP16 and BF16 projections can also use FP32 normalization. Both `linear` and
+`norm` default to `float32`.
+
 FP16 autocast with FP32 optimizer parameters enables gradient scaling. Explicit
 FP16 parameters retain the existing unscaled update protocol. The scaler is
 persisted/restored with native recovery. FSDP uses its sharded mixed-precision

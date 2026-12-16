@@ -93,7 +93,7 @@ def _comparable_value(field: str, value: Any) -> Any:
 
 
 def bind_indexed_input_resources(
-    metadata: DatasetMetadata, stored: DatasetMetadata
+    metadata: DatasetMetadata, stored: DatasetMetadata, *, static_inputs: list[str]
 ) -> DatasetMetadata:
     """Use the selected feature layout and the input dataset's local resources."""
     kind = dataset_tensor_kind(metadata.depth_layouts)
@@ -105,7 +105,7 @@ def bind_indexed_input_resources(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
             "static_features_path": stored.static_features_path
-            if metadata.static_columns
+            if static_inputs
             or (stored.indexed_inline_media and metadata.preconditioning_image)
             else None,
         }
@@ -254,9 +254,7 @@ def _model_input(config, source: InferenceMetadataSource):
         source.storage, raw=layout != "stored"
     )
     if view is not None:
-        source.validate(
-            view.metadata(), layout, prediction=view.view["view"] == "predict"
-        )
+        source.validate(view.metadata(), layout, prediction=True)
     return metadata, view, layout
 
 
@@ -292,7 +290,15 @@ def _assert_folder_metadata_matches(
             "its category and normalization meanings."
         )
 
-    fields = selection.columns, selection.images, selection.use_prefix
+    # Validate labels when supplied. A target that also feeds the model is
+    # still required, as are all static conditioning features.
+    required = set(selection.inputs) | set(selection.static)
+    columns = [
+        name
+        for name in selection.columns
+        if name in required or name in folder_metadata.column_data_types
+    ]
+    fields = columns, selection.images, selection.use_prefix
     expected = selected_metadata.feature_contract(*fields, raw_inputs=True)
     actual = folder_metadata.feature_contract(*fields, raw_inputs=True)
     mismatches = [key for key, value in expected.items() if actual[key] != value]
@@ -646,14 +652,11 @@ def _resolve_inference_request(public_request, config_path):
 def _metadata_input_path(storage: ResolvedInterfaceStorage, split: str | None) -> str:
     names = storage.split_names
     if not names:
-        raise ValueError("Select input.path; the model records no named splits")
+        raise ValueError("Select input.path because the model records no named splits")
     if split is None:
-        if len(names) == 1:
-            split = names[0]
-        elif "test" in names:
-            split = "test"
-        else:
+        if len(names) != 1:
             raise ValueError(f"Select input.path or a named input.split from {names}")
+        return storage.split_paths[0]
     if split not in names:
         raise ValueError(f"Unknown model split {split!r}; available splits are {names}")
     return storage.split_paths[names.index(split)]
@@ -762,7 +765,7 @@ def _resolve_inference_config(
         )
     )
     media_metadata = bind_indexed_input_resources(
-        metadata, folder_metadata or placement_metadata
+        metadata, folder_metadata or placement_metadata, static_inputs=static_columns
     )
     split_index = (
         normalized_splits.index(normalized_data_path)
@@ -854,6 +857,19 @@ def _resolve_inference_config(
         }
     )
     resolved = ResolvedInferenceConfig.model_validate(values)
+    # Resolve placement before parallel workers release the indexed view.
+    if fresh:
+        resolved._subsequence_spacing = (
+            None if resolved.fresh_right_edge else resolved.fresh_stride
+        )
+    elif (
+        resolved.generation_steps is not None
+        and indexed_view is None
+        and folder_metadata is None
+        and resolved.read_format in ("csv", "parquet")
+    ):
+        # A single tabular file supplies only the first subsequence of each sequence.
+        resolved._subsequence_spacing = None
     resolved._model = model
     resolved._indexed_view = indexed_view
     return resolved
@@ -1000,6 +1016,43 @@ class ResolvedInferenceConfig(
     _static_table: Any = PrivateAttr(default=None)
     _model: ResolvedInferenceModel = PrivateAttr()
     _indexed_view: Any = PrivateAttr(default=None)
+    # Even at the default preprocessing stride, width + 1 items give starts 0, 1.
+    _subsequence_spacing: int | None = PrivateAttr(default=1)
+
+    @property
+    def forward_forecast(self) -> bool:
+        return (
+            self.task == "forecast"
+            and get_objective_class(self.training_objective).forward_looking
+        )
+
+    @property
+    def fresh_right_edge(self) -> bool:
+        if self.fresh_prediction_positions is None:
+            return self.forward_forecast
+        return self.fresh_prediction_positions == "right_edge"
+
+    @property
+    def fresh_stride(self) -> int:
+        return self.window_stride or self.context_length
+
+    @model_validator(mode="after")
+    def validate_forecast_columns(self):
+        layouts = self.dataset_metadata.depth_layouts
+        if self.task != "forecast" or not layouts:
+            return self
+        targets = set(self.target_columns)
+        scalars = targets.difference(layouts.column_to_layout)
+        for name, layout in layouts.items():
+            deep = targets.intersection(layout.columns)
+            if not deep or not scalars:
+                continue
+            if conflicts := scalars.intersection(layout.output_names(deep)):
+                raise ValueError(
+                    f"Depth layout {name!r} conflicts with scalar targets "
+                    f"on output columns {sorted(conflicts)}"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_generation_contract(self):
@@ -1007,10 +1060,7 @@ class ResolvedInferenceConfig(
             return self
         if self.target_offset != 1:
             raise ValueError("Autoregressive generation requires target_offset=1")
-        if (
-            self.task != "forecast"
-            or not get_objective_class(self.training_objective).forward_looking
-        ):
+        if not self.forward_forecast:
             raise ValueError(
                 "Autoregressive generation requires a forward-looking forecast"
             )

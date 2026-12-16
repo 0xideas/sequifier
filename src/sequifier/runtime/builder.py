@@ -16,11 +16,13 @@ from sequifier.artifacts.dependencies import (
     add_backbone_revision,
     supervised_dependencies,
 )
+from sequifier.artifacts.extension import extension_size, pin_extension
 from sequifier.artifacts.phase import CommittedPhases, PhasePublication
 from sequifier.artifacts.reports import completed_run_report
 from sequifier.artifacts.run_checkpoint import (
     RunCheckpointStore,
     checkpoint_path,
+    load_checkpoint_for_plan,
     select_run_checkpoint,
 )
 from sequifier.config.optimizer_config import OptimizerPlan
@@ -36,7 +38,11 @@ from sequifier.runtime.plan import RunIdentity
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.random_state import RandomStateManager
 from sequifier.training.checkpoint_service import CheckpointRestorer, CheckpointService
-from sequifier.training.distributed_strategy import DistributedStrategy, strategy_for
+from sequifier.training.distributed_strategy import (
+    DistributedStrategy,
+    on_writer,
+    strategy_for,
+)
 from sequifier.training.loader_state import LoaderStateService
 from sequifier.training.loss import LossService
 from sequifier.training.metrics_service import MetricsService
@@ -205,6 +211,7 @@ class RunBuilder:
         checkpoint_model_name = log_model_name or config.model_name
         store = RunCheckpointStore(config, checkpoint_model_name)
         destination = store.latest_path
+        extension = None
         if publication.native_resume is not None:
             loaded = restorer.load(
                 destination, config.project_root, envelope=publication.native_resume
@@ -215,13 +222,10 @@ class RunBuilder:
             )
             loaded = None
             if selected is not None:
-                from sequifier.artifacts.extension import load_for_execution
-
-                loaded = restorer.load(
-                    selected,
-                    config.project_root,
-                    envelope=load_for_execution(selected, config, strategy),
-                )
+                envelope = load_checkpoint_for_plan(selected, config.project_root)
+                if extension_size(config, envelope):
+                    extension = envelope
+                loaded = restorer.load(selected, config.project_root, envelope=envelope)
         if (
             loaded is not None
             and identity is not None
@@ -259,6 +263,8 @@ class RunBuilder:
         validate_phase_learning(config, plan, execution.device)
         if loaded is not None:
             restorer.validate_for_restore(loaded, config, dependencies)
+            if extension is not None:
+                pin_extension(config, extension, strategy)
             # Optimizer state uses the parameter order of the saved network.
             interfaces = {
                 name: config.interfaces[name]
@@ -276,23 +282,21 @@ class RunBuilder:
                     or state.phase_commits[-1].result["completion_reason"]
                     == "integration_requested_stop"
                 )
-                same_outputs = (
-                    config.run.export == loaded.checkpoint.training_config.run.export
-                    and config.run.outputs
-                    == loaded.checkpoint.training_config.run.outputs
+                same_destination = (
+                    config.run.outputs == loaded.checkpoint.training_config.run.outputs
                 )
-                if terminal and same_outputs:
-                    done = (
-                        strategy.rank == 0
-                        and completed_run_report(
+                if terminal and same_destination:
+                    done = on_writer(
+                        strategy,
+                        lambda: completed_run_report(
                             config,
-                            destination,
+                            loaded.path,
                             state.run_id,
                             state.phase_commits,
                         )
-                        is not None
+                        is not None,
                     )
-                    if strategy.gather_objects(done)[0]:
+                    if done:
                         return None
         else:
             state = RunState(
@@ -489,6 +493,7 @@ class RunBuilder:
         self._construct_loaders(run)
         if loaded is not None:
             restorer.restore_runtime(loaded, run)
+            run.checkpoints.publication_path = loaded.path
 
         self._warm_up(run)
         if loaded is not None:

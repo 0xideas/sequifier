@@ -15,7 +15,13 @@ from torch.nn.functional import one_hot
 from sequifier.helpers import construct_index_maps
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
-from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
+from sequifier.training.loss import (
+    LossService,
+    PreparedBatch,
+    mixed_readouts,
+    supervised_forward,
+    target_mask,
+)
 from sequifier.training.metrics import class_shares
 from sequifier.training.plan import CompiledSupervisedPhase
 from sequifier.training.runtime import DatasetRuntimeRegistry, build_source_runtime
@@ -102,6 +108,7 @@ class EvaluationService:
             "generation_steps": learning.generation_steps,
             "prediction_length": interface.decoder.prediction_length,
             "target_columns": interface.target_columns,
+            "static_target_columns": getattr(interface, "static_target_columns", ()),
             "target_column_types": interface.target_column_types,
             "target_decoder_ids": interface.target_decoder_ids,
             "target_global_to_decoder": interface.target_global_to_decoder,
@@ -187,6 +194,9 @@ class EvaluationService:
                     source.set_epoch(context.phase_epoch, "validation")
                     dataset = source.dataset
                     targets = list(dataset.interface.target_columns)
+                    static = set(
+                        getattr(dataset.interface, "static_target_columns", ())
+                    )
                     dtype = (
                         torch.float32 if context.device.type == "mps" else torch.float64
                     )
@@ -194,12 +204,16 @@ class EvaluationService:
                         target: torch.zeros((), device=context.device, dtype=dtype)
                         for target in targets
                     }
-                    count = torch.zeros((), device=context.device, dtype=dtype)
+                    count = torch.zeros(
+                        (2,) if mixed_readouts(dataset.interface) else (),
+                        device=context.device,
+                        dtype=dtype,
+                    )
                     baseline_sums = {
                         target: torch.zeros((), device=context.device, dtype=dtype)
                         for target in targets
                     }
-                    baseline_count = torch.zeros((), device=context.device, dtype=dtype)
+                    baseline_count = torch.zeros_like(count)
                     class_counts = {
                         target: torch.zeros(
                             dataset.interface.target_n_classes[target],
@@ -275,37 +289,12 @@ class EvaluationService:
                             sums[target] += value.to(dtype)
                         count += loss.accounting_count.to(dtype)
                         if baseline_accounting is None:
-                            baseline_targets = {
-                                target: dataset.objective.baseline_target_values(
-                                    target, prepared.targets
-                                )
-                                for target in targets
-                            }
-                            baseline_valid_mask = dataset.objective.build_loss_mask(
-                                prepared.metadata
-                            )
-                            baseline_loss_targets, baseline_valid_mask = (
-                                dataset.objective.transform_targets_for_loss(
-                                    baseline_targets, baseline_valid_mask
-                                )
-                            )
-                            baseline_prepared = PreparedBatch(
-                                features=prepared.features,
-                                targets=baseline_targets,
-                                metadata=prepared.metadata,
-                                loss_targets={
-                                    target: dataset.objective.target_values_for_loss(
-                                        target, baseline_loss_targets
-                                    )
-                                    for target in targets
-                                },
-                                loss_valid_mask=baseline_valid_mask,
-                            )
+                            # Reuse the same projected targets and aligned depth masks.
                             baseline = self.loss_service.calculate(
                                 self._baseline_output(
                                     prepared, dataset, output, network
                                 ),
-                                baseline_prepared,
+                                prepared,
                                 dataset,
                                 network,
                             )
@@ -325,14 +314,10 @@ class EvaluationService:
                             raise RuntimeError(
                                 "Prepared validation batch is missing loss targets."
                             )
-                        length = max(value.shape[1] for value in output.logits.values())
-                        if set(dataset.interface.static_target_columns) == set(targets):
-                            valid_mask = valid_mask.any(dim=1, keepdim=True)
                         for target in correct_counts:
                             logits = output.logits[target]
-                            if logits.ndim == 3 and logits.shape[1] == 1 and length > 1:
-                                logits = logits.expand(-1, length, -1)
-                            mask = valid_mask[:, -length:].bool()
+                            length = logits.shape[1]
+                            mask = target_mask(valid_mask, length, target in static)
                             if logits.ndim == 4:
                                 layout = (
                                     dataset.interface.depth_layouts.column_to_layout[
@@ -445,7 +430,7 @@ class EvaluationService:
                         baseline_loss=baseline_total_value,
                         baseline_target_losses=baseline_target_values,
                         class_distributions=distributions,
-                        count=int(global_count.item()),
+                        count=int(global_count.reshape(-1)[0].item()),
                         elapsed_seconds=time.perf_counter() - started,
                     )
         finally:

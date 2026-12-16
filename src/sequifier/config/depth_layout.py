@@ -1,5 +1,6 @@
 """Portable named child-collection layouts and selected-interface signatures."""
 
+from collections.abc import Collection, Iterator
 from typing import Literal
 
 from pydantic import Field, RootModel, model_validator
@@ -19,6 +20,12 @@ class DepthLayoutModel(ConfigModel):
     max_depth_length: int = Field(gt=0)
     position_base: Literal[0, 1] = 0
     allow_gaps: bool = False
+
+    def output_names(self, columns: Collection[str | int]) -> Iterator[str]:
+        """Expand forecast targets or class labels in depth slot order."""
+        for slot in range(self.max_depth_length):
+            for column in columns:
+                yield f"{column}[{slot + self.position_base}]"
 
     @model_validator(mode="after")
     def validate_columns(self):
