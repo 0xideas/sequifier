@@ -3,8 +3,6 @@
 import math
 from dataclasses import dataclass, field
 
-import torch
-
 from sequifier.training.metrics import TOTAL_TARGET, class_shares
 
 
@@ -21,15 +19,10 @@ class MetricAccounting:
         old_total, old_count = self.totals.get(key, (0.0, 0))
         self.totals[key] = old_total + total, old_count + int(count)
 
-    def add_fields(self, metric, fields):
+    def add_fields(self, metric, names, totals, counts):
         """Transfer all fields together, keeping counts in integer precision."""
-        if not fields:
-            return
-        totals, counts = zip(*fields.values(), strict=True)
-        sums = torch.stack(totals)
-        sizes = torch.stack(counts)
         for name, total, count in zip(
-            fields, sums.tolist(), sizes.tolist(), strict=True
+            names, totals.tolist(), counts.tolist(), strict=True
         ):
             self.add(metric, total, count, name)
 

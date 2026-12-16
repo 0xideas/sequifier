@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from sequifier.io.actions import stack_action_fields
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
@@ -217,7 +218,9 @@ class JointActionDistribution:
         # order so that generator streams and conditional decisions are unchanged.
         field = self.plan.shared_real_field
         if deterministic and field is not None:
-            distribution = self._shared_real_distribution(ActionDecision(), field)
+            distribution = self._shared_real_distribution(
+                ActionDecision(), field, self.plan.order
+            )
             values = distribution.mode()
 
             def unpack(tensor):
@@ -230,6 +233,15 @@ class JointActionDistribution:
             )
         decision, _ = self._select(deterministic, generator)
         return decision
+
+    def regression_predictions(self, names):
+        """Return deployed coordinates in loss order, without packing replay data."""
+        field = self.plan.shared_real_field
+        if field is not None:
+            return self._shared_real_distribution(ActionDecision(), field, names).mode()
+        # Conditional actions must see the preceding deployed values.
+        decision = self.select_decision(True, None)
+        return stack_action_fields(decision.values, names)
 
     def select(self, deterministic, generator):
         return self.plan.to_record(self.select_decision(deterministic, generator))
@@ -274,13 +286,22 @@ class JointActionDistribution:
                 raise ValueError(f"{name}: inactive action differs from its point mass")
         if valid is not None:
             active = valid if active is None else active & valid
+        return self._masked_log_prob(
+            distribution,
+            value,
+            decision.latents.get(name),
+            decision.components.get(name),
+            active,
+            valid is not None,
+        )
+
+    @staticmethod
+    def _masked_log_prob(distribution, value, latent, component, active, padded):
         if active is not None:
             value = torch.where(active, value, distribution.mode().detach())
         if isinstance(distribution, RealPredictionDistribution):
-            latent = decision.latents.get(name)
-            component = decision.components.get(name)
             if active is not None:
-                if valid is not None and latent is None:
+                if padded and latent is None:
                     latent = torch.full_like(value, torch.nan)
                 if latent is not None:
                     latent = torch.where(active, latent, distribution.location.detach())
@@ -300,7 +321,7 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
-    def _shared_real_distribution(self, decision, field):
+    def _shared_real_distribution(self, decision, field, names):
         outputs = self.plan.outputs(
             self.decoder,
             self.context,
@@ -309,45 +330,67 @@ class JointActionDistribution:
             decision,
             self.support,
         )
-        locations = []
+        locations = {}
         for name, output in outputs:
             output = self.decoder.resolve_target(name, output)
-            locations.append(self._real_location(name, output, field))
+            locations[name] = self._real_location(name, output, field)
         if field.scale == "model":
             scales = [
                 torch.as_tensor(
                     self.route.prediction_scale(name), device=self.context.device
                 ).reshape(())
-                for name in self.plan.order
+                for name in names
             ]
             scale = torch.stack(scales)
         else:
             scale = field.scale.fixed
         return RealPredictionDistribution(
-            torch.stack(locations, dim=-1), scale, field, validate=self.validate
+            stack_action_fields(locations, names),
+            scale,
+            field,
+            validate=self.validate,
         )
 
-    def _shared_real_log_prob(self, decision, field, details):
-        names = self.plan.order
-        distribution = self._shared_real_distribution(decision, field)
-        values = torch.stack([decision.values[name] for name in names], dim=-1)
+    def _shared_real_parts(self, decision, field, names, valid=None):
+        distribution = self._shared_real_distribution(decision, field, names)
+        values = stack_action_fields(decision.values, names)
         latents = (
-            torch.stack([decision.latents[name] for name in names], dim=-1)
-            if decision.latents
-            else None
+            stack_action_fields(decision.latents, names) if decision.latents else None
         )
         components = (
-            torch.stack([decision.components[name] for name in names], dim=-1)
+            stack_action_fields(decision.components, names)
             if decision.components
             else None
         )
-        parts = distribution.log_prob(values, latent=latents, component=components)
-        if details is not None:
-            details.update(
-                (name, (part, None))
-                for name, part in zip(names, parts.unbind(-1), strict=True)
+        return self._masked_log_prob(
+            distribution, values, latents, components, valid, valid is not None
+        )
+
+    def _shared_field(self, decision):
+        for auxiliary in (decision.latents, decision.components):
+            if auxiliary and auxiliary.keys() != decision.values.keys():
+                return None
+        return self.plan.shared_real_field
+
+    def horizon_log_probs(self, decision, names, valid):
+        """Score padded actions, respecting conditional and autoregressive order."""
+        field = self._shared_field(decision)
+        if field is not None:
+            return self._shared_real_parts(decision, field, names, valid), {}
+
+        masks = dict(zip(names, valid.unbind(-1), strict=True))
+        parts, modes = {}, {}
+        for name, distribution in self.field_distributions(decision):
+            parts[name] = self.field_log_prob(
+                name,
+                distribution,
+                decision,
+                self.active_mask(name, decision),
+                masks[name],
             )
-        return parts.sum(-1).float()
+            if name in self.support:
+                modes[name] = distribution.mode()
+        return stack_action_fields(parts, names), modes
 
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor], *, details=None):
         decision = self._decision(actions)
@@ -358,19 +401,16 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
-        field = self.plan.shared_real_field
-        if (
-            field is not None
-            and (
-                not decision.latents
-                or decision.latents.keys() == decision.values.keys()
-            )
-            and (
-                not decision.components
-                or decision.components.keys() == decision.values.keys()
-            )
-        ):
-            return self._shared_real_log_prob(decision, field, details)
+        field = self._shared_field(decision)
+        if field is not None:
+            names = self.plan.order
+            parts = self._shared_real_parts(decision, field, names)
+            if details is not None:
+                details.update(
+                    (name, (part, None))
+                    for name, part in zip(names, parts.unbind(-1), strict=True)
+                )
+            return parts.sum(-1).float()
         # Validate each recorded value before it enters the next group's input.
         fields = (
             (name, (distribution, self.active_mask(name, decision)))
