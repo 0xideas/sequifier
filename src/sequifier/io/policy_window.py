@@ -2,8 +2,6 @@
 
 from collections.abc import Mapping, Sequence
 
-import torch
-
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
@@ -15,6 +13,7 @@ from sequifier.io.policy_materialization import (
     materialize_histories,
 )
 from sequifier.io.preprocessing import normalize_values
+from sequifier.io.tensors import all_finite
 
 PREVIOUS_ACTION = "__policy_previous_action"
 
@@ -44,10 +43,7 @@ def checked_policy_features(inputs, interface, *, input_encoding=None):
     features = normalize_policy_features(
         inputs, interface, input_encoding=input_encoding
     )
-    if any(
-        tensor.is_floating_point() and not torch.isfinite(tensor).all()
-        for tensor in features.values()
-    ):
+    if not all_finite(t for t in features.values() if t.is_floating_point()):
         raise ValueError("frozen input transforms produced non-finite values")
     return features
 

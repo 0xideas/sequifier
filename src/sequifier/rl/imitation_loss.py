@@ -5,6 +5,7 @@ import torch
 from sequifier.config.policy_plan import ActionHorizon
 from sequifier.io.preprocessing import normalize_values
 from sequifier.training.criteria import unreduced_criterion
+from sequifier.training.metrics import TOTAL_TARGET
 
 
 def horizon_targets(actions, step, sources):
@@ -95,7 +96,7 @@ class ImitationLoss:
             else:
                 valid.append(remaining > offset)
         losses, modes = {}, {}
-        baseline_fields = {}
+        baseline_fields, baseline_metrics = {}, {}
         baseline_available = torch.ones_like(remaining, dtype=torch.bool)
         joint = None
         if self.criterion is None and self.config.horizons is None:
@@ -134,48 +135,50 @@ class ImitationLoss:
                     )
                     baseline_fields[name] = torch.where(available, baseline, 0)
                     baseline_available &= available | ~valid[self.slots[name]]
-                    accounting.add(
-                        "baseline_loss",
+                    baseline_metrics[name] = (
                         baseline_fields[name].sum(),
                         available.sum(),
-                        name,
                     )
-
-        if accounting is not None and baseline_fields.keys() == losses.keys():
-            baseline = self.reduce_horizons(baseline_fields, valid, remaining)
-            accounting.add(
-                "baseline_loss",
-                baseline[baseline_available].sum(),
-                baseline_available.sum(),
-            )
 
         if joint is None:
             joint = self.reduce_horizons(losses, valid, remaining)
 
-        # Report each field over its own valid, active decisions, before objective weights.
         if accounting is None:
             return joint
-        accounting.add(metric, joint.detach().sum(), joint.numel())
+        if baseline_metrics:
+            if baseline_fields.keys() == losses.keys():
+                baseline = self.reduce_horizons(baseline_fields, valid, remaining)
+                baseline_metrics[TOTAL_TARGET] = (
+                    torch.where(baseline_available, baseline, 0).sum(),
+                    baseline_available.sum(),
+                )
+            accounting.add_fields("baseline_loss", baseline_metrics)
+
+        # Field metrics use valid, active decisions before objective weighting.
+        measured = {
+            TOTAL_TARGET: (joint.detach().sum(), remaining.new_full((), joint.numel()))
+        }
+        accuracy, predictions = {}, {}
         for name, loss in losses.items():
             mask = valid[self.slots[name]]
             active = distribution.active_mask(name, expert)
             if active is not None:
                 mask = mask & active
-            accounting.add(
-                metric, torch.where(mask, loss.detach(), 0).sum(), mask.sum(), name
-            )
+            count = mask.sum()
+            measured[name] = torch.where(mask, loss.detach(), 0).sum(), count
             if name in modes and evaluating:
-                predicted = modes[name][mask]
-                accounting.add(
-                    "accuracy",
-                    (predicted == expert.values[name][mask]).sum(),
-                    predicted.numel(),
-                    name,
-                )
-                if name not in self.class_share_columns:
-                    continue
+                correct = modes[name] == expert.values[name]
+                accuracy[name] = (correct & mask).sum(), count
+                if name in self.class_share_columns:
+                    predictions[name] = torch.where(mask, modes[name], -1)
+        accounting.add_fields(metric, measured)
+        accounting.add_fields("accuracy", accuracy)
+        if predictions:
+            # Filter after the transfer to avoid variable-size GPU indexing per field.
+            classes = torch.stack(tuple(predictions.values())).cpu()
+            for name, predicted in zip(predictions, classes, strict=True):
                 counts = torch.bincount(
-                    predicted.cpu(),
+                    predicted[predicted >= 0],
                     minlength=len(distribution.plan.fields[name].spec.values),
                 )
                 accounting.add_predictions(name, counts.tolist())

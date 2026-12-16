@@ -213,6 +213,21 @@ class JointActionDistribution:
         return decision, fields
 
     def select_decision(self, deterministic, generator) -> ActionDecision:
+        # Validate independent coordinates together. Sampling retains its field
+        # order so that generator streams and conditional decisions are unchanged.
+        field = self.plan.shared_real_field
+        if deterministic and field is not None:
+            distribution = self._shared_real_distribution(ActionDecision(), field)
+            values = distribution.mode()
+
+            def unpack(tensor):
+                return dict(zip(self.plan.order, tensor.unbind(-1), strict=True))
+
+            return ActionDecision(
+                values=unpack(values),
+                latents=unpack(distribution.location),
+                components=unpack(torch.full_like(values, -1, dtype=torch.long)),
+            )
         decision, _ = self._select(deterministic, generator)
         return decision
 
@@ -285,8 +300,7 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
-    def _shared_real_log_prob(self, decision, field, details):
-        names = self.plan.order
+    def _shared_real_distribution(self, decision, field):
         outputs = self.plan.outputs(
             self.decoder,
             self.context,
@@ -304,14 +318,18 @@ class JointActionDistribution:
                 torch.as_tensor(
                     self.route.prediction_scale(name), device=self.context.device
                 ).reshape(())
-                for name in names
+                for name in self.plan.order
             ]
             scale = torch.stack(scales)
         else:
             scale = field.scale.fixed
-        distribution = RealPredictionDistribution(
+        return RealPredictionDistribution(
             torch.stack(locations, dim=-1), scale, field, validate=self.validate
         )
+
+    def _shared_real_log_prob(self, decision, field, details):
+        names = self.plan.order
+        distribution = self._shared_real_distribution(decision, field)
         values = torch.stack([decision.values[name] for name in names], dim=-1)
         latents = (
             torch.stack([decision.latents[name] for name in names], dim=-1)

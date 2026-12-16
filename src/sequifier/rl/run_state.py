@@ -11,6 +11,7 @@ from torch.distributed.tensor import DTensor
 from sequifier.artifacts.model_artifact import ModelExecutionConfig
 from sequifier.artifacts.reports import HandoffCandidate, PhaseResult
 from sequifier.config.policy_plan import PhaseConfig
+from sequifier.io.tensors import all_finite
 from sequifier.planning.artifacts import setting_difference
 from sequifier.rl.compilation import compile_critics
 from sequifier.rl.metric_accounting import MetricAccounting
@@ -321,15 +322,11 @@ class PhaseSession:
         for update in self.optimization.values():
             update.apply_optimizer()
         for role, module in self.modules.items():
-            finite = all(
-                torch.isfinite(
-                    parameter.to_local()
-                    if isinstance(parameter, DTensor)
-                    else parameter
-                ).all()
+            local_parameters = (
+                parameter.to_local() if isinstance(parameter, DTensor) else parameter
                 for parameter in module.parameters()
             )
-            if self.strategy.sum(int(not finite)):
+            if self.strategy.sum(int(not all_finite(local_parameters))):
                 raise ValueError(
                     f"{role} optimizer produced non-finite parameters; transaction was not committed"
                 )

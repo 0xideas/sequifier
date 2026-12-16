@@ -65,7 +65,8 @@ class ExecutablePolicy(nn.Module):
             raise ValueError(
                 "policy attention masks must be bool [batch, context_length]"
             )
-        if not mask[:, -1].all() or (mask[:, :-1] & ~mask[:, 1:]).any():
+        has_gap = (mask[:, :-1] & ~mask[:, 1:]).any()
+        if not (mask[:, -1].all() & ~has_gap):
             raise ValueError(
                 "policy histories require left padding followed by valid positions"
             )
