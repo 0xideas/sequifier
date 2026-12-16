@@ -207,9 +207,12 @@ automatically and rejects a conflicting name. To fit a new vocabulary, omit
 
 When reusing fitted metadata, Sequifier reads CSV categories using their
 recorded label types. If a column was fitted as text, `001` and `1` remain
-distinct labels even in a file containing only digits. The same rule applies
-to static features and hashed categories. Discretized columns still take
-numeric measurements as input.
+distinct labels even in a file containing only digits. Supply these labels as
+text in Parquet too. Sequifier rejects a numeric column for a fitted text
+vocabulary. An integer vocabulary accepts whole-number decimals such as
+`1.0` and treats them as integers before lookup or hashing. These rules also
+apply to static features. Discretized columns still take numeric measurements
+as input.
 
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns

@@ -24,6 +24,7 @@ from sequifier.helpers import (
 from sequifier.io.categorical import (
     HASH_BUCKET_LABEL_PREFIX,
     CategoricalCodec,
+    categorical_label_type,
     inverse_id_map,
     is_hash_bucket_label,
     validate_category_values,
@@ -427,32 +428,19 @@ def vocabulary_sizes(maps):
     }
 
 
-def categorical_label_type(dtype):
-    if isinstance(dtype, (pl.List, pl.Array)):
-        dtype = dtype.inner
-    name = str(dtype).lower()
-    if name == "boolean":
-        return "bool"
-    if name.startswith(("int", "uint")):
-        return "int"
-    if name.startswith("float"):
-        return "float"
-    return "str"
-
-
 def csv_label_schema(label_types, discretization):
     """Parse labels in their fitted domain before CSV type inference."""
     dtypes = {
         "str": pl.String,
         "bool": pl.Boolean,
-        "int": pl.Int64,
         "float": pl.Float64,
     }
-    # Discretized columns still take numeric measurements.
+    # Integer labels may have been fitted from whole-number decimals (1.0).
+    # Keep integer tokens exact and let the codec check decimal values.
     return {
         name: dtypes[kind]
         for name, kind in label_types.items()
-        if name not in discretization
+        if name not in discretization and kind != "int"
     }
 
 
@@ -556,7 +544,11 @@ class FittedColumns:
             )
         if name in self.id_maps:
             codec = CategoricalCodec(
-                self.id_maps[name], raw_dtype, cardinality.get(name)
+                self.id_maps[name],
+                raw_dtype,
+                cardinality.get(name),
+                column=name,
+                label_type=self.label_types.get(name),
             )
             return FittedFeatureTransform(dtype, codec, None)
         # A frozen model may consume numeric values directly, without a fitted transform.

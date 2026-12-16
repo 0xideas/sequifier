@@ -299,6 +299,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 "tensor_payload_version": dataset_tensor_version(kind),
                 **values,
             }
+            if actions := values.get("provenance", {}).get("action_columns"):
+                values["arrival_action_columns"] = list(actions.values())
         return values
 
     tensor_payload_kind: TensorPayloadKind
@@ -309,6 +311,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     static_columns: list[str] = Field(default_factory=list)
     # Temporal fields retained on a row whose observations were discarded.
     mask_exempt_columns: list[str] = Field(default_factory=list)
+    # Row zero supplies history only, even when a seed provides an action.
+    arrival_action_columns: list[str] = Field(default_factory=list)
     static_features_path: str | None = None
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
@@ -432,6 +436,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
             values.pop("indexed_column_aliases", None)
         if not self.mask_exempt_columns:
             values.pop("mask_exempt_columns", None)
+        if not self.arrival_action_columns:
+            values.pop("arrival_action_columns", None)
         return values
 
     def feature_contract(self, columns, image_names, use_prefix, *, raw_inputs=False):
@@ -510,6 +516,8 @@ def indexed_metadata(manifest, path):
         ContractVersions.INDEXED_SEQUENCES,
     )
     values = deepcopy(manifest["metadata"])
+    if actions := manifest.get("provenance", {}).get("action_columns"):
+        values["arrival_action_columns"] = list(actions.values())
     values.update(indexed_split_fields(manifest["splits"], path))
     return values
 

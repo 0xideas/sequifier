@@ -397,6 +397,9 @@ def _windowed_inference_batch_from_storage(
         config.image_store(),
         config.dataset_metadata.mask_exempt_columns,
     )
+    if config.window_view.objective == "policy":
+        # As in PolicyObjective, a prediction needs a real decision origin.
+        metadata["target_valid_mask"] &= metadata["attention_valid_mask"]
     static = config._static_table or table_for_config(config)
     if static is not None:
         inputs.update(static.lookup(payload.sequence_ids[stored_rows]))
@@ -1691,6 +1694,15 @@ class Inferer:
     def _onnx_inputs(self, session, x, metadata):
         schema = self.execution_schema
         assert schema is not None
+        # A graph accepts masked and fully observed datasets. Exempt fields
+        # (including recorded actions) have no observation mask in storage.
+        metadata = metadata.copy()
+        for item in schema.inputs:
+            if (
+                item.key.startswith("input_observation_mask:")
+                and item.key not in metadata
+            ):
+                metadata[item.key] = np.zeros_like(metadata["attention_valid_mask"])
         schema.validate(
             {key: torch.from_numpy(value) for key, value in x.items()},
             {key: torch.from_numpy(value) for key, value in metadata.items()},

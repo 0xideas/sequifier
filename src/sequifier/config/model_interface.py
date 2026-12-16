@@ -6,7 +6,13 @@ from collections.abc import Collection, Mapping
 from functools import cached_property
 from typing import Any, Literal, Optional
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sequifier.config.column_names import validate_column_names
 from sequifier.config.components import (
@@ -312,6 +318,7 @@ class ResolvedInterfaceStorage(RawInputMetadata):
     tensor_payload_version: int = Field(strict=True)
     split_names: list[str] = Field(default_factory=list)
     split_paths: list[str] = Field(default_factory=list)
+    mask_exempt_columns: list[str] = Field(default_factory=list)
     prediction_aligned_splits: list[int] = Field(default_factory=list)
     prediction_alignment_steps: int = 1
     window_lengths: Optional[list[int]] = None
@@ -319,6 +326,14 @@ class ResolvedInterfaceStorage(RawInputMetadata):
     target_offset: Optional[int] = None
     static_features_path: str | None = None
     storage_layout: StoredWindowLayout
+
+    @model_serializer(mode="wrap")
+    def serialize_storage(self, handler):
+        # Keep resume settings unchanged for datasets without exemptions.
+        values = handler(self)
+        if not self.mask_exempt_columns:
+            values.pop("mask_exempt_columns", None)
+        return values
 
     def validate_view(self, view: ModelWindowView) -> None:
         layout = self.storage_layout

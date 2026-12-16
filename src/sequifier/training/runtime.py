@@ -24,7 +24,6 @@ from sequifier.config.train_config import (
     dataset_part_view,
 )
 from sequifier.diagnostics import InputError
-from sequifier.helpers import normalize_path
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.folder_dataset import load_folder_dataset
 from sequifier.io.memory_budget import DataLoadingBudget, plan_data_loading
@@ -106,16 +105,11 @@ class PartLoaderFactory:
                 raise ValueError(
                     "Distributed training is not supported with single-file parts"
                 )
-            split_paths = [
-                normalize_path(split_path, self.config.project_root)
-                for split_path in part.metadata.split_paths
-            ]
-            if path in split_paths:
+            index = part.metadata.split_index_for_path(path, self.config.project_root)
+            if index is not None:
                 dataset_config = replace(
                     dataset_config,
-                    storage_layout=part.metadata.layout_for_split(
-                        split_paths.index(path)
-                    ),
+                    storage_layout=part.metadata.layout_for_split(index),
                 )
             dataset = SequifierDatasetFromFile(path, dataset_config, shuffle=shuffle)
         else:

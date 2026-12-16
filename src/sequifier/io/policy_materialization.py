@@ -53,28 +53,43 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None, storage
     if storage is None:
         storage = getattr(config, "raw_inputs", None)
     cardinality = storage.cardinality_config if storage else None
-    if force_raw:
-        if (
-            not (cardinality or {}).get(column)
-            and value is not None
-            and str(value) in mapping
-        ):
-            return mapping[str(value)]
+    transforms = getattr(config, "transforms", storage)
+    labels = getattr(config, "transforms", config)
+    label_type = getattr(labels, "categorical_label_types", {}).get(column)
+    rule = (cardinality or {}).get(column)
+    if (
+        force_raw
+        and label_type is None
+        and not rule
+        and value is not None
+        and str(value) in mapping
+    ):
+        return mapping[str(value)]
     if value in SPECIAL_TOKEN_IDS.ids_by_label:
         return SPECIAL_TOKEN_IDS.ids_by_label[value]
-    transforms = getattr(config, "transforms", storage)
-    if value is None or isinstance(value, str):
+    if value is None:
+        dtype = pl.Null
+    elif isinstance(value, str):
+        if (
+            rule
+            and rule.get("hashing")
+            and is_hash_bucket_label(value)
+            and value in mapping
+        ):
+            return mapping[value]
         dtype = pl.String
-    elif rule := getattr(transforms, "discretization_config", {}).get(column):
+    elif bins := getattr(transforms, "discretization_config", {}).get(column):
         value = domain_scalar(value, column)
         # Match preprocessing's Float64 edges while keeping integer inputs exact.
         cast_edge = float if isinstance(value, float) else None
-        index = bisect_right(rule.thresholds, value, key=cast_edge)
+        index = bisect_right(bins.thresholds, value, key=cast_edge)
         return SPECIAL_TOKEN_IDS.user_start + index
     elif isinstance(value, (bool, np.bool_)):
         dtype = pl.Boolean
     elif isinstance(value, (int, np.integer)):
         dtype = pl.Int64
+    elif label_type and isinstance(value, (float, np.floating)):
+        dtype = pl.Float64
     else:
         raise ValueError(f"{column}: expected a string, integer, or boolean category")
     key = (column, dtype)
@@ -85,7 +100,13 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None, storage
             raise ValueError(
                 f"{column}: raw hashing requires the original cardinality settings"
             )
-        codecs[key] = CategoricalCodec(mapping, dtype, (cardinality or {}).get(column))
+        codecs[key] = CategoricalCodec(
+            mapping,
+            dtype,
+            rule,
+            column=column,
+            label_type=label_type,
+        )
     return codecs[key].encode(value)
 
 

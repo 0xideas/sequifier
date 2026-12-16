@@ -555,7 +555,7 @@ choose how each column or temporal image view participates.
 | Behavior | Input available during generation |
 | --- | --- |
 | `prediction` (default) | Append the preceding prediction. The input must also be a target. Real feedback retains gradients across steps. Categorical feedback uses the most likely class mapped to its input vocabulary ID. |
-| `hold_last` | Append the last observed value on every step. For an image view, use the last seed item containing frames and carry its frame-slot mask with it. A view with no observed frames stays masked. |
+| `hold_last` | Append the last available value of each input on every step. Skip hidden measurements and padding. Recorded actions remain available on hidden rows. For an image view, carry the last observed frames and their frame-slot mask. An input with no observations stays masked. |
 | `observed_history` | Encode the selected seed observations together once. Their ordered, padding-masked tokens are added to the rolling input representation before the backbone at every step. |
 
 For example, a PushT interface can forecast chronological actions from episode
@@ -883,7 +883,9 @@ index. BERT evaluation recomputes its previous-input baseline from the corrupted
 Frozen normalization is an interface input contract or inherited artifact fact.
 To extend a completed run, append uniquely named phases to `plan` in the
 original config. Keep the completed phases unchanged and retain the final
-checkpoint. The new phase receives the preceding phase's selected model.
+checkpoint. Appended phases can use new views of an existing dataset as long
+as the completed phases keep their original inputs. The new phase receives
+the preceding phase's selected model.
 If the completed phase used an epoch-based OneCycleLR schedule, use
 `optimizer_state: reset` for the first appended phase. To share a single cycle
 across phases, declare the full continuation chain before starting training.

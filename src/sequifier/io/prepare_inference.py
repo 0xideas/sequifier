@@ -478,15 +478,14 @@ def _prepare_structured_rollout(
         static = source.select("sequenceId", *required_static).collect()
         static = select_static_rows(static, table.ranges)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
+    actions = set((sequence_provenance or {}).get("action_columns", {}).values())
+    retained = {INCOMING_ACTION_PRESENT, *actions}.intersection(columns)
     with IndexedSequenceWriter(destination, transient=transient) as writer:
         if static is not None:
             writer.add_static(static)
         for sequence in table.ranges:
             rows = projection.apply(table.load(sequence)).select(selected)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
-            actions = set(
-                (sequence_provenance or {}).get("action_columns", {}).values()
-            )
             if actions:
                 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
@@ -499,11 +498,7 @@ def _prepare_structured_rollout(
             writer.add(
                 _mask_features(
                     encoded,
-                    [
-                        name
-                        for name in columns
-                        if name not in actions and name != INCOMING_ACTION_PRESENT
-                    ],
+                    [name for name in columns if name not in retained],
                     fitted,
                     layouts,
                     masked=pl.col(mask_column) if mask_column else pl.lit(False),
@@ -534,6 +529,7 @@ def _prepare_structured_rollout(
                 if static is not None
                 else None,
                 "raw_mask_column": mask_column,
+                "mask_exempt_columns": sorted(retained) if mask_column else [],
                 **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,

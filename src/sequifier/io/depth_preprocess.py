@@ -1138,11 +1138,18 @@ def preprocess_depth(owner, selected_columns):
         features = fit_plan.observe_items(selected_items())
     if fitted is None:
         id_maps, stats = features.finish(rules)
+        # Record the same label types used by DepthFitPlan.observe_items.
+        fitted_schema = cast_input_columns(
+            pl.DataFrame(schema=schema_types),
+            columns,
+            owner.config.column_data_types,
+            rules.discretization,
+        ).schema
         fitted = FittedColumns.resolve(
             columns,
             id_maps,
             stats,
-            schema_types,
+            fitted_schema,
             types=owner.config.column_data_types,
             discretization=rules.discretization,
         )

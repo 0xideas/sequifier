@@ -82,7 +82,6 @@ from sequifier.helpers import (
     ModelWindowView,
     StoredWindowLayout,
     derive_target_column_types,
-    normalize_path,
     resolve_window_sampling_plan,
 )
 from sequifier.io.window_placement import PredictionAlignment
@@ -1059,13 +1058,16 @@ def resolve_supervised_datasets(
                         view,
                         f"{ref} split {index}",
                     )
-                path = normalize_path(
-                    aligned_metadata.split_paths[index], config.run.project_root
+            if (
+                resolved_part.split_paths
+                and aligned_metadata.split_index_for_path(
+                    resolved_part.view_path, config.run.project_root
                 )
-                if path in resolved_part.split_paths.values():
-                    alignment.validate_decoder(
-                        view, interface_spec.decoder.prediction_length, ref
-                    )
+                in alignment.splits
+            ):
+                alignment.validate_decoder(
+                    view, interface_spec.decoder.prediction_length, ref
+                )
         prior_metadata, prior_storage = inputs_by_interface.setdefault(
             interface_name, (first_metadata, storage)
         )

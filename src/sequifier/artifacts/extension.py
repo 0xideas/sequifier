@@ -43,18 +43,29 @@ def prefix_config(config, count, saved_datasets, *, inherited=False):
 
     datasets = {}
     for name, dataset in prefix_items(saved_datasets, config.dataset_training).items():
+        # Native recovery carries resolved datasets, coordinated recovery their
+        # serialized settings. Only the suffix may introduce new view members.
+        saved = saved_datasets[name]
+        if isinstance(saved, dict):
+            saved_parts, saved_views = saved["parts"], saved["views"]
+        else:
+            saved_parts, saved_views = saved.parts, saved.views
         # The suffix may have promoted a previously unused part. Start from
         # view order before applying the prefix's training/validation priority.
         declared = dataset._declared_parts or dataset.parts
         parts = {}
         for key in ordered_parts(name, declared, roles):
-            part = dataset.parts[key]
             required = roles.get((name, key), set())
+            if key not in saved_parts and not required:
+                continue
+            part = dataset.parts[key]
             if required - part.split_paths.keys():
                 raise ValueError(f"Missing completed phase split for {name}.{key}")
             paths = {role: part.split_paths[role] for role in sorted(required)}
             parts[key] = part.model_copy(update={"split_paths": paths})
-        datasets[name] = dataset.model_copy(update={"parts": parts})
+        datasets[name] = dataset.model_copy(
+            update={"parts": parts, "views": prefix_items(saved_views, dataset.views)}
+        )
     return config.model_copy(
         update={"training_plan": phases, "dataset_training": datasets}
     )

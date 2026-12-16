@@ -110,7 +110,7 @@ class PolicyFit:
         )
         return cast_episode_table(table, schema)
 
-    def cast_inputs(self, rows, discretization=None):
+    def cast_inputs(self, rows, fitted: FittedColumns | None = None):
         if not self.types:
             return rows
         # Integer action dtypes apply to encoded IDs. The binding defines the labels.
@@ -118,13 +118,19 @@ class PolicyFit:
             self.rules.categorical or ()
         )
         columns = [name for name in rows.columns if name not in labels]
-        return cast_input_columns(rows, columns, self.types, discretization)
+        return cast_input_columns(
+            rows,
+            columns,
+            self.types,
+            fitted.discretization if fitted else None,
+            label_types=fitted.label_types if fitted else None,
+        )
 
-    def feature_schema(self, schema, discretization=None):
+    def feature_schema(self, schema, fitted: FittedColumns | None = None):
         rows = _action_features(
             pl.from_arrow(schema.empty_table()), self.policy, self.layout.actions
         )
-        return self.cast_inputs(rows, discretization).schema
+        return self.cast_inputs(rows, fitted).schema
 
     def observe(self, table, audit):
         length = audit.usable + 1
@@ -292,7 +298,7 @@ class EncodeEpisode:
             for name, value in fit.policy.initial_inputs.items()
             if name in fit.actions + fit.feedback
         )
-        rows = fit.cast_inputs(rows, self.fitted.discretization)
+        rows = fit.cast_inputs(rows, self.fitted)
         rows = rows.with_columns(
             _encoded_observation(rows, name, fit.layouts, transform)
             for name, transform in self.transforms.items()

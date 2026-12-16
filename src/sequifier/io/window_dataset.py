@@ -121,6 +121,9 @@ class WindowDataset(IterableDataset):
         self.mask_exempt_columns = (
             part.metadata.mask_exempt_columns if part is not None else ()
         )
+        self.arrival_action_columns = (
+            part.metadata.arrival_action_columns if part is not None else ()
+        )
         self.static_table = table_for_config(config, static_frame)
         self.image_store = None
         if config.image_sources or config.preconditioning_image is not None:
@@ -196,6 +199,7 @@ class WindowDataset(IterableDataset):
             static_table=self.static_table,
             image_store=self.image_store,
             mask_exempt_columns=self.mask_exempt_columns,
+            arrival_action_columns=self.arrival_action_columns,
         )
 
     def _eager_batches(self, chunk, indices, *, pad_ranks=False):

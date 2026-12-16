@@ -6,10 +6,10 @@ from dataclasses import replace
 import polars as pl
 
 from sequifier.config.policy_inputs import PolicyFittingSpec
+from sequifier.io.categorical import categorical_label_type
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittingRules,
-    categorical_label_type,
     validate_cardinality_values,
     vocabulary_sizes,
 )

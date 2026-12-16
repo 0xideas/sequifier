@@ -25,11 +25,14 @@ class Readouts:
         interface = dataset.interface
         static = frozenset(getattr(interface, "static_target_columns", ()))
         parts = getattr(getattr(dataset, "config", None), "parts", {})
-        retained = [
-            set(part.metadata.mask_exempt_columns)
-            for part in parts.values()
-            if part.metadata.raw_mask_column
-        ]
+        # A recorded action has a separate reset mask even without a sensor mask.
+        retained = []
+        for part in parts.values():
+            metadata = part.metadata
+            if metadata.raw_mask_column:
+                retained.append(set(metadata.mask_exempt_columns))
+            if actions := getattr(metadata, "arrival_action_columns", ()):
+                retained.append(set(interface.target_columns) - set(actions))
         temporal = defaultdict(list)
         for name in interface.target_columns:
             if name not in static:

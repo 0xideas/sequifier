@@ -1290,6 +1290,7 @@ class Preprocessor:
     def _prepare_media(self) -> MediaBinding | None:
         if not self.config.image_sources and self.config.preconditioning_image is None:
             return None
+        fitted_sources = (self._frozen_metadata or {}).get("image_sources", {})
         return prepare_media(
             self.config.image_sources,
             self.config.preconditioning_image,
@@ -1302,10 +1303,7 @@ class Preprocessor:
             repeated=bool(self.config.depth_layouts),
             read_format=self.config.read_format,
             fitted_timing={
-                name: source["timing_mode"]
-                for name, source in (self._frozen_metadata or {})
-                .get("image_sources", {})
-                .items()
+                name: source["timing_mode"] for name, source in fitted_sources.items()
             },
         )
 
@@ -2046,6 +2044,8 @@ class Preprocessor:
             "total_samples": total_samples,
             "batch_files": batch_files_metadata,
         }
+        if actions := self.sequence_table_provenance.get("action_columns"):
+            metadata["arrival_action_columns"] = list(actions.values())
         if self.has_sample_positions:
             metadata["curriculum_column"] = self.config.curriculum_column
 

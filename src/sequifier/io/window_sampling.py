@@ -90,6 +90,7 @@ def build_window_batch(
     static_table,
     image_store,
     mask_exempt_columns=(),
+    arrival_action_columns=(),
 ):
     batch = chunk.payload
     plan = chunk.sample_index.plan
@@ -118,6 +119,12 @@ def build_window_batch(
         for name in target_columns:
             if name not in static and name not in mask_exempt_columns:
                 metadata[f"target_observation_mask:{name}"] = hidden
+    if actions := targets.keys() & set(arrival_action_columns):
+        # A seeded reset can contain feedback, but no decision produced row zero.
+        starts = batch.start_item_positions[rows, None] + offsets[:, None]
+        reset = starts + plan.target_positions == 0
+        for name in actions:
+            metadata[f"target_observation_mask:{name}"] = reset
     if any(value.ndim == 3 for value in targets.values()):
         for name, mask in batch.depth_valid_masks.items():
             metadata[f"target_depth_valid_mask:{name}"] = plan.gather(

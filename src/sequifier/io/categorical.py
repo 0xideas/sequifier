@@ -7,6 +7,25 @@ from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 
 HASH_BUCKET_LABEL_PREFIX = "[hash_bucket:"
 _MASK = (1 << 64) - 1
+_LABEL_CONVERTERS = {
+    "bool": lambda value: bool(int(value)),
+    "int": int,
+    "float": float,
+    "str": str,
+}
+
+
+def categorical_label_type(dtype):
+    if isinstance(dtype, (pl.List, pl.Array)):
+        dtype = dtype.inner
+    name = str(dtype).lower()
+    if name == "boolean":
+        return "bool"
+    if name.startswith(("int", "uint")):
+        return "int"
+    if name.startswith("float"):
+        return "float"
+    return "str"
 
 
 def is_hash_bucket_label(value):
@@ -19,12 +38,7 @@ def is_hash_bucket_label(value):
 
 def inverse_id_map(mapping, label_type, hashing=None):
     """Restore the fitted label types lost when JSON stringifies map keys."""
-    convert = {
-        "bool": lambda value: bool(int(value)),
-        "int": int,
-        "float": float,
-        "str": str,
-    }.get(label_type)
+    convert = _LABEL_CONVERTERS.get(label_type)
     return {
         code: convert(label)
         if convert
@@ -64,7 +78,21 @@ def _stable_category_hash(value, seed):
 
 
 class CategoricalCodec:
-    def __init__(self, mapping, dtype, cardinality=None):
+    mapping: dict[str | int | float, int]
+
+    def __init__(
+        self, mapping, dtype, cardinality=None, *, column=None, label_type=None
+    ):
+        source_type = categorical_label_type(dtype)
+        self.column = column
+        self.cast = None
+        if label_type and dtype != pl.Null and source_type != label_type:
+            if {source_type, label_type} != {"int", "float"}:
+                raise ValueError(
+                    f"{column}: expected fitted {label_type} category labels, got {dtype}"
+                )
+            self.cast = pl.Int64 if label_type == "int" else pl.Float64
+        label_type = label_type or source_type
         self.other = SPECIAL_TOKEN_IDS.other
         self.cardinality = bool(cardinality)
         self.missing = SPECIAL_TOKEN_IDS.unknown if cardinality else self.other
@@ -85,26 +113,34 @@ class CategoricalCodec:
             if not (self.hashing and is_hash_bucket_label(key))
             and not (cardinality and key == "[mask]")
         }
-        if dtype == pl.Boolean or dtype.is_integer() or dtype.is_float():
-            convert = (
-                (lambda key: bool(int(key)))
-                if dtype == pl.Boolean
-                else (float if dtype.is_float() else int)
-            )
-            mapping = {
+        if label_type != "str":
+            convert = _LABEL_CONVERTERS[label_type]
+            self.mapping = {
                 convert(key): value
                 for key, value in mapping.items()
                 if key not in SPECIAL_TOKEN_LABELS
             }
-        elif dtype in (pl.String, pl.Categorical, pl.Enum):
-            mapping = {str(key): value for key, value in mapping.items()}
+        else:
+            self.mapping = {str(key): value for key, value in mapping.items()}
             if cardinality:
-                mapping.update({"[unknown]": self.missing, "[other]": self.other})
-        self.mapping = mapping
+                self.mapping.update({"[unknown]": self.missing, "[other]": self.other})
+
+    def _numeric_label(self, value):
+        if self.cast == pl.Int64:
+            if not value.is_integer():
+                raise ValueError(
+                    f"{self.column}: categorical numeric labels must be integers"
+                )
+            return int(value)
+        if float(value) != value:
+            raise ValueError(f"{self.column}: imprecise floating-point label {value}")
+        return float(value)
 
     def encode(self, value):
         if value is None:
             return self.missing
+        if self.cast is not None:
+            value = self._numeric_label(value)
         if self.cardinality and value == "[mask]":
             raise ValueError("Reserved categorical value '[mask]'")
         if value in self.mapping:
@@ -120,6 +156,8 @@ class CategoricalCodec:
 
     def expression(self, name):
         source = pl.col(name)
+        if self.cast is not None:
+            source = source.map_elements(self._numeric_label, return_dtype=self.cast)
         fallback = pl.lit(self.other, dtype=pl.Int64)
         if self.hashing:
             hashes = source.map_elements(

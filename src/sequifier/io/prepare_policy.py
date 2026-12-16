@@ -427,7 +427,7 @@ def _prepare_policy(config, writer, resolved, original):
             stored, metadata, categorical=categorical, real=real
         )
 
-        input_schema = fit.feature_schema(schema, fitted.discretization)
+        input_schema = fit.feature_schema(schema, fitted)
         transforms = {}
         for name in columns:
             dtype = input_schema[name]

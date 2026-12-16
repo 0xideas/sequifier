@@ -237,6 +237,20 @@ class ExecutionSchema:
             values["n_classes"],
         )
 
+    def with_held_masks(self, context_length, names):
+        """A horizontal forecast may branch before the last visible observation."""
+        masks = tuple(
+            InputDescriptor(
+                f"held_mask_{index}",
+                f"input_observation_mask:{name}",
+                "metadata",
+                "bool",
+                ("batch", context_length),
+            )
+            for index, name in enumerate(names)
+        )
+        return replace(self, inputs=(*self.inputs, *masks))
+
     def with_group_sampling(self, length, names):
         """One external uniform draw and one executed ID per categorical prefix."""
         draws = InputDescriptor(

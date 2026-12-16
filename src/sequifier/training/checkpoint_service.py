@@ -21,7 +21,6 @@ from sequifier.artifacts.resume import (
 )
 from sequifier.artifacts.run_checkpoint import (
     IntegrationState,
-    LoaderState,
     RunCheckpoint,
     RunCheckpointStore,
     load_run_checkpoint,
@@ -342,9 +341,11 @@ class CheckpointRestorer:
         run.integrations.load_state_dict(loaded.checkpoint.integration_state.values)
         loader_state = loaded.checkpoint.loader_state
         if len(loaded.checkpoint.training_config.training_plan) < len(run.plan.phases):
-            # Newly added datasets start with their fresh loader state.
+            # Keep fresh loaders for new parts, including in existing datasets.
             initial = run.loader_state.state_dict(run.datasets)
-            loader_state = LoaderState({**initial.parts, **loader_state.parts})
+            for name, parts in loader_state.parts.items():
+                initial.parts[name].update(parts)
+            loader_state = initial
         run.loader_state.load_state_dict(
             run.datasets,
             loader_state,

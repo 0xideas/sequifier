@@ -102,7 +102,9 @@ A sequence with `N` actions has `N + 1` observation rows. Each sequence starts a
 `itemPosition = 0`. After each action the collector appends its resulting
 observation, executed action, raw reward and termination flags at the next
 position. Reset has no incoming action. A seeded rollout can have an incoming
-action at position zero, which supplies context only.
+action at position zero, which supplies context only. Supervised training
+excludes that position from action targets while keeping the reset observation
+available. A policy forecast needs a real decision row before the action.
 
 | Position | Observation | Incoming action | Incoming reward |
 |---|---|---|---|

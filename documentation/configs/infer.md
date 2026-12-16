@@ -17,7 +17,9 @@ image encoder, also set `input.preconditioning_image_paths` to a view-to-folder 
 contracts and signatures, but omits folder paths. The folders must remain
 available and unchanged after preprocessing. The inference loader applies the
 same frame-to-`itemPosition` or time-column alignment and image transform used
-during training. Timed sources also require the item-time index written by preprocessing.
+during training. Each fresh image or video view must retain its fitted timing
+mode (untimed, relative or absolute). Timed sources also require the item-time
+index written by preprocessing.
 PT and ONNX model execution accept image tensors and frame-valid masks; media
 decoding stays outside the exported model.
 
@@ -253,6 +255,10 @@ model interface's `generation_inputs` settings. Each temporal input defaults
 to prediction feedback and requires a matching target. Columns and image
 views can instead hold their last observed value or condition every step on
 the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
+For horizontal ONNX graphs, each scalar `hold_last` input used before a later
+prediction has a boolean mask of shape `[batch, context_length]`. Its schema key
+is `input_observation_mask:<column>`. True marks hidden measurements. The CLI
+supplies the masks and uses all false for fully observed inputs.
 Additional targets can be reported. For each depth layout, the forecast appends one frame
 of child values and uses predicted occupancy to mark its valid slots. Static
 conditioning stays fixed. A static readout appears on the final generated row
@@ -492,6 +498,11 @@ the output vocabulary even when the new data omits the target column.
 You can omit ground-truth labels for both temporal and static predictions.
 If a target is also a model input, supply its observed values. Prepared data
 that includes labels must use the model's fitted transforms for those labels.
+
+If training used an observation mask, include the same column in fresh data.
+Sequifier applies it automatically. If training used no mask, you can add one
+with `input.mask_column` for direct inference or `mask_column` when running
+`prepare_inference`. The prediction manifest records the mask.
 
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset

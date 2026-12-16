@@ -26,7 +26,7 @@ from sequifier.model.execution_schema import (
     ExecutionSchema,
 )
 from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, HISTORY_MEMORY
-from sequifier.model.horizontal import forecast_groups
+from sequifier.model.horizontal import forecast_groups, horizontal_layout
 from sequifier.model.layers import SelfAttention
 from sequifier.runtime.random_state import RandomStateManager
 
@@ -349,12 +349,13 @@ class OnnxModelExporter:
         schema = ExecutionSchema.from_interface(
             interface, context_length, embedding=interface_name is None
         )
-        if interface_name is not None:
-            route = model.resolve_interface(interface_name)
-            if route.horizontal and route.horizontal.sampled_prefix:
-                schema = schema.with_group_sampling(
-                    route.prediction_length, route.horizontal.sampled_prefix
-                )
+        layout = horizontal_layout(interface)
+        if layout and layout.held_prefix:
+            schema = schema.with_held_masks(context_length, layout.held_prefix)
+        if interface_name is not None and layout and layout.sampled_prefix:
+            schema = schema.with_group_sampling(
+                interface.decoder.prediction_length, layout.sampled_prefix
+            )
         return self.export_graph(
             _OnnxWrapper(model, schema, interface_name),
             schema,

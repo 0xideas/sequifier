@@ -37,6 +37,7 @@ class HorizontalLayout:
     alias_ids: dict[str, tuple[int, ...]]
     statistics: dict
     sampled_prefix: tuple[str, ...]
+    held_prefix: tuple[str, ...]
 
     @property
     def tail(self) -> int:
@@ -110,6 +111,7 @@ def horizontal_layout(
     )
     alias_ids = {}
     sampled_prefix = []
+    held_prefix = []
     temporal_groups = set()
     if not bert:
         for index, group in enumerate(groups[:last]):
@@ -139,10 +141,10 @@ def horizontal_layout(
                     )
                 contiguous = False
             for column in group:
-                if (
-                    interface.generation_inputs.get(column, "prediction")
-                    != "prediction"
-                ):
+                behavior = interface.generation_inputs.get(column, "prediction")
+                if behavior == "hold_last":
+                    held_prefix.append(column)
+                if behavior != "prediction":
                     contiguous = False
                     continue
                 if column not in feedback:
@@ -181,6 +183,7 @@ def horizontal_layout(
         if interface.normalize_real_columns
         else {},
         sampled_prefix=tuple(sampled_prefix),
+        held_prefix=tuple(held_prefix),
     )
 
 
