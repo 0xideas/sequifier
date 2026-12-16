@@ -35,9 +35,10 @@ def _phase_update_budget(config, parts, phase):
                 last_batch=batch == total_batches,
             )
             position = (epoch - 1) * total_batches + batch
-            if position in kept and not update.step_after:
+            # A partial group closes if the next batch switches datasets.
+            if pending is not None and position - 1 in kept and not update.flush_before:
                 raise ValueError(
-                    f"{phase.name}: retained batch {position} falls inside gradient accumulation"
+                    f"{phase.name}: retained batch {position - 1} falls inside gradient accumulation"
                 )
             updates += int(update.flush_before) + int(update.step_after)
             pending = None if update.step_after else update

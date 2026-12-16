@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 import torch
 from loguru import logger
 
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT, OBSERVATION_MASK
 from sequifier.config.depth_layout import (
     DepthLayoutModel,
     DepthLayoutRegistryModel,
@@ -30,6 +31,7 @@ from sequifier.io.feature_fitting import (
     FittedColumns,
     FittingRules,
     cast_input_columns,
+    mask_expression,
     validate_cardinality_columns,
     validate_cardinality_values,
     validate_declared_column_roles,
@@ -68,6 +70,7 @@ def _file_items(
     row_groups: list[int] | None = None,
     sequence_id: int | None = None,
     projection: pl.LazyFrame | None = None,
+    csv_schema: dict | None = None,
 ) -> Generator[RawItem, None, None]:
     """Yield complete items, checking order even across read batch boundaries."""
 
@@ -76,11 +79,16 @@ def _file_items(
             for batch in projection.select(columns).collect_batches(chunk_size=1024):
                 yield from batch.iter_rows(named=True)
         elif read_format == "csv":
-            frame = pl.scan_csv(filename).select(columns)
+            frame = pl.scan_csv(filename, schema_overrides=csv_schema).select(columns)
             try:
                 collect_batches = frame.collect_batches
             except AttributeError:
-                reader = pl.read_csv_batched(filename, columns=columns, batch_size=1024)
+                reader = pl.read_csv_batched(
+                    filename,
+                    columns=columns,
+                    batch_size=1024,
+                    schema_overrides=csv_schema,
+                )
                 while batches := reader.next_batches(1):
                     for batch in batches:
                         yield from batch.iter_rows(named=True)
@@ -175,6 +183,7 @@ def _merged_items(
     capacity: int,
     stop_key: tuple[int, int] | None = None,
     projection: pl.LazyFrame | None = None,
+    csv_schema: dict | None = None,
 ) -> Generator[RawItem, None, None]:
     if projection is not None:
         yield from _file_items(
@@ -182,7 +191,10 @@ def _merged_items(
         )
         return
     streams = [
-        _file_items(path, read_format, columns, capacity, stop_key) for path in files
+        _file_items(
+            path, read_format, columns, capacity, stop_key, csv_schema=csv_schema
+        )
+        for path in files
     ]
     yield from _bounded_merge(streams)
 
@@ -373,7 +385,34 @@ def _audit_parquet_groups(path, capacity, num_workers):
     return dict(counts), first_positions, groups, audits
 
 
-def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
+@dataclass(frozen=True)
+class _ObservationPolicy:
+    """Apply one observation mask to every child while retaining arrival feedback."""
+
+    mask_column: str | None = None
+    actions: frozenset[str] = frozenset()
+
+    def hidden(self, item: RawItem) -> bool:
+        if self.mask_column is None:
+            return False
+        flag = item.rows[0][self.mask_column]
+        if flag not in (0, 1):
+            raise ValueError(f"{self.mask_column}: expected a boolean or 0/1 mask")
+        if any(row[self.mask_column] != flag for row in item.rows[1:]):
+            raise ValueError(
+                f"{self.mask_column}: mask values disagree for outer item "
+                f"{(item.sequence_id, item.position)}"
+            )
+        return bool(flag)
+
+    def observed(self, name: str, hidden: bool) -> bool:
+        return not hidden or name in self.actions or name == INCOMING_ACTION_PRESENT
+
+
+def _validated_item_rows(
+    item, columns, shallow, layout, curriculum_columns, policy=_ObservationPolicy()
+):
+    hidden = policy.hidden(item)
     values = []
     seen = set()
     sample_positions = set()
@@ -402,12 +441,20 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
                 f"{(item.sequence_id, item.position, child)}"
             )
         seen.add(slot)
-        raw = {c: raw_row[c] for c in columns}
-        for column, value in raw.items():
+        raw = {}
+        for column in columns:
+            if not policy.observed(column, hidden):
+                raw[column] = None
+                continue
+            value = raw_row[column]
+            if value is None and column in policy.actions and item.position == 0:
+                raw[column] = None
+                continue
             if value is None or (isinstance(value, float) and not math.isfinite(value)):
                 raise ValueError(
                     f"{column}: selected observations must be non-null and finite"
                 )
+            raw[column] = value
         if values and any(raw[c] != values[0][1][c] for c in shallow):
             raise ValueError(
                 f"Shallow values disagree for outer item "
@@ -426,6 +473,7 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
     return (
         sorted(values),
         next(iter(sample_positions)) if sample_positions else None,
+        hidden,
     )
 
 
@@ -434,6 +482,7 @@ class DepthProjection:
     name: str
     layout: DepthLayoutModel
     columns: list[str]
+    mask_columns: tuple[str, ...] = ()
 
     def schema(self, source):
         layout = self.layout
@@ -463,12 +512,22 @@ class DepthProjection:
             if name not in coordinates and name not in layout.columns
         ]
         mask_key = depth_mask_metadata_key(self.name)
+        policy = _ObservationPolicy()
+        if self.mask_columns:
+            flags = [
+                mask_expression(frame[name], frame.schema[name], name)
+                for name in self.mask_columns
+            ]
+            frame = frame.with_columns(pl.any_horizontal(flags).alias(OBSERVATION_MASK))
+            policy = _ObservationPolicy(OBSERVATION_MASK)
         result = []
         for (sequence, position), raw in groupby(
             frame.iter_rows(named=True), key=itemgetter("sequenceId", "itemPosition")
         ):
             item = RawItem(sequence, position, list(raw), "policy depth")
-            children, _ = _validated_item_rows(item, layout.columns, (), layout, ())
+            children, _, hidden = _validated_item_rows(
+                item, layout.columns, (), layout, (), policy
+            )
             row = {name: item.rows[0][name] for name in shallow}
             if any(
                 any(child[name] != value for name, value in row.items())
@@ -483,7 +542,7 @@ class DepthProjection:
                 for slot, child in children:
                     values[slot] = child[column]
                 row[column] = values
-            slots = {slot for slot, _ in children}
+            slots = set() if hidden else {slot for slot, _ in children}
             row[mask_key] = [slot in slots for slot in range(layout.max_depth_length)]
             result.append(row)
         return pl.from_arrow(pa.Table.from_pylist(result, schema=schema))
@@ -499,16 +558,26 @@ class DepthFitPlan:
     configured_types: dict | None
     rules: FittingRules
     fit_end: dict[int, int]
+    policy: _ObservationPolicy
 
     def observe_items(self, items):
         features = FeatureStatistics()
         for item in items:
-            rows, _ = _validated_item_rows(
-                item, self.columns, self.shallow, self.layout, self.curriculum
+            rows, _, hidden = _validated_item_rows(
+                item,
+                self.columns,
+                self.shallow,
+                self.layout,
+                self.curriculum,
+                self.policy,
             )
             end = self.fit_end.get(item.sequence_id)
             fitting = end is not None and item.position < end
             for name in self.columns if fitting else self.rules.cardinality:
+                if not self.policy.observed(name, hidden):
+                    continue
+                if name in self.policy.actions and item.position == 0:
+                    continue
                 values = (
                     [raw[name] for _, raw in rows]
                     if name in self.layout.columns
@@ -555,28 +624,38 @@ class DepthItemEncoder:
     configured_types: dict
     normalize: bool
     cardinality: dict
+    policy: _ObservationPolicy
 
     @property
     def layout(self):
         return self.layouts[self.layout_name]
 
     def encode(self, item):
-        rows, curriculum = _validated_item_rows(
-            item, self.features.data_columns, self.shallow, self.layout, self.curriculum
+        rows, curriculum, hidden = _validated_item_rows(
+            item,
+            self.features.data_columns,
+            self.shallow,
+            self.layout,
+            self.curriculum,
+            self.policy,
         )
         slots = [slot for slot, _ in rows]
         data = pl.DataFrame([raw for _, raw in rows], schema=self.schema)
+        if self.policy.mask_column is not None:
+            data = data.with_columns(pl.lit(hidden).alias(self.policy.mask_column))
         data = self.features.transform(
             data,
             self.normalize,
             self.cardinality,
+            self.policy.mask_column,
+            incoming_actions=self.policy.actions,
             input_types=_observation_types(
                 data, self.features.data_columns, self.configured_types
             ),
         )
         capacity = self.layout.max_depth_length
         mask = np.zeros(capacity, dtype=bool)
-        mask[slots] = True
+        mask[slots] = not hidden
         values = {}
         for column in self.features.data_columns:
             if column in self.shallow:
@@ -584,9 +663,10 @@ class DepthItemEncoder:
             else:
                 observed = data[column].to_numpy()
                 dense = np.zeros(capacity, dtype=observed.dtype)
-                dense[slots] = observed
+                if not hidden:
+                    dense[slots] = observed
                 values[column] = dense
-        return values, mask, curriculum
+        return values, mask, curriculum, hidden
 
     def window(self, encoded, sid, subsequence, placement, start, pad):
         width = placement.width
@@ -599,6 +679,11 @@ class DepthItemEncoder:
             for c in self.features.data_columns
         }
         mask = torch.zeros((1, width, capacity), dtype=torch.bool)
+        observation_mask = (
+            torch.zeros((1, width), dtype=torch.bool)
+            if self.policy.mask_column is not None
+            else None
+        )
         sample_position = None
         for time in range(pad, width):
             position = start + time
@@ -606,7 +691,9 @@ class DepthItemEncoder:
                 raise ValueError(
                     f"Missing depth item {(sid, position)} in ordered stream"
                 )
-            values, valid, curriculum = encoded[position]
+            values, valid, curriculum, hidden = encoded[position]
+            if observation_mask is not None:
+                observation_mask[0, time] = hidden
             if sample_position is not None and sample_position != curriculum:
                 raise ValueError(
                     f"Curriculum columns must agree within window {(sid, subsequence)}"
@@ -626,6 +713,7 @@ class DepthItemEncoder:
             split_start_item_positions=torch.tensor([placement.low], dtype=torch.int64),
             split_end_item_positions=torch.tensor([placement.high], dtype=torch.int64),
             depth_valid_masks={self.layout_name: mask},
+            observation_mask=observation_mask,
             sample_positions=torch.tensor([sample_position], dtype=torch.int64)
             if sample_position is not None
             else None,
@@ -699,10 +787,12 @@ def _render_depth_windows(
 
 def _index_source(job):
     """Store each selected item once, retaining a byte range per sequence."""
-    path, destination, read_format, required, capacity, stop = job
+    path, destination, read_format, required, capacity, stop, csv_schema = job
     ranges = {}
     with destination.open("wb") as out:
-        for item in _file_items(path, read_format, required, capacity, stop):
+        for item in _file_items(
+            path, read_format, required, capacity, stop, csv_schema=csv_schema
+        ):
             start = out.tell()
             pickle.dump(item, out, protocol=pickle.HIGHEST_PROTOCOL)
             if item.sequence_id not in ranges:
@@ -724,7 +814,7 @@ def _encoded_sequence(encoder, passthrough, items):
 
     records = []
     for item in items:
-        values, mask, curriculum = encoder.encode(item)
+        values, mask, curriculum, hidden = encoder.encode(item)
         record = {
             "sequenceId": item.sequence_id,
             "itemPosition": item.position,
@@ -734,6 +824,8 @@ def _encoded_sequence(encoder, passthrough, items):
                 for column, value in values.items()
             },
         }
+        if encoder.policy.mask_column is not None:
+            record[encoder.policy.mask_column] = hidden
         for column in passthrough:
             value = item.rows[0][column]
             if any(row[column] != value for row in item.rows[1:]):
@@ -800,11 +892,18 @@ def preprocess_depth(owner, selected_columns):
     layouts = config.depth_layouts
     name, layout = next(iter(layouts.items()))
     files = owner.raw_table_files()
+    policy = _ObservationPolicy(
+        config.mask_column,
+        frozenset(owner.sequence_table_provenance.get("action_columns", {}).values()),
+    )
+    if {INCOMING_ACTION_PRESENT, *policy.actions}.intersection(layout.columns):
+        raise ValueError("Incoming action fields must be shallow columns")
     configured_curriculum_columns = curriculum_columns(config.curriculum_column)
     reserved_columns = {
         "sequenceId",
         "itemPosition",
         layout.position_column,
+        config.mask_column,
         *configured_curriculum_columns,
         *config.indexed_passthrough,
     }
@@ -816,7 +915,7 @@ def preprocess_depth(owner, selected_columns):
         scan = (
             owner.arrivals
             if owner.arrivals is not None
-            else pl.scan_csv(filename)
+            else pl.scan_csv(filename, schema_overrides=owner.csv_schema)
             if config.read_format == "csv"
             else pl.scan_parquet(filename)
         )
@@ -846,6 +945,7 @@ def preprocess_depth(owner, selected_columns):
                     "sequenceId",
                     "itemPosition",
                     layout.position_column,
+                    *([config.mask_column] if config.mask_column is not None else []),
                     *configured_curriculum_columns,
                     *columns,
                     *config.indexed_passthrough,
@@ -945,6 +1045,7 @@ def preprocess_depth(owner, selected_columns):
             layout.max_depth_length,
             selected_stop,
             projection=owner.arrivals,
+            csv_schema=owner.csv_schema,
         )
         try:
             for _ in range(selected_count):
@@ -963,10 +1064,7 @@ def preprocess_depth(owner, selected_columns):
     if owner._static_source is not None:
         owner._select_static_sequences(sequence_counts)
     assignments = (
-        owner._sequence_assignments(
-            sequence_counts,
-            owner._signature_rows(files, required, depth_stop=selected_stop),
-        )
+        owner._sequence_assignments(sequence_counts)
         if config.split_method == "between_sequence"
         else None
     )
@@ -1013,6 +1111,7 @@ def preprocess_depth(owner, selected_columns):
         owner.config.column_data_types,
         rules,
         fit_end,
+        policy,
     )
     if (multi_file or parallel_groups is not None) and existing is None:
         from sequifier.preprocess import _create_preprocess_pool
@@ -1059,6 +1158,7 @@ def preprocess_depth(owner, selected_columns):
         configured_types=owner.config.column_data_types,
         normalize=owner.normalize_real_columns,
         cardinality=owner.cardinality_config,
+        policy=policy,
     )
 
     def index_sources(pool, directory):
@@ -1071,6 +1171,7 @@ def preprocess_depth(owner, selected_columns):
                 required,
                 layout.max_depth_length,
                 selected_stop,
+                owner.csv_schema,
             )
             for index, path in enumerate(files)
         )

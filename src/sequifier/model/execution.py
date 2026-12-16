@@ -17,6 +17,42 @@ if TYPE_CHECKING:
     from sequifier.config.train_config import ResolvedSequifierConfig
 
 
+def component_contract(component, *, include_initialization=True):
+    """Keep mappings ordered where their entries determine tensor positions."""
+
+    def child_contract(child):
+        return component_contract(child, include_initialization=include_initialization)
+
+    values = dict(component)
+    if not include_initialization:
+        values.pop("initialization", None)
+        values.pop("initialization_seed", None)
+    if branches := values.get("branches"):
+        values["branches"] = [
+            (name, child_contract(branch)) for name, branch in branches.items()
+        ]
+    if values.get("type") == "horizontal":
+        values["groups"] = [
+            group if isinstance(group, list) else child_contract(group)
+            for group in values["groups"]
+        ]
+    for name in ("groups", "image_cells"):
+        if isinstance(values.get(name), dict):
+            values[name] = list(values[name].items())
+    return values
+
+
+def feature_layout_contract(layouts):
+    return {
+        key: {
+            **layout,
+            "axes": list(layout["axes"].items()),
+            "columns": list(layout["columns"].items()),
+        }
+        for key, layout in layouts.items()
+    }
+
+
 @dataclass
 class ModelExecution:
     backbone: BackboneComponentConfig

@@ -308,9 +308,10 @@ class OptimizationRuntime:
         if self.skip_next_scheduler_step:
             self.skip_next_scheduler_step = False
             return False
+        # OneCycleLR installs the first rate at construction, at index zero.
         if (
             isinstance(self.scheduler, OneCycleLR)
-            and self.scheduler.last_epoch >= self.scheduler.total_steps
+            and self.scheduler.last_epoch >= self.scheduler.total_steps - 1
         ):
             return False
         if isinstance(self.scheduler, ReduceLROnPlateau):

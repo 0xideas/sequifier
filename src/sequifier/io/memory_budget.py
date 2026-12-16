@@ -287,7 +287,7 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
         + sum(layout.max_depth_length for _, layout in config.depth_layouts.items())
     )
     metadata = config.part.metadata
-    if metadata.image_sources and metadata.raw_mask_column:
+    if metadata.raw_mask_column:
         row_bytes += width
     workers = config.data_loading.num_workers
     resident = (workers + 1) * (resident_bytes(index) + index.chunk_count * 960)

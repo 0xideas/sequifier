@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, cast
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
-from sequifier.config.metadata import DatasetMetadata
+from sequifier.config.metadata import DatasetMetadata, FeatureTransforms
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.diagnostics import InputError, brief, field_diff
-from sequifier.io.feature_fitting import FeatureDecoder
+from sequifier.io.feature_fitting import FeatureDecoder, csv_label_schema
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -38,18 +38,20 @@ REWARD_COLUMN = "reward"
 TRANSITION_FLAGS = ("terminated", "truncated")
 
 
-def scan_static(paths, manifest=None):
+def scan_static(paths, manifest=None, *, csv_schema=None):
     if manifest and "static_records" in manifest:
         return pl.DataFrame(manifest["static_records"], infer_schema_length=None).lazy()
-    return scan_tables(paths)
+    return scan_tables(paths, csv_schema=csv_schema)
 
 
-def scan_tables(paths: tuple[Path, ...], *, consistent=()):
+def scan_tables(paths: tuple[Path, ...], *, consistent=(), csv_schema=None):
     scans = []
     types = {}
     for path in paths:
         if path.suffix.lower() == ".csv":
-            scan = pl.scan_csv(path, infer_schema_length=None)
+            scan = pl.scan_csv(
+                path, infer_schema_length=None, schema_overrides=csv_schema
+            )
         elif path.suffix.lower() == ".parquet" or path.is_dir():
             scan = pl.scan_parquet(path)
         else:
@@ -139,9 +141,7 @@ class IndexedTable:
         paths=(),
         selected=None,
         depth=None,
-        recorded=None,
     ):
-        self.recorded = recorded if recorded is not None else data
         self.buffer = None
         self.directory = None
         self.depth = depth
@@ -175,8 +175,6 @@ class IndexedTable:
             if "itemPosition" in self.schema:
                 order.append("itemPosition")
             data.sort(order).sink_parquet(path, row_group_size=8192)
-            if recorded is None and not depth:
-                self.recorded = pl.scan_parquet(path)
             locations = _episode_locations([path], sequence_column, None)
             assert locations is not None
         self.locations = locations
@@ -184,11 +182,6 @@ class IndexedTable:
             key: (0, sum(end - start for _, start, end in locations[key]))
             for key in sorted(locations)
         }
-
-    def signature_rows(self):
-        if self.buffer is not None and self.schema == self.recorded.collect_schema():
-            return pl.DataFrame(self.buffer.table).lazy()
-        return self.recorded
 
     def load(self, identity):
         rows = pl.concat(
@@ -676,45 +669,6 @@ def table_episode(
     )
 
 
-def episode_signatures(references):
-    """Scan each raw source once, before policy feature selection."""
-    from sequifier.io.partitioning import sequence_signatures
-
-    content = {}
-    seen = set()
-    for ref in references:
-        if isinstance(ref, SequenceEpisode):
-            from sequifier.trajectory.sequence_output import sequence_coordinate
-
-            key = (
-                ref.sequence_id
-                if ref.sequence_id is not None
-                else sequence_coordinate(ref.episode_id)
-            )
-            content[key] = sequence_coordinate(
-                ref.model_dump(
-                    mode="json",
-                    exclude={"sequence_id", "episode_id", "group_id", "collection"},
-                )
-            )
-            continue
-        if (
-            not isinstance(ref, TableEpisodeReference)
-            or not isinstance(ref.table, IndexedTable)
-            or ref.table in seen
-        ):
-            continue
-        seen.add(ref.table)
-        static = ref.static_table
-        content.update(
-            sequence_signatures(
-                ref.table.signature_rows(),
-                static.signature_rows() if static is not None else None,
-            )
-        )
-    return content
-
-
 def table_episodes(
     resolved: ResolvedSequenceSource,
     policy: PolicyEpisodeSpec,
@@ -757,6 +711,15 @@ def table_episodes(
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
     metadata = resolved.metadata
+    csv_schema = None
+    if source.encoding == "raw" and view is None:
+        transforms = policy.raw_inputs
+        if not isinstance(transforms, FeatureTransforms):
+            transforms = getattr(policy, "transforms", metadata)
+        if transforms is not None:
+            csv_schema = csv_label_schema(
+                transforms.categorical_label_types, transforms.discretization_config
+            )
     excluded = (
         (set(policy.observation_columns) | set(policy.static_columns))
         - (set(stored_policy.observation_columns) | set(stored_policy.static_columns))
@@ -769,8 +732,9 @@ def table_episodes(
         if stored_policy is None and not metadata.indexed_inline_media:
             image_store = cast("ImageStore | None", view.image_store())
     else:
-        recorded = scan_tables(resolved.paths, consistent=consistent)
-        data = recorded.drop(excluded, strict=False)
+        data = scan_tables(
+            resolved.paths, consistent=consistent, csv_schema=csv_schema
+        ).drop(excluded, strict=False)
         if {"sequenceId", "itemPosition"} - set(data.collect_schema().names()):
             raise ValueError(
                 "Policy tables require sequenceId and itemPosition. "
@@ -805,7 +769,6 @@ def table_episodes(
             directory=directory,
             paths=resolved.paths,
             depth=depth,
-            recorded=recorded,
         )
 
     static_table = None
@@ -824,7 +787,9 @@ def table_episodes(
         static = (
             view.scan_static()
             if view is not None
-            else scan_static(static_files, None if override else manifest)
+            else scan_static(
+                static_files, None if override else manifest, csv_schema=csv_schema
+            )
         )
         wanted = set(policy.static_columns) - excluded
         if recorded is not None:

@@ -13,6 +13,61 @@ from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.training.criteria import unreduced_criterion
 
 
+@dataclass(frozen=True)
+class Readouts:
+    """Targets share a denominator when they have the same validity in every part."""
+
+    groups: tuple[tuple[str, ...], ...]
+    static: frozenset[str]
+
+    @classmethod
+    def for_dataset(cls, dataset):
+        interface = dataset.interface
+        static = frozenset(getattr(interface, "static_target_columns", ()))
+        parts = getattr(getattr(dataset, "config", None), "parts", {})
+        retained = [
+            set(part.metadata.mask_exempt_columns)
+            for part in parts.values()
+            if part.metadata.raw_mask_column
+        ]
+        temporal = defaultdict(list)
+        for name in interface.target_columns:
+            if name not in static:
+                temporal[tuple(name in columns for columns in retained)].append(name)
+        # Report total positions from the least restricted temporal readout.
+        order = sorted(temporal, key=sum, reverse=True)
+        groups = [tuple(temporal[key]) for key in order]
+        if static:
+            groups.append(tuple(n for n in interface.target_columns if n in static))
+        return cls(tuple(groups), static)
+
+    @cached_property
+    def indices(self):
+        return {name: i for i, group in enumerate(self.groups) for name in group}
+
+    def mask(self, name, valid, metadata, length):
+        if name in self.static:
+            return valid.any(dim=1, keepdim=True)
+        hidden = metadata.get(f"target_observation_mask:{name}")
+        if hidden is not None:
+            valid = valid & ~hidden
+        return valid[:, -length:].bool()
+
+    def counts(self, valid, metadata, length):
+        counts = [
+            self.mask(names[0], valid, metadata, length).sum(dtype=torch.int64)
+            for names in self.groups
+        ]
+        return counts[0] if len(counts) == 1 else torch.stack(counts)
+
+
+def readouts_for(dataset):
+    plan = getattr(dataset, "readouts", None)
+    if plan is None:
+        plan = dataset.readouts = Readouts.for_dataset(dataset)
+    return plan
+
+
 def _stack(tensors: list[Tensor], dtype: torch.dtype | None = None) -> Tensor:
     # Mixed signed/unsigned columns cannot be promoted by torch.stack. For
     # uniform storage, defer the conversion until after packing.
@@ -295,13 +350,13 @@ class LossPlan:
     def __init__(self, dataset, device):
         self.device = device
         interface = dataset.interface
-        static = set(getattr(interface, "static_target_columns", ()))
+        groups = readouts_for(dataset)
         depth = getattr(interface, "depth_layouts", None)
         layouts = depth.column_to_layout if depth else {}
         weights = dataset.learning.loss_weights or {}
         readouts = defaultdict(list)
         for name in interface.target_columns:
-            readouts[name in static, layouts.get(name)].append(name)
+            readouts[groups.indices[name], layouts.get(name)].append(name)
         self.readouts = {
             key: _ReadoutLoss(names, dataset, weights, device)
             for key, names in readouts.items()

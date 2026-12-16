@@ -27,7 +27,7 @@ from sequifier.io.feature_fitting import (
     validate_declared_column_roles,
 )
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
-from sequifier.io.media_preparation import MediaBinding, add_media_hashes, prepare_media
+from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.policy_preprocessing import (
     AuditEpisode,
     EncodeEpisode,
@@ -195,21 +195,17 @@ def _prepare_policy(config, writer, resolved, original):
             ),
         )
     external = _external_media(config, resolved, writer, media, time_column, layouts)
+    raw_inputs = frozen or policy.raw_inputs or resolved.metadata
+    if config.mask_column:
+        raw_inputs = raw_inputs or RawInputMetadata()
+        mask_column = raw_inputs.resolve_mask_column(config.mask_column)
+        raw_inputs = raw_inputs.model_copy(update={"raw_mask_column": mask_column})
+    policy = policy.model_copy(update={"raw_inputs": raw_inputs})
     depth = (
         _depth_projection(resolved, layouts, policy, config)
         if layouts and resolved.view is None
         else None
     )
-    raw_inputs = frozen or policy.raw_inputs or resolved.metadata
-    if config.mask_column:
-        if raw_inputs and raw_inputs.raw_mask_column not in (None, config.mask_column):
-            raise ValueError(
-                "mask_column differs from the original preprocessing metadata"
-            )
-        raw_inputs = (raw_inputs or RawInputMetadata()).model_copy(
-            update={"raw_mask_column": config.mask_column}
-        )
-    policy = policy.model_copy(update={"raw_inputs": raw_inputs})
     if config.initialize_from is None:
         policy = policy.model_copy(
             update={"context_length": max(config.window_lengths)}
@@ -492,6 +488,9 @@ def _prepare_policy(config, writer, resolved, original):
         else config.normalize_on_all_data,
         cardinality_config=cardinality,
         raw_mask_column=mask_column if has_mask else None,
+        mask_exempt_columns=(
+            [*actions, *feedback, INCOMING_ACTION_PRESENT, *derived] if has_mask else []
+        ),
         raw_curriculum_column=config.curriculum_column,
         static_columns=static,
         static_features_path="static.parquet" if static_payload else None,
@@ -596,7 +595,7 @@ def _depth_projection(resolved, layouts, policy, config):
         *config.indexed_passthrough,
         *curriculum_columns(config.curriculum_column),
         config.split_column,
-        config.mask_column,
+        policy.raw_mask_column,
         GROUP_COLUMN,
         SEQUENCE_NAME_COLUMN,
         REWARD_COLUMN,
@@ -605,7 +604,13 @@ def _depth_projection(resolved, layouts, policy, config):
     columns = coordinates + [
         field for field in schema if field in required and field not in coordinates
     ]
-    return DepthProjection(name, layout, columns)
+    masks = {
+        resolved.declaration.mask_column or policy.raw_mask_column,
+        manifest.get("mask_column"),
+    }
+    return DepthProjection(
+        name, layout, columns, tuple(c for c in columns if c in masks)
+    )
 
 
 def _source_types(reference, features, static):
@@ -624,7 +629,7 @@ def _source_types(reference, features, static):
     }
 
 
-def _assign_splits(config, fit, audits, sources):
+def _assign_splits(config, fit, audits):
     plan = fit.plan
     if config.split_method == "within_sequence":
         plan.validate_training_share(plan.ratios)
@@ -632,12 +637,8 @@ def _assign_splits(config, fit, audits, sources):
     if config.split_method == "between_sequence":
         lengths = {audit.record.sequence_id: audit.record.length for audit in audits}
         groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
-        from sequifier.trajectory.tables import episode_signatures
-
-        content = episode_signatures(sources) if len(plan.ratios) > 1 else {}
-        add_media_hashes(config, content)
         assignments = plan.assign_sequences(
-            lengths, groups, config.run.reproducibility.seed, content
+            lengths, groups, config.run.reproducibility.seed
         )
         for audit in audits:
             audit.assigned = assignments[audit.record.sequence_id]
@@ -707,7 +708,7 @@ def _audit_episodes(config, sources, fit, workers, combined):
             statistics.merge(summary)
     if schema is None or not audits:
         raise ValueError("Policy preparation requires eligible episodes")
-    _assign_splits(config, fit, audits, sources)
+    _assign_splits(config, fit, audits)
     return audits, schema, statistics
 
 

@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 
-from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
+from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
@@ -82,13 +82,7 @@ class PolicyWindowView:
     def __init__(self, config: ResolvedPolicyBinding):
         self.config = config
         self._categorical_codecs = {}
-        self.uses_previous = bool(config.previous_action_inputs) or (
-            config.input_schema is not None
-            and any(
-                item.key == INCOMING_ACTION_PRESENT
-                for item in config.input_schema.inputs
-            )
-        )
+        self.uses_previous = config.uses_incoming_actions
         self.view = ModelWindowView(config.context_length, "policy", NEXT_ACTION_OFFSET)
         self.resolved = resolve_window_view(
             StoredWindowLayout(

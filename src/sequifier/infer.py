@@ -12,6 +12,7 @@ import torch
 from beartype.typing import Iterator
 from loguru import logger
 
+from sequifier.config.column_names import OBSERVATION_MASK
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.infer_config import ResolvedInferenceConfig, load_inferer_config
 from sequifier.config.inference_common import (
@@ -355,6 +356,7 @@ def _windowed_inference_batch_from_storage(
         target_valid_from_offsets,
     )
 
+    payload.require_observation_mask(config.dataset_metadata)
     left_pad_lengths = payload.left_pad_lengths
     plan = resolve_window_sampling_plan(
         config.storage_layout,
@@ -422,7 +424,9 @@ def _windowed_inference_batch_from_dataframe(
     column_data_types: dict[str, torch.dtype],
 ) -> WindowedInferenceBatch:
     if config.input_columns:
-        subset = subset_to_input_columns(data, config.input_columns)
+        subset = subset_to_input_columns(
+            data, [*config.input_columns, OBSERVATION_MASK]
+        )
         if not isinstance(subset, pl.DataFrame):
             raise TypeError("Expected eager preprocessed inference data")
         data = subset
@@ -686,21 +690,19 @@ def _autoregressive_seed_dataframe(
     config: ResolvedInferenceConfig,
     data: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Keep the first physical subsequence for each autoregressive sequence."""
-    verify_variable_order(data)
-    if not config.input_columns:
-        return data.filter(
-            pl.col("subsequenceId")
-            == pl.col("subsequenceId").first().over("sequenceId")
-        ).unique(subset=["sequenceId", "subsequenceId"], maintain_order=True)
-    selected = subset_to_input_columns(data, config.input_columns)
-    if not isinstance(selected, pl.DataFrame):
-        raise TypeError("Expected eager preprocessed autoregressive data")
-
-    seed_data = selected.filter(
-        pl.col("subsequenceId") == pl.col("subsequenceId").first().over("sequenceId")
+    """Keep each sequence's earliest subsequence independent of row order."""
+    seeds = data.filter(
+        pl.col("subsequenceId") == pl.col("subsequenceId").min().over("sequenceId")
     )
+    if not config.input_columns:
+        return seeds
+    columns = [*config.input_columns, OBSERVATION_MASK]
+    seed_data = subset_to_input_columns(seeds, columns)
+    if not isinstance(seed_data, pl.DataFrame):
+        raise TypeError("Expected eager preprocessed autoregressive data")
     expected_columns = set(config.input_columns)
+    if OBSERVATION_MASK in seeds.get_column("inputCol"):
+        expected_columns.add(OBSERVATION_MASK)
     for sequence_id, sequence_data in seed_data.group_by(
         "sequenceId",
         maintain_order=True,
@@ -1049,6 +1051,7 @@ def infer_generative(config, inferer, data, column_data_types):
 
 def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types):
     """Run the opt-in single-seed path through the shared forecast coordinator."""
+    from sequifier.config.rollout_config import CoordinateSeed
     from sequifier.model.execution_schema import ExecutionSchema
     from sequifier.rollout.coordinator import collect_rollout
     from sequifier.rollout.factories import load_adapter
@@ -1080,11 +1083,9 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
         incoming_columns=action_columns.values(),
     )
 
-    if rollout.seed is not None:
-        sequence = rollout.seed.sequenceId
-        rows = indexed_history(view, rollout.seed, config.window_view.context_length)
-        origin = seed_origin(config, sequence, rollout.seed.itemPosition)
-    else:
+    coordinate = rollout.seed
+    window_origin = {}
+    if coordinate is None:
         row = rollout.seed_window_index
         for data_id, data in enumerate(dataset):
             windowed = _windowed_inference_batch(config, data, column_data_types)
@@ -1097,22 +1098,22 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
                 f"rollout seed_window_index {rollout.seed_window_index} is outside the prepared dataset windows"
             )
         start = int(windowed.model_start_positions[row])
-        sequence = int(windowed.sequence_ids[row])
-        stop = start + config.window_view.context_length
-        valid = int(windowed.metadata["attention_valid_mask"][row].sum())
-        rows = view.read(sequence, stop - valid, stop)
-        if rows["itemPosition"].to_list() != list(range(stop - valid, stop)):
-            raise ValueError("Source observations do not cover the rollout window")
-        origin = {
-            **seed_origin(config, sequence, stop - 1),
+        coordinate = CoordinateSeed(
+            sequenceId=int(windowed.sequence_ids[row]),
+            itemPosition=start + config.window_view.context_length - 1,
+        )
+        window_origin = {
             "data_id": data_id,
             "seed_window_index": rollout.seed_window_index,
-            "sequence_id": sequence,
+            "sequence_id": coordinate.sequenceId,
             "subsequence_id": int(windowed.subsequence_ids[row]),
             "model_start_position": start,
             "window_start_offset": int(windowed.window_start_offsets[row]),
         }
-    seed = forecast_source_seed(config, sequence, rows, action_columns)
+    rows = indexed_history(view, coordinate, config.window_view.context_length)
+    origin = seed_origin(config, coordinate.sequenceId, coordinate.itemPosition)
+    origin.update(window_origin)
+    seed = forecast_source_seed(config, coordinate.sequenceId, rows, action_columns)
     schema = (
         ExecutionSchema.from_interface(
             inferer.inference_model.interface, config.window_view.context_length
@@ -1288,32 +1289,6 @@ def forecast_steps(
         else None
     )
     return (final_probs, final_preds)
-
-
-@beartype
-def verify_variable_order(data: pl.DataFrame) -> None:
-    """Require sequenceId order and in-sequence subsequenceId order."""
-    is_globally_sorted = data.select(
-        (pl.col("sequenceId").diff().fill_null(0) >= 0).all()
-    ).item()
-    if not is_globally_sorted:
-        raise ValueError(
-            "sequenceId must be in ascending order for autoregressive inference"
-        )
-
-    is_group_sorted = (
-        data.select(
-            (pl.col("subsequenceId").diff().fill_null(0) >= 0)
-            .all()
-            .over("sequenceId")
-            .alias("is_sorted")
-        )
-        .get_column("is_sorted")
-        .all()
-    )
-
-    if not is_group_sorted:
-        raise ValueError("subsequenceId must be sorted within sequenceId groups")
 
 
 def _conditioned_onnx_sessions(path, providers, **options):

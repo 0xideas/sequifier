@@ -155,7 +155,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     @lru_cache(maxsize=None)
     def episode_groups(source):
         data = catalog.dataset([source])
-        return data, _episode_indices(data), data.content_signatures()
+        return data, _episode_indices(data)
 
     def groups(pair):
         yield "context", pair.context_id
@@ -164,14 +164,12 @@ def prepare_preferences(run, phase, catalog, cache, membership):
         # Fitting and causal histories use the episode beyond the scored span.
         # A different context name or a nonoverlapping span cannot isolate it.
         for span in (pair.chosen, pair.rejected):
-            data, indices, content = episode_groups(span.source)
+            data, indices = episode_groups(span.source)
             index = _resolve_index(indices, span)
             sequence = data.sequence_ids[index]
             yield "sequence", sequence
             if data.group_ids[index] is not None:
                 yield "group", data.group_ids[index]
-            if sequence in content:
-                yield "content", content[sequence]
 
     def select(ref):
         partition = run.partitions.get(ref.source)

@@ -14,32 +14,8 @@ from sequifier.diagnostics import brief
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.network import ComposableTransformerNetwork, ModelOutput
-from sequifier.training.loss_plan import LossPlan, LossRows
+from sequifier.training.loss_plan import LossPlan, LossRows, readouts_for
 from sequifier.training.runtime import DatasetRuntime
-
-
-def mixed_readouts(interface) -> bool:
-    return (
-        0
-        < len(getattr(interface, "static_target_columns", ()))
-        < len(interface.target_columns)
-    )
-
-
-def target_mask(mask: Tensor, length: int, static: bool) -> Tensor:
-    """A static readout uses one label for each window with any valid target."""
-    return mask.any(dim=1, keepdim=True) if static else mask[:, -length:].bool()
-
-
-def _loss_counts(mask: Tensor, length: int, interface) -> Tensor:
-    """Mixed interfaces use two counts in temporal, static order."""
-    static = getattr(interface, "static_target_columns", ())
-    if not static:
-        return mask[:, -length:].sum(dtype=torch.int64)
-    windows = mask.any(dim=1).sum(dtype=torch.int64)
-    if len(static) == len(interface.target_columns):
-        return windows
-    return torch.stack((mask[:, -length:].sum(dtype=torch.int64), windows))
 
 
 def _global_counts(counts: Tensor) -> Tensor:
@@ -81,12 +57,20 @@ def supervised_forward(
         and dataset.interface.ingestion.type == "horizontal"
     ) or (network.training and dataset.augmented_teacher_prefix):
         options["independent_targets"] = True
+    teachers = None
+    if dataset.generation is None:
+        teachers = dict(batch.loss_targets)
+        teachers.update(
+            (key, value)
+            for key, value in batch.metadata.items()
+            if key.startswith("target_observation_mask:")
+        )
     return network(
         batch.features,
         batch.metadata,
         interface_name=dataset.interface_name,
         generation=dataset.generation,
-        teacher_targets=batch.loss_targets if dataset.generation is None else None,
+        teacher_targets=teachers,
         teacher_valid_mask=batch.loss_valid_mask
         if dataset.generation is None
         else None,
@@ -153,25 +137,31 @@ class LossService:
             for key, value in batch.targets.items()
             if key in interface.target_column_types
         }
-        metadata = {
-            key: transfer_tensor(value, device) for key, value in batch.metadata.items()
-        }
+        # Per-column observation masks share the same underlying input or
+        # target tensor. Transfer each distinct tensor only once.
+        transferred = {}
+        metadata = {}
+        for key, value in batch.metadata.items():
+            if id(value) not in transferred:
+                transferred[id(value)] = transfer_tensor(value, device)
+            metadata[key] = transferred[id(value)]
         features, targets, metadata = dataset.objective.prepare_batch(
             features, targets, metadata, eval_seed=eval_seed
         )
         features.update(static_features)
         loss_valid_mask = dataset.objective.build_loss_mask(metadata)
-        slot_masks = {
+        # Project validity along with labels for final-value and next-occurrence views.
+        target_masks = {
             k: v
             for k, v in metadata.items()
-            if k.startswith("target_depth_valid_mask:")
+            if k.startswith(("target_depth_valid_mask:", "target_observation_mask:"))
         }
         transformed_targets, loss_valid_mask = (
             dataset.objective.transform_targets_for_loss(
-                {**targets, **slot_masks}, loss_valid_mask
+                {**targets, **target_masks}, loss_valid_mask
             )
         )
-        for key in slot_masks:
+        for key in target_masks:
             metadata[key] = dataset.objective.target_values_for_loss(
                 key, transformed_targets
             )
@@ -195,24 +185,28 @@ class LossService:
         dataset: DatasetRuntime,
         device: torch.device,
     ) -> Generator[PreparedBatch, None, None]:
-        """Pool both denominators before any backward through the shared backbone."""
+        """Pool the readout denominators before backward through the shared backbone."""
         interface = dataset.interface
-        length = (
-            interface.window_view.context_length - interface.decoder.support_length + 1
-        )
+        generation = getattr(dataset, "generation", None)
+        if generation is not None:
+            length = generation.steps
+        else:
+            context_length = interface.window_view.context_length
+            length = context_length - interface.decoder.support_length + 1
         pending: deque[SequifierBatch | PreparedBatch] = deque()
         counts = []
         for batch in batches:
-            if dataset.objective.name in {"bert", "next_occurrence"}:
+            if dataset.objective.name in {"bert", "next_occurrence", "final_value"}:
                 # The objective selects valid positions during preparation.
                 prepared = self.prepare_batch(batch, dataset, device)
                 pending.append(prepared)
-                mask = prepared.loss_valid_mask
+                mask, metadata = prepared.loss_valid_mask, prepared.metadata
             else:
                 # Keep ordinary inputs on the host until their forward pass.
                 pending.append(batch)
-                mask = dataset.objective.build_loss_mask(batch.metadata)
-            counts.append(_loss_counts(mask, length, interface))
+                metadata = batch.metadata
+                mask = dataset.objective.build_loss_mask(metadata)
+            counts.append(readouts_for(dataset).counts(mask, metadata, length))
         total = torch.stack(counts).sum(dim=0).to(device)
         update = MixedUpdate(_global_counts(total), len(pending))
         while pending:
@@ -234,7 +228,10 @@ class LossService:
         if missing:
             raise RuntimeError(f"Missing target columns: {brief(sorted(missing))}.")
         decoded_length = max(value.shape[1] for value in output.logits.values())
-        local_count = _loss_counts(batch.loss_valid_mask, decoded_length, interface)
+        readouts = readouts_for(dataset)
+        local_count = readouts.counts(
+            batch.loss_valid_mask, batch.metadata, decoded_length
+        )
         sums: dict[str, Tensor] = {}
         components: dict[str, Tensor] = {}
         hash_component_losses: dict[str, tuple[Tensor, ...]] = {}
@@ -258,12 +255,15 @@ class LossService:
             with torch.inference_mode(False):
                 plan = dataset.loss_plan = LossPlan(dataset, local_count.device)
         masks = {}
-        for (static, layout), readout in plan.readouts.items():
-            if static not in masks:
-                masks[static] = target_mask(
-                    batch.loss_valid_mask, decoded_length, static
+        for (index, layout), readout in plan.readouts.items():
+            if index not in masks:
+                masks[index] = readouts.mask(
+                    readout.names[0],
+                    batch.loss_valid_mask,
+                    batch.metadata,
+                    decoded_length,
                 )
-            valid = masks[static]
+            valid = masks[index]
             if layout is None:
                 rows = LossRows(valid.flatten())
             else:
@@ -272,9 +272,7 @@ class LossService:
                 ]
                 presence = output.logits[f"depth_occupancy:{layout}"].squeeze(-1)
                 rows = LossRows.from_depth(valid, slots, presence)
-            denominator = (
-                denominators[int(static)] if denominators.ndim else denominators
-            )
+            denominator = denominators[index] if denominators.ndim else denominators
             logits, labels = readout.inputs(
                 output, batch, rows, valid.shape[1], network
             )
@@ -364,7 +362,6 @@ class LossService:
             zero = next(iter(sums.values())).new_zeros(())
             return zero, {target: zero.clone() for target in targets}
         configured = dataset.learning.loss_weights or {}
-        static_targets = set(getattr(dataset.interface, "static_target_columns", ()))
         owners = logical_targets.copy()
         weights = [configured.get(name, 1.0) for name in logical_targets]
         for key in targets[len(logical_targets) :]:
@@ -374,8 +371,8 @@ class LossService:
             weights.append(configured.get(owner, 1.0) / len(widths))
         denominators = count.clamp_min(1)
         if denominators.ndim:
-            static = [int(name in static_targets) for name in owners]
-            denominators = denominators[static]
+            indices = readouts_for(dataset).indices
+            denominators = denominators[[indices[name] for name in owners]]
         values = torch.stack([sums[name] for name in targets])
         losses = values / denominators * values.new_tensor(weights)
         total = losses[: len(logical_targets)].sum()

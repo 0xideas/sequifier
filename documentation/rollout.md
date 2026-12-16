@@ -33,7 +33,11 @@ input:
 
 Run `sequifier infer configs/infer.yaml`. `seed_window_index` selects
 one prepared window in dataset/chunk order, following normal stride/window rules
-before first-subsequence filtering. Each temporal input needs exactly one producer;
+before first-subsequence filtering. Its final input observation is the seed. Both
+selectors use the same split and history rules. An aligned window can end its
+input in the previous split to predict the first item of this split. Selecting
+that window fails because the seed belongs to the previous split. Window numbers
+stay unchanged. Each temporal input needs exactly one producer;
 static inputs cannot have bindings. Extra/missing environment fields fail validation.
 
 Forecast adapters subclass `ForecastRolloutAdapterBase` from
@@ -70,7 +74,9 @@ named policy actions. By default `seed_history: available` uses preceding observ
 up to the artifact’s context length, with recorded action feedback and return budgets.
 This includes saved history preceding the first row of a continuation.
 The adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
-reads the incoming action on each observation. Set `seed_history: current`
+reads the incoming action on each observation. A policy that uses only
+`incomingActionPresent` still needs the actual actions for a replayable rollout
+history after reset. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
 [inference options](configs/infer.md#policy-model-interfaces) and the
 [Python example](example_inputs/ppo_toy_control.py) which accepts a PPO config path.

@@ -25,6 +25,30 @@ def stream_seed(seed, stream, reset_count):
     )
 
 
+def centered_population(values, *, strategy=None, count=None):
+    """Return centered scores and population deviation before model precision casts."""
+    # Subtract a shared sample first. Even a rounded mean of identical scores
+    # can otherwise leave a residual that normalization amplifies into a gradient.
+    if strategy is None:
+        origin = values[0]
+        count = len(values)
+    else:
+        # Rank zero owns the first decision even when some ranks have no work.
+        origin = strategy.broadcast(values[0] if values else None)
+    assert count is not None
+
+    def mean(terms):
+        total = math.fsum(terms)
+        if strategy is not None:
+            total = strategy.sum(total)
+        return total / count
+
+    shifted = [value - origin for value in values]
+    offset = mean(shifted)
+    centered = [value - offset for value in shifted]
+    return centered, math.sqrt(mean(value * value for value in centered))
+
+
 @dataclass(frozen=True)
 class PolicyDecision:
     domain_action: dict

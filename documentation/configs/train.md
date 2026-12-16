@@ -518,8 +518,10 @@ Earlier requests repeat the first available observation.
 
 After lookback, each selected scalar gets independent uniform noise in
 `[-a, a]`, where `a = amplitude * decay ** completed_optimizer_steps`.
-The default decay is 1. Padding and BERT prediction positions keep their
-prepared values. Validation and inference do not sample either transform.
+The default decay is 1. Lookback skips hidden observations, padding and BERT
+prediction positions as both sources and destinations. Noise skips those
+positions too. Recorded action feedback remains available when observations
+are hidden. Validation and inference do not sample either transform.
 For action labels that follow the same lag, see
 [policy horizons](../policy-learning.md).
 
@@ -1023,13 +1025,13 @@ match. For batch OneCycleLR, an explicit `total_steps` is used as configured
 without checking it against the number of optimizer updates. If omitted, preflight
 derives the value by counting loader batches using the same sequential/interleaved
 source scheduler, phase seeds and accumulation rules as training, including partial
-updates flushed at dataset boundaries, epoch ends, and batch-count snapshots.
+updates flushed at dataset boundaries and epoch ends.
 The derived budget sums over a contiguous continuation chain. Every phase in the
 chain must resolve to the same `total_steps`. Resuming supervised training also
 requires the same effective budget. Counting batches preserves the loader's
 sample order and RNG state. Early stopping and explicitly skipped updates may consume fewer steps. If an
-explicit budget is shorter than the updates performed, the scheduler stops
-advancing after its configured number of steps.
+explicit budget is shorter than the updates performed, subsequent updates use
+the final scheduled learning rate and momentum.
 Policy OneCycleLR derives the maximum optimizer-update budget below. An explicit
 `total_steps` must match it:
 
@@ -1099,7 +1101,8 @@ checkpoints:
 Supervised phases use epochs and batches. Policy phases use committed
 iterations. Imitation can also use epochs. For `keep` in imitation, choose
 one of epochs or iterations. Positions start at one in each phase. A retained
-batch must end an optimizer update. A rolling batch or minute interval waits
+batch must end an optimizer update. This includes the last batch of a partial
+accumulation group before a dataset change. A rolling batch or minute interval waits
 for a safe boundary without changing gradient accumulation. Every retained save
 also advances the rolling checkpoint.
 

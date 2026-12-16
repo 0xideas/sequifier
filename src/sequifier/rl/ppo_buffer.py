@@ -1,6 +1,7 @@
-"""Compact, single-generation on-policy storage and fixed FP32 GAE targets."""
+"""Compact, single-generation on-policy storage and fixed GAE targets."""
 
 import json
+import math
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 
@@ -8,6 +9,7 @@ import torch
 
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.actions import action_batch
+from sequifier.rl.collection import centered_population
 from sequifier.rl.history import frame_storage_bytes, history_batch, history_inputs
 from sequifier.rl.window_storage import device_batch
 
@@ -117,10 +119,17 @@ class PPORolloutBuffer:
             )
 
 
+def normalize_advantages(values, *, strategy=None, count=None):
+    centered, spread = centered_population(values, strategy=strategy, count=count)
+    scale = max(spread, 1e-8)
+    return tuple(value / scale for value in centered)
+
+
 def compute_gae(decisions, gamma, gae_lambda, normalize):
-    """Boundary-aware FP32 targets; normalization happens once per iteration."""
-    advantages = torch.zeros(len(decisions), dtype=torch.float32)
-    following_advantage = torch.zeros((), dtype=torch.float32)
+    """Accumulate in double precision, including the final value targets."""
+    advantages = [0.0] * len(decisions)
+    targets = [0.0] * len(decisions)
+    following_advantage = 0.0
     for index in range(len(decisions) - 1, -1, -1):
         step = decisions[index]
         continues = (
@@ -129,27 +138,19 @@ def compute_gae(decisions, gamma, gae_lambda, normalize):
             and decisions[index + 1].episode_id == step.episode_id
             and decisions[index + 1].step_id == step.step_id + 1
         )
-        delta = (
-            torch.tensor(step.reward, dtype=torch.float32)
-            + gamma
-            * float(not step.terminated)
-            * torch.tensor(step.successor_value, dtype=torch.float32)
-            - torch.tensor(step.old_value, dtype=torch.float32)
-        )
-        following_advantage = (
-            delta + gamma * gae_lambda * float(continues) * following_advantage
+        bootstrap = 0.0 if step.terminated else gamma * step.successor_value
+        trace = gamma * gae_lambda * following_advantage if continues else 0.0
+        targets[index] = math.fsum((step.reward, bootstrap, trace))
+        following_advantage = math.fsum(
+            (step.reward, bootstrap, trace, -step.old_value)
         )
         advantages[index] = following_advantage
-    targets = advantages + torch.tensor(
-        [step.old_value for step in decisions], dtype=torch.float32
-    )
-    if normalize and len(decisions) > 1:
-        advantages = (advantages - advantages.mean()) / advantages.std(
-            unbiased=False
-        ).clamp_min(1e-8)
-    if not torch.isfinite(advantages).all() or not torch.isfinite(targets).all():
+    training_values = torch.tensor([advantages, targets], dtype=torch.float32)
+    if not torch.isfinite(training_values).all():
         raise ValueError("non-finite PPO advantage or target")
-    return tuple(advantages.tolist()), tuple(targets.tolist())
+    if normalize and len(decisions) > 1:
+        return normalize_advantages(advantages), tuple(targets)
+    return tuple(advantages), tuple(targets)
 
 
 class PPOBufferBuilder:

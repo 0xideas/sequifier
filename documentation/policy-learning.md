@@ -98,9 +98,9 @@ Parquet observation table and its manifest. See the
 
 Imitation learning and IQL require disjoint training and evaluation `sequenceId`
 and `groupId` values across explicit sources and generated partitions. Sequifier
-also rejects duplicate raw episodes across sources and indexed evaluation
-episodes used to fit the frozen metadata. Use a shared `groupId` for related
-episodes stored under different manifests.
+also rejects indexed evaluation episodes used to fit the frozen metadata.
+Episodes with distinct IDs may contain identical observations and actions.
+Use a shared `groupId` to keep related episodes together across manifests.
 
 Set `sampling_order: global` on a `policy_imitation` phase to shuffle training
 examples across episodes without replacement each epoch. Each example is a
@@ -193,9 +193,9 @@ static inputs, masks and configured action feedback. It excludes return-to-go
 labels because the two branches can have different future rewards.
 
 Generated preference partitions keep pairs together when they share a
-`context_id`, a declared group, a sequence on either branch or duplicate raw
-episode content. These links are transitive. Even disjoint spans of the same
-episode stay together because fitting uses the episode and each decision can
+`context_id`, a declared group, or a sequence on either branch. These links
+are transitive. Even disjoint spans of the same episode stay together
+because fitting uses the episode and each decision can
 depend on earlier rows. Explicit training and evaluation views must also keep
 these groups separate.
 
@@ -282,7 +282,7 @@ initialization from artifacts whose decoder predicts different targets.
 
 ## PPO and GRPO
 
-PPO seals one rollout generation, computes boundary-aware FP32 GAE, then optimizes
+PPO seals one rollout generation, computes boundary-aware GAE, then optimizes
 clipped actor and independent V objectives. Truncation bootstraps from the final
 successor without carrying GAE across reset. Collection horizons retain live history.
 Defaults: `optimization_epochs: 4`, `batch_size: 64`, `accumulation_batches: 1`,
@@ -298,6 +298,9 @@ Set `collection.output.include_scores: true` to include PPO or GRPO scores in th
 
 GRPO seals complete same-start groups before updating an actor-only model.
 Scores sum scaled rewards through termination, truncation or `max_steps`.
+PPO and GRPO accumulate targets and scores and normalize advantages in double
+precision. Tied scores give exactly zero centered advantages. The optimizer
+receives FP32 targets and advantages.
 `A_i = (R_i-mean(R))/(population_std(R)+advantage_epsilon)`.
 Its loss averages equally over trajectories, then over their decisions:
 `-min(r*A, clip(r)*A) + reference_kl_coefficient*(exp(d)-d-1)`, where

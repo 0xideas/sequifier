@@ -51,13 +51,6 @@ ITEM_SHARD_BYTES = 128 * 1024**2
 ROW_GROUP_BYTES = 32 * 1024**2
 
 
-@dataclass
-class IndexedTensorBatch(StoredTensorBatch):
-    """Keep row masks for on-demand media without changing stored PT payloads."""
-
-    observation_mask: torch.Tensor | None = None
-
-
 def write_json(path, values):
     path.write_text(json.dumps(values), encoding="utf-8")
 
@@ -875,7 +868,7 @@ class IndexedView:
             for name in masks
         }
         selected = [*columns, *masks.values()]
-        mask_column = metadata.raw_mask_column if metadata.image_sources else None
+        mask_column = self._metadata.raw_mask_column
         observation_mask = None
         if mask_column:
             selected.append(mask_column)
@@ -935,7 +928,7 @@ class IndexedView:
             return torch.tensor([entry[key] for entry in entries], dtype=torch.int64)
 
         curriculum = entries[0]["curriculum"]
-        return IndexedTensorBatch(
+        return StoredTensorBatch(
             sequences=features,
             observation_mask=observation_mask,
             sequence_ids=vector("sequence"),

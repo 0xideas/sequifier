@@ -81,8 +81,11 @@ actor_initialization: history_only
 ```
 
 Use the same named interface and compatible history inputs, preprocessing,
-context, attention, precision and backbone architecture. Declare the downstream
-action targets and an untied decoder. The artifact supplies the history encoder
+context, attention, precision and backbone architecture. Preserve the order of
+ingestion branches, grouped inputs, structured image cells and layout axes.
+Keep the same inputs marked as `observed_history` under `generation_inputs`.
+Declare the downstream action targets and an untied decoder.
+The artifact supplies the history encoder
 and backbone weights, and the downstream model supplies the newly initialized
 decoder and action distribution parameters. Set `history_initialization:
 phase_start_actor` on PPO or IQL phases to also initialize their value or Q history

@@ -1,9 +1,7 @@
 """Prepare external media and bind its resources to a published dataset."""
 
-import hashlib
 import json
 import os
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,31 +157,6 @@ class EmbeddedMedia:
 
 def _media_batch_size(row_bytes):
     return min(ROW_GROUP_SIZE, max(1, (32 * 1024**2) // row_bytes))
-
-
-def add_media_hashes(config, content):
-    """Compare external files only for sequences with matching table content."""
-    views = [(s.path, s.type, False) for s in config.image_sources.values() if s.path]
-    if prefix := config.preconditioning_image:
-        views.extend((p, "images", True) for p in (prefix.paths or {}).values())
-    for path, kind, static in views:
-        counts = Counter(content.values())
-        if len(counts) == len(content):
-            break
-        files, timing, _ = _index(
-            path, config.project_root, kind=kind, preconditioning=static
-        )
-        for sid, frames in files.items():
-            if sid not in content or counts[content[sid]] == 1:
-                continue
-            digest = hashlib.sha256()
-            for frame, file in sorted(frames.items()):
-                header = (frame, timing[sid][frame], file.stat().st_size)
-                digest.update(str(header).encode())
-                with file.open("rb") as stream:
-                    while block := stream.read(1024 * 1024):
-                        digest.update(block)
-            content[sid] = content[sid], digest.digest()
 
 
 def _coordinates(paths, time_column, max_rows, repeated, read_format):

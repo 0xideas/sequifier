@@ -640,10 +640,15 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                     f"Teacher target {target!r} cannot align to decoded shape "
                     f"{(batch, time)} from {tuple(values.shape)}."
                 )
-            embedded = self._embed_value(target, values, valid_mask).reshape(
-                batch * time, 1, self.width
-            )
-            shifted.append(embedded)
+            valid = valid_mask
+            hidden = teacher_targets.get(f"target_observation_mask:{target}")
+            if hidden is not None:
+                hidden = hidden[:, -time:]
+                valid = ~hidden if valid is None else valid & ~hidden
+            embedded = self._embed_value(target, values, valid)
+            if hidden is not None:
+                embedded = embedded.masked_fill(hidden.unsqueeze(-1), 0)
+            shifted.append(embedded.reshape(batch * time, 1, self.width))
         sequence = torch.cat(shifted, dim=1)
         if trace is not None:
             shaped = trace.emit(

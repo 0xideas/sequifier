@@ -43,9 +43,11 @@ def augment_history(history, episode, end, lookback):
     spec, steps = lookback
     rows = []
     start = end + 1 - len(history.observations)
-    for position, row in enumerate(history.observations, start):
+    for position, (row, hidden) in enumerate(
+        zip(history.observations, history.masks, strict=True), start
+    ):
         index = max(0, position - steps)
-        if position < 0 or episode.observation_masks[index]:
+        if position < 0 or hidden or episode.observation_masks[index]:
             rows.append(row)
             continue
         past = episode.observation(index)
@@ -58,7 +60,20 @@ def augment_history(history, episode, end, lookback):
     return replace(history, observations=rows)
 
 
-def noisy_features(features, metadata, config, step):
+def _visible(valid, metadata, name, observation_columns=None):
+    """Keep feedback available even at a hidden observation."""
+    if observation_columns is not None and name not in observation_columns:
+        return valid
+    if observation_columns is not None or name.startswith(
+        ("__image:", "__image_mask:", IMAGE_CACHE_PREFIX)
+    ):
+        hidden = metadata.get("observation_mask")
+    else:
+        hidden = metadata.get(f"input_observation_mask:{name}")
+    return valid if hidden is None else valid & ~hidden
+
+
+def noisy_features(features, metadata, config, step, *, observation_columns=None):
     if config is None or config.noise is None:
         return features
     spec = config.noise
@@ -72,7 +87,8 @@ def noisy_features(features, metadata, config, step):
         if value is None or not value.is_floating_point() or value.shape != valid.shape:
             raise ValueError(f"noise requires a real temporal column: {name}")
         delta = torch.empty_like(value).uniform_(-amplitude, amplitude)
-        result[name] = torch.where(valid, value + delta, value)
+        selected = _visible(valid, metadata, name, observation_columns)
+        result[name] = torch.where(selected, value + delta, value)
     return result
 
 
@@ -111,9 +127,8 @@ def augment_supervised(batch, config, step, *, transforms=None):
         first = valid.long().argmax(1, keepdim=True)
         indices = torch.maximum(positions - steps, first)
         row = torch.arange(rows, device=valid.device)[:, None]
-        selected = valid & valid[row, indices]
         if "bert_mask" in metadata:
-            selected = selected & ~metadata["bert_mask"]
+            valid = valid & ~metadata["bert_mask"]
         features, metadata = dict(features), dict(metadata)
         for dest, source in lookback_pairs(spec, metadata):
             is_mask = dest.startswith(("__image_mask:", IMAGE_CACHE_PREFIX))
@@ -132,6 +147,10 @@ def augment_supervised(batch, config, step, *, transforms=None):
                 )
             ):
                 raise ValueError(f"Incompatible lookback mapping {dest} <- {source}")
+            selected = (
+                _visible(valid, metadata, dest)
+                & _visible(valid, metadata, source)[row, indices]
+            )
             mask = selected.reshape(rows, time, *([1] * (value.ndim - 2)))
             replacement = past[row, indices]
             if dest in spec.columns and dest != source:

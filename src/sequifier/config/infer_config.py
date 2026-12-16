@@ -102,6 +102,8 @@ def bind_indexed_input_resources(
         update={
             "tensor_payload_kind": kind,
             "tensor_payload_version": dataset_tensor_version(kind),
+            "raw_mask_column": stored.raw_mask_column,
+            "mask_exempt_columns": stored.mask_exempt_columns,
             **stored.select_media(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
@@ -1062,6 +1064,17 @@ class ResolvedInferenceConfig(
 
     @model_validator(mode="after")
     def validate_forecast_columns(self):
+        invalid = {
+            name
+            for name in self.sample_from_distribution_columns or ()
+            if name not in self.target_columns
+            or self.target_column_types.get(name) != "categorical"
+        }
+        if invalid:
+            raise InputError(
+                "sample_from_distribution_columns must name categorical targets. "
+                f"Invalid columns: {brief(sorted(invalid))}"
+            )
         layouts = self.dataset_metadata.depth_layouts
         if self.task != "forecast" or not layouts:
             return self

@@ -110,16 +110,13 @@ def _policy_input_frames(spec, config):
     if config.input_layout == "raw":
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
-        uses_feedback = (
-            config.rollout is not None
-            or bool(spec.previous_action_inputs)
-            or any(
-                field.key == INCOMING_ACTION_PRESENT
-                for field in spec.input_schema.inputs
-            )
-        )
+        uses_feedback = config.rollout is not None or spec.uses_incoming_actions
         auxiliary = set(config.action_columns.values()) if uses_feedback else set()
-        if spec.return_conditioned and config.desired_return is None:
+        if (
+            spec.return_conditioned
+            and config.desired_return is None
+            and config.desired_return_column not in spec.static_columns
+        ):
             auxiliary.add(config.desired_return_column)
         with fresh_view_from_raw(
             config,
@@ -308,17 +305,19 @@ def _prepared_frame(
     )
 
 
-def desired_return(config, spec, row):
-    return (
-        numeric_scalar(
-            config.desired_return
-            if config.desired_return is not None
-            else row[config.desired_return_column],
-            "desired_return",
-        )
-        if spec.return_conditioned
-        else None
+def desired_return(config, spec, row, decoder, masked):
+    if not spec.return_conditioned:
+        return None
+    if config.desired_return is not None:
+        return config.desired_return
+    name = config.desired_return_column
+    value = decoder.value(
+        row,
+        name,
+        masked=masked and name in decoder.encoded and name not in spec.static_columns,
+        concrete=True,
     )
+    return numeric_scalar(value, "desired_return")
 
 
 def infer_rollout(policy, history, config, identity):
@@ -474,9 +473,8 @@ def policy_row_key(data, spec):
     return key
 
 
-def _stored_context_frames(payload, row, static, spec, config, limit):
+def _stored_context_frames(payload, row, static, spec, budget, limit):
     context = CONTEXT_RECORDS.validate_json(payload)
-    budget = desired_return(config, spec, row)
     frames = []
     for i, step in enumerate(reversed(context[-limit:]), 1):
         if budget is not None:
@@ -501,6 +499,24 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
     offset = 0
     for data, context, info in frames:
         action_columns, mask_column, seed_context, decoder = info
+        recorded_actions = any(name in data.columns for name in action_columns.values())
+        use_actions = (
+            spec.uses_incoming_actions
+            or (config.rollout is not None and INCOMING_ACTION_PRESENT in data.columns)
+            or recorded_actions
+        )
+        presence_only = (
+            config.rollout is None
+            and spec.uses_incoming_actions
+            and not spec.previous_action_inputs
+            and not recorded_actions
+        )
+        if (
+            use_actions
+            and not presence_only
+            and set(action_columns) != set(spec.actions)
+        ):
+            raise ValueError("Incoming action mapping must cover every policy action")
         indexed = data.with_row_index(row_key, offset=offset)
         offset += len(data)
         if context is not None:
@@ -533,23 +549,25 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                 sequence = row["sequenceId"]
                 position = row["itemPosition"]
                 previous_action = None
-                if (
-                    spec.previous_action_inputs
-                    or INCOMING_ACTION_PRESENT in row
-                    or any(name in row for name in action_columns.values())
-                ):
-                    if set(action_columns) != set(spec.actions):
-                        raise ValueError(
-                            "Incoming action mapping must cover every policy action"
-                        )
+                if presence_only:
+                    # A prediction needs only the projection onto the (empty)
+                    # feedback fields. Rollout archives require the real action.
+                    present = (
+                        decoder.action_present(row, ())
+                        if INCOMING_ACTION_PRESENT in row
+                        else position > 0
+                    )
+                    previous_action = {} if present else None
+                elif use_actions:
                     recorded = decoder.incoming(row, action_columns, spec.actions)
                     if recorded is not None:
                         previous_action = encode_action(recorded, spec)
-                    elif position:
-                        raise ValueError(
-                            f"Incomplete incoming action at position {position} in sequence {sequence}"
-                        )
+                if use_actions and position and previous_action is None:
+                    raise ValueError(
+                        f"Incomplete incoming action at position {position} in sequence {sequence}"
+                    )
                 masked = bool(row.get(mask_column, False))
+                budget = desired_return(config, spec, row, decoder, masked)
                 if config.rollout is not None:
                     current = seed_index is not None and row[row_key] == seed_index
                     observation = {
@@ -566,7 +584,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                 if not history and seed_context and prefix_length:
                     history.extend(
                         _stored_context_frames(
-                            seed_context, row, static, spec, config, prefix_length
+                            seed_context, row, static, spec, budget, prefix_length
                         )
                     )
                 history.append(
@@ -576,7 +594,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                         tuple(static.items()),
                         str(sequence),
                         position,
-                        desired_return(config, spec, row),
+                        budget,
                         masked,
                     )
                 )

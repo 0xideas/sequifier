@@ -184,7 +184,12 @@ def materialize_histories(config, histories, codecs):
                 array = array.astype(np.float16)
         return torch.as_tensor(array).to(dtype)
 
-    features, metadata, categorical_storage = {}, {}, {}
+    # Keep one aligned mask even in fully visible batches so mixed histories
+    # collate with the same metadata keys. Attention still includes hidden rows.
+    hidden = np.zeros_like(valid)
+    hidden[valid] = masks
+    features, categorical_storage = {}, {}
+    metadata = {"observation_mask": torch.from_numpy(hidden)}
     previous = [action for history in histories for action in history.previous]
     for descriptor in schema.inputs:
         key = descriptor.key
@@ -230,13 +235,8 @@ def materialize_histories(config, histories, codecs):
                 values = [int(action is not None) for action in previous]
                 feedback = True
             else:
-                # A hidden observation still occupies a timestep. Hide the
-                # pixels and their frame-validity flags together.
-                observation = key in config.observation_columns and (
-                    descriptor.role in {"feature", "image"}
-                    or key.startswith("__image_mask:")
-                )
-                keep = ~masks if observation else None
+                # Depth occupancy and frame validity are observations too.
+                keep = ~masks if key in config.observation_columns else None
                 if keep is None or keep.all():
                     values = [row[key] for row in rows]
                 else:

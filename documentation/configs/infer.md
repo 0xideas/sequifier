@@ -217,7 +217,7 @@ semantics match.
 | `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
 | `output.decode_categories` | `true` | Use class labels for categorical predictions and probability headers. Set to `false` to use global category IDs for both. [Discretized features](preprocess.md#discretizing-numeric-features) decode to bin labels such as `[bin:1]`. |
-| `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
+| `sample_from_distribution_columns` | `null` | Sample the listed categorical targets instead of using argmax. Unknown names, input-only columns and real-valued targets raise a configuration error. |
 | `infer_with_dropout` | `false` | Enable dropout at inference; ONNX also requires dropout-preserving export. |
 | `run.reproducibility.enforce_determinism` | `false` | Request deterministic PyTorch algorithms. |
 | `run.reproducibility.seed` | `1010` | Random seed. |
@@ -258,10 +258,13 @@ of child values and uses predicted occupancy to mark its valid slots. Static
 conditioning stays fixed. A static readout appears on the final generated row
 of each seed window.
 
-For tabular CSV or Parquet input,
-it begins at the first input window for each sequence and generates the same
-number of steps for every sequence. Folder-based PT input is processed using
-its stored windows rather than this first-window reduction.
+For prepared CSV and Parquet tables, autoregressive inference selects the
+smallest `subsequenceId` for each `sequenceId`, regardless of file or curriculum
+order. Sequifier keeps all stored windows of each sequence together in a
+Parquet shard. By default, generation uses the rightmost model window inside
+that first subsequence. Setting `input.window_stride` can select several model
+windows inside it. Prepared PT and indexed splits use every eligible stored
+window. Each selected model window generates `generation_steps` predictions.
 
 ## CLI overrides
 
@@ -454,6 +457,15 @@ including the final one. Its target coordinate can extend beyond the input.
 With ordinary input tables, use `input.action_columns` if the
 physical column names differ from the policy action names. Feedback at a decision
 uses the incoming action recorded alongside the observation at that position.
+For table predictions using only `incomingActionPresent`, Sequifier can use
+the recorded flag alone. With neither a flag nor action columns, position zero
+is a reset and all later positions are arrivals. Supply the flag or incoming
+actions for a continuation that starts at position zero.
+
+Return-conditioned predictions interpret `input.desired_return_column` in the
+same units as `desired_return`. Sequifier decodes a normalized input column
+before applying the policy's return scale. A raw passthrough column preserves
+the budget when an observation is masked.
 
 To infer directly from fresh data in the original preprocessing input layout,
 select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, discretization thresholds, normalization statistics, and mask and time-alignment settings.
@@ -471,8 +483,10 @@ the same original metadata, then use the prediction manifest.
 input: {path: data/new-events-indexed/dataset.json#predict}
 ```
 
-Both paths apply the same fitted maps, casting rules and statistics. The
-prepared dataset records how it encoded the columns present in the new data.
+Both paths apply the same fitted maps, casting rules and statistics. For CSV
+inputs, recorded categorical label types guide parsing so a text label like
+`001` keeps its leading zeros even when every label in the file looks numeric.
+The prepared dataset records how it encoded the columns present in the new data.
 Inference checks those transforms against the selected model, which supplies
 the output vocabulary even when the new data omits the target column.
 You can omit ground-truth labels for both temporal and static predictions.

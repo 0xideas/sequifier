@@ -5,6 +5,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from itertools import accumulate, chain, pairwise
 
 import numpy as np
@@ -68,7 +69,9 @@ class PredictionAlignment:
 
 def split_intervals(length: int, ratios: Sequence[float]) -> list[tuple[int, int]]:
     """Partition every item, including the final item when ratios round down."""
-    cuts = (min(length, int(fraction * length)) for fraction in accumulate(ratios[:-1]))
+    # Floor the cumulative decimal shares without losing an item at exact cuts.
+    shares = (Decimal(str(ratio)) for ratio in ratios[:-1])
+    cuts = (min(length, int(fraction * length)) for fraction in accumulate(shares))
     return list(pairwise((0, *cuts, length)))
 
 
@@ -202,12 +205,10 @@ class SplitWindowPlan:
         else:
             raise ValueError(message)
 
-    def assign_sequences(self, lengths, groups, seed, content=None):
+    def assign_sequences(self, lengths, groups, seed):
         from sequifier.io.partitioning import sequence_assignments
 
-        assignments = sequence_assignments(
-            lengths, groups, list(self.ratios), seed, content
-        )
+        assignments = sequence_assignments(lengths, groups, list(self.ratios), seed)
         counts = [0] * len(self.ratios)
         for sid, length in lengths.items():
             counts[assignments[sid]] += length

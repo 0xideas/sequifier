@@ -44,7 +44,8 @@ from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
 from sequifier.training.augmentation import augment_supervised
-from sequifier.training.loss import mixed_readouts, supervised_forward
+from sequifier.training.loss import supervised_forward
+from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics_service import TrainingMetrics
 from sequifier.training.optimization import (
     OptimizationBoundaryState,
@@ -120,8 +121,9 @@ def _training_batches(run, batches, scheduler, accumulation_batches):
     for batch in batches:
         if group and batch.dataset != group[0][0].dataset:
             yield from mixed_group()
-        if accumulation_batches == 1 or not mixed_readouts(
-            run.datasets.resolve(batch.dataset).interface
+        if (
+            accumulation_batches == 1
+            or len(readouts_for(run.datasets.resolve(batch.dataset)).groups) == 1
         ):
             yield batch, None, None
             continue
@@ -409,8 +411,14 @@ class TrainingEngine:
             last_checkpoint = time.monotonic()
             batch_due = False
 
-            def checkpoint_batch(retained=None):
+            def checkpoint_batch(position):
                 nonlocal last_checkpoint, batch_due
+                retained = artifacts.snapshot("batch", position, keep.batches)
+                if retained:
+                    for name in tuple(metric_windows):
+                        flush_metrics(
+                            name, current_epoch, current_batch, current_batches_total
+                        )
                 if (
                     retained
                     or batch_due
@@ -524,6 +532,7 @@ class TrainingEngine:
                     boundary_identity = last_identity
                 run.callable_network.train()
                 current_batches_total = sum(source.num_batches() for source in sources)
+                epoch_start = (phase_epoch - 1) * current_batches_total
                 current_batch = (
                     sum(state.iterator_positions.values()) if resuming else 0
                 )
@@ -545,9 +554,10 @@ class TrainingEngine:
                         dataset.name,
                         last_batch=current_batch + 1 >= current_batches_total,
                     )
+                    position = epoch_start + current_batch + 1
                     if update.flush_before:
                         flush()
-                        checkpoint_batch()
+                        checkpoint_batch(position - 1)
                         if stop_requested:
                             completion_reason = "integration_requested_stop"
                             break
@@ -692,8 +702,6 @@ class TrainingEngine:
                         )
                     if update.step_after:
                         flush()
-                    position = (phase_epoch - 1) * current_batches_total + current_batch
-                    retained_batch = artifacts.snapshot("batch", position, keep.batches)
                     batch_due |= cadence_due(position, latest.batches)
                     if phase.evaluation and cadence_due(
                         position, phase.evaluation.interval_batches
@@ -713,16 +721,8 @@ class TrainingEngine:
                             ),
                         )
                         run.callable_network.train()
-                    if retained_batch:
-                        for name in tuple(metric_windows):
-                            flush_metrics(
-                                name,
-                                current_epoch,
-                                current_batch,
-                                current_batches_total,
-                            )
-                    if update.step_after or retained_batch:
-                        checkpoint_batch(retained_batch)
+                    if update.step_after:
+                        checkpoint_batch(position)
                     if stop_requested:
                         completion_reason = "integration_requested_stop"
                         break

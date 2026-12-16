@@ -62,9 +62,7 @@ def collect_policy_rollout(
             encode_action(action, spec) if action is not None else None
             for action in seed.valid_actions
         ]
-        if spec.previous_action_inputs and any(
-            action is None for action in actions[1:]
-        ):
+        if spec.uses_incoming_actions and any(action is None for action in actions[1:]):
             raise ValueError(
                 "Each observation after reset requires recorded action feedback"
             )

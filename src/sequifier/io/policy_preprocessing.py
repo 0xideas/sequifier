@@ -380,6 +380,14 @@ def _mask_features(rows, features, fitted, layouts, *, masked):
             .otherwise(pl.col(name))
             .alias(name)
         )
+    for name, layout in layouts.relevant_layouts(features).items():
+        key = depth_mask_metadata_key(name)
+        expressions.append(
+            pl.when(masked)
+            .then(pl.lit([False] * layout.max_depth_length, dtype=rows.schema[key]))
+            .otherwise(pl.col(key))
+            .alias(key)
+        )
     return rows.with_columns(expressions)
 
 

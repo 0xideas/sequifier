@@ -1,7 +1,11 @@
 """Compatibility and weight copying for the model's decision-history path."""
 
 from sequifier.diagnostics import InputError, field_diff
-from sequifier.model.execution import ModelExecution
+from sequifier.model.execution import (
+    ModelExecution,
+    component_contract,
+    feature_layout_contract,
+)
 from sequifier.model.execution_schema import ExecutionSchema
 
 _HISTORY_COMPONENTS = (
@@ -11,21 +15,6 @@ _HISTORY_COMPONENTS = (
     "preconditioning_image_encoder",
     "prefix_projection",
 )
-
-
-def _ingestion_contract(ingestion):
-    values = ingestion.model_dump(exclude={"initialization", "initialization_seed"})
-    if ingestion.type == "composite":
-        values["branches"] = [
-            (name, _ingestion_contract(branch))
-            for name, branch in ingestion.branches.items()
-        ]
-    elif ingestion.type == "horizontal":
-        values["groups"] = [
-            group if isinstance(group, list) else _ingestion_contract(group)
-            for group in ingestion.groups
-        ]
-    return values
 
 
 def _history_contract(config, interface_name):
@@ -45,9 +34,18 @@ def _history_contract(config, interface_name):
             interface, settings.context_length
         ).inputs,
         "input_columns": interface.input_columns,
-        "ingestion": _ingestion_contract(interface.ingestion),
+        "ingestion": component_contract(
+            interface.ingestion.model_dump(), include_initialization=False
+        ),
+        "observed_history": {
+            name
+            for name, mode in interface.generation_inputs.items()
+            if mode == "observed_history"
+        },
         "static_conditioning": static,
-        "feature_layout": interface.feature_layout,
+        "feature_layout": feature_layout_contract(interface.feature_layout.model_dump())
+        if interface.feature_layout is not None
+        else None,
         "depth_layouts": interface.depth_layouts.compatibility_signature(columns),
         "image_sources": {
             name: item.compatibility_signature()

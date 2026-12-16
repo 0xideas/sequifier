@@ -15,6 +15,7 @@ from sequifier.io.tensors import gather_tensor
 from sequifier.model.decoders import resolve_decoding_plan
 from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, held_seed_values
 from sequifier.model.ingestion_compiler import horizontal_group_columns
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
 if TYPE_CHECKING:
     from sequifier.model.network import ModelInterfaceModule
@@ -338,6 +339,12 @@ def _prefix_inputs(route, index, features, seeds, values, valid=None):
                     Tensor,
                     normalize_input_values(value, layout.statistics[column], dtype),
                 )
+        hidden = values.get(f"target_observation_mask:{name}")
+        if hidden is not None:
+            # A change of units or vocabulary must not turn a missing prefix
+            # into an observed value.
+            fill = SPECIAL_TOKEN_IDS.mask if name in layout.decoder_ids else 0.0
+            value = value.masked_fill(hidden.flatten(), fill)
         inputs[column] = value.to(features[column].dtype)
     return inputs
 

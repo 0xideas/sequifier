@@ -7,7 +7,7 @@ from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import ModelWindowSamplingPlan
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.images import ImageStore
-from sequifier.io.indexed_sequences import IndexedImageStore, IndexedTensorBatch
+from sequifier.io.indexed_sequences import IndexedImageStore
 from sequifier.io.pt_payload import StoredTensorBatch
 
 
@@ -61,16 +61,19 @@ def gather_window_inputs(
     metadata["target_valid_mask"] &= (
         targets >= batch.split_start_item_positions[rows, None]
     ) & (targets < batch.split_end_item_positions[rows, None])
+    visible = metadata["attention_valid_mask"]
+    if batch.observation_mask is not None:
+        hidden = plan.gather(batch.observation_mask, rows, offsets)
+        metadata["observation_mask"] = hidden
+        visible = visible & ~hidden
     if image_store is not None:
         positions = starts + torch.arange(plan.resolved_view.view.context_length)
-        visible = metadata["attention_valid_mask"]
-        if isinstance(batch, IndexedTensorBatch) and batch.observation_mask is not None:
-            visible = visible & ~plan.gather(batch.observation_mask, rows, offsets)
         images, masks = image_store.gather(batch.sequence_ids[rows], positions, visible)
         inputs.update(images)
         metadata.update(masks)
     for name, mask in batch.depth_valid_masks.items():
-        metadata[depth_mask_metadata_key(name)] = plan.gather(mask, rows, offsets)
+        slots = plan.gather(mask, rows, offsets)
+        metadata[depth_mask_metadata_key(name)] = slots & visible.unsqueeze(-1)
     return inputs, metadata
 
 
@@ -82,6 +85,7 @@ def build_window_batch(
     sample_is_real,
     static_table,
     image_store,
+    mask_exempt_columns=(),
 ):
     batch = chunk.payload
     plan = chunk.sample_index.plan
@@ -103,6 +107,18 @@ def build_window_batch(
         else plan.gather(batch.sequences[name], rows, offsets, target=True)
         for name in target_columns
     }
+    if batch.observation_mask is not None:
+        # A hidden measurement still occupies a timestep. Do not mask an
+        # independently recorded action or a window's static label with it.
+        for name in input_columns:
+            if name not in mask_exempt_columns:
+                metadata[f"input_observation_mask:{name}"] = metadata[
+                    "observation_mask"
+                ]
+        hidden = plan.gather(batch.observation_mask, rows, offsets, target=True)
+        for name in target_columns:
+            if name not in static and name not in mask_exempt_columns:
+                metadata[f"target_observation_mask:{name}"] = hidden
     if any(value.ndim == 3 for value in targets.values()):
         for name, mask in batch.depth_valid_masks.items():
             metadata[f"target_depth_valid_mask:{name}"] = plan.gather(

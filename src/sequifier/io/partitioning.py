@@ -3,9 +3,9 @@
 import heapq
 import random
 from collections import Counter
+from decimal import Decimal
 
 import numpy as np
-import polars as pl
 
 from sequifier.helpers import (
     assign_sequence_to_split,
@@ -52,7 +52,8 @@ def partition_components(records, leakage_keys, fractions, seed):
     total = len(components)
     partitions = []
     for index in reversed(range(1, len(fractions))):
-        count = min(len(components) - index, max(1, int(total * fractions[index])))
+        share = int(total * Decimal(str(fractions[index])))
+        count = min(len(components) - index, max(1, share))
         partitions.append(components[:count])
         components = components[count:]
     partitions.append(components)
@@ -61,38 +62,11 @@ def partition_components(records, leakage_keys, fractions, seed):
     )
 
 
-def sequence_signatures(rows, static=None):
-    """Hash recorded rows, including their coordinates, independently of file order."""
-
-    def signatures(data):
-        fields = sorted(
-            set(data.collect_schema())
-            - {"sequenceId", "sequenceName", "groupId", "__collection"}
-        )
-        if not fields:
-            return {}
-        summary = data.group_by("sequenceId").agg(
-            pl.len(), pl.struct(fields).hash().sum().alias("digest")
-        )
-        return {
-            key: (count, digest)
-            for key, count, digest in summary.collect(engine="streaming").iter_rows()
-        }
-
-    features = signatures(static) if static is not None else {}
-    return {key: (value, features.get(key)) for key, value in signatures(rows).items()}
-
-
-def sequence_assignments(sequence_ids, group_ids, fractions, seed, content=None):
+def sequence_assignments(sequence_ids, group_ids, fractions, seed):
     """Assign the same population before fitting features in any learning mode."""
     groups = {
         seq: [("group", group)] for seq, group in group_ids.items() if group is not None
     }
-    if content:
-        counts = Counter(content.get(seq) for seq in sequence_ids)
-        for seq in sequence_ids:
-            if seq in content and counts[content[seq]] > 1:
-                groups.setdefault(seq, []).append(("content", content[seq]))
     overrides = sequence_split_overrides(sequence_ids, groups, fractions, seed)
     return {
         seq: overrides[seq]

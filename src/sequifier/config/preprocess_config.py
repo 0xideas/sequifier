@@ -446,12 +446,11 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 raise ValueError(
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
-            if self.mask_column is not None or (
-                self.storage != "indexed"
-                and (self.write_format != "pt" or self.merge_output)
+            if self.storage != "indexed" and (
+                self.write_format != "pt" or self.merge_output
             ):
                 raise ValueError(
-                    "Depth preprocessing requires write_format: pt, merge_output: false, and no mask_column"
+                    "Depth preprocessing requires write_format: pt and merge_output: false"
                 )
             if len(self.depth_layouts.root) != 1:
                 raise ValueError("Raw preprocessing currently accepts one depth layout")
@@ -462,6 +461,10 @@ class PreprocessorModel(SequencePreprocessingSettings):
             positions = {
                 layout.position_column for _, layout in self.depth_layouts.items()
             }
+            if self.mask_column in {*positions, *self.depth_layouts.deep_columns}:
+                raise ValueError(
+                    "mask_column cannot be a depth position or depth feature"
+                )
             if positions.intersection(
                 self.selected_columns or []
             ) or positions.intersection(self.column_data_types or {}):

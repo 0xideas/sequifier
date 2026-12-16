@@ -5,7 +5,11 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from sequifier.config.column_names import TRANSITION_COLUMNS, validate_column_names
+from sequifier.config.column_names import (
+    INCOMING_ACTION_PRESENT,
+    TRANSITION_COLUMNS,
+    validate_column_names,
+)
 from sequifier.config.metadata import FeatureTransforms, RawInputMetadata
 from sequifier.config.naming import ConfigModel
 from sequifier.diagnostics import InputError, brief, mapping_diff
@@ -247,6 +251,16 @@ class ResolvedPolicyBinding(PolicyBinding):
     @property
     def raw_mask_column(self):
         return self.raw_inputs.raw_mask_column if self.raw_inputs else None
+
+    @property
+    def uses_incoming_actions(self):
+        return bool(self.feedback) or (
+            self.input_schema is not None
+            and any(
+                field.key == INCOMING_ACTION_PRESENT
+                for field in self.input_schema.inputs
+            )
+        )
 
     @property
     def id_maps(self):

@@ -36,7 +36,7 @@ from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.objectives import CausalObjective, Objective, create_objective
 from sequifier.training.augmentation import augments_teacher_prefix
 from sequifier.training.criteria import unreduced_criterion
-from sequifier.training.loss_plan import LossPlan
+from sequifier.training.loss_plan import LossPlan, Readouts
 from sequifier.training.plan import (
     CompiledSupervisedPhase,
     PhaseLoading,
@@ -284,6 +284,7 @@ class DatasetRuntime:
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
     augmented_teacher_prefix: bool = False
     loss_plan: LossPlan | None = field(default=None, init=False, repr=False)
+    readouts: Readouts | None = field(default=None, init=False, repr=False)
 
 
 class DatasetRuntimeRegistry:

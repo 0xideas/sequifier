@@ -123,7 +123,11 @@ def training_scores(
         if augmentation is not None:
             history = batch.history
             inputs = noisy_features(
-                history.inputs, history.metadata, augmentation, step
+                history.inputs,
+                history.metadata,
+                augmentation,
+                step,
+                observation_columns=actor.config.observation_columns,
             )
             batch = replace(batch, history=replace(history, inputs=inputs))
         positions = (batch.rows, batch.positions) if data.windows is not None else None

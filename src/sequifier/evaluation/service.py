@@ -16,13 +16,8 @@ from sequifier.helpers import construct_index_maps
 from sequifier.io.tensors import gather_tensor
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
-from sequifier.training.loss import (
-    LossService,
-    PreparedBatch,
-    mixed_readouts,
-    supervised_forward,
-    target_mask,
-)
+from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
+from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics import class_shares
 from sequifier.training.plan import CompiledSupervisedPhase
 from sequifier.training.runtime import DatasetRuntimeRegistry, build_source_runtime
@@ -195,9 +190,8 @@ class EvaluationService:
                     source.set_epoch(context.phase_epoch, "validation")
                     dataset = source.dataset
                     targets = list(dataset.interface.target_columns)
-                    static = set(
-                        getattr(dataset.interface, "static_target_columns", ())
-                    )
+                    readouts = readouts_for(dataset)
+                    groups = len(readouts.groups)
                     dtype = (
                         torch.float32 if context.device.type == "mps" else torch.float64
                     )
@@ -206,7 +200,7 @@ class EvaluationService:
                         for target in targets
                     }
                     count = torch.zeros(
-                        (2,) if mixed_readouts(dataset.interface) else (),
+                        (groups,) if groups > 1 else (),
                         device=context.device,
                         dtype=dtype,
                     )
@@ -318,7 +312,9 @@ class EvaluationService:
                         for target in correct_counts:
                             logits = output.logits[target]
                             length = logits.shape[1]
-                            mask = target_mask(valid_mask, length, target in static)
+                            mask = readouts.mask(
+                                target, valid_mask, prepared.metadata, length
+                            )
                             if logits.ndim == 4:
                                 layout = (
                                     dataset.interface.depth_layouts.column_to_layout[

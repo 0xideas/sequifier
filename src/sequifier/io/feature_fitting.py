@@ -283,6 +283,9 @@ class FeatureStatistics:
 
     def observe(self, data, columns, rules, *, mask_column=None):
         if mask_column is not None and mask_column in data.columns:
+            if INCOMING_ACTION_PRESENT in columns:
+                self.observe(data, [INCOMING_ACTION_PRESENT], rules)
+                columns = [name for name in columns if name != INCOMING_ACTION_PRESENT]
             data = data.filter(
                 ~mask_expression(
                     data[mask_column], data.schema[mask_column], mask_column
@@ -435,6 +438,22 @@ def categorical_label_type(dtype):
     if name.startswith("float"):
         return "float"
     return "str"
+
+
+def csv_label_schema(label_types, discretization):
+    """Parse labels in their fitted domain before CSV type inference."""
+    dtypes = {
+        "str": pl.String,
+        "bool": pl.Boolean,
+        "int": pl.Int64,
+        "float": pl.Float64,
+    }
+    # Discretized columns still take numeric measurements.
+    return {
+        name: dtypes[kind]
+        for name, kind in label_types.items()
+        if name not in discretization
+    }
 
 
 @dataclass(frozen=True)

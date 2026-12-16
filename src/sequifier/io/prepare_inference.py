@@ -16,6 +16,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.feature_fitting import csv_label_schema
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
@@ -129,10 +130,7 @@ def _prepare_inference(
     from sequifier.preprocess import Preprocessor, _folder_input_files
     from sequifier.trajectory.tables import scan_static, scan_tables
 
-    persisted_mask = metadata.raw_mask_column
-    if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
-        raise ValueError("mask_column differs from the original preprocessing metadata")
-    mask_column = config.mask_column or persisted_mask
+    mask_column = metadata.resolve_mask_column(config.mask_column)
     if sequence_table is None and is_sequence_input(raw_path, read_format):
         from sequifier.trajectory.sequence_output import supervised_manifest_input
 
@@ -468,7 +466,13 @@ def _prepare_structured_rollout(
     if required_static:
         if static_path is None:
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
-        source = scan_static((Path(static_path),), recorded_manifest)
+        source = scan_static(
+            (Path(static_path),),
+            recorded_manifest,
+            csv_schema=csv_label_schema(
+                metadata.categorical_label_types, metadata.discretization_config
+            ),
+        )
         if set(required_static) - set(source.collect_schema().names()):
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
         static = source.select("sequenceId", *required_static).collect()

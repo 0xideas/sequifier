@@ -21,6 +21,6 @@ def clipped_policy_objective(log_probability, old_log_probability, advantages, e
     return ClippedPolicyObjective(
         loss=-torch.minimum(ratio * advantages, clipped * advantages),
         ratio=ratio,
-        approximate_kl=ratio - 1 - log_ratio,
+        approximate_kl=log_ratio.expm1() - log_ratio,
         clip_fraction=((ratio - 1).abs() > epsilon).float(),
     )

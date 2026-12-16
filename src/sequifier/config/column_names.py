@@ -9,6 +9,7 @@ PREDICTION_COORDINATES = (
 )
 ACTION_LOG_PROBABILITY = "action_log_probability"
 INCOMING_ACTION_PRESENT = "incomingActionPresent"
+OBSERVATION_MASK = "__observation_mask"
 TRANSITION_COLUMNS = ("reward", "terminated", "truncated")
 ARRIVAL_AUXILIARY_COLUMNS = (*TRANSITION_COLUMNS, "actionMetadata", "__collection")
 _STORAGE_COLUMNS = {
@@ -41,6 +42,8 @@ def validate_column_names(names, field, *, allowed=(), prefixes=()):
                     "depth_valid_mask:",
                     "depth_occupancy:",
                     "target_depth_valid_mask:",
+                    "target_observation_mask:",
+                    "input_observation_mask:",
                 )
             )
         )

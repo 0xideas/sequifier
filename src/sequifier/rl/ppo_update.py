@@ -106,7 +106,7 @@ def update_ppo(session, value, buffer):
         with session.rounds.scope():
             for (history, actions, old_logp, _, _, _), _ in chunks(group):
                 log_ratio = actor.evaluate_actions(history, actions) - old_logp
-                kl = log_ratio.exp() - 1 - log_ratio
+                kl = log_ratio.expm1() - log_ratio
                 if not torch.isfinite(kl).all():
                     raise ValueError("non-finite PPO KL")
                 total += float(kl.sum())

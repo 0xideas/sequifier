@@ -104,23 +104,6 @@ def _validate_holdout(phase, catalog, training, validation):
                 f"{phase.name}: held-out {name} shares a group with training"
             )
 
-    # The partitioner already groups duplicate rows within one physical source.
-    if len({name for name, _ in training + validation}) == 1:
-        return
-
-    def signatures(parts):
-        for _, part in parts:
-            # A table scan can also return rows outside the selected partition.
-            content = part.content_signatures()
-            for sequence in part.sequence_ids:
-                if sequence in content:
-                    yield content[sequence]
-
-    if not set(signatures(training)).isdisjoint(signatures(validation)):
-        raise ValueError(
-            f"{phase.name}: held-out episodes share recorded content with training"
-        )
-
 
 def prepare_offline(run, phase, catalog, cache, membership):
     # The cache belongs to one run: budgets and optimizers do not affect partitions.

@@ -189,6 +189,12 @@ before exclusions are applied. Patterns are case-sensitive and are never
 corrected or ignored. A valid alternative does not hide an unmatched pattern.
 Overlapping and repeated matching patterns remain valid union selections.
 
+For a shared parameter, each selector must cover all its structural aliases
+or leave the parameter unselected. For example, when two image branches share
+an encoder, selecting one branch alone fails preflight. Select their common
+parent to include the encoder, or narrow the selector to private parameters
+such as a branch's view embedding.
+
 Each role accepts either `freeze` or `freeze_except`. Empty `freeze` masks nothing;
 empty `freeze_except` masks everything and fails if an update has no trainable
 parameters. Structural constraints remain: fixed Gaussian scales and frozen image

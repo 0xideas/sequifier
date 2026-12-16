@@ -209,6 +209,9 @@ class NextOccurrenceObjective(CausalObjective):
             slots = targets[f"target_depth_valid_mask:{layout}"]
             matches = (matches & slots).any(dim=-1)
         occurrence_mask = matches & valid_mask.bool()
+        hidden = targets.get(f"target_observation_mask:{column}")
+        if hidden is not None:
+            occurrence_mask &= ~hidden
 
         batch_size, seq_len = occurrence_mask.shape
         position_ids = torch.arange(
@@ -496,8 +499,14 @@ def apply_bert_masking(
     if bert_spec is None:
         raise ValueError("bert_spec must be configured for BERT training")
 
+    # Spend the corruption budget only where at least one label is available.
+    eligible = valid_mask
+    if "observation_mask" in metadata_batch and all(
+        f"target_observation_mask:{name}" in metadata_batch for name in targets_batch
+    ):
+        eligible = valid_mask & ~metadata_batch["observation_mask"]
     bert_mask = _build_bert_span_mask(
-        valid_mask,
+        eligible,
         bert_spec.masking_probability,
         bert_spec.span_masking,
         generator=generator,
@@ -547,6 +556,9 @@ def apply_bert_masking(
 
         masked = mask_token_mask
         random = random_token_mask
+        hidden = metadata_batch.get(f"input_observation_mask:{col}")
+        if hidden is not None:
+            random = random & ~hidden
         if col in depth_column_layout:
             layout_name = depth_column_layout[col]
             slot_valid = metadata_batch[depth_mask_metadata_key(layout_name)].bool()

@@ -187,7 +187,7 @@ indexes remains readable through a worker-local scan.
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
 | `max_rows` | `int` | No | `null` | Limits processing to the first N rows. Useful for rapid debugging. |
 | `metadata_config_path` | `Optional[str]` | No | `null` | Use a preexisting metadata config for tokenizing discrete columns and, when enabled, standardizing real-valued columns. |
-| `mask_column` | `Optional[str]` | No | `null` | Row-level observation mask. First-time fitting excludes masked observations from temporal feature statistics and vocabularies. Use a separate column for `split_column`. |
+| `mask_column` | `Optional[str]` | No | `null` | A true value hides observations at that item during fitting, training and inference. Use a separate column for `split_column`. |
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
 | `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
 
@@ -201,7 +201,15 @@ With `metadata_config_path`, files and folders can use a subset of the fitted
 features. Set `selected_columns` for temporal features and
 `static_categorical_columns` or `static_real_columns` for static features.
 Both storage formats reject new static features to preserve the fitted category
-IDs. To fit a new vocabulary, omit `metadata_config_path`.
+IDs. If the fitted metadata declares a `mask_column`, Sequifier uses it
+automatically and rejects a conflicting name. To fit a new vocabulary, omit
+`metadata_config_path`.
+
+When reusing fitted metadata, Sequifier reads CSV categories using their
+recorded label types. If a column was fitted as text, `001` and `1` remain
+distinct labels even in a file containing only digits. The same rule applies
+to static features and hashed categories. Discretized columns still take
+numeric measurements as input.
 
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns
@@ -235,6 +243,11 @@ All newly preprocessed windows store their absolute start position and split
 target bounds, including distributed windows and depth-layout PT windows. Dataset
 loaders require these fields and reject outputs created with an older payload
 schema; re-run preprocessing to migrate such data.
+
+`within_sequence` multiplies each cumulative decimal fraction by the sequence
+length and rounds down to the nearest whole item. The last split gets the
+remaining items. For example, fractions `0.7`, `0.1`, and `0.2` divide a
+ten-item sequence into seven, one, and two items.
 
 `value_cutoff` applies the same boundaries to every sequence. Values equal to a
 boundary belong to the later split, and the split column must be non-decreasing
@@ -301,6 +314,17 @@ PT output.
 | `process_by_file` | `bool` | No | `true` | Memory optimization. If `true`, processes one input file at a time. |
 
 -----
+
+Masked items keep their position in the sequence. Their measurements do not
+contribute to feature statistics, vocabularies, losses or evaluation metrics.
+Hidden categorical inputs use the mask token. Real inputs use zero in model
+units. Temporal images and depth slots are unavailable. Recorded incoming
+actions, their presence indicators and per-sequence labels remain available.
+BERT draws corruption spans only where a target is available.
+
+All storage formats preserve the mask. Materialized CSV and Parquet windows
+store it as an `__observation_mask` row, and PT windows store a boolean tensor.
+Regenerate older masked windows that lack this information before use.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment
@@ -560,8 +584,9 @@ splits:
 Every file must contain the depth position column, which is read automatically
 and excluded from feature statistics and output types. Configured
 `curriculum_column` values are also read automatically and cannot be used as
-the depth position or a depth feature. Configure at most one raw layout, use PT output
-without merging, and omit `mask_column`. Reused metadata must have the same
+the depth position or a depth feature. Configure at most one raw layout and use PT
+without merging for materialized windows. When using `mask_column`, all child
+rows of an item must agree on its value. Reused metadata must have the same
 complete layout definition, output types, and normalization policy. Sequence
 identifiers and item positions must have integer source types and fit signed
 Int64; curriculum and depth positions must have integer source types.
@@ -662,9 +687,9 @@ their original representation. Training and evaluation phases can reference
 the recorded split views directly. Both pathways retain the integer `sequenceId` for joins.
 Use a distinct signed 64-bit integer for each sequence across sources you combine.
 Rows for the same sequence share its ID. IDs may have gaps and arrive in any order.
-For `between_sequence` splits, duplicate detection compares the selected features
-and item positions within the rows retained by `max_rows`. Unselected columns
-and auxiliary `indexed_passthrough` fields do not distinguish two sequences.
+For `between_sequence` splits, Sequifier uses sequence IDs and any declared
+`groupId` values. Identical feature values across distinct sequences do not
+affect placement. Assign a shared `groupId` to keep related sequences together.
 For depth data, the limit counts whole items and includes all their child rows.
 An optional `sequenceName` labels that sequence across its rows. Its default is the
 string representation of `sequenceId`. A DPO span's episode label must identify
