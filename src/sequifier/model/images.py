@@ -1,12 +1,13 @@
 """Image encoders and view-level ingestion."""
 
 import math
+from collections import defaultdict
 from typing import Any
 
 import torch
 from torch import Tensor, nn
 
-from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
+from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX, IMAGE_DENSE_PREFIX
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.frozen_image_cache import FrozenImageCache, encoder_signature
 from sequifier.model.ingestions import (
@@ -171,6 +172,8 @@ class ImageEncoder(nn.Module):
             return self._encode_microbatch(images)
         if images.shape[0] == 0:
             return self.projection.weight.new_zeros(0, self.output_dim)
+        if images.shape[0] <= self.microbatch_size:
+            return self._encode_microbatch(images)
         # Bound backbone call sizes independently of policy scoring batches.
         return torch.cat(
             [
@@ -278,9 +281,61 @@ class ImageViewEncoder(nn.Module):
             axes=["frame"], mode="sum", active_axes=["frame"]
         )
 
-    def forward(
-        self, inputs: dict[str, Tensor], metadata: dict[str, Tensor]
+    def _dense(self, metadata: dict[str, Tensor], view: str) -> bool:
+        # A replaced mask no longer has the host's validity guarantee. A
+        # frozen feature cache also needs the identities of individual rows.
+        return (
+            self.encoder._feature_cache is None
+            and metadata.get(IMAGE_DENSE_PREFIX + view)
+            is metadata[f"__image_mask:{view}"]
+        )
+
+    def encode_shared(
+        self,
+        views: tuple[str, ...],
+        inputs: dict[str, Tensor],
+        metadata: dict[str, Tensor],
     ) -> dict[str, Tensor]:
+        """Encode compatible frames once, keeping each view's own pooling and embedding."""
+        if self.encoder._feature_cache is not None or torch.onnx.is_in_onnx_export():
+            return {}
+        batches = defaultdict(list)
+        for view in views:
+            if f"__skip_image:{view}" in metadata:
+                continue
+            images = inputs[f"__image:{view}"]
+            batches[images.shape[-3:], images.dtype, images.device].append(view)
+
+        encoded = {}
+        for names in batches.values():
+            if len(names) < 2:
+                continue
+            frames = [inputs[f"__image:{name}"].flatten(0, 2) for name in names]
+            valid = None
+            if not all(self._dense(metadata, name) for name in names):
+                valid = torch.cat(
+                    [metadata[f"__image_mask:{name}"].flatten() for name in names]
+                ).bool()
+            features = self.encoder(torch.cat(frames), valid)
+            parts = features.split([frame.size(0) for frame in frames])
+            for name, part in zip(names, parts, strict=True):
+                shape = inputs[f"__image:{name}"].shape[:-3]
+                encoded[name] = part.reshape(*shape, self.encoder.output_dim)
+        return encoded
+
+    def forward(
+        self,
+        inputs: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        encoded_views: dict[str, Tensor] | None = None,
+    ) -> dict[str, Tensor]:
+        if encoded_views is None:
+            encoded_views = (
+                self.encode_shared(self.views, inputs, metadata)
+                if len(self.views) > 1
+                else {}
+            )
         output = {}
         for index, view in enumerate(self.views):
             if f"__skip_image:{view}" in metadata:
@@ -291,13 +346,22 @@ class ImageViewEncoder(nn.Module):
                     )
                 )
                 continue
-            images = inputs[f"__image:{view}"]
             valid = metadata[f"__image_mask:{view}"].bool()
-            encoded = self.encoder(
-                images, valid, metadata.get(IMAGE_CACHE_PREFIX + view)
-            )
+            encoded = encoded_views.get(view)
+            if encoded is None:
+                encoded = self.encoder(
+                    inputs[f"__image:{view}"],
+                    None if self._dense(metadata, view) else valid,
+                    metadata.get(IMAGE_CACHE_PREFIX + view),
+                )
             frame_score = self.frame_score
-            if frame_score is None:
+            if (
+                frame_score is None
+                and not torch.onnx.is_in_onnx_export()
+                and valid.size(2) == 1
+            ):
+                pooled = encoded.squeeze(2) * valid.to(encoded.dtype)
+            elif frame_score is None:
                 weights = valid.to(encoded.dtype)
                 pooled = (
                     self.frame_sum(encoded * weights[..., None])
@@ -364,11 +428,19 @@ class ImageFeatureIngestion(BaseFeatureIngestion):
         )
         self.dropout = nn.Dropout(config.dropout)
 
-    def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
-        views = self.encoder(src, metadata)
+    def forward(
+        self,
+        src: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        encoded_views: dict[str, Tensor] | None = None,
+    ) -> Tensor:
+        views = self.encoder(src, metadata, encoded_views=encoded_views)
         if self.merge is not None:
             combined = torch.cat([views[name] for name in self.views], dim=-1)
             output = self.merge(cast_floating_to_module_dtype(combined, self.merge))
+        elif len(self.views) == 1:
+            output = views[self.views[0]]
         else:
             output = torch.stack([views[name] for name in self.views], dim=0).mean(
                 dim=0

@@ -7,7 +7,7 @@ from torch import Tensor
 
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
 from sequifier.contract_versions import ContractVersions, require_contract_version
-from sequifier.io.tensors import all_finite
+from sequifier.io.tensors import TensorChecks
 
 
 def valid_categorical_ids(values: Tensor, n_classes: int) -> bool:
@@ -24,13 +24,14 @@ def validate_tensor_inputs(
     *,
     n_classes=None,
     attention_valid_mask: Tensor | None = None,
+    checks: TensorChecks | None = None,
 ):
     if not sequences:
         raise ValueError("Tensor inputs must contain features")
     shape = next(iter(sequences.values())).shape[:2]
     if len(shape) != 2:
         raise ValueError("Features require batch and temporal axes")
-    real = {}
+    pending = checks or TensorChecks()
     for column, values in sequences.items():
         layout = layouts.layout_for_column(column)
         expected = (*shape, layout.max_depth_length) if layout else shape
@@ -41,19 +42,17 @@ def validate_tensor_inputs(
         if values.dtype == torch.bool or values.is_complex():
             raise ValueError(f"{column}: unsupported feature dtype {values.dtype}")
         if values.is_floating_point():
-            real[column] = values
+            pending.require(
+                torch.isfinite(values).all(),
+                f"{column}: all values, including masked slots, must be finite",
+            )
         if n_classes and column in n_classes:
             if not valid_categorical_ids(values, n_classes[column]):
                 raise ValueError(
                     f"{column}: categorical IDs must be integers in [0, {n_classes[column]})"
                 )
-    if not all_finite(real.values()):
-        # Only locate the offending column on the error path.
-        for column, values in real.items():
-            if not torch.isfinite(values).all():
-                raise ValueError(
-                    f"{column}: all values, including masked slots, must be finite"
-                )
+    if checks is None:
+        pending.validate()
     if set(masks) != set(layouts.root):
         raise ValueError(
             f"Depth masks must match layouts: expected {sorted(layouts.root)}, got {sorted(masks)}"

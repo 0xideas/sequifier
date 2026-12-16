@@ -1,10 +1,13 @@
-"""Scoped, transient identities for owned policy frames; never checkpoint state."""
+"""Transient image metadata and scoped identities for owned policy frames."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import count
 
 IMAGE_CACHE_PREFIX = "__image_cache_id:"
+# The batch builder aliases an image mask under this key only after proving
+# that every frame is present, before the mask moves to an accelerator.
+IMAGE_DENSE_PREFIX = "__image_dense:"
 _enabled = ContextVar("sequifier_image_feature_cache", default=False)
 _identities = count(1)
 

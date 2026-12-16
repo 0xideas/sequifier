@@ -3,7 +3,39 @@
 import math
 from dataclasses import dataclass, field
 
+import torch
+
 from sequifier.training.metrics import TOTAL_TARGET, class_shares
+
+
+class DeviceMetrics:
+    """Keep local training sums and integer counts on device until a window is read."""
+
+    def __init__(self):
+        self._fields = {}
+
+    @torch.no_grad()
+    def add_fields(self, metric, names, totals, counts):
+        key = metric, tuple(names)
+        if key not in self._fields:
+            dtype = torch.float32 if totals.device.type == "mps" else torch.float64
+            self._fields[key] = (
+                torch.zeros_like(totals, dtype=dtype),
+                torch.zeros_like(counts, dtype=torch.int64),
+            )
+        sums, weights = self._fields[key]
+        sums.add_(totals)
+        weights.add_(counts)
+
+    def finite_checks(self):
+        return [torch.isfinite(sums).all() for sums, _ in self._fields.values()]
+
+    def take(self):
+        result = MetricAccounting()
+        for (metric, names), (totals, counts) in self._fields.items():
+            result.add_fields(metric, names, totals, counts)
+        self._fields.clear()
+        return result
 
 
 @dataclass

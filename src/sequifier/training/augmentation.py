@@ -15,7 +15,7 @@ def sample_lookback(config):
     return spec, steps
 
 
-def _pairs(spec, available):
+def lookback_pairs(spec, available):
     yield from spec.columns.items()
     for dest, source in spec.views.items():
         for prefix in ("__image:", "__image_mask:", IMAGE_CACHE_PREFIX):
@@ -38,7 +38,7 @@ def augment_history(history, episode, end, lookback):
             continue
         past = episode.observation(index)
         updated = dict(row)
-        for dest, source in _pairs(spec, row):
+        for dest, source in lookback_pairs(spec, row):
             if dest not in row or source not in past:
                 raise ValueError(f"Unknown lookback mapping {dest} <- {source}")
             updated[dest] = past[source]
@@ -80,7 +80,7 @@ def augment_supervised(batch, config, step):
         if "bert_mask" in metadata:
             selected = selected & ~metadata["bert_mask"]
         features, metadata = dict(features), dict(metadata)
-        for dest, source in _pairs(spec, metadata):
+        for dest, source in lookback_pairs(spec, metadata):
             is_mask = dest.startswith(("__image_mask:", IMAGE_CACHE_PREFIX))
             original = batch.metadata if is_mask else batch.features
             output = metadata if is_mask else features

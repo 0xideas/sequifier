@@ -13,7 +13,7 @@ from sequifier.io.policy_materialization import (
     materialize_histories,
 )
 from sequifier.io.preprocessing import normalize_values
-from sequifier.io.tensors import all_finite
+from sequifier.io.tensors import TensorChecks
 
 PREVIOUS_ACTION = "__policy_previous_action"
 
@@ -39,12 +39,24 @@ def normalize_policy_features(inputs, interface, *, input_encoding=None):
     return features
 
 
-def checked_policy_features(inputs, interface, *, input_encoding=None):
+def checked_policy_features(
+    inputs, interface, *, input_encoding=None, input_checks=None
+):
     features = normalize_policy_features(
         inputs, interface, input_encoding=input_encoding
     )
-    if not all_finite(t for t in features.values() if t.is_floating_point()):
-        raise ValueError("frozen input transforms produced non-finite values")
+    checks = input_checks or TensorChecks()
+    for name, value in features.items():
+        # Schema validation already covers raw values, including masked slots.
+        if input_checks is not None and value is inputs.inputs[name]:
+            continue
+        if value.is_floating_point():
+            checks.require(
+                value.isfinite().all(),
+                "frozen input transforms produced non-finite values",
+            )
+    if input_checks is None:
+        checks.validate()
     return features
 
 

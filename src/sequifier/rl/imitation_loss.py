@@ -147,6 +147,7 @@ class ImitationLoss:
         elapsed=None,
         lookback=None,
         accounting=None,
+        checks=None,
         previous=None,
     ):
         expert = distribution.plan.from_record(actions)
@@ -167,7 +168,7 @@ class ImitationLoss:
 
         modes = {}
         if self.criterion is not None:
-            prediction = distribution.regression_predictions(self.names)
+            prediction = distribution.regression_predictions(self.names, checks=checks)
             target = stack_action_fields(expert.values, self.names)
             # Padded labels can be NaN. Mask them before even computing residuals.
             target = torch.where(mask, target, prediction.detach())

@@ -14,7 +14,7 @@ from sequifier.io.tensors import TensorRecord
 from sequifier.rl.batch_order import BatchOrder
 from sequifier.rl.batching import batches as minibatches
 from sequifier.rl.imitation_loss import ImitationLoss, horizon_targets
-from sequifier.rl.metric_accounting import MetricAccounting
+from sequifier.rl.metric_accounting import DeviceMetrics, MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
@@ -102,7 +102,14 @@ def decision_losses(actor, batch, objective, positions=None):
 
 @contextmanager
 def training_scores(
-    actor, data, indices, objective, augmentation=None, step=0, accounting=None
+    actor,
+    data,
+    indices,
+    objective,
+    augmentation=None,
+    step=0,
+    accounting=None,
+    checks=None,
 ):
     lookback = sample_lookback(augmentation)
     distance = lookback[1] if lookback else None
@@ -120,7 +127,9 @@ def training_scores(
             )
             batch = replace(batch, history=replace(history, inputs=inputs))
         positions = (batch.rows, batch.positions) if data.windows is not None else None
-        measured = partial(objective, accounting=accounting, lookback=distance)
+        measured = partial(
+            objective, accounting=accounting, lookback=distance, checks=checks
+        )
         yield decision_losses(actor, batch, measured, positions)
 
 
@@ -212,12 +221,13 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
 
     session.epoch = batches.epoch
     session.evaluate_initial(evaluate)
+    fields = DeviceMetrics()
     while batches.epoch < phase.budget.epochs and not session.stopping.triggered:
         session.epoch = batches.epoch + 1
         position = batches.position
         group = batches.next()
         session.zero_grad()
-        local = MetricAccounting()
+        checks = []
         count = (
             len(group) if data.windows is None else data.windows.decision_count(group)
         )
@@ -231,19 +241,19 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
                 objective,
                 phase.augmentation,
                 session.steps["actor"],
-                accounting=local if scale else None,
+                accounting=fields if scale else None,
+                checks=checks,
             ) as scores:
                 loss = scores.sum() * scale / count
-                if not torch.isfinite(loss):
-                    raise ValueError("non-finite imitation learning action loss")
+                checks.append(torch.isfinite(loss.detach()))
                 session.optimization["actor"].backward(loss)
                 del scores
-        metrics = local.reduced(session.strategy).observation(actor)
-        session.step()
+        session.step(loss_checks=checks + fields.finite_checks())
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
             epoch_end=batches.position == 0,
-            training={**metrics, "scored_decisions": count},
+            training={"scored_decisions": count},
+            fields=fields,
             evaluate=evaluate,
             checkpoint=lambda: {"batch_order": batches.state_dict()},
         )

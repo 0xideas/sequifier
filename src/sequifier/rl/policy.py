@@ -12,6 +12,7 @@ from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.batch import SequifierInputs
 from sequifier.io.policy_window import checked_policy_features
 from sequifier.io.preprocessing import normalization_statistics
+from sequifier.io.tensors import TensorChecks
 from sequifier.model.execution import ModelExecution
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
@@ -41,13 +42,17 @@ class ExecutablePolicy(nn.Module):
         self, inputs: SequifierInputs, *, input_encoding=None
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Encode raw named histories without mutating stored data or masks."""
-        self.validate_inputs(inputs)
+        checks = TensorChecks()
+        self.validate_inputs(inputs, checks=checks)
         features = checked_policy_features(
-            inputs, self.interface, input_encoding=input_encoding
+            inputs, self.interface, input_encoding=input_encoding, input_checks=checks
         )
+        checks.validate()
         return features, inputs.metadata
 
-    def validate_inputs(self, inputs: SequifierInputs) -> None:
+    def validate_inputs(
+        self, inputs: SequifierInputs, *, checks: TensorChecks | None = None
+    ) -> None:
         schema = self.config.input_schema
         assert schema is not None
         expected = {item.key for item in schema.inputs if item.role != "metadata"}
@@ -65,12 +70,16 @@ class ExecutablePolicy(nn.Module):
             raise ValueError(
                 "policy attention masks must be bool [batch, context_length]"
             )
-        has_gap = (mask[:, :-1] & ~mask[:, 1:]).any()
-        if not (mask[:, -1].all() & ~has_gap):
-            raise ValueError(
-                "policy histories require left padding followed by valid positions"
-            )
-        schema.validate(inputs.inputs, inputs.metadata)
+        pending = checks or TensorChecks()
+        valid = mask[:, -1].all()
+        if mask.size(1) > 1:
+            valid = valid & ~(mask[:, :-1] & ~mask[:, 1:]).any()
+        pending.require(
+            valid, "policy histories require left padding followed by valid positions"
+        )
+        schema.validate(inputs.inputs, inputs.metadata, checks=pending)
+        if checks is None:
+            pending.validate()
         if any(
             value.device != self.device
             for value in [*inputs.inputs.values(), *inputs.metadata.values()]

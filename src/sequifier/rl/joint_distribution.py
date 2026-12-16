@@ -275,10 +275,22 @@ class JointActionDistribution:
         decision, _ = self._select(deterministic, generator)
         return decision
 
-    def regression_predictions(self, names):
+    def regression_predictions(self, names, *, checks=None):
         """Return deployed coordinates in loss order, without packing replay data."""
         field = self.plan.shared_real_field
         if field is not None:
+            # With no bounds the mode is the location. A fixed scale is already
+            # validated by the policy config and never enters the objective.
+            if field.lower is None and field.upper is None and field.scale != "model":
+                locations = self._shared_real_locations(ActionDecision(), field, names)
+                locations = locations.to(real_action_dtype(locations.device))
+                if self.validate:
+                    finite = torch.isfinite(locations).all()
+                    if checks is not None:
+                        checks.append(finite)
+                    elif not finite:
+                        raise ValueError("real prediction locations must be finite")
+                return locations
             return self._shared_real_distribution(ActionDecision(), field, names).mode()
         # Conditional actions must see the preceding deployed values.
         decision = self.select_decision(True, None)
@@ -354,11 +366,15 @@ class JointActionDistribution:
             return self.plan.from_record(actions)
         raise ValueError("joint likelihood requires named action fields")
 
-    def _shared_real_distribution(self, decision, field, names):
+    def _shared_real_locations(self, decision, field, names):
         locations = {}
         for name, output in self._outputs(decision, self.context):
             output = self.decoder.resolve_target(name, output)
             locations[name] = self._real_location(name, output, field)
+        return stack_action_fields(locations, names)
+
+    def _shared_real_distribution(self, decision, field, names):
+        locations = self._shared_real_locations(decision, field, names)
         if field.scale == "model":
             scales = [
                 torch.as_tensor(
@@ -370,10 +386,7 @@ class JointActionDistribution:
         else:
             scale = field.scale.fixed
         return RealPredictionDistribution(
-            stack_action_fields(locations, names),
-            scale,
-            field,
-            validate=self.validate,
+            locations, scale, field, validate=self.validate
         )
 
     def _batch_log_probs(self, decision, distribution, names, valid):

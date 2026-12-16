@@ -34,6 +34,11 @@ _PRIMARY = {
 }
 
 
+def training_log_due(session, final):
+    interval = session.context.run.parent.run.logging.log_interval_iterations or 10
+    return final or session.stopping.triggered or session.transaction % interval == 0
+
+
 class PolicyMetrics:
     def __init__(self, config, identity):
         self.writer = StructuredMetricWriters(
@@ -122,9 +127,11 @@ class PolicyMetrics:
         window["iterations"] = window.get("iterations", 0) + 1
         window["items"] = window.get("items", 0) + weight
         window.update(latest=scalars, rates=session.used_learning_rates)
-        interval = session.context.run.parent.run.logging.log_interval_iterations or 10
-        if final or session.stopping.triggered or session.transaction % interval == 0:
+        if training_log_due(session, final):
             self.flush(session)
+
+    def merge_fields(self, fields):
+        MetricAccounting(totals=self.window.setdefault("totals", {})).merge(fields)
 
     def flush(self, session):
         window = self.window

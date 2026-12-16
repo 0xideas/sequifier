@@ -418,10 +418,26 @@ class HorizontalFeatureIngestion(BaseFeatureIngestion):
         inputs: list[tuple[str, ...]],
         width: int,
     ):
+        from sequifier.model.images import ImageFeatureIngestion
+
         super().__init__()
         self.groups = nn.ModuleList(groups)
         self.inputs = inputs
         self.width = width
+        image_groups = {}
+        for index, group in enumerate(groups):
+            if isinstance(group, ImageFeatureIngestion):
+                indices, views = image_groups.setdefault(
+                    group.encoder.encoder, ([], [])
+                )
+                indices.append(index)
+                views.extend(group.views)
+        # Record the plan without registering an encoder a second time.
+        self.shared_images = [
+            (tuple(indices), tuple(dict.fromkeys(views)))
+            for indices, views in image_groups.values()
+            if len(indices) > 1
+        ]
 
     def initialization_children(self) -> Iterable[BaseFeatureIngestion]:
         return cast(Iterable[BaseFeatureIngestion], self.groups)
@@ -444,8 +460,17 @@ class HorizontalFeatureIngestion(BaseFeatureIngestion):
     def forward(
         self, src: dict[str, Tensor], metadata: dict[str, Tensor], *, exclude=()
     ) -> Tensor:
+        shared = {}
+        if not exclude:
+            for indices, views in self.shared_images:
+                encoder = self.groups[indices[0]].encoder
+                encoded = encoder.encode_shared(views, src, metadata)
+                shared.update(dict.fromkeys(indices, encoded))
         tokens = [
-            self._embed(i, src, metadata, exclude) for i in range(len(self.groups))
+            self.groups[i](src, metadata, encoded_views=shared[i])
+            if i in shared
+            else self._embed(i, src, metadata, exclude)
+            for i in range(len(self.groups))
         ]
         return torch.stack(tokens, dim=2).flatten(1, 2)
 

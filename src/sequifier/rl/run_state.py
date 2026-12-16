@@ -14,7 +14,8 @@ from sequifier.config.policy_plan import PhaseConfig
 from sequifier.io.tensors import all_finite
 from sequifier.planning.artifacts import setting_difference
 from sequifier.rl.compilation import compile_critics
-from sequifier.rl.metric_accounting import MetricAccounting
+from sequifier.rl.metric_accounting import DeviceMetrics, MetricAccounting
+from sequifier.rl.metrics import PolicyMetrics, training_log_due
 from sequifier.rl.phase_optimization import PhaseOptimization, PhaseRoles
 from sequifier.rl.policy import Policy
 from sequifier.rl.role_execution import ActionForward, InferenceRounds
@@ -35,7 +36,6 @@ from sequifier.training.distributed_strategy import (
 )
 
 if TYPE_CHECKING:
-    from sequifier.rl.metrics import PolicyMetrics
     from sequifier.rl.run_config import ResolvedPolicyRun
     from sequifier.rl.sequence_output import CollectedSequences
 
@@ -207,6 +207,9 @@ class PhaseSession:
         self.optimization = context.optimization.optimizers(roles)
         if saved is not None:
             self._restore_optimizers(saved, field)
+        self._frozen_versions: dict[torch.nn.Parameter, int] = {}
+        self._check_parameters(initial=True)
+        self._pending_fields: DeviceMetrics | None = None
         self.sampler = torch.Generator().manual_seed(context.identity.sampling_seed)
         self.state = context.resume_state or {}
         if self.state:
@@ -300,20 +303,52 @@ class PhaseSession:
         for update in self.optimization.values():
             update.zero_grad()
 
-    def step(self):
-        # Check every gradient before mutating any participating network.
-        norms = {
-            role: float(
-                self.strategy.clip_gradients(
-                    self.modules[role],
-                    update.gradient_policy.clip_norm or float("inf"),
+    def _check_parameters(self, *, initial=False):
+        # A phase fixes the trainability mask. Recheck a frozen weight if it
+        # was replaced or modified in place after the initial load.
+        versions = {}
+        for role, module in self.modules.items():
+            local = []
+            for parameter in module.parameters():
+                if parameter.requires_grad:
+                    if initial:
+                        continue
+                elif not parameter.is_inference():
+                    versions[parameter] = parameter._version
+                    if self._frozen_versions.get(parameter) == parameter._version:
+                        continue
+                local.append(
+                    parameter.to_local()
+                    if isinstance(parameter, DTensor)
+                    else parameter
                 )
+            if self.strategy.sum(int(not all_finite(local))):
+                if initial:
+                    raise ValueError(f"{role} has non-finite frozen parameters")
+                raise ValueError(
+                    f"{role} optimizer produced non-finite parameters; transaction was not committed"
+                )
+        self._frozen_versions = versions
+
+    def step(self, *, loss_checks=()):
+        # Read all pending device checks together before mutating any network.
+        gradients = [
+            self.strategy.clip_gradients(
+                self.modules[role],
+                update.gradient_policy.clip_norm or float("inf"),
             )
             for role, update in self.optimization.items()
-        }
+        ]
+        values = torch.stack([*gradients, *loss_checks]).tolist()
+        norms = dict(zip(self.optimization, values[: len(gradients)], strict=True))
+        valid_loss = all(values[len(gradients) :])
         if self.strategy.sum(
-            int(any(not math.isfinite(norm) for norm in norms.values()))
+            int(not valid_loss or not all(map(math.isfinite, norms.values())))
         ):
+            if not valid_loss:
+                raise ValueError(
+                    "non-finite imitation learning action loss or prediction"
+                )
             raise ValueError("Non-finite policy gradients")
         self.used_learning_rates = {
             role: float(update.optimizer.param_groups[0]["lr"])
@@ -321,15 +356,7 @@ class PhaseSession:
         }
         for update in self.optimization.values():
             update.apply_optimizer()
-        for role, module in self.modules.items():
-            local_parameters = (
-                parameter.to_local() if isinstance(parameter, DTensor) else parameter
-                for parameter in module.parameters()
-            )
-            if self.strategy.sum(int(not all_finite(local_parameters))):
-                raise ValueError(
-                    f"{role} optimizer produced non-finite parameters; transaction was not committed"
-                )
+        self._check_parameters()
         for update in self.optimization.values():
             update.record_optimizer_step()
         self.zero_grad()
@@ -458,12 +485,22 @@ class PhaseSession:
             **progress,
         )
 
+    def _collect_training_fields(self):
+        if self._pending_fields is None:
+            return
+        # Every rank participates, including ranks with no local decisions.
+        fields = self._pending_fields.take().reduced(self.strategy)
+        self._pending_fields = None
+        if self.context.metrics is not None:
+            self.context.metrics.merge_fields(fields)
+
     def complete_update(
         self,
         *,
         final,
         training: dict | Callable[[], dict],
         evaluate,
+        fields: DeviceMetrics | None = None,
         checkpoint=None,
         online=False,
         rollout_diagnostics=None,
@@ -482,6 +519,10 @@ class PhaseSession:
         else:
             self.update_seconds += elapsed
         metrics = training() if callable(training) else training
+        if fields is not None:
+            self._pending_fields = fields
+            if training_log_due(self, final):
+                self._collect_training_fields()
         if online:
             metrics["transaction"] = self.transaction
             if self.context.phase.evaluation is not None:
@@ -593,6 +634,7 @@ class PhaseSession:
         if not (schedule.checkpoint or terminal or prune):
             return
         started = time.monotonic()
+        self._collect_training_fields()
         extra = payload() if payload is not None else {}
         local = {
             key: extra.pop(key)
@@ -639,6 +681,7 @@ class PhaseSession:
             raise SystemExit(143)
 
     def finish(self, clocks, provenance, *, collection=None):
+        self._collect_training_fields()
         if collection is not None and self.context.phase.collection.output is not None:
             provenance = {**provenance, "sequence_manifest": str(collection.manifest)}
         if self.context.metrics is not None:
