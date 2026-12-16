@@ -134,6 +134,9 @@ def setup_parser() -> ArgumentParser:
     )
     parser_preprocess.add_argument("--storage", choices=("windows", "indexed"))
     parser_preprocess.add_argument("--output-path", type=str)
+    parser_infer.add_argument(
+        "--output-path", help="Override the table output path or rollout manifest path"
+    )
     parser_infer.add_argument("--data-path", type=str)
     parser_infer.add_argument("--input-layout", choices=["auto", "raw", "indexed"])
     parser_infer.add_argument(
@@ -288,6 +291,9 @@ def preview_global_plan(parser, args, commands):
         prior = parser.parse_args(["plan", command, config_path])
         # Each stage has its own config and accepts a subset of the CLI overrides.
         shared = vars(prior).keys() & vars(args).keys()
+        if command != args.plan_command:
+            # Preprocessing and inference own separate destinations.
+            shared.discard("output_path")
         for name in shared - {"plan_command", "config_path", "project_root"}:
             setattr(prior, name, getattr(args, name))
         commands[command](prior, build_args_config(prior), preview=True, lineage=step)

@@ -80,10 +80,6 @@ class CompositeOptimizer(torch.optim.Optimizer):
         exposed_groups: list[dict[str, Any]] = []
         for group in groups:
             optimizer_class = get_optimizer_class(group.optimizer_name)
-            if optimizer_class is torch.optim.LBFGS:
-                raise ValueError(
-                    "LBFGS requires closure-based steps and cannot be routed."
-                )
             child = optimizer_class(
                 [{"params": group.parameters, "group_id": group.id}],
                 lr=group.learning_rate,

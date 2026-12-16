@@ -518,12 +518,7 @@ def requested_exports(config, report):
 
 def checkpoint_mismatch(config, envelope, *, extension=0):
     kind = envelope["recovery_type"]
-    if extension and config.run_mode == "coordinated" and kind != "learning":
-        from sequifier.artifacts.extension import coordinated_prefix
-
-        coordinated_prefix(config, envelope)
-        return None
-    if kind == "supervised":
+    if kind == "supervised" and config.run_mode == "supervised":
         from sequifier.artifacts.dependencies import (
             add_backbone_revision,
             supervised_dependencies,
@@ -532,8 +527,6 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
         from sequifier.training.checkpoint_service import CheckpointCompatibility
         from sequifier.training.runtime import PreparedSupervisedGroup
 
-        if config.run_mode != "supervised":
-            return "checkpoint settings differ"
         saved = RunCheckpoint.from_state_dict(envelope)
         current = PreparedSupervisedGroup.compile(config).config
         dependencies = supervised_dependencies(config)
@@ -559,7 +552,8 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
         except ValueError as error:
             return str(error)
         return None
-    if kind == "learning" and config.run_mode == "coordinated":
+    if config.run_mode == "coordinated" and (kind == "learning" or extension):
+        from sequifier.artifacts.extension import coordinated_prefix
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
         from sequifier.training.coordinator import (
             compile_learning_plan,
@@ -570,6 +564,9 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
         prepared = PreparedTrainingInputs(config.project_root)
         with prepared.run_scope():
             compiled, _, _, budgets = compile_learning_plan(config, prepared)
+            if kind != "learning":
+                coordinated_prefix(compiled, envelope)
+                return None
             try:
                 validate_learning_resume(
                     compiled,

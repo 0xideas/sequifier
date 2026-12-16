@@ -129,10 +129,6 @@ class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
                 ).model_config.values,
                 interface_name=self.model_interface,
             )
-            if self.model_interface is None and len(execution.interface_names) > 1:
-                raise ValueError(
-                    "Select model_interface when initialize_from has multiple interfaces"
-                )
             return bind_policy(execution, name, self.policy_binding)
         observations = list(self.source.columns.observations)
         static = list(self.source.columns.static_inputs)

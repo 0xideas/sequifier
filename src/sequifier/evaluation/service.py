@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from torch.nn.functional import one_hot
 
 from sequifier.helpers import construct_index_maps
+from sequifier.io.tensors import gather_tensor
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.training.loss import (
@@ -331,9 +332,9 @@ class EvaluationService:
                                     ][:, -length:]
                                 )
                             predicted = logits.argmax(dim=-1)[mask]
-                            labels = prepared.loss_targets[target][:, -length:][
-                                mask
-                            ].long()
+                            labels = gather_tensor(
+                                prepared.loss_targets[target][:, -length:], mask
+                            ).long()
                             lookup = torch.tensor(
                                 dataset.interface.target_global_to_decoder[target],
                                 device=labels.device,

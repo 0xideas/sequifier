@@ -883,7 +883,50 @@ class Preprocessor:
             if label is None:
                 self.sequence_identities[key] = (episode_identity(key), group)
 
-    def _sequence_assignments(self, lengths):
+    def _signature_rows(self, files, columns, *, depth_stop=None):
+        """Project each source before concatenating, using the same limits as fitting."""
+        if len(self.window_plan.ratios) == 1:
+            return None
+        config = self.config
+        if columns is not None and config.indexed_passthrough:
+            columns = [
+                name for name in columns if name not in config.indexed_passthrough
+            ]
+        if self.arrivals is not None:
+            rows = self.arrivals.select(columns)
+        else:
+            if not files:
+                raise ValueError("No input files selected for preprocessing")
+            columns = _selected_columns_with_optional_mask(
+                files[0],
+                config.read_format,
+                columns,
+                config.mask_column,
+                config.curriculum_column,
+            ) or _input_column_names(files[0], config.read_format)
+            scan = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
+            # Mixed signed and unsigned coordinates must never promote to floats.
+            coordinates = pl.col(*INPUT_METADATA_COLUMNS).cast(pl.Int64)
+            rows = pl.concat(
+                [
+                    scan(path).select(columns).with_columns(coordinates)
+                    for path in files
+                ],
+                how="vertical_relaxed",
+            )
+        if config.max_rows is None:
+            return rows
+        if depth_stop is None:
+            return rows.head(config.max_rows)
+        # Depth counts whole items in global coordinate order, including every child.
+        sid, position = depth_stop
+        sequence = pl.col("sequenceId")
+        return rows.filter(
+            (sequence < sid)
+            | ((sequence == sid) & (pl.col("itemPosition") <= position))
+        )
+
+    def _sequence_assignments(self, lengths, rows):
         groups = {
             sid: group
             for sid, (_, group) in self.sequence_identities.items()
@@ -892,11 +935,7 @@ class Preprocessor:
         content = None
         if len(self.window_plan.ratios) > 1:
             from sequifier.io.partitioning import sequence_signatures
-            from sequifier.trajectory.tables import scan_tables
 
-            rows = self.arrivals
-            if rows is None:
-                rows = scan_tables(tuple(map(Path, self.raw_table_files())))
             static = self._static_source
             content = sequence_signatures(
                 rows, static.lazy() if static is not None else None
@@ -1103,13 +1142,15 @@ class Preprocessor:
         configured_col_types = configured_column_types(
             self.config.column_data_types, data_columns
         )
-        data = cast_input_columns(
-            data, data_columns, configured_col_types, self.discretization
-        )
         sequence_split_assignments = None
         if config.split_method == "between_sequence":
             lengths = dict(data.group_by("sequenceId").agg(pl.len()).iter_rows())
-            sequence_split_assignments = self._sequence_assignments(lengths)
+            sequence_split_assignments = self._sequence_assignments(
+                lengths, data.lazy()
+            )
+        data = cast_input_columns(
+            data, data_columns, configured_col_types, self.discretization
+        )
         if cutoff := self.window_plan.cutoff:
             self.window_plan.validate_training_share(cutoff.counts(data))
         if self._frozen_metadata is not None:
@@ -1209,7 +1250,8 @@ class Preprocessor:
             )
         sequence_split_assignments = (
             self._sequence_assignments(
-                {sid: summary[2] for sid, summary in folder_sequence_summaries.items()}
+                {sid: summary[2] for sid, summary in folder_sequence_summaries.items()},
+                self._signature_rows(files_to_process, selected_columns),
             )
             if folder_sequence_summaries is not None
             and config.split_method == "between_sequence"
@@ -1250,7 +1292,9 @@ class Preprocessor:
             lengths = {
                 sid: summary[2] for sid, summary in fit.sequence_summaries.items()
             }
-            sequence_split_assignments = self._sequence_assignments(lengths)
+            sequence_split_assignments = self._sequence_assignments(
+                lengths, self._signature_rows(fit.files, selected_columns)
+            )
         if config.split_method == "value_cutoff":
             assert fit.cutoff_counts is not None
             self.window_plan.validate_training_share(fit.cutoff_counts)

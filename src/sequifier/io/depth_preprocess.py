@@ -963,7 +963,10 @@ def preprocess_depth(owner, selected_columns):
     if owner._static_source is not None:
         owner._select_static_sequences(sequence_counts)
     assignments = (
-        owner._sequence_assignments(sequence_counts)
+        owner._sequence_assignments(
+            sequence_counts,
+            owner._signature_rows(files, required, depth_stop=selected_stop),
+        )
         if config.split_method == "between_sequence"
         else None
     )

@@ -1,10 +1,12 @@
 """Sample once per training minibatch. Never modify stored rows or targets."""
 
 from dataclasses import replace
+from typing import cast
 
 import torch
 
 from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
+from sequifier.io.preprocessing import denormalize_values, normalize_input_values
 
 
 def sample_lookback(config):
@@ -64,7 +66,30 @@ def noisy_features(features, metadata, config, step):
     return result
 
 
-def augment_supervised(batch, config, step):
+def _rebind_lookback(values: torch.Tensor, source, dest, transforms) -> torch.Tensor:
+    """Move a prepared real feature through raw units into the destination scale."""
+    if transforms is None or not transforms.normalize_real_columns:
+        return values
+    stats = transforms.selected_columns_statistics
+    source_stats, dest_stats = stats.get(source), stats.get(dest)
+    if source_stats == dest_stats:
+        return values
+    dtype = values.dtype
+    if source_stats is not None:
+        if dtype == torch.float16:
+            values = values.float()
+        values = denormalize_values(values, source_stats)
+    if dest_stats is not None:
+        values = cast(
+            torch.Tensor,
+            normalize_input_values(
+                values, dest_stats, transforms.column_data_types.get(dest)
+            ),
+        )
+    return values.to(dtype)
+
+
+def augment_supervised(batch, config, step, *, transforms=None):
     features, metadata = batch.features, batch.metadata
     lookback = sample_lookback(config)
     if lookback is not None:
@@ -98,7 +123,10 @@ def augment_supervised(batch, config, step):
             ):
                 raise ValueError(f"Incompatible lookback mapping {dest} <- {source}")
             mask = selected.reshape(rows, time, *([1] * (value.ndim - 2)))
-            output[dest] = torch.where(mask, past[row, indices], value)
+            replacement = past[row, indices]
+            if dest in spec.columns and dest != source:
+                replacement = _rebind_lookback(replacement, source, dest, transforms)
+            output[dest] = torch.where(mask, replacement, value)
     return replace(
         batch,
         features=noisy_features(features, metadata, config, step),

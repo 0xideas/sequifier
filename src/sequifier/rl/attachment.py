@@ -43,11 +43,14 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
                 storage.cardinality_config.get(name, {}).get("hashing"),
             )
             decoder_ids = interface.target_decoder_ids[name]
-            labels = [inverse[i] for i in decoder_ids if i in inverse]
-            # A partial string codec has no domain label for its unused slots.
-            # Numeric codecs can also execute a decoder ID as an integer action.
-            if not any(isinstance(label, str) for label in labels):
-                labels = [inverse.get(i, i) for i in decoder_ids]
+            # Unmapped IDs (e.g. [other]) can collide with real integer labels.
+            labels = (
+                [inverse[i] for i in decoder_ids if i in inverse]
+                if inverse
+                else decoder_ids
+            )
+            if not labels:
+                raise ValueError(f"{name}: no action labels are in decoder support")
             actions[name] = type(field).model_validate(
                 {
                     **field.model_dump(),

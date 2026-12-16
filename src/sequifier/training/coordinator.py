@@ -306,6 +306,9 @@ def _run_learning_plan(
     if selected_checkpoint is not None:
         envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
         extension = extension_size(config, envelope)
+    # Compare completed prefixes only after resolving loader-derived schedules.
+    config, groups, phases, budgets = compile_learning_plan(config, prepared)
+    if envelope is not None:
         state = (
             coordinated_prefix(config, envelope)
             if extension and envelope["recovery_type"] != "learning"
@@ -315,7 +318,6 @@ def _run_learning_plan(
             integrations.load_state_dict(state["supervised_integrations"])
     state["run_id"] = strategy.broadcast(state["run_id"])
     active = state["active"]
-    config, groups, phases, budgets = compile_learning_plan(config, prepared)
     resume_settings = learning_resume_settings(config)
     if envelope is not None and envelope["recovery_type"] == "learning":
         validate_learning_resume(

@@ -47,6 +47,13 @@ def policy_evaluation_identity(
         )
         if isinstance(phase, PolicyImitationPhaseConfig):
             contract["loss"] = phase.loss.model_dump(mode="json")
+            if lookback := phase.evaluation_lookback:
+                spec, steps = lookback
+                contract["lookback"] = {
+                    "steps": steps,
+                    "columns": dict(spec.columns),
+                    "views": dict(spec.views),
+                }
         if isinstance(phase, DPOPhaseConfig):
             contract.update(
                 reference=reference,

@@ -506,6 +506,8 @@ augmentation:
 Each training minibatch draws one integer lag uniformly from the inclusive
 range. The same lag applies to every mapped column, image and frame mask.
 Use real temporal columns in the same units and image views of matching shape.
+When real columns use different normalization statistics, lookback converts
+the source value to its original units and applies the destination's normalization.
 Supervised batches read within each input window. Imitation batches can read
 back to the first decision of the episode even with a one-row context.
 Earlier requests repeat the first available observation.
@@ -816,7 +818,9 @@ parameter is assigned once. Group IDs are available to integration directives.
 
 The plan also supports different settings for one optimizer, for example two
 AdamW groups with different weight decay. The named optimizer must be available
-in Sequifier's optimizer registry. Muon availability depends on the installed
+in Sequifier's optimizer registry. Sequifier rejects `LBFGS` in both single
+and grouped configurations because its updates require a closure.
+Muon availability depends on the installed
 PyTorch version. The configured scheduler applies to every group; training
 metrics report the first group's learning rate. With `OneCycleLR`, each group's
 `learning_rate` is its peak rate. Omit `scheduler.max_lr` in plan mode;
@@ -984,15 +988,20 @@ plan:
 - supervised
 ```
 
-`optimizer_state: reset | continue` describes the transition **into** this phase;
-its default is `reset`. Reset creates new optimizer, scheduler and scaler state.
-Continue preserves these states from the immediately preceding phase and requires
-that phase's `model_selection.handoff: last`, identical algorithm, role configurations, parameter
-ownership and freeze selections. The first phase cannot continue. Supervised
-continuation requires the same dataset ownership; policy continuation requires
-the same interface. A transition between algorithms must reset the optimizer.
-Policy OneCycleLR continuation is
-also rejected. Native checkpoints restore the active lifecycle in either mode. Supervised
+`optimizer_state` controls the transition **into** each phase. The default,
+`reset`, creates new optimizer, scheduler and scaler state. Use `continue` to
+preserve these states from the preceding phase. That phase must use
+`model_selection.handoff: last`. Both phases must use the same algorithm,
+role configurations and parameter ownership. The first phase cannot continue.
+
+Supervised continuation requires the same training datasets. Each dataset may
+keep its freeze selections or unfreeze parameters, including in an appended
+phase. Previously trained parameters keep their optimizer state. Newly trainable
+parameters start with fresh state at the current learning rate. Use `reset` to
+freeze additional parameters. Policy continuation requires the same interface
+and freeze selections and does not support OneCycleLR.
+
+Native checkpoints restore the active lifecycle in either mode. Supervised
 `model_selection.handoff: best` requires an evaluation monitor and selects the preceding phase’s
 best weights before starting the next phase; its monitor state is phase-local.
 

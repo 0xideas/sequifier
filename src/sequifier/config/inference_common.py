@@ -207,26 +207,6 @@ def inference_image_store(config, metadata, indexed=None):
     return ImageStore(sources, prefix, config.project_root)
 
 
-def resolve_inference_model(values, *, interface_name, task):
-    """Apply task-specific interface selection before resolving portable execution."""
-    from sequifier.artifacts.model_config import model_execution_from_model_config
-
-    interfaces = values.get("interfaces")
-    if (
-        interface_name is None
-        and task != "forecast"
-        and isinstance(interfaces, dict)
-        and len(interfaces) > 1
-        and any(
-            interface.get("policy") is not None for interface in interfaces.values()
-        )
-    ):
-        raise ValueError(
-            "Select model_interface for a multi-interface artifact with a policy binding"
-        )
-    return model_execution_from_model_config(values, interface_name=interface_name)
-
-
 @dataclass(frozen=True)
 class ResolvedInferenceModel:
     path: str
@@ -239,6 +219,7 @@ class ResolvedInferenceModel:
     @classmethod
     def load(cls, path, *, interface_name, task):
         from sequifier.artifacts.model_artifact import read_execution_artifact
+        from sequifier.artifacts.model_config import model_execution_from_model_config
 
         artifact = schema = None
         external_files = ()
@@ -315,7 +296,7 @@ class ResolvedInferenceModel:
                 interface_name = policy["interface"]
         else:
             raise ValueError(f"Unsupported inference model format: {path}")
-        execution, interface_name = resolve_inference_model(
-            values, interface_name=interface_name, task=task
+        execution, interface_name = model_execution_from_model_config(
+            values, interface_name=interface_name
         )
         return cls(path, execution, interface_name, artifact, schema, external_files)

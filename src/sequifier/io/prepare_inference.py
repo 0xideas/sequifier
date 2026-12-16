@@ -9,7 +9,11 @@ import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.image_config import bind_image_paths, image_columns
-from sequifier.config.metadata import load_dataset_metadata
+from sequifier.config.metadata import (
+    dataset_tensor_kind,
+    dataset_tensor_version,
+    load_dataset_metadata,
+)
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
 from sequifier.io.indexed_sequences import (
@@ -503,6 +507,7 @@ def _prepare_structured_rollout(
                 {},
             )
         prefix = metadata.preconditioning_image
+        kind = dataset_tensor_kind(layouts)
         writer.publish(
             {
                 **dict(metadata),
@@ -518,6 +523,8 @@ def _prepare_structured_rollout(
                 "indexed_derived_features": [],
                 "indexed_column_aliases": {},
                 "depth_layouts": layouts,
+                "tensor_payload_kind": kind,
+                "tensor_payload_version": dataset_tensor_version(kind),
                 "static_columns": static_columns,
                 "static_features_path": "static.parquet"
                 if static is not None

@@ -264,7 +264,7 @@ def normalize_request_inputs(values):
                 }
 
 
-def inference_overrides(values):
+def inference_overrides(values, *, rollout=False):
     """Project CLI conveniences onto the same paths used by YAML and search."""
     overrides = dict(values)
     paths = {
@@ -272,6 +272,9 @@ def inference_overrides(values):
         "model_interface": ("artifact", "interface"),
         "data_path": ("input", "path"),
         "input_layout": ("input", "layout"),
+        "output_path": ("rollout", "output", "manifest_path")
+        if rollout
+        else ("output", "path"),
         "dataset": ("input", "training_route", "dataset"),
         "view": ("input", "training_route", "view"),
         "input_columns": ("assertions", "input_columns"),

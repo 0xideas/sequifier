@@ -11,7 +11,7 @@ from sequifier.artifacts.model_artifact import (
     restore_execution_network,
     save_model_artifact,
 )
-from sequifier.artifacts.model_config import model_execution_from_model_config
+from sequifier.artifacts.model_config import restore_model_execution
 from sequifier.config.inference_common import ResolvedInferenceModel
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.preprocessing import normalization_statistics
@@ -73,7 +73,7 @@ def load_policy(
         artifact = (
             path if isinstance(path, ModelArtifact) else read_execution_artifact(path)
         )
-        execution, _ = model_execution_from_model_config(
+        execution = restore_model_execution(
             artifact.model_config.values, interface_name=interface_name
         )
     if interface_name is None:

@@ -133,7 +133,9 @@ input:
   path: data/events-test.parquet
 ```
 
-For multi-interface PT, add `artifact.interface`. `task` is required for both formats: `forecast`, `policy`, or `embedding`.
+For multi-interface PT, set `artifact.interface` unless the selected training
+route already identifies the interface. Inference rejects ambiguous requests.
+Both formats require a `task` of `forecast`, `policy`, or `embedding`.
 `run.project_root` defaults to `.`, and `run.execution.batch_size` defaults
 to `1`.
 
@@ -263,9 +265,11 @@ its stored windows rather than this first-window reduction.
 
 ## CLI overrides
 
-`--data-path`, `--input-columns`, `--model-paths`,
+`--data-path`, `--input-columns`, `--model-paths`, `--output-path`,
 `--seed`, `--dataset`, `--view`, `--model-interface`, `--task`,
 `--enforce-determinism`, and `--action-selection` override YAML values.
+`--output-path` sets `output.path` for tables or `rollout.output.manifest_path`
+for a rollout.
 `--seed random` resolves a fresh integer seed once; the resolved configuration records it.
 `--enforce-determinism true|false` explicitly overrides the YAML boolean.
 

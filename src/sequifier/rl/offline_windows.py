@@ -207,7 +207,7 @@ class ImitationWindows:
                 horizon_targets(actions, step, sources) for step in window.steps
             )
             elapsed.extend(window.steps)
-            remaining.extend(len(episode.actions) - step for step in window.steps)
+            remaining.extend(len(actions) - step for step in window.steps)
             rows.extend([row] * count)
             positions.extend(range(context - count, context))
         return RecordedActionBatch(

@@ -71,7 +71,7 @@ def decision_batch(
             for name, values in previous.items():
                 values.append(float(prior[name]) if prior else float("nan"))
         elapsed.append(step)
-        remaining.append(dataset.episodes.metadata(episode).length - step)
+        remaining.append(len(actions) - step)
     return DecisionBatch(
         view.batch(histories),
         action_batch(labels, dataset.config, omit_missing=True),
@@ -196,11 +196,7 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
         validation = data.validation
         evaluation = phase.evaluation
         assert validation is not None and evaluation is not None
-        spec = phase.augmentation.lookback if phase.augmentation else None
-        lookback = None
-        if spec and phase.uses_lookback_targets:
-            # Paired reconstruction needs a deterministic, aligned observation and label.
-            lookback = (spec, (spec.min_steps + spec.max_steps) // 2)
+        lookback = phase.evaluation_lookback
         actor.eval()
         try:
             session.evaluate_sources(

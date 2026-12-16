@@ -13,7 +13,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from sequifier.config.augmentation import InputAugmentation
+from sequifier.config.augmentation import InputAugmentation, Lookback
 from sequifier.config.identifiers import identifier
 from sequifier.config.naming import ConfigModel
 from sequifier.config.normalization_config import (  # noqa: F401
@@ -196,6 +196,15 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
     @property
     def uses_lookback_targets(self) -> bool:
         return any(h.offset == "lookback" for h in self.loss.horizons or [])
+
+    @property
+    def evaluation_lookback(self) -> tuple[Lookback, int] | None:
+        """Pair validation observations and targets at a deterministic lag."""
+        if not self.uses_lookback_targets:
+            return None
+        assert self.augmentation is not None and self.augmentation.lookback is not None
+        spec = self.augmentation.lookback
+        return spec, (spec.min_steps + spec.max_steps) // 2
 
     @model_validator(mode="after")
     def validate_imitation(self):

@@ -29,7 +29,7 @@ def validate_execution_attachment(
     from sequifier.artifacts.model_export import model_execution_config
     from sequifier.model.horizontal import horizontal_layout
 
-    source_config, _ = model_execution_from_model_config(source)
+    source_config = restore_model_execution(source)
     source = model_execution_config(source_config)
     current = model_execution_config(current_execution)
     if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
@@ -140,16 +140,27 @@ def model_execution_from_model_config(
     *,
     interface_name: str | None = None,
 ) -> tuple[ModelExecution, str]:
-    """Resolve portable model execution without inventing datasets or losses."""
+    """Resolve a single interface for a prediction or data preparation request."""
+    execution = restore_model_execution(values, interface_name=interface_name)
+    if interface_name is None and len(execution.interfaces) > 1:
+        raise ValueError(
+            "Select model_interface (artifact.interface for inference) for a "
+            f"multi-interface artifact: {brief(execution.interface_names)}"
+        )
+    return execution, execution.interface(interface_name).name
+
+
+@beartype
+def restore_model_execution(
+    values: dict, *, interface_name: str | None = None
+) -> ModelExecution:
+    """Restore the whole bundle without implicitly choosing a prediction route."""
 
     interface_values = values.get("interfaces")
     if not isinstance(interface_values, dict) or not interface_values:
         raise ValueError("model_config.interfaces must be a non-empty mapping")
-    if interface_name is None:
-        interface_name = next(iter(interface_values))
-    if interface_name not in interface_values:
+    if interface_name is not None and interface_name not in interface_values:
         raise ValueError(f"Unknown PT model interface {interface_name!r}")
-    assert isinstance(interface_name, str)
 
     backbone = BackboneComponentConfig.model_validate(values["backbone"])
     context_length = int(values["context_length"])
@@ -170,9 +181,10 @@ def model_execution_from_model_config(
         objective=objective,
         target_offset=target_offset_for_objective(objective, target_offset),
     )
-    interface_order = [interface_name] + [
-        name for name in interface_values if name != interface_name
-    ]
+    interface_order = list(interface_values)
+    if interface_name is not None:
+        interface_order.remove(interface_name)
+        interface_order.insert(0, interface_name)
     for name in interface_order:
         interface = interface_values[name]
         validate_interface_versions(interface)
@@ -197,7 +209,7 @@ def model_execution_from_model_config(
         interface_storage=interface_storage,
         embedding_layer_names=values["embedding_layer_names"],
     )
-    return config.validate(), interface_name
+    return config.validate()
 
 
 def extend_prediction_distributions(execution, declared_model):

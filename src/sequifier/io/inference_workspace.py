@@ -380,8 +380,6 @@ def inference_workspace(
         )
         if previous and existing and not replace and not reason:
             decision = Decision("skip", warnings=warnings)
-        if inputs is None and previous and "bindings" in previous:
-            inputs = observed_inputs(project, previous)
         if inputs is None:
             from sequifier.config.infer_config import _resolve_inference_request
 

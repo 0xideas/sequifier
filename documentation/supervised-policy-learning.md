@@ -23,8 +23,11 @@ policy_bindings:
 
 Add datasets/phases as in the [policy guide](policy-learning.md). With the default
 `actor_initialization: attach`, a separately declared model must agree with the
-artifact. Omitted categorical `values` select
-the whole decoder vocabulary; an explicit subset is reported as an adaptation.
+artifact. Omitted categorical `values` select the mapped labels in decoder order.
+For example, an integer target with labels `0` and `1` keeps those two actions
+even when the decoder also has an unmapped `[other]` slot. Without a fitted map,
+actions use the decoder IDs. Selecting a subset of the decoder is reported as
+an adaptation.
 Real `scale` explicitly selects `model` or `{fixed: ...}` in physical units.
 Learned scales belong to the interface's `prediction_distributions`, where
 `scale` declares `initial`, `trainable`, `min`, and `max`. `lower`/`upper` use bijections;

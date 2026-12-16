@@ -670,7 +670,7 @@ def resolve_execution_settings(
     phase_handoff=False,
 ):
     """Resolve the model and execution defaults before opening any datasets."""
-    from sequifier.artifacts.model_config import model_execution_from_model_config
+    from sequifier.artifacts.model_config import restore_model_execution
 
     model = config.model
     values = model.execution.model_dump(exclude_unset=True) if model else {}
@@ -685,7 +685,7 @@ def resolve_execution_settings(
     history_only = config.actor_initialization == "history_only"
     if config.initialize_from:
         path = (Path(config.run.project_root) / config.initialize_from).absolute()
-        source, _ = model_execution_from_model_config(load_model_config(path))
+        source = restore_model_execution(load_model_config(path))
         if model is not None and not history_only:
             from sequifier.artifacts.model_config import extend_prediction_distributions
 

@@ -635,6 +635,13 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
     _objective_identity: dict | None = PrivateAttr(default=None)
 
     @property
+    def evaluation_inference_path(self) -> Path | None:
+        if self.evaluation_inference_config_path is None:
+            return None
+        root = Path(self.run.project_root)
+        return (root / self.evaluation_inference_config_path).resolve()
+
+    @property
     def objective_identity(self):
         if self.evaluation_script_path:
             root = Path(self.run.project_root)
@@ -644,9 +651,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 "script_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
                 "metrics": self.evaluation_metrics,
             }
-            if self.evaluation_inference_config_path:
-                path = Path(self.evaluation_inference_config_path)
-                path = (path if path.exists() else root / path).resolve()
+            if path := self.evaluation_inference_path:
                 identity["inference_config"] = load_composed_yaml_config(str(path))
             return identity
         return self._objective_identity
@@ -712,15 +717,11 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 f"evaluation_script_path {self.evaluation_script_path!r} does not exist "
                 f"under run.project_root {self.run.project_root!r}"
             )
-        if self.evaluation_inference_config_path is not None:
-            inference_path = self.evaluation_inference_config_path
-            if not os.path.isabs(inference_path):
-                inference_path = os.path.join(self.run.project_root, inference_path)
-            if not os.path.exists(inference_path):
-                raise ValueError(
-                    f"evaluation_inference_config_path {self.evaluation_inference_config_path!r} "
-                    "does not exist"
-                )
+        inference_path = self.evaluation_inference_path
+        if inference_path is not None and not inference_path.is_file():
+            raise ValueError(
+                f"evaluation_inference_config_path {str(inference_path)!r} does not exist"
+            )
         return self
 
     @property
@@ -862,13 +863,6 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
         values["run"]["study_name"] = self.run.study_name
         outputs = values["run"].get("outputs", {})
         run_name = values["run"]["model_name"]
-
-        def scope_file(settings, key):
-            if settings.get(key):
-                path = Path(settings[key])
-                settings[key] = str(
-                    path.with_name(f"{path.stem}-{run_name}{path.suffix}")
-                )
 
         # Trial models always use the study layout, including replays of the sampled YAML.
         outputs.pop("model_path", None)

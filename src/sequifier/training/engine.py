@@ -565,6 +565,7 @@ class TrainingEngine:
                             prepared,
                             phase.augmentation,
                             run.optimization.optimizer_step,
+                            transforms=dataset.interface,
                         )
                     dataset.metrics.training_batches += 1
                     identity = self._identity(

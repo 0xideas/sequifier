@@ -656,6 +656,10 @@ their original representation. Training and evaluation phases can reference
 the recorded split views directly. Both pathways retain the integer `sequenceId` for joins.
 Use a distinct signed 64-bit integer for each sequence across sources you combine.
 Rows for the same sequence share its ID. IDs may have gaps and arrive in any order.
+For `between_sequence` splits, duplicate detection compares the selected features
+and item positions within the rows retained by `max_rows`. Unselected columns
+and auxiliary `indexed_passthrough` fields do not distinguish two sequences.
+For depth data, the limit counts whole items and includes all their child rows.
 An optional `sequenceName` labels that sequence across its rows. Its default is the
 string representation of `sequenceId`. A DPO span's episode label must identify
 one eligible episode in its named source.

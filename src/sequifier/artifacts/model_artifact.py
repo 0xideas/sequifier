@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 
 from sequifier.artifacts.model_config import (
-    model_execution_from_model_config,
+    restore_model_execution,
     validate_interface_versions,
 )
 from sequifier.artifacts.model_export import model_execution_config
@@ -217,7 +217,7 @@ def restore_model_artifact(
     interface_name: str | None = None,
 ) -> tuple[Any, ModelExecution, ModelArtifact]:
     """Reconstruct execution identically for portable models and run checkpoints."""
-    config, _ = model_execution_from_model_config(
+    config = restore_model_execution(
         artifact.model_config.values, interface_name=interface_name
     )
     return restore_execution_network(artifact, config, device), config, artifact

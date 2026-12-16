@@ -22,6 +22,7 @@ import yaml
 from loguru import logger
 from optuna.trial import TrialState
 
+from sequifier.config.composition import load_composed_yaml_config
 from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
@@ -205,6 +206,24 @@ def set_pdeathsig():
         libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG = 1
 
 
+def _trial_inference_command(config_path: Path, model_path: Path) -> list[str]:
+    """Keep default model-scoped paths and isolate explicit destinations per trial."""
+    command = [
+        "sequifier",
+        "infer",
+        str(config_path),
+        f"--model-paths={model_path.absolute()}",
+    ]
+    values = load_composed_yaml_config(str(config_path))
+    rollout = values.get("rollout")
+    output = (rollout if rollout is not None else values).get("output") or {}
+    if path := output.get("manifest_path" if rollout is not None else "path"):
+        base = Path(path)
+        destination = base.with_name(f"{base.stem}-{model_path.stem}{base.suffix}")
+        command.append(f"--output-path={destination}")
+    return command
+
+
 @beartype
 def objective(
     trial: optuna.Trial, run_index: int, config, run_config: Any = None
@@ -355,25 +374,11 @@ def objective(
         if selected_metric is None or not math.isfinite(selected_metric):
             raise ValueError("Search requires a finite final phase selection metric")
     model_path = Path(config.run.project_root) / report["model_path"]
-    evaluation_id = os.path.splitext(os.path.basename(model_path))[0]
+    evaluation_id = model_path.stem
 
-    if config.evaluation_inference_config_path:
-        inference_model_path = os.path.relpath(model_path, config.run.project_root)
-        evaluation_inference_config_path = config.evaluation_inference_config_path
-        if not os.path.isabs(evaluation_inference_config_path) and not os.path.exists(
-            evaluation_inference_config_path
-        ):
-            evaluation_inference_config_path = os.path.join(
-                config.run.project_root,
-                evaluation_inference_config_path,
-            )
+    if inference_path := config.evaluation_inference_path:
         subprocess.run(
-            [
-                "sequifier",
-                "infer",
-                evaluation_inference_config_path,
-                f"--model-paths={inference_model_path}",
-            ],
+            _trial_inference_command(inference_path, model_path),
             check=True,
             env={**os.environ, SEARCH_CONFIG_ENV: search} if search else None,
         )

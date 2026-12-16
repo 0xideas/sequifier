@@ -150,10 +150,13 @@ loss:
 `offset: lookback` requires [phase lookback](configs/train.md#training-input-augmentation)
 and uses the same past step as the sampled inputs. For this paired objective,
 validation uses the integer midpoint of the range for both inputs and labels.
-For example, 5 through 15 gives a validation lag of 10.
+For example, 5 through 15 gives a validation lag of 10. Phases can share a best
+validation score only when this lag and the column and image mappings agree.
 
 Each horizon averages its field losses and multiplies by its weight (default 1).
-Horizons before the first or after the last decision contribute zero. Per decision,
+Horizons before the first or after the last eligible decision contribute zero.
+For return-conditioned imitation with a finite horizon, this excludes labels
+beyond that horizon even if the recording continues. Per decision,
 `fixed_mean` divides by the configured number of horizons, while `valid_mean`
 (the default) divides by the number within the episode. The phase averages
 these decision losses. Without a horizon layout, regression averages all fields

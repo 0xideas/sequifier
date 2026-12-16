@@ -355,3 +355,41 @@ class OptimizationRuntime:
         self.scaler.load_state_dict(deepcopy(state.scaler))
         self.optimizer_step = state.optimizer_step
         self.skip_next_scheduler_step = state.skip_next_scheduler_step
+
+    def expand_from(self, previous: OptimizationRuntime) -> None:
+        """Keep restored state by parameter identity, leaving new parameters fresh."""
+        self.optimizer.state.update(previous.optimizer.state)
+        old = {g["group_id"]: g for g in previous.optimizer.param_groups}
+        groups = self.optimizer.param_groups
+        # New semantic groups join the scheduler at its current rate and momentum.
+        first = next(iter(old.values()))
+        shared = {
+            key: first[key]
+            for key in ("lr", "momentum", "betas")
+            if key in first and all(g.get(key) == first[key] for g in old.values())
+        }
+        for group in groups:
+            group.update(old.get(group["group_id"], shared), params=group["params"])
+
+        boundary = previous.capture_boundary_state()
+        if len(groups) != len(old):
+            # Semantic grouping can introduce whole groups, including before
+            # existing ones. Align per-group scheduler vectors by the same IDs.
+            order = {key: i for i, key in enumerate(old)}
+            for key, initial in self.scheduler.state_dict().items():
+                saved = boundary.scheduler.get(key)
+                if (
+                    isinstance(initial, list)
+                    and len(initial) == len(groups)
+                    and isinstance(saved, list)
+                    and len(saved) == len(old)
+                ):
+                    boundary.scheduler[key] = [
+                        saved[order[group["group_id"]]]
+                        if group["group_id"] in order
+                        else value
+                        for group, value in zip(groups, initial, strict=True)
+                    ]
+            if "_last_lr" in boundary.scheduler:
+                boundary.scheduler["_last_lr"] = [group["lr"] for group in groups]
+        self.restore_boundary_state(boundary)

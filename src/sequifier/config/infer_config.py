@@ -433,7 +433,10 @@ def load_inferer_config(
         normalize_request_inputs,
     )
 
-    composed = merge_config_fragments((config_values, inference_overrides(cli_values)))
+    overrides = inference_overrides(
+        cli_values, rollout=config_values.get("rollout") is not None
+    )
+    composed = merge_config_fragments((config_values, overrides))
     normalize_request_inputs(composed)
     from sequifier.config.command_ownership import bind_request_seed
 

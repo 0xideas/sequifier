@@ -257,6 +257,13 @@ evaluation_inference_config_path: configs/infer-validation.yaml
 evaluation_script_path: scripts/evaluate.py
 ```
 
+Relative paths for the inference config and evaluation script resolve under
+the search's `run.project_root`. Each trial passes the published model's absolute
+path to inference. Default table destinations already include the model name.
+For an explicit `output.path` or `rollout.output.manifest_path`, search appends
+the evaluation ID to the filename stem. With ID `study-run-0`, a table path of
+`reports/scores.csv` produces `reports/scores-study-run-0/scores-study-run-0-part-000.csv`.
+
 The evaluation script receives the exported model's evaluation ID, formatted
 as the filename stem of the run manifest’s `model_path`, as its only
 argument. It must write
