@@ -7,7 +7,7 @@ from itertools import accumulate
 import torch
 
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
-from sequifier.io.actions import action_batch, stack_action_fields
+from sequifier.io.actions import action_batch, transfer_actions
 from sequifier.io.batch import SequifierInputs
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.image_feature_cache import IMAGE_DENSE_PREFIX
@@ -53,12 +53,7 @@ class RecordedActionBatch(TensorRecord):
                 history.metadata[hint] = history.metadata[key]
             else:
                 history.metadata.pop(hint, None)
-        if len({v.dtype for v in self.actions.values()}) == 1:
-            packed = stack_action_fields(self.actions, tuple(self.actions))
-            values = transfer_tensor(packed, device).unbind(-1)
-            actions = dict(zip(self.actions, values, strict=True))
-        else:
-            actions = {k: transfer_tensor(v, device) for k, v in self.actions.items()}
+        actions = transfer_actions(self.actions, device, pack=True)
         positions = torch.stack(
             (self.remaining, self.elapsed, self.rows, self.positions)
         )

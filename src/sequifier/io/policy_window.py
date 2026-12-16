@@ -31,7 +31,8 @@ def normalize_policy_features(inputs, interface, *, input_encoding=None):
     for column, statistics in interface.selected_columns_statistics.items():
         if column not in features or not interface.normalize_real_columns:
             continue
-        value = normalize_values(features[column], statistics)
+        raw = features[column]
+        value = normalize_values(raw, statistics).to(raw)
         if value.ndim >= 2 and value.shape[:2] == mask.shape:
             valid = mask.reshape(*mask.shape, *([1] * (value.ndim - 2)))
             value = value.masked_fill(~valid, 0.0)

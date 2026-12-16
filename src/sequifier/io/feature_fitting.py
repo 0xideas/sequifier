@@ -16,11 +16,7 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.discretization import DiscretizationRule
 from sequifier.diagnostics import InputError, brief
-from sequifier.helpers import (
-    is_float_dtype_name,
-    is_integer_dtype_name,
-    polars_dtype_from_name,
-)
+from sequifier.helpers import is_float_dtype_name, is_integer_dtype_name
 from sequifier.io.categorical import (
     HASH_BUCKET_LABEL_PREFIX,
     CategoricalCodec,
@@ -388,7 +384,7 @@ def cast_input_columns(
     *,
     label_types: Mapping | None = None,
 ) -> pl.DataFrame:
-    """Choose input semantics without narrowing raw labels to the encoded ID width."""
+    """Choose input semantics while retaining precision until encoding."""
     configured = configured_column_types(column_data_types, data_columns)
     if configured is None:
         return data
@@ -401,7 +397,8 @@ def cast_input_columns(
         nested = isinstance(source, (pl.List, pl.Array))
         values = source.inner if nested else source
         if is_float_dtype_name(target_type):
-            dtype = polars_dtype_from_name(target_type)
+            # The configured width applies to the stored, possibly standardized value.
+            dtype = pl.Float64
         elif values.is_float() and (label_types or {}).get(column) != "float":
             # A fitted float vocabulary can contain fractional domain values.
             # Newly fitted numeric categories must be exact integers.
@@ -441,6 +438,16 @@ def csv_label_schema(label_types, discretization):
         name: dtypes[kind]
         for name, kind in label_types.items()
         if name not in discretization and kind != "int"
+    }
+
+
+def action_label_types(actions, columns):
+    """Resolve declared labels against the physical action columns of a raw table."""
+    aliases = columns or {}
+    return {
+        aliases.get(name, name): type(field.values[0]).__name__
+        for name, field in actions.items()
+        if field.values
     }
 
 
@@ -603,21 +610,13 @@ class FittedColumns:
             transform = self.column_transform(
                 name, schema[name], normalize, cardinality
             )
-            value = transform.expression(name)
-            if name in incoming_actions:
-                value = (
-                    pl.when(pl.col(name).is_not_null())
-                    .then(value)
-                    .otherwise(SPECIAL_TOKEN_IDS.mask if transform.codec else 0.0)
-                )
-            elif mask is not None and name != INCOMING_ACTION_PRESENT:
-                fill = (
-                    SPECIAL_TOKEN_IDS.mask
-                    if is_integer_dtype_name(transform.dtype)
-                    else 0.0
-                )
-                value = pl.when(mask).then(pl.lit(fill)).otherwise(value)
-            expressions.append(value.cast(transform.output_dtype).alias(name))
+            dtype = transform.output_dtype
+            value = transform.expression(name).cast(dtype)
+            hidden = pl.col(name).is_null() if name in incoming_actions else mask
+            if hidden is not None and name != INCOMING_ACTION_PRESENT:
+                fill = SPECIAL_TOKEN_IDS.mask if name in self.n_classes else 0
+                value = pl.when(hidden).then(pl.lit(fill, dtype=dtype)).otherwise(value)
+            expressions.append(value.alias(name))
         data = data.with_columns(expressions)
         if retain_mask and mask_column is not None and mask is not None:
             return data.with_columns(mask.alias(mask_column))

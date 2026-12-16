@@ -181,6 +181,36 @@ def _is_temporal_dtype_name(dtype_name: str) -> bool:
     return dtype_name.startswith(("Date", "Datetime", "Time", "Duration"))
 
 
+def _frozen_output_types(config, stored, *, indexed):
+    """Apply width overrides consistently to temporal and static window features."""
+    types = stored.copy()
+    for name, dtype in (config.column_data_types or {}).items():
+        original = stored.get(name)
+        if dtype == original:
+            continue
+        if indexed:
+            raise InputError("Indexed output types must match the original metadata")
+        if original is None:
+            # Auxiliary fields, such as a cutoff column, have no fitted feature.
+            continue
+        if config.depth_layouts:
+            raise InputError(
+                "Configured output types differ from reused metadata. "
+                f"{name}: configured {dtype}, stored {original}"
+            )
+        if (
+            _is_temporal_dtype_name(original)
+            or _is_temporal_dtype_name(dtype)
+            or is_integer_dtype_name(dtype) != is_integer_dtype_name(original)
+        ):
+            raise InputError(
+                f"{name}: changing {original} to {dtype} would change the "
+                "feature role in frozen metadata"
+            )
+        types[name] = dtype
+    return types
+
+
 def _torch_dtype_for_column(dtype_name: str) -> torch.dtype:
     if _is_temporal_dtype_name(dtype_name):
         return torch.int64
@@ -902,6 +932,14 @@ class Preprocessor:
     def _process(self, output, frozen) -> None:
         config = self.config
         self.output = output
+        self.normalize_real_columns = config.normalize_real_columns
+        if frozen is not None:
+            types = _frozen_output_types(
+                config, frozen["column_data_types"], indexed=output.indexed
+            )
+            frozen = {**frozen, "column_data_types": types}
+            if output.indexed:
+                self.normalize_real_columns = frozen["normalize_real_columns"]
         self._frozen_metadata = frozen
         self.csv_schema = csv_label_schema(
             (frozen or {}).get("categorical_label_types", {}),
@@ -917,17 +955,6 @@ class Preprocessor:
         )
         if config.split_method == "within_sequence" and config.split_ratios is not None:
             self.window_plan.validate_training_share(config.split_ratios)
-        self.normalize_real_columns = config.normalize_real_columns
-        if self.output.indexed and frozen is not None:
-            frozen_types = frozen["column_data_types"]
-            if any(
-                frozen_types.get(column) != dtype
-                for column, dtype in (self.config.column_data_types or {}).items()
-            ):
-                raise ValueError(
-                    "Indexed output types must match the original metadata"
-                )
-            self.normalize_real_columns = frozen["normalize_real_columns"]
         self.metadata_fitted_on_all_data = config.normalize_on_all_data
         np.random.seed(config.seed)
         self.num_workers = config.num_workers or multiprocessing.cpu_count()
@@ -1469,24 +1496,7 @@ class Preprocessor:
             for name in data_columns
             if name in self.cardinality_config
         }
-        configured = configured_column_types(
-            self.config.column_data_types, data_columns
-        )
-        if self.config.depth_layouts and configured:
-            conflicts = [
-                f"{name}: configured {dtype}, stored {fitted.col_types[name]}"
-                for name, dtype in configured.items()
-                if fitted.col_types[name] != dtype
-            ]
-            if conflicts:
-                raise InputError(
-                    f"Configured output types differ from reused metadata. {brief(conflicts)}"
-                )
-        return (
-            replace(fitted, col_types=fitted.col_types | configured)
-            if configured
-            else fitted
-        )
+        return fitted
 
     @beartype
     def _create_schema(

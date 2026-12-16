@@ -342,13 +342,14 @@ def _prefix_inputs(route, index, features, seeds, values, valid=None):
                     Tensor,
                     normalize_input_values(value, layout.statistics[column], dtype),
                 )
+        value = value.to(features[column])
         hidden = values.get(f"target_observation_mask:{name}")
         if hidden is not None:
             # A change of units or vocabulary must not turn a missing prefix
             # into an observed value.
             fill = SPECIAL_TOKEN_IDS.mask if name in layout.decoder_ids else 0.0
             value = value.masked_fill(hidden.flatten(), fill)
-        inputs[column] = value.to(features[column].dtype)
+        inputs[column] = value
     return inputs
 
 

@@ -126,7 +126,7 @@ def _policy_input_frames(spec, config):
                 if name in spec.transforms.column_data_types
             ),
             passthrough_columns=auxiliary - set(spec.observation_columns),
-            optional_passthrough=tuple(spec.actions),
+            actions=spec.actions,
         ) as view:
             yield _indexed_policy_frames(view, spec, config)
     else:

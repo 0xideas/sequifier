@@ -329,7 +329,8 @@ class EncodeEpisode:
             rows,
             static_row,
             views,
-            seed_metadata(episode.context) if episode.context else None,
+            seed_metadata(episode.context, episode_offset=episode.episode_offset)
+            or None,
         )
 
 

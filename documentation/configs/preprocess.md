@@ -197,9 +197,17 @@ encoded IDs fit in that range. Supplying an integer dtype for fractional
 measurements raises an error. Use `discretization_config` to define bins.
 An existing fitted vocabulary with fractional labels keeps those labels.
 
+For real features, Sequifier fits statistics and applies normalization in
+`Float64` before casting the result to the configured output dtype. This
+preserves small differences around a large mean, such as seconds between
+timestamps stored as numeric features.
+
 With `metadata_config_path`, files and folders can use a subset of the fitted
 features. Set `selected_columns` for temporal features and
 `static_categorical_columns` or `static_real_columns` for static features.
+Ordinary materialized windows allow changes in numeric width within the fitted
+role. Switching a categorical feature to real or vice versa requires a new fit.
+Indexed datasets and depth layouts retain the fitted dtypes.
 Both storage formats reject new static features to preserve the fitted category
 IDs. If the fitted metadata declares a `mask_column`, Sequifier uses it
 automatically and rejects a conflicting name. To fit a new vocabulary, omit
@@ -211,8 +219,9 @@ distinct labels even in a file containing only digits. Supply these labels as
 text in Parquet too. Sequifier rejects a numeric column for a fitted text
 vocabulary. An integer vocabulary accepts whole-number decimals such as
 `1.0` and treats them as integers before lookup or hashing. These rules also
-apply to static features. Discretized columns still take numeric measurements
-as input.
+apply to static features. For policy data, the declared categorical action
+labels also determine how Sequifier reads CSV columns named in `action_columns`.
+Discretized columns still take numeric measurements as input.
 
 When `curriculum_column` is set, each named column must be integer-valued and
 constant within every generated subsequence. A list preserves several columns
@@ -655,7 +664,10 @@ Scalar static records live in the manifest when their combined JSON fits
 within 4,096 characters. Larger or nested static inputs use `sequence-metadata.parquet` with one row per episode. Sources can be raw CSV/Parquet item tables,
 indexed split references, or published sequence datasets selected with
 `source.manifest_path`. Import preserves domain values and missing transition
-information. Policy training can also use raw tables directly.
+information. When importing a split that starts mid-episode, Sequifier numbers
+the rows from `itemPosition: 0` and retains the original episode offset for
+finite-horizon returns and IQL bootstrapping. Policy training can also use raw
+tables directly.
 
 For table sources, set `passthrough_columns: [tick]` on `import_sequences` to
 retain an auxiliary column in the published decision table. A later preprocessing

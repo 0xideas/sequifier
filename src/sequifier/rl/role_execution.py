@@ -8,6 +8,7 @@ from time import perf_counter
 import torch
 from torch import nn
 
+from sequifier.io.actions import transfer_actions
 from sequifier.rl.distributions import action_generator
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.training.distributed_strategy import FullyShardedStrategy
@@ -168,7 +169,7 @@ class InferenceRounds:
         module = self.modules[role]
         inputs = history.to(device)
         if role == "critic":
-            self.forward(module, inputs, {k: v.to(device) for k, v in action.items()})
+            self.forward(module, inputs, transfer_actions(action, device))
         elif role == "value":
             self.forward(module, inputs)
         else:

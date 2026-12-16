@@ -7,7 +7,7 @@ from functools import partial
 import torch
 
 from sequifier.config.policy_plan import PolicyImitationPhaseConfig
-from sequifier.io.actions import action_batch
+from sequifier.io.actions import action_batch, transfer_actions
 from sequifier.io.batch import SequifierInputs
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord
@@ -26,12 +26,10 @@ from sequifier.training.augmentation import (
 
 
 def action_nll(actor, batch):
-    return _action_nll(actor, batch.to(actor.device))
-
-
-def _action_nll(actor, batch):
     actions = {name: value[:, -1] for name, value in batch.targets.items()}
-    return -actor.evaluate_actions(batch.model_inputs, actions).float()
+    return -actor.evaluate_actions(
+        batch.model_inputs.to(actor.device), transfer_actions(actions, actor.device)
+    ).float()
 
 
 @dataclass(frozen=True)
@@ -41,6 +39,15 @@ class DecisionBatch(TensorRecord):
     remaining: torch.Tensor
     elapsed: torch.Tensor
     previous: dict[str, torch.Tensor] | None = None
+
+    def to(self, device):
+        return type(self)(
+            self.history.to(device),
+            transfer_actions(self.actions, device),
+            self.remaining.to(device, non_blocking=True),
+            self.elapsed.to(device, non_blocking=True),
+            transfer_actions(self.previous, device) if self.previous else None,
+        )
 
 
 def decision_batch(
@@ -248,7 +255,8 @@ def run_imitation_phase(context: PhaseContext[PolicyImitationPhaseConfig, Offlin
                 checks.append(torch.isfinite(loss.detach()))
                 session.optimization["actor"].backward(loss)
                 del scores
-        session.step(loss_checks=checks + fields.finite_checks())
+        checks.extend(fields.finite_checks())
+        session.step(loss_checks=[flag.to(actor.device) for flag in checks])
         session.complete_update(
             final=batches.epoch == phase.budget.epochs,
             epoch_end=batches.position == 0,

@@ -241,30 +241,6 @@ def _coordinate(value, name):
     return value
 
 
-def _observation_types(data, columns, configured):
-    # Choose processing semantics without prematurely narrowing real values or
-    # raw integer categories to their eventual *encoded* storage dtype.
-    types = {}
-    for column in columns:
-        target = (configured or {}).get(column, str(data.schema[column]))
-        if "float" in target.lower():
-            types[column] = "Float64"
-        elif data.schema[column].is_float() and "int" in target.lower():
-            types[column] = "Int64"
-        else:
-            types[column] = str(data.schema[column])
-    # The existing helper supports numeric configuration types only; string
-    # categoricals are intentionally left alone.
-    return {
-        column: (
-            types[column]
-            if "float" in types[column].lower() or "int" in types[column].lower()
-            else "Int64"
-        )
-        for column in columns
-    }
-
-
 @dataclass
 class _RowGroupAudit:
     index: int
@@ -589,9 +565,8 @@ class DepthFitPlan:
                         frame, {name: self.rules.cardinality[name]}
                     )
                 if fitting:
-                    types = _observation_types(frame, [name], self.configured_types)
                     frame = cast_input_columns(
-                        frame, [name], types, self.rules.discretization
+                        frame, [name], self.configured_types, self.rules.discretization
                     )
                     features.observe(frame, [name], self.rules)
         return features
@@ -649,9 +624,7 @@ class DepthItemEncoder:
             self.cardinality,
             self.policy.mask_column,
             incoming_actions=self.policy.actions,
-            input_types=_observation_types(
-                data, self.features.data_columns, self.configured_types
-            ),
+            input_types=self.configured_types,
         )
         capacity = self.layout.max_depth_length
         mask = np.zeros(capacity, dtype=bool)

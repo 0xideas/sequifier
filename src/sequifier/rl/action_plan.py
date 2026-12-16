@@ -11,7 +11,7 @@ from sequifier.config.policy_config import ActionFieldConfig
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.action_record import action_record_layout
-from sequifier.io.actions import decode_action_value, inactive_action, real_action_dtype
+from sequifier.io.actions import decode_action_value, inactive_action
 from sequifier.io.policy_materialization import feedback_ids
 from sequifier.io.preprocessing import normalize_input_values, normalize_values
 from sequifier.io.values import DomainValue
@@ -300,9 +300,9 @@ class ActionExecutionPlan:
             dtype = torch.long if support is not None else torch.float32
             return valid.new_zeros(valid.shape, dtype=dtype)
         if support is not None:
-            return support[value.long()].masked_fill(~valid, 0)
+            return support[value.long()].to(valid.device).masked_fill(~valid, 0)
         teacher = normalize_values(value, stats) if stats is not None else value
-        return teacher.float().expand(valid.shape[0])
+        return teacher.float().to(valid.device).expand(valid.shape[0])
 
     def indices(self, device):
         # The shared network can move independently of its policy view.
@@ -325,7 +325,7 @@ class ActionExecutionPlan:
                     device=device,
                     dtype=torch.long
                     if self.fields[parent].spec.type == "categorical"
-                    else real_action_dtype(device),
+                    else torch.float64,
                 )
                 for parent, values in field.activity.items()
             }

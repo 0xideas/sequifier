@@ -113,6 +113,10 @@ and prediction. This includes `incomingActionPresent`, which uses the fitted
 vocabulary for integer columns and the numeric transform for floating columns.
 Real actions retain their executed values separately when normalization or
 storage precision would lose information needed for replay.
+Sequifier uses double precision for real actions and their transform latents.
+On MPS, selection and scoring of joint actions that include real fields run
+on the CPU. The model stays on MPS and receives the resulting scores there.
+
 The policy next-action offset is 1. History ends at row `i`, and the action and
 its outcome are recorded on row `i+1`. Imitation learning, preference scoring, and IQL
 read the executed action from that arrival. The episode reader aligns the action

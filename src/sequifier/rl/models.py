@@ -75,12 +75,11 @@ class ActionEncoder(nn.Module):
                 )
             encoder = self.encoders[name]
             if field.type == "real":
-                value = value.float()
                 if name in self.statistics:
                     value = normalize_values(value, self.statistics[name])
                 value = cast_floating_to_module_dtype(value[:, None], encoder)
-            encoded = encoder(value)
-            active = active[:, None].to(encoded.dtype)
+            encoded = encoder(value.to(encoder.weight.device))
+            active = active[:, None].to(encoded)
             pieces.extend((encoded * active, active))
         combined = torch.cat(pieces, dim=-1)
         return self.fusion(cast_floating_to_module_dtype(combined, self.fusion))

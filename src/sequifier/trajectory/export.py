@@ -106,8 +106,12 @@ def build_import(config):
             episode = reference.load()
             seq = episode.sequence_id if episode.sequence_id is not None else index
             register_sequence_name(names, seq, episode.episode_id)
-            if episode.context:
-                seeds[str(seq)] = seed_metadata(episode.context)
+            # Canonical tables start at zero even when importing a later split.
+            seed = seed_metadata(
+                episode.context, episode_offset=episode.episode_position
+            )
+            if seed:
+                seeds[str(seq)] = seed
             extra = [
                 name
                 for name in config.passthrough_columns

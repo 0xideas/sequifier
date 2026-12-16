@@ -1367,6 +1367,7 @@ class SelectedDatasetPartConfig(SelectedInterfaceConfig):
 
     project_root: str
     device: str
+    world_size: int
     seed: int
     data_loading: DataLoadingSettings
     static_features_path: str | None
@@ -1435,6 +1436,7 @@ def dataset_part_view(
         interface=interface,
         project_root=config.project_root,
         device=config.device,
+        world_size=config.run.execution.distribution_settings.world_size,
         seed=config.seed,
         dataset_training=dataset,
         part=part,

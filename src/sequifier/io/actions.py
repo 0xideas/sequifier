@@ -51,12 +51,12 @@ def encode_action(value, config):
     return result
 
 
-def real_action_dtype(device):
-    return (
-        torch.float32
-        if device is not None and torch.device(device).type == "mps"
-        else torch.float64
-    )
+def action_device(device: str | torch.device, *, real: bool) -> torch.device:
+    """Keep entire joint decisions together wherever FP64 replay is supported."""
+    target = torch.device(device)
+    if real and target.type == "mps":
+        return torch.device("cpu")
+    return target
 
 
 def stack_action_fields(values: Mapping[str, torch.Tensor], names: Sequence[str]):
@@ -64,12 +64,27 @@ def stack_action_fields(values: Mapping[str, torch.Tensor], names: Sequence[str]
     return torch.stack([values[name] for name in names], dim=-1)
 
 
+def transfer_actions(actions, device, *, pack=False):
+    """Move recorded actions without casting the real fields or their latents."""
+    target = action_device(
+        device, real=any(v.is_floating_point() for v in actions.values())
+    )
+    if pack and len({v.dtype for v in actions.values()}) == 1:
+        packed = stack_action_fields(actions, tuple(actions))
+        values = packed.to(target, non_blocking=True).unbind(-1)
+        return dict(zip(actions, values, strict=True))
+    return {key: value.to(target, non_blocking=True) for key, value in actions.items()}
+
+
 def action_batch(values, config, *, device=None, encoded=True, omit_missing=False):
     values = list(values)
     if not encoded:
         values = [encode_action(value, config) for value in values]
     result = {}
-    for field in action_record_layout(config).fields:
+    layout = action_record_layout(config)
+    if device is not None:
+        device = action_device(device, real=bool(layout.latents))
+    for field in layout.fields:
         missing = field.missing
         if (
             omit_missing
@@ -82,11 +97,7 @@ def action_batch(values, config, *, device=None, encoded=True, omit_missing=Fals
             if missing is None
             else [value.get(field.key, missing) for value in values]
         )
-        dtype = (
-            torch.long
-            if field.kind in {"categorical", "component"}
-            else real_action_dtype(device)
-        )
+        dtype = torch.float64 if field.kind in {"real", "latent"} else torch.long
         result[field.key] = torch.tensor(entries, dtype=dtype, device=device)
     return result
 

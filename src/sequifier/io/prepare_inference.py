@@ -16,7 +16,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
-from sequifier.io.feature_fitting import csv_label_schema
+from sequifier.io.feature_fitting import action_label_types, csv_label_schema
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
@@ -108,7 +108,6 @@ def build_inference_dataset(config):
         num_workers=config.run.execution.data_loading.num_workers,
         required_columns=(),
         passthrough_columns=config.passthrough_columns,
-        optional_passthrough=(),
     )
 
 
@@ -122,7 +121,7 @@ def _prepare_inference(
     read_format,
     required_columns,
     passthrough_columns,
-    optional_passthrough,
+    actions=None,
     num_workers=1,
     sequence_table=None,
     transient=False,
@@ -152,7 +151,7 @@ def _prepare_inference(
                 read_format="parquet",
                 required_columns=required_columns,
                 passthrough_columns=passthrough_columns,
-                optional_passthrough=optional_passthrough,
+                actions=actions,
                 num_workers=num_workers,
                 sequence_table=table,
                 transient=transient,
@@ -217,7 +216,7 @@ def _prepare_inference(
         raise InputError(
             f"Fresh data is missing model columns: {brief(sorted(missing))}"
         )
-    optional = set(optional_passthrough)
+    optional = set(actions or ())
     for schema in schemas:
         if partial := (optional & set(schema.names())) - available:
             raise InputError(
@@ -351,7 +350,14 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        metadata = metadata.model_copy(update={"static_columns": static_columns})
+        overrides = {"static_columns": static_columns}
+        if actions and read_format == "csv":
+            # Parse passthrough actions in domain units, without a feature codec.
+            overrides["categorical_label_types"] = (
+                metadata.categorical_label_types
+                | action_label_types(actions, config.action_columns)
+            )
+        metadata = metadata.model_copy(update=overrides)
         if static_path and static_columns:
             options.static_data_path = str(static_path)
         preprocessor = Preprocessor(options, input_files=files)
@@ -553,7 +559,7 @@ def resolve_inference_view(config):
 
 @contextmanager
 def fresh_view_from_raw(
-    config, *, required_columns=(), passthrough_columns=(), optional_passthrough=()
+    config, *, required_columns=(), passthrough_columns=(), actions=None
 ):
     root = Path(config.project_root).resolve()
     raw_path = root / config.data_path
@@ -570,7 +576,7 @@ def fresh_view_from_raw(
             else None,
             required_columns=required_columns,
             passthrough_columns=passthrough_columns,
-            optional_passthrough=optional_passthrough,
+            actions=actions,
         )
 
 

@@ -158,7 +158,11 @@ class ImitationLoss:
         ):
             return -distribution.log_prob(expert)
 
-        device = remaining.device
+        model_device = remaining.device
+        device = next(iter(actions.values())).device
+        remaining = remaining.to(device)
+        if elapsed is not None:
+            elapsed = elapsed.to(device)
         if device not in self._layouts:
             # Validation may be the first call. Training reuses these tensors.
             with torch.inference_mode(False):
@@ -190,13 +194,13 @@ class ImitationLoss:
         else:
             # Ungrouped likelihood sums the conditional log probabilities.
             details = {}
-            joint = -distribution.log_prob(expert, details=details)
+            joint = -distribution.log_prob(expert, details=details).to(device)
             losses = -torch.stack([details[n][0] for n in self.names], dim=-1)
             modes = {n: mode for n, (_, mode) in details.items() if mode is not None}
 
         if accounting is not None:
             self._report(accounting, distribution, expert, joint, losses, mask, modes)
-        return joint
+        return joint.to(model_device)
 
     @torch.no_grad()
     def _baseline(self, accounting, previous, target, transform, layout, valid, mask):

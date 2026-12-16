@@ -100,10 +100,7 @@ def _rebind_lookback(values: torch.Tensor, source, dest, transforms) -> torch.Te
     source_stats, dest_stats = stats.get(source), stats.get(dest)
     if source_stats == dest_stats:
         return values
-    dtype = values.dtype
     if source_stats is not None:
-        if dtype == torch.float16:
-            values = values.float()
         values = denormalize_values(values, source_stats)
     if dest_stats is not None:
         values = cast(
@@ -112,7 +109,7 @@ def _rebind_lookback(values: torch.Tensor, source, dest, transforms) -> torch.Te
                 values, dest_stats, transforms.column_data_types.get(dest)
             ),
         )
-    return values.to(dtype)
+    return values
 
 
 def augment_supervised(batch, config, step, *, transforms=None):
@@ -137,14 +134,19 @@ def augment_supervised(batch, config, step, *, transforms=None):
             if dest not in original or source not in original:
                 raise ValueError(f"Unknown lookback mapping {dest} <- {source}")
             value, past = original[dest], original[source]
+            column = dest in spec.columns
+            if column:
+                compatible = (
+                    value.ndim == 2
+                    and value.is_floating_point()
+                    and past.is_floating_point()
+                )
+            else:
+                compatible = value.dtype == past.dtype
             if (
                 value.shape[:2] != valid.shape
                 or value.shape != past.shape
-                or value.dtype != past.dtype
-                or (
-                    dest in spec.columns
-                    and (value.ndim != 2 or not value.is_floating_point())
-                )
+                or not compatible
             ):
                 raise ValueError(f"Incompatible lookback mapping {dest} <- {source}")
             selected = (
@@ -153,8 +155,10 @@ def augment_supervised(batch, config, step, *, transforms=None):
             )
             mask = selected.reshape(rows, time, *([1] * (value.ndim - 2)))
             replacement = past[row, indices]
-            if dest in spec.columns and dest != source:
-                replacement = _rebind_lookback(replacement, source, dest, transforms)
+            if column and dest != source:
+                replacement = _rebind_lookback(
+                    replacement, source, dest, transforms
+                ).to(value)
             output[dest] = torch.where(mask, replacement, value)
     return replace(
         batch,

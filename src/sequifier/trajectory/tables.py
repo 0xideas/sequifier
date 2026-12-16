@@ -14,7 +14,11 @@ from sequifier.config.metadata import DatasetMetadata, FeatureTransforms
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.diagnostics import InputError, brief, field_diff
-from sequifier.io.feature_fitting import FeatureDecoder, csv_label_schema
+from sequifier.io.feature_fitting import (
+    FeatureDecoder,
+    action_label_types,
+    csv_label_schema,
+)
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.sequence import (
     CONTEXT_RECORDS,
@@ -329,12 +333,12 @@ class TableEpisodeReference:
         data = ordered_sequence_rows(rows.rows)
         owned_start = None
         seed = self.seed or {}
+        include_context = True
         if isinstance(self.table, IndexedEpisodeTable):
             view = self.table.view
             record = view.dataset["sequences"][str(self.sequence_id)]
             seed = record.get("trajectory") or seed
-            if data["itemPosition"][0] != record["position"]:
-                seed = {}
+            include_context = data["itemPosition"][0] == record["position"]
             low, high = self.table.ranges[self.sequence_id]
             owned = data.filter(pl.col("itemPosition").is_between(low, high - 1))
             if owned.is_empty():
@@ -345,7 +349,7 @@ class TableEpisodeReference:
                     "Split lacks the observation preceding its first target"
                 )
         context = ()
-        if payload := seed.get("context"):
+        if include_context and (payload := seed.get("context")):
             if self.prepared and self.policy.input_encoding == "model":
                 from sequifier.io.prepare_inference import encode_seed_context
 
@@ -368,6 +372,7 @@ class TableEpisodeReference:
             sequence_id=self.sequence_id,
             static_data=static_data,
             owned_start=owned_start,
+            episode_offset=seed.get("episode_offset", 0),
             episode_end=self.source.episode_end,
             episode_namespace=self.source.episode_namespace,
             decoder=self.decoder,
@@ -422,6 +427,7 @@ def table_episode(
     *,
     sequence_id,
     owned_start=None,
+    episode_offset=0,
     static_data=None,
     episode_end="unknown",
     episode_namespace="",
@@ -652,6 +658,7 @@ def table_episode(
         episode_id=episode_namespace + episode_identity(sequence_id, identity),
         context=context,
         first_position=first_position,
+        episode_offset=episode_offset,
         observation_masks=tuple(masks),
         observations=observation_values,
         incoming_actions=incoming,
@@ -716,10 +723,11 @@ def table_episodes(
         transforms = policy.raw_inputs
         if not isinstance(transforms, FeatureTransforms):
             transforms = getattr(policy, "transforms", metadata)
-        if transforms is not None:
-            csv_schema = csv_label_schema(
-                transforms.categorical_label_types, transforms.discretization_config
-            )
+        labels = transforms.categorical_label_types if transforms is not None else {}
+        csv_schema = csv_label_schema(
+            labels | action_label_types(policy.actions, action_mapping),
+            transforms.discretization_config if transforms is not None else {},
+        )
     excluded = (
         (set(policy.observation_columns) | set(policy.static_columns))
         - (set(stored_policy.observation_columns) | set(stored_policy.static_columns))

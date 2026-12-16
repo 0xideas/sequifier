@@ -515,7 +515,11 @@ def _inferred_metadata(config, name, binding, settings):
                 for column in columns
                 if column not in counts
                 and column not in cardinality
-                and (normalization is not None or column not in inputs)
+                and (
+                    normalization is not None
+                    or column not in inputs
+                    or column in binding.feedback
+                )
             },
         )
     )

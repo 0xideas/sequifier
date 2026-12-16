@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from sequifier.io.actions import action_device
+
 
 class PredictionScales(nn.Module):
     """Gaussian scales owned and persisted by the model interface."""
@@ -55,9 +57,13 @@ class RealPredictionDistribution:
     """
 
     def __init__(self, location, scale, field=None, *, validate=True):
-        self.dtype = torch.float32 if location.device.type == "mps" else torch.float64
-        self.location = location.to(self.dtype)
-        self.scale = torch.as_tensor(scale, device=location.device).to(self.dtype)
+        # A saved action and its latent must reconstruct on any replay device.
+        # Fieldless supervised Gaussian losses stay on the model device.
+        device = action_device(location.device, real=field is not None)
+        self.dtype = torch.float32 if device.type == "mps" else torch.float64
+        # MPS cannot cast to double during the device copy.
+        self.location = location.to(device).to(self.dtype)
+        self.scale = torch.as_tensor(scale, device=device).to(self.dtype)
         self.field = (
             field
             if field is not None
@@ -159,7 +165,11 @@ class RealPredictionDistribution:
         return value, latent, component
 
     def log_prob(self, value, latent=None, component=None):
-        value = value.to(self.dtype)
+        value = value.to(self.location.device).to(self.dtype)
+        if latent is not None:
+            latent = latent.to(self.location.device).to(self.dtype)
+        if component is not None:
+            component = component.to(self.location.device)
         if not torch.isfinite(value).all():
             raise ValueError("real actions must be finite")
         atoms = torch.zeros_like(value, dtype=torch.bool)
@@ -184,7 +194,6 @@ class RealPredictionDistribution:
             )
         supplied = torch.zeros_like(atoms) if latent is None else ~torch.isnan(latent)
         if latent is not None:
-            latent = latent.to(self.dtype)
             if (
                 latent.shape != value.shape
                 or not torch.isfinite(latent[supplied]).all()

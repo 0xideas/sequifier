@@ -6,8 +6,9 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from sequifier.io.actions import real_action_dtype, stack_action_fields
+from sequifier.io.actions import action_device, stack_action_fields
 from sequifier.io.preprocessing import denormalize_values
+from sequifier.io.tensors import transfer_tensor
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
 from sequifier.rl.distributions import CategoricalActionDistribution
@@ -79,10 +80,13 @@ class JointActionDistribution:
                 )
             self.context, self.valid = self._decision_context(mask, positions)
         self.batch = self.context.shape[0]
+        self.action_device = action_device(
+            self.context.device, real=bool(self.plan.record_layout.latents)
+        )
         self.support, self.activity = (
-            self.plan.build_indices(self.context.device)
+            self.plan.build_indices(self.action_device)
             if exporting
-            else self.plan.indices(self.context.device)
+            else self.plan.indices(self.action_device)
         )
         interface = actor.interface
         self.statistics = (
@@ -154,11 +158,19 @@ class JointActionDistribution:
                 values = self.plan.group_inputs(
                     group, decision, self.actor.interface, self.statistics
                 )
+                if self.action_device != context.device:
+                    values = {
+                        name: transfer_tensor(value, context.device)
+                        for name, value in values.items()
+                    }
                 state, context = self.actor.network.advance_group(state, group, values)
+
+    def _resolved_target(self, name, output):
+        return self.decoder.resolve_target(name, output).to(self.action_device)
 
     def _field(self, name, output):
         field = self.plan.fields[name].spec
-        output = self.decoder.resolve_target(name, output)
+        output = self._resolved_target(name, output)
         if field.type == "categorical":
             return CategoricalActionDistribution(
                 output.index_select(-1, self.support[name]), validate=self.validate
@@ -283,7 +295,7 @@ class JointActionDistribution:
             # validated by the policy config and never enters the objective.
             if field.lower is None and field.upper is None and field.scale != "model":
                 locations = self._shared_real_locations(ActionDecision(), field, names)
-                locations = locations.to(real_action_dtype(locations.device))
+                locations = locations.double()
                 if self.validate:
                     finite = torch.isfinite(locations).all()
                     if checks is not None:
@@ -369,7 +381,7 @@ class JointActionDistribution:
     def _shared_real_locations(self, decision, field, names):
         locations = {}
         for name, output in self._outputs(decision, self.context):
-            output = self.decoder.resolve_target(name, output)
+            output = self._resolved_target(name, output)
             locations[name] = self._real_location(name, output, field)
         return stack_action_fields(locations, names)
 
@@ -378,7 +390,7 @@ class JointActionDistribution:
         if field.scale == "model":
             scales = [
                 torch.as_tensor(
-                    self.route.prediction_scale(name), device=self.context.device
+                    self.route.prediction_scale(name), device=self.action_device
                 ).reshape(())
                 for name in names
             ]
@@ -439,7 +451,7 @@ class JointActionDistribution:
         outputs = dict(self._outputs(decision, self.context))
         for group in self.plan.categorical_groups:
             logits = [
-                self.decoder.resolve_target(name, outputs.pop(name)).index_select(
+                self._resolved_target(name, outputs.pop(name)).index_select(
                     -1, self.support[name]
                 )
                 for name in group
@@ -515,8 +527,9 @@ class JointActionDistribution:
                 if self.entropy_is_exact
                 else self.entropy(generator)
             )
-        score = parts.sum(-1, dtype=real_action_dtype(self.context.device)).float()
-        return score, estimate
+        dtype = torch.float32 if self.action_device.type == "mps" else torch.float64
+        score = parts.sum(-1, dtype=dtype).float()
+        return score.to(self.context.device), estimate
 
     def field_probabilities(self, decision, batches):
         result = {}
@@ -556,7 +569,7 @@ class JointActionDistribution:
             distribution.entropy().reshape(self.batch, len(names))
             for names, distribution in batches
         ]
-        return torch.cat(terms, -1).sum(-1).float()
+        return torch.cat(terms, -1).sum(-1).float().to(self.context.device)
 
     def entropy(self, generator=None):
         if self.entropy_is_exact:
@@ -601,7 +614,7 @@ class JointActionDistribution:
                         (1 - sum(field.atoms.values()))
                         * torch.distributions.kl_divergence(p.normal, q.normal)
                     )
-            return torch.stack(values).sum(dim=0).float()
+            return torch.stack(values).sum(dim=0).float().to(self.context.device)
         selected = self.select_and_score(False, generator)
         delta = selected.log_prob - reference.log_prob(selected.decision)
         surrogate = (delta.detach() + 1) * selected.log_prob
