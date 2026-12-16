@@ -70,6 +70,8 @@ def validate_execution_attachment(
         for key in (
             "input_columns",
             "target_columns",
+            "column_data_types",
+            "categorical_label_types",
             "ingestion",
             "decoder",
             "id_maps",

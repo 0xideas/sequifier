@@ -90,6 +90,20 @@ class FeatureTransforms(ConfigModel):
     )
     normalize_real_columns: bool = True
 
+    def label_id(self, column: str, label: str | int | float) -> int | None:
+        """Look up a fitted label, including numeric keys serialized by JSON."""
+        mapping = self.id_maps[column]
+        if isinstance(label, (str, int)) and label in mapping:
+            return mapping[label]
+        # Older datasets can lack the type hint. Never reinterpret an integer
+        # as a label in a known string vocabulary.
+        if (
+            not isinstance(label, str)
+            and self.categorical_label_types.get(column) != "str"
+        ):
+            return mapping.get(str(label))
+        return None
+
     @model_validator(mode="after")
     def validate_discretized_features(self):
         for name, rule in self.discretization_config.items():

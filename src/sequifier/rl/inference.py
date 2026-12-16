@@ -474,11 +474,11 @@ def policy_row_key(data, spec):
     return key
 
 
-def _stored_context_frames(payload, row, static, spec, config, sequence, position):
+def _stored_context_frames(payload, row, static, spec, config, limit):
     context = CONTEXT_RECORDS.validate_json(payload)
     budget = desired_return(config, spec, row)
     frames = []
-    for i, step in enumerate(reversed(context[-spec.context_length :]), 1):
+    for i, step in enumerate(reversed(context[-limit:]), 1):
         if budget is not None:
             budget = step.return_before(budget, spec.returns.gamma)
         frames.append(
@@ -488,8 +488,8 @@ def _stored_context_frames(payload, row, static, spec, config, sequence, positio
                 if step.previous_action is not None
                 else None,
                 tuple(static.items()),
-                str(sequence),
-                position - i,
+                str(row["sequenceId"]),
+                row["itemPosition"] - i,
                 budget,
                 step.masked,
             )
@@ -507,16 +507,26 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
             indexed = pl.concat([context, indexed], how="diagonal_relaxed")
         for group in indexed.partition_by("sequenceId", maintain_order=True):
             group = ordered_sequence_rows(group, "itemPosition")
+            # Stored history immediately precedes the first physical row, which
+            # can be a continuation with a nonzero itemPosition.
+            prefix_length = spec.context_length - 1
             if seed_index is not None:
+                rollout = config.rollout
+                assert rollout is not None
                 selected = group.filter(pl.col(row_key) == seed_index)
                 if selected.is_empty():
                     continue
                 group = (
                     selected
-                    if config.rollout.seed_history == "current"
+                    if rollout.seed_history == "current"
                     else group.filter(
                         pl.col("itemPosition") <= selected["itemPosition"][0]
                     ).tail(spec.context_length)
+                )
+                prefix_length = (
+                    spec.context_length - len(group)
+                    if rollout.seed_history == "available"
+                    else 0
                 )
             history = deque(maxlen=spec.context_length)
             for row in group.iter_rows(named=True):
@@ -553,21 +563,10 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                 else:
                     observation = {name: row[name] for name in spec.observation_columns}
                     static = {name: row[name] for name in spec.static_columns}
-                if (
-                    position == 0
-                    and seed_context
-                    and (
-                        config.rollout is None
-                        or config.rollout.seed_history == "available"
-                    )
-                ):
-                    if history:
-                        raise ValueError(
-                            "A policy seed context must precede the first decision"
-                        )
+                if not history and seed_context and prefix_length:
                     history.extend(
                         _stored_context_frames(
-                            seed_context, row, static, spec, config, sequence, position
+                            seed_context, row, static, spec, config, prefix_length
                         )
                     )
                 history.append(

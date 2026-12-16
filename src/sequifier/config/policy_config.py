@@ -9,11 +9,16 @@ from sequifier.config.column_names import TRANSITION_COLUMNS, validate_column_na
 from sequifier.config.metadata import FeatureTransforms, RawInputMetadata
 from sequifier.config.naming import ConfigModel
 from sequifier.diagnostics import InputError, brief, mapping_diff
+from sequifier.io.categorical import is_hash_bucket_label
 from sequifier.io.values import DomainValue
 from sequifier.model.execution_schema import ExecutionSchema
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 
 NonemptyStr = Annotated[str, Field(min_length=1)]
+
+
+def is_reserved_action_label(value):
+    return value in SPECIAL_TOKEN_LABELS or is_hash_bucket_label(value)
 
 
 class PolicyConfigBase(ConfigModel):
@@ -72,6 +77,10 @@ class ActionFieldConfig(PolicyConfigBase):
             raise ValueError("categorical action values must all have the same type")
         if len(set(self.values)) != len(self.values):
             raise ValueError("action labels must be unique")
+        if any(is_reserved_action_label(value) for value in self.values):
+            raise ValueError(
+                "categorical actions cannot use reserved tokens or hash buckets"
+            )
         if (
             self.lower is not None
             and self.upper is not None
@@ -97,6 +106,14 @@ class ActionFieldConfig(PolicyConfigBase):
         ):
             raise ValueError("point masses must lie within the declared action domain")
         return self
+
+    def validate_label_type(self, name, transforms):
+        """A fitted label dtype describes the physical action, before ID lookup."""
+        expected = transforms.categorical_label_types.get(name)
+        if self.values and expected and type(self.values[0]).__name__ != expected:
+            raise ValueError(
+                f"{name}: action label {self.values[0]!r} must have type {expected}"
+            )
 
 
 class ActionFeedback(PolicyConfigBase):

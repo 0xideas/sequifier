@@ -9,6 +9,16 @@ from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
 from sequifier.io.preprocessing import denormalize_values, normalize_input_values
 
 
+def augments_teacher_prefix(config, layout):
+    """Overlapping rows can supply teacher values only for unchanged inputs."""
+    if config is None or not layout.contiguous:
+        return False
+    columns = set(config.noise.columns) if config.noise else set()
+    if config.lookback:
+        columns.update(config.lookback.columns)
+    return any(not columns.isdisjoint(group) for group in layout.groups[: layout.last])
+
+
 def sample_lookback(config):
     if config is None or config.lookback is None:
         return None

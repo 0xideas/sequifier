@@ -62,6 +62,9 @@ def _history_contract(config, interface_name):
         "input_metadata": {
             column: {
                 "column_data_types": interface.column_data_types.get(column),
+                "categorical_label_types": interface.categorical_label_types.get(
+                    column
+                ),
                 "n_classes": interface.n_classes.get(column),
                 "id_maps": interface.id_maps.get(column),
                 "discretization_config": interface.discretization_config.get(column),

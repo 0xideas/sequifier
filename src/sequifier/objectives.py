@@ -186,10 +186,9 @@ class NextOccurrenceObjective(CausalObjective):
         next_occurrence_config = config.learning.next_occurrence_config
 
         self.next_occurrence_column = next_occurrence_config.column_name
-        id_map = config.id_maps[self.next_occurrence_column]
-        self.next_occurrence_target_ids = [
-            id_map[value] for value in next_occurrence_config.target_values
-        ]
+        self.next_occurrence_target_ids = next_occurrence_config.target_ids(
+            config.interface
+        )
 
     @beartype
     def transform_targets_for_loss(

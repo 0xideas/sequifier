@@ -23,11 +23,17 @@ policy_bindings:
 
 Add datasets/phases as in the [policy guide](policy-learning.md). With the default
 `actor_initialization: attach`, a separately declared model must agree with the
-artifact. Omitted categorical `values` select the mapped labels in decoder order.
-For example, an integer target with labels `0` and `1` keeps those two actions
-even when the decoder also has an unmapped `[other]` slot. Without a fitted map,
-actions use the decoder IDs. Selecting a subset of the decoder is reported as
-an adaptation.
+artifact. Bind actions to temporal targets. A `static_readout` target describes
+the whole sequence and cannot serve as a policy action.
+
+Omitted categorical `values` select the available labels in decoder order.
+The policy excludes `[unknown]`, `[other]`, `[mask]` and hash buckets, even when
+the supervised decoder includes them. Explicit values must match the fitted
+labels and their scalar type. For example, a target with integer labels `0` and
+`1` accepts those actions even if the decoder stores them at IDs `3` and `4`.
+The policy accepts decoder IDs directly only when the target has no fitted map.
+Selecting a subset of the decoder is reported as an adaptation.
+
 Real `scale` explicitly selects `model` or `{fixed: ...}` in physical units.
 Learned scales belong to the interface's `prediction_distributions`, where
 `scale` declares `initial`, `trainable`, `min`, and `max`. `lower`/`upper` use bijections;
@@ -98,6 +104,12 @@ argmax/locations, without claiming a global joint mode.
 Inputs retain the complete scalar/static/depth/image/mask execution schema.
 Prepared sources reuse depth masks and image stores; tables may contain nested
 Parquet payloads. Each `feedback.<input>` entry names its `action` and optional `initial` value for the first decision.
+The feedback input must have the same categorical or real role as the action.
+Each input retains its fitted storage dtype in offline training, online histories
+and prediction. This includes `incomingActionPresent`, which uses the fitted
+vocabulary for integer columns and the numeric transform for floating columns.
+Real actions retain their executed values separately when normalization or
+storage precision would lose information needed for replay.
 The policy next-action offset is 1. History ends at row `i`, and the action and
 its outcome are recorded on row `i+1`. Imitation learning, preference scoring, and IQL
 read the executed action from that arrival. The episode reader aligns the action

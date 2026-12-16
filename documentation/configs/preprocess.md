@@ -182,7 +182,7 @@ indexes remains readable through a worker-local scan.
 | `real_columns` | `list[str]` | No | `null` | Explicitly classify processed numeric columns as real-valued. This is useful for integer-valued amounts, counts, and epoch timestamps that must retain ordinal meaning. Undeclared columns retain dtype-based inference. Columns cannot also appear in `categorical_columns`. When `column_data_types` is set, these columns must use a floating-point output dtype. |
 | `cardinality_config` | `dict[str, object]` | No | `{}` | Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See [Categorical cardinality and hashing](#4-categorical-cardinality-and-hashing). |
 | `discretization_config` | `dict[str, object]` | No | `{}` | Convert numeric features into categorical bins using [fixed thresholds](#discretizing-numeric-features). |
-| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. A `Date` or `Datetime...` dtype is accepted for the `value_cutoff` `split_column` or `time_alignment_column`. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype; `pt` writes each variable to its configured tensor dtype. |
+| `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. For categorical features the integer width applies to the encoded IDs. A `Date` or `Datetime` dtype is accepted for a `time_alignment_column` or a `value_cutoff` column excluded from the output. Omit the dtype for a retained timestamp so preprocessing can infer it. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype. `pt` writes each variable to its configured tensor dtype. |
 | `normalize_real_columns` | `bool` | No | `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
 | `max_rows` | `int` | No | `null` | Limits processing to the first N rows. Useful for rapid debugging. |
@@ -190,6 +190,12 @@ indexes remains readable through a worker-local scan.
 | `mask_column` | `Optional[str]` | No | `null` | Row-level observation mask. First-time fitting excludes masked observations from temporal feature statistics and vocabularies. Use a separate column for `split_column`. |
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
 | `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
+
+When fitting a new numeric category vocabulary, labels must be whole numbers.
+For example, the labels `1000` and `2000` can use `Int8` storage when their
+encoded IDs fit in that range. Supplying an integer dtype for fractional
+measurements raises an error. Use `discretization_config` to define bins.
+An existing fitted vocabulary with fractional labels keeps those labels.
 
 With `metadata_config_path`, files and folders can use a subset of the fitted
 features. Set `selected_columns` for temporal features and
@@ -699,7 +705,9 @@ Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
 retain curriculum positions on supervised windows read from the same store.
 `column_data_types` accepts `Float16`, `Float32`, and `Float64` for real policy features and integer dtypes for categorical IDs. Real features retain their input precision by default. Integer-valued features declared real use `Float64`. A supplied dtype must agree with the
-original dtype when reusing frozen preprocessing metadata.
+original dtype when reusing frozen preprocessing metadata. With `initialize_from`,
+action columns, feedback columns and `incomingActionPresent` inherit their
+fitted dtypes from the model. Conflicting overrides raise an error.
 `depth_layouts` accepts the same repeated child rows as supervised preprocessing.
 Policy sequence tables may also provide one list and depth mask per item.
 Image configuration uses `image_sources`, `preconditioning_image`, and

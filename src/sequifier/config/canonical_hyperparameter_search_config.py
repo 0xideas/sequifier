@@ -861,18 +861,8 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             f"{self.run.study_name}-run-{run_index:0{len(str(trial_count))}d}"
         )
         values["run"]["study_name"] = self.run.study_name
-        outputs = values["run"].get("outputs", {})
-        run_name = values["run"]["model_name"]
-
-        # Trial models always use the study layout, including replays of the sampled YAML.
-        outputs.pop("model_path", None)
-        recovery = values["run"].get("recovery", {}).get("resume") or {}
-        if location := recovery.get("checkpoint_path"):
-            path = Path(location)
-            recovery["checkpoint_path"] = str(
-                Path("checkpoints", self.run.study_name, run_name)
-                / f"{run_name}-{path.name}"
-            )
+        # Trial outputs use the study layout. An explicit resume checkpoint is an input.
+        values["run"].get("outputs", {}).pop("model_path", None)
         return values
 
     @beartype

@@ -26,6 +26,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from sequifier.config.augmentation import InputAugmentation
 from sequifier.config.components import BackboneComponentConfig
+from sequifier.config.identifiers import dataset_identifier
 from sequifier.config.identifiers import identifier as _identifier
 from sequifier.config.image_config import MediaPath, bind_image_paths, ingestion_leaves
 from sequifier.config.learning_config import SupervisedLearningConfig
@@ -620,16 +621,10 @@ class ResolvedSequifierConfig(ConfigModel):
                         f"{phase.name}: learning.objective.column_name must have "
                         f"a preprocessing id_map, got {column!r}"
                     )
-                missing = [
-                    value
-                    for value in next_config.target_values
-                    if value not in interface.id_maps[column]
-                ]
-                if missing:
-                    raise ValueError(
-                        f"{phase.name}: learning.objective.target_values must "
-                        f"match keys in id_maps[{column!r}], missing {missing!r}"
-                    )
+                try:
+                    next_config.target_ids(interface)
+                except ValueError as error:
+                    raise ValueError(f"{phase.name}: {error}") from error
 
     @model_validator(mode="after")
     @beartype
@@ -1541,7 +1536,7 @@ class DatasetTrainingSpecModel(ConfigModel):
             elif not self.uses_metadata_views:
                 self.views = {name: DatasetView(parts=[name]) for name in self.sources}
         for name, view in self.views.items():
-            _identifier(name, "Dataset view")
+            dataset_identifier(name, "Dataset view")
             parts = view.parts or list(self.sources)
             if set(parts) - self.sources.keys() or len(set(parts)) != len(parts):
                 raise ValueError(f"{name}: view requires unique known source parts")
@@ -1655,7 +1650,7 @@ class SequifierConfig(ConfigModel):
         ) and self.initialize_from is None:
             raise ValueError("a run requires a complete model or initialize_from")
         for name, dataset in self.datasets.items():
-            _identifier(name, "Dataset name")
+            dataset_identifier(name, "Dataset name")
             if dataset.model_interface is not None:
                 dataset.validate_policy_units(
                     self.policy_bindings.get(dataset.model_interface)

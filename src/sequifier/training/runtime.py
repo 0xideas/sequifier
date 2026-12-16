@@ -34,6 +34,7 @@ from sequifier.io.window_dataset import WindowDataset
 from sequifier.model.network import ComposableTransformerNetwork, GenerationRequest
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.objectives import CausalObjective, Objective, create_objective
+from sequifier.training.augmentation import augments_teacher_prefix
 from sequifier.training.criteria import unreduced_criterion
 from sequifier.training.loss_plan import LossPlan
 from sequifier.training.plan import (
@@ -281,6 +282,7 @@ class DatasetRuntime:
     generation: GenerationRequest | None = None
     horizontal_tokens_per_sample: int = 0
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
+    augmented_teacher_prefix: bool = False
     loss_plan: LossPlan | None = field(default=None, init=False, repr=False)
 
 
@@ -517,11 +519,15 @@ def build_dataset_runtimes(
             else create_objective(objective_view)
         )
         tokens = 0
+        augmented_prefix = False
         if interface.tokens_per_item > 1:
             from sequifier.model.horizontal import horizontal_layout
 
             layout = horizontal_layout(interface)
             assert layout is not None
+            augmented_prefix = generation is None and augments_teacher_prefix(
+                phase.augmentation, layout
+            )
             length = interface.window_view.context_length
             slots = interface.backbone_length(length, layout.bert)
             passes = 1
@@ -531,6 +537,7 @@ def build_dataset_runtimes(
                 )
             elif not layout.bert and (
                 not layout.contiguous
+                or augmented_prefix
                 or objective.name in {"final_value", "next_occurrence"}
             ):
                 passes = length - interface.decoder.support_length + 1
@@ -550,6 +557,7 @@ def build_dataset_runtimes(
             criteria=_criterion_modules(learning, interface, device),
             generation=generation,
             horizontal_tokens_per_sample=tokens,
+            augmented_teacher_prefix=augmented_prefix,
             learning=learning,
             frozen_parameter_ids=masks[name],
             class_share_columns=config.run.logging.class_share_columns(

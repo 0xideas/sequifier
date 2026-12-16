@@ -16,6 +16,7 @@ from sequifier.io.tensors import TensorChecks
 from sequifier.model.execution import ModelExecution
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
+from sequifier.rl.attachment import resolve_action_ids
 from sequifier.rl.joint_distribution import JointActionDistribution
 
 if TYPE_CHECKING:
@@ -142,34 +143,7 @@ class Policy(ExecutablePolicy):
             route.prediction_scales.to(self.device)
 
     def action_decoder_ids(self, name):
-        field = self.config.actions[name]
-        mapping = self.interface.id_maps.get(name, {})
-        support = set(self.interface.target_decoder_ids.get(name, ()))
-        ids = []
-        for label in field.values:
-            key = (
-                label
-                if isinstance(label, (str, int))
-                else int(label)
-                if label.is_integer()
-                else str(label)
-            )
-            global_id = mapping.get(key, mapping.get(str(label), mapping.get(str(key))))
-            if global_id is None:
-                if isinstance(label, int) and label in support:
-                    global_id = label
-                else:
-                    raise ValueError(
-                        f"{name}: action label {label!r} is absent from the model codec"
-                    )
-            if global_id not in support:
-                raise ValueError(f"{name}: action is absent from decoder support")
-            ids.append(global_id)
-        if not ids or len(ids) != len(set(ids)):
-            raise ValueError(
-                f"{name}: categorical actions need distinct executable decoder IDs"
-            )
-        return ids
+        return resolve_action_ids(self.interface, name, self.config.actions[name])
 
     def set_normalization_statistics(
         self, statistics: Mapping[str, Mapping[str, float]]

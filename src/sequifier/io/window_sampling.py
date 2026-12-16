@@ -7,7 +7,7 @@ from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.helpers import ModelWindowSamplingPlan
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.images import ImageStore
-from sequifier.io.indexed_sequences import IndexedImageStore
+from sequifier.io.indexed_sequences import IndexedImageStore, IndexedTensorBatch
 from sequifier.io.pt_payload import StoredTensorBatch
 
 
@@ -63,9 +63,10 @@ def gather_window_inputs(
     ) & (targets < batch.split_end_item_positions[rows, None])
     if image_store is not None:
         positions = starts + torch.arange(plan.resolved_view.view.context_length)
-        images, masks = image_store.gather(
-            batch.sequence_ids[rows], positions, metadata["attention_valid_mask"]
-        )
+        visible = metadata["attention_valid_mask"]
+        if isinstance(batch, IndexedTensorBatch) and batch.observation_mask is not None:
+            visible = visible & ~plan.gather(batch.observation_mask, rows, offsets)
+        images, masks = image_store.gather(batch.sequence_ids[rows], positions, visible)
         inputs.update(images)
         metadata.update(masks)
     for name, mask in batch.depth_valid_masks.items():

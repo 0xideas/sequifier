@@ -3,13 +3,13 @@
 from pathlib import Path
 from typing import Any
 
+from sequifier.config.identifiers import CHECKPOINT_INVENTORIES
 from sequifier.planning.artifacts import ProjectFiles
 from sequifier.planning.settings import OPAQUE_FIELDS, PATH_FIELDS
 
 # Runtime configs contain both project-bound paths and paths relative to a dataset.
 # Mark the former so loading a checkpoint preserves the base of each reference.
 _PATH_VALUES = PATH_FIELDS | {"project_root", "collection_snapshot"}
-_INVENTORIES = {"dependencies", "data_identity"}
 _OPAQUE = OPAQUE_FIELDS | {
     "command_identity",
     "model_state_dict",
@@ -62,7 +62,7 @@ def recovery_paths(value: dict, project_root, *, loading) -> dict:
             if key in _OPAQUE:
                 result[key] = entry
             elif isinstance(entry, dict) and (
-                key in _INVENTORIES
+                key in CHECKPOINT_INVENTORIES
                 or parent == "input_selection"
                 and key in {"media", "folders", "views", "sequences"}
             ):

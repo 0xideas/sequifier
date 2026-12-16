@@ -1149,7 +1149,11 @@ class Preprocessor:
                 lengths, data.lazy()
             )
         data = cast_input_columns(
-            data, data_columns, configured_col_types, self.discretization
+            data,
+            data_columns,
+            configured_col_types,
+            self.discretization,
+            label_types=(self._frozen_metadata or {}).get("categorical_label_types"),
         )
         if cutoff := self.window_plan.cutoff:
             self.window_plan.validate_training_share(cutoff.counts(data))
@@ -1447,10 +1451,14 @@ class Preprocessor:
         static = self._static_source
         columns = [column for column in static.columns if column != "sequenceId"]
         configured = configured_column_types(self.config.column_data_types, columns)
-        static = cast_input_columns(
-            static, columns, configured, self.static_discretization
-        )
         existing = self._frozen_metadata
+        static = cast_input_columns(
+            static,
+            columns,
+            configured,
+            self.static_discretization,
+            label_types=(existing or {}).get("categorical_label_types"),
+        )
         if existing is not None:
             fitted = FittedColumns.from_metadata(
                 columns,

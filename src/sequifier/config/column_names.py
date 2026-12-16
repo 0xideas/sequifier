@@ -57,7 +57,10 @@ def normalize_column_dtypes(types, *, temporal_columns=()):
 
     normalized = {}
     for name, dtype in (types or {}).items():
-        if name in temporal_columns and dtype.startswith(("Date", "Datetime")):
+        if name in temporal_columns and (
+            dtype in {"Date", "Datetime"}
+            or (dtype.startswith("Datetime(") and dtype.endswith(")"))
+        ):
             normalized[name] = dtype
             continue
         try:

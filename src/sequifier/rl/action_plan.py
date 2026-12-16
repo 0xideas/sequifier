@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import cast
 
 import torch
 from torch import Tensor
@@ -200,12 +201,6 @@ class ActionExecutionPlan:
                         f"{column!r} before later actions can be selected"
                     )
                 action = actions[name]
-                if (action.type == "categorical") != (
-                    column in actor.interface.categorical_columns
-                ):
-                    raise ValueError(
-                        f"{column}: feedback type differs from action {name!r}"
-                    )
                 if action.type == "categorical":
                     self.feedback_ids[column] = feedback_ids(
                         actor.interface,
@@ -220,21 +215,20 @@ class ActionExecutionPlan:
             for targets in horizontal.target_groups[: last + 1]
         ]
 
-    def group_inputs(self, index, decision, interface, statistics):
+    def group_inputs(self, index, decision: ActionDecision, interface, statistics):
         """Encode executed values exactly as the next policy history will."""
         result = {}
         for column, action in self.feedback[index].items():
             value = decision.values[action]
+            dtype = interface.column_data_types[column]
             if column in self.feedback_ids:
                 ids = torch.tensor(self.feedback_ids[column], device=value.device)
                 value = ids[value.long()]
-            else:
-                dtype = interface.column_data_types[column]
-                if column in statistics:
-                    value = normalize_input_values(value, statistics[column], dtype)
-                else:
-                    value = value.to(PANDAS_TO_TORCH_TYPES[dtype])
-            result[column] = value
+            elif column in statistics:
+                value = cast(
+                    Tensor, normalize_input_values(value, statistics[column], dtype)
+                )
+            result[column] = value.to(PANDAS_TO_TORCH_TYPES[dtype])
         return result
 
     def from_record(self, actions: Mapping[str, Tensor]) -> ActionDecision:

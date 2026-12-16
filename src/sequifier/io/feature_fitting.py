@@ -381,8 +381,10 @@ def cast_input_columns(
     data_columns: list[str],
     column_data_types: dict[str, str] | None,
     discretization: Mapping | None = None,
+    *,
+    label_types: Mapping | None = None,
 ) -> pl.DataFrame:
-    """Cast input columns early when the requested type defines processing semantics."""
+    """Choose input semantics without narrowing raw labels to the encoded ID width."""
     configured = configured_column_types(column_data_types, data_columns)
     if configured is None:
         return data
@@ -394,11 +396,20 @@ def cast_input_columns(
         source = data.schema[column]
         nested = isinstance(source, (pl.List, pl.Array))
         values = source.inner if nested else source
-        if is_float_dtype_name(target_type) or (
-            is_integer_dtype_name(target_type) and values.is_numeric()
-        ):
+        if is_float_dtype_name(target_type):
             dtype = polars_dtype_from_name(target_type)
-            casts.append(pl.col(column).cast(pl.List(dtype) if nested else dtype))
+        elif values.is_float() and (label_types or {}).get(column) != "float":
+            # A fitted float vocabulary can contain fractional domain values.
+            # Newly fitted numeric categories must be exact integers.
+            labels = data[column].explode() if nested else data[column]
+            if (labels != labels.floor()).any():
+                raise InputError(
+                    f"{column}: categorical numeric labels must be integers"
+                )
+            dtype = pl.Int64
+        else:
+            continue
+        casts.append(pl.col(column).cast(pl.List(dtype) if nested else dtype))
 
     if not casts:
         return data
@@ -563,7 +574,11 @@ class FittedColumns:
         retain_mask=False,
     ):
         data = cast_input_columns(
-            data, self.data_columns, input_types, self.discretization
+            data,
+            self.data_columns,
+            input_types,
+            self.discretization,
+            label_types=self.label_types,
         )
         validate_cardinality_values(data, cardinality)
         schema = data.schema
@@ -658,6 +673,8 @@ class FeatureDecoder:
         )
 
     def value(self, row, name, *, masked=False, concrete=False):
+        if concrete and masked:
+            raise self.error(row, name, "required observation is masked")
         if name not in self.encoded:
             if concrete and row[name] is None:
                 raise self.error(row, name, "required input is missing")

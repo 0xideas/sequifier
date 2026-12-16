@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import Field, field_validator
 
-from sequifier.config.identifiers import identifier as _identifier
+from sequifier.config.identifiers import dataset_identifier
 from sequifier.config.naming import ConfigModel
 from sequifier.typechecking import beartype
 
@@ -38,8 +38,8 @@ class SourceReference(ConfigModel):
         parts = value.split(".")
         if len(parts) != 2:
             raise ValueError("Source references must select dataset.view")
-        for part in parts:
-            _identifier(part, "Source reference component")
+        dataset_identifier(parts[0], "Dataset name")
+        dataset_identifier(parts[1], "Dataset view")
         return value
 
 

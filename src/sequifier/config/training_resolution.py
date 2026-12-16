@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from sequifier.config.identifiers import dataset_identifier
 from sequifier.config.metadata import (
     DatasetMetadata,
     indexed_reference,
@@ -207,7 +208,7 @@ class TrainingSources:
                 ]
                 first, *rest = metadata
                 dataset.views = {
-                    split: DatasetView(split=split)
+                    dataset_identifier(split, "Dataset view"): DatasetView(split=split)
                     for split in first.split_names
                     if all(split in item.split_names for item in rest)
                 }

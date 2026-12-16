@@ -16,7 +16,6 @@ _CRITERION_TARGET_TYPES = {
     "MultiMarginLoss": "categorical",
     "NLLLoss": "categorical",
     "NLLLoss2d": "categorical",
-    "BCELoss": "real",
     "BCEWithLogitsLoss": "real",
     "GaussianNLLLoss": "real",
     "HingeEmbeddingLoss": "real",
@@ -114,6 +113,19 @@ class MaskedObjective(BERTSpecModel):
 
 class EventObjective(NextOccurrenceConfigModel):
     type: Literal["next_occurrence"]
+
+    def target_ids(self, interface) -> list[int]:
+        column = self.column_name
+        ids = []
+        for value in self.target_values:
+            token = interface.label_id(column, value)
+            if token is None:
+                raise ValueError(
+                    "learning.objective.target_values must match keys in "
+                    f"id_maps[{column!r}], missing {value!r}"
+                )
+            ids.append(token)
+        return ids
 
 
 class AutoregressiveGeneration(ConfigModel):

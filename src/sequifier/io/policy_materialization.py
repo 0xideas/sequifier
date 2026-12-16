@@ -225,18 +225,18 @@ def materialize_histories(config, histories, codecs):
                 selected = slots[keep]
                 values = [v for v in values if v is not None]
             elif key == INCOMING_ACTION_PRESENT:
-                values = [float(action is not None) for action in previous]
+                # The fitted category codec consumes integer labels even when
+                # the incoming observations are already in model space.
+                values = [int(action is not None) for action in previous]
                 feedback = True
             else:
-                keep = (
-                    ~masks
-                    if (
-                        key in config.observation_columns
-                        and descriptor.role == "feature"
-                        and key in transforms.column_data_types
-                    )
-                    else None
+                # A hidden observation still occupies a timestep. Hide the
+                # pixels and their frame-validity flags together.
+                observation = key in config.observation_columns and (
+                    descriptor.role in {"feature", "image"}
+                    or key.startswith("__image_mask:")
                 )
+                keep = ~masks if observation else None
                 if keep is None or keep.all():
                     values = [row[key] for row in rows]
                 else:

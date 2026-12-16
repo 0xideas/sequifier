@@ -10,6 +10,10 @@ Training uses named `model.interfaces`, `datasets`, `policy_bindings`,
 selects a `dataset.view`. Supervised evaluation declares `sources` and an
 optional `monitor`. Optimizers and schedulers use `{name, arguments}`.
 
+The names `dependencies`, `data_identity` and `deferred_dependencies` are reserved
+for checkpoint inventories. Choose other names for datasets and views. If a
+metadata split has a reserved name, declare an explicit view with a different name.
+
 Preprocessing declares a width and a fraction or cutoff for each named split.
 The generated metadata records those names alongside physical split paths.
 

@@ -430,23 +430,16 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 )
 
         self.validate_split_method()
-        if self.split_method == "value_cutoff":
-            temporal_columns = {
-                column
-                for column, dtype in (self.column_data_types or {}).items()
-                if dtype.startswith(("Date", "Datetime"))
-            }
-            if temporal_columns - {self.split_column, self.time_alignment_column}:
-                raise ValueError(
-                    "Only split_column or time_alignment_column may have a timestamp column_data_type"
-                )
-        elif any(
-            column != self.time_alignment_column
-            and dtype.startswith(("Date", "Datetime"))
-            for column, dtype in (self.column_data_types or {}).items()
+        cutoff = self.split_column
+        if (
+            cutoff
+            and cutoff != self.time_alignment_column
+            and (self.selected_columns is None or cutoff in self.selected_columns)
+            and (self.column_data_types or {}).get(cutoff, "").startswith("Date")
         ):
             raise ValueError(
-                "Timestamp columns require time_alignment_column or value_cutoff split_column"
+                f"Remove column_data_types.{cutoff}. The timestamp dtype "
+                "of a retained value_cutoff column is inferred from the source."
             )
         if self.depth_layouts:
             if self.split_method == "value_cutoff":

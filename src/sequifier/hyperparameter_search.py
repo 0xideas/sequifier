@@ -405,33 +405,35 @@ def objective(
                 f"Evaluation JSON not found at expected path: {eval_json_path}"
             )
 
-        with open(eval_json_path, "r") as f:
-            eval_results = json.load(f)
-            eval_results_keys = set(eval_results)
-            evaluation_metrics = set(config.evaluation_metrics)
-            missing_metrics = evaluation_metrics.difference(eval_results_keys)
-            excess_metrics = eval_results_keys.difference(evaluation_metrics)
-            if missing_metrics:
-                raise InputError(
-                    f"Missing evaluation metrics in {eval_json_path}: {brief(sorted(missing_metrics))}. "
-                    f"Available ({len(eval_results)}): {brief(eval_results) or 'none'}"
-                )
-            if len(excess_metrics):
-                warnings.warn(
-                    f"Some metrics output by the script are not used in hyperparameter optimization: {brief(sorted(excess_metrics))}"
-                )
-
-        metrics = []
-        for metric in config.evaluation_metrics:
-            value = eval_results[metric]
-            metrics.append(float("nan") if value is None else float(value))
-
-        if len(metrics) == 1:
-            return metrics[0]
-        else:
-            return tuple(metrics)
+        return _read_evaluation_metrics(eval_json_path, config.evaluation_metrics)
 
     return selected_metric
+
+
+def _read_evaluation_metrics(path: Path, names: list[str]) -> float | tuple[float, ...]:
+    with path.open() as file:
+        results = json.load(file)
+    if missing := set(names) - results.keys():
+        raise InputError(
+            f"Missing evaluation metrics in {path}: {brief(sorted(missing))}. "
+            f"Available ({len(results)}): {brief(results) or 'none'}"
+        )
+    if extra := results.keys() - set(names):
+        warnings.warn(
+            "Some metrics output by the script are not used in hyperparameter "
+            f"optimization: {brief(sorted(extra))}"
+        )
+
+    scores = []
+    for name in names:
+        value = results[name]
+        score = float(value) if value is not None else math.nan
+        if not math.isfinite(score):
+            raise InputError(
+                f"Evaluation metric {name!r} in {path} must be finite, got {value!r}"
+            )
+        scores.append(score)
+    return scores[0] if len(scores) == 1 else tuple(scores)
 
 
 @beartype

@@ -196,6 +196,16 @@ class PolicyHistory:
         for key, value in observation.items():
             if key.startswith("__image:") or key.startswith("__image_mask:"):
                 dtype = torch.uint8 if key.startswith("__image:") else torch.bool
+                if masked:
+                    # A hidden seed row may omit the pixel payload. Keep the
+                    # schema shape for checkpoints and cached frame identities.
+                    shape = next(
+                        item.shape[2:]
+                        for item in self.spec.input_schema.inputs
+                        if item.key == key
+                    )
+                    owned[key] = torch.zeros(shape, dtype=dtype).numpy()
+                    continue
                 # Preserve the materializer's dtype conversion and take one
                 # owned compact copy, instead of retaining nested pixel lists.
                 owned[key] = torch.as_tensor(value, dtype=dtype).cpu().numpy().copy()

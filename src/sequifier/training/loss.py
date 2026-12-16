@@ -73,12 +73,13 @@ def supervised_forward(
     trace=None,
 ) -> ModelOutput:
     """Use recorded prefixes only for teacher-forced predictions."""
-    # A phase can transform labels independently of the model's prediction view.
+    # Label transforms and training-only augmentation can break the overlap
+    # between recorded teacher prefixes and the next row of model inputs.
     options = {}
     if (
         dataset.objective.name in {"final_value", "next_occurrence"}
         and dataset.interface.ingestion.type == "horizontal"
-    ):
+    ) or (network.training and dataset.augmented_teacher_prefix):
         options["independent_targets"] = True
     return network(
         batch.features,

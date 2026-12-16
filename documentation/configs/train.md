@@ -345,6 +345,8 @@ learning:
 
 The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
+For integer labels, use the original numbers in `target_values` even though
+the keys in the metadata JSON are strings.
 For a depth column, a match in any occupied slot selects the whole item.
 Different phases may use different triggers. Only training and evaluation
 use these settings.
@@ -380,6 +382,8 @@ Static conditioning uses its own prefix.
 With causal next-item training, the last token of item `t` predicts the event
 at `t+1`. The recorded event at `t+1` then conditions both coordinate
 predictions. The recorded coordinates condition the value prediction.
+If noise or lookback changes one of these inputs, training uses the original
+target values to condition later groups at every prediction position.
 Generation feeds back the model's earlier predictions in the same order and
 advances the window after the full item. Each temporal target uses its input
 group. An input without a prediction before a later target group needs a

@@ -277,6 +277,21 @@ def _prepare_policy(config, writer, resolved, original):
         raise InputError(
             f"column_data_types names unknown policy columns: {brief(sorted(unknown))}"
         )
+    # Match the model's physical storage precision, including aliased actions.
+    # Raw categorical labels retain their own dtype until the codec assigns IDs.
+    targets = {physical: action for action, physical in action_columns.items()}
+    action_inputs = targets | policy.previous_action_inputs
+    for column in [*action_inputs, INCOMING_ACTION_PRESENT]:
+        logical = targets.get(column, column)
+        dtype = policy.transforms.column_data_types.get(logical)
+        if dtype is not None and types.setdefault(column, dtype) != dtype:
+            raise ValueError(
+                f"column_data_types.{column} differs from initialized dtype {dtype}"
+            )
+    if INCOMING_ACTION_PRESENT in (config.categorical_columns or ()) and (
+        frozen is None or INCOMING_ACTION_PRESENT not in frozen.column_data_types
+    ):
+        types.setdefault(INCOMING_ACTION_PRESENT, "Int64")
     if frozen is not None and types:
         for name, dtype in types.items():
             stored_dtype = frozen.column_data_types.get(name)
@@ -301,11 +316,10 @@ def _prepare_policy(config, writer, resolved, original):
             name for name, dtype in types.items() if not dtype.startswith("Float")
         )
         real.extend(name for name, dtype in types.items() if dtype.startswith("Float"))
-    for name, source_action in (
-        *((name, action) for action, name in action_columns.items()),
-        *policy.previous_action_inputs.items(),
-    ):
+    for name, source_action in action_inputs.items():
         action = policy.actions[source_action]
+        if frozen is not None:
+            action.validate_label_type(name, frozen)
         (categorical if action.type == "categorical" else real).append(name)
     categorical, real = list(dict.fromkeys(categorical)), list(dict.fromkeys(real))
     validate_disjoint_roles(categorical, real)

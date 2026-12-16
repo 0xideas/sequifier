@@ -1531,8 +1531,8 @@ class Inferer:
             metadata = {**metadata, GROUP_DRAWS: draws}
         outputs = self.adjust_and_infer_generative(x, size, metadata, column_data_types)
         for name, values in outputs.items():
-            if np.any(values == np.inf):
-                raise ValueError(f"Inference resulted in infinite values for {name}")
+            if not np.isfinite(values).all():
+                raise ValueError(f"Inference resulted in non-finite values for {name}")
             if self.target_column_types.get(name) == "categorical":
                 outputs[name] = self._exclude_mask_token(values, target_column=name)
         return outputs

@@ -2,6 +2,8 @@ import keyword
 
 from sequifier.typechecking import beartype
 
+CHECKPOINT_INVENTORIES = frozenset({"dependencies", "data_identity"})
+
 
 @beartype
 def identifier(value: str, usage: str) -> str:
@@ -10,6 +12,14 @@ def identifier(value: str, usage: str) -> str:
             f"{usage} {value!r} must be a valid identifier and cannot contain '.'."
         )
     return value
+
+
+@beartype
+def dataset_identifier(value: str, usage: str) -> str:
+    """Dataset and view names occur as dictionary keys in checkpoint recovery."""
+    if value in CHECKPOINT_INVENTORIES or value == "deferred_dependencies":
+        raise ValueError(f"{usage} {value!r} is reserved for checkpoint inventories")
+    return identifier(value, usage)
 
 
 @beartype

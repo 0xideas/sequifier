@@ -268,8 +268,9 @@ The evaluation script receives the exported model's evaluation ID, formatted
 as the filename stem of the run manifest’s `model_path`, as its only
 argument. It must write
 `outputs/evaluations/[evaluation-id].json` under `project_root`, containing all
-configured metric names. Extra metrics are allowed but produce a warning and
-are ignored by the optimization.
+configured metric names. Every requested score must be finite. A null, NaN,
+or infinite score fails the trial. The optimizer warns about extra metrics
+and ignores them.
 
 ## CLI and outputs
 
@@ -281,7 +282,9 @@ be present.
 The search writes each sampled config to `configs/<study>/<trial>.yaml`.
 Replaying it with `sequifier train` uses the same `logs/<study>/<trial>/`
 directory, published model under `models/<study>/`, and checkpoints under
-`checkpoints/<study>/<trial>/`. See [training artifacts](../training/artifacts.md)
+`checkpoints/<study>/<trial>/`. An explicit `run.recovery.resume.checkpoint_path`
+keeps its original location as a recovery input. The checkpoint must be
+compatible with the trial. See [training artifacts](../training/artifacts.md)
 for individual filenames. The Optuna database and lock live at
 `state/optuna/<study>.db` and `state/optuna/<study>.db.lock`.
 

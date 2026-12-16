@@ -21,7 +21,11 @@ import torch
 from loguru import logger
 
 from sequifier.config.metadata import validate_persisted_metadata_versions
-from sequifier.helpers import PANDAS_TO_TORCH_TYPES, normalize_path
+from sequifier.helpers import (
+    PANDAS_TO_TORCH_TYPES,
+    configured_window_stride,
+    normalize_path,
+)
 from sequifier.io.images import ImageStore
 
 if TYPE_CHECKING:
@@ -163,6 +167,15 @@ class LoaderMemoryEstimate:
         return self.resident + self.working
 
 
+def _sample_index_bytes(config, width: int, max_target_offset: int) -> int:
+    """Reserve one stored index plus ordering and shuffle space for all its views."""
+    stride = configured_window_stride(config)
+    span = width - max_target_offset - config.window_view.context_length
+    views = 1 + max(0, span) // stride if stride else 1
+    # Include the expanded curriculum and Python tie groups as well as tensor indices.
+    return 64 + 160 * views
+
+
 def _estimate_loader(
     path: str, config: SelectedDatasetPartConfig, eager: bool, batch_bytes: int
 ) -> LoaderMemoryEstimate:
@@ -187,20 +200,8 @@ def _estimate_loader(
     stored_row += width * sum(
         layout.max_depth_length for _, layout in config.depth_layouts.items()
     )
-    stride = config.window_stride
-    views = (
-        1
-        if stride is None
-        else max(
-            1,
-            (
-                width
-                - config.storage_layout.max_target_offset
-                - config.window_view.context_length
-            )
-            // stride
-            + 1,
-        )
+    index_bytes = _sample_index_bytes(
+        config, width, config.storage_layout.max_target_offset
     )
     string_width = (
         max((len(name.encode("utf-8")) for name in config.column_data_types), default=0)
@@ -215,10 +216,7 @@ def _estimate_loader(
                 if rows is not None
                 else math.ceil(decoded / max(1, stored_row))
             )
-        # Window indices, curriculum order/tie groups and epoch shuffles include
-        # Python lists as well as tensor indices. Reserve their expanded size.
-        indices = samples * (64 + 160 * views)
-        resident = samples * stored_row + indices
+        resident = samples * (stored_row + index_bytes)
         residents.append(resident)
         decode_peak = max(decode_peak, 3 * decoded + 2 * resident)
     static = 0
@@ -288,6 +286,9 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
         sum(_column_bytes(config, column) for column in columns)
         + sum(layout.max_depth_length for _, layout in config.depth_layouts.items())
     )
+    metadata = config.part.metadata
+    if metadata.image_sources and metadata.raw_mask_column:
+        row_bytes += width
     workers = config.data_loading.num_workers
     resident = (workers + 1) * (resident_bytes(index) + index.chunk_count * 960)
     if config.static_features_path and config.static_columns:
@@ -299,11 +300,13 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
                 64,
             )[0]
         )
-    chunk = 4 * min(rows, WINDOW_CHUNK_SIZE) * (row_bytes + 256) + 8_000_000
-    chunk += min(rows, WINDOW_CHUNK_SIZE) * (64 + 8 * len(index.curriculum))
-    cache = (
-        0 if config.part.metadata.indexed_inline_media else _frame_cache_bytes(config)
+    chunk_rows = min(rows, WINDOW_CHUNK_SIZE)
+    chunk = 4 * chunk_rows * (row_bytes + 256) + 8_000_000
+    chunk += chunk_rows * (
+        _sample_index_bytes(config, width, layout.max_target_offset)
+        + 8 * len(index.curriculum)
     )
+    cache = 0 if metadata.indexed_inline_media else _frame_cache_bytes(config)
     return LoaderMemoryEstimate(
         resident,
         max(1, workers) * (chunk + cache) + 2 * (4 * workers + 1) * batch_bytes,

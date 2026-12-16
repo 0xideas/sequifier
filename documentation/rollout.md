@@ -55,10 +55,12 @@ field before reset. Left padding has no corresponding observation.
 ## Policy rollout
 
 The adapter receives the selected current observation and static inputs. A masked
-current measurement or a categorical token or hash bucket without a concrete label
-prevents reset. Earlier masked observations can remain in the model context. Depth
-masks restore empty slots, and action presence distinguishes absent feedback from
-a recorded zero even on a masked row.
+current observation, including an image-only observation, prevents reset. So does
+a categorical token or hash bucket without a concrete label. Earlier masked rows
+retain their history positions and incoming actions. The model sees masked
+feature values, zero pixels and no valid frames for these rows. Static inputs
+remain available. Depth masks restore empty slots, and action presence distinguishes
+absent feedback from a recorded zero even on a masked row.
 
 Policy rollout uses the [online policy adapter](policy-learning.md#online-adapters),
 matching `units` and seeded `reset_from_observation`. It selects
@@ -66,6 +68,7 @@ a row with `seed_row_index` from the same input as policy prediction, including
 a named indexed split. The seed coordinate identifies the last observation available to the policy. It executes
 named policy actions. By default `seed_history: available` uses preceding observations from the selected sequence
 up to the artifact’s context length, with recorded action feedback and return budgets.
+This includes saved history preceding the first row of a continuation.
 The adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
 reads the incoming action on each observation. Set `seed_history: current`
 to start with the selected observation and its incoming action. See
