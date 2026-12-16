@@ -912,6 +912,18 @@ def infer_embedding(config, inferer, data, column_data_types):
     return embeddings_df, {}
 
 
+def _decoded_probabilities(index_map, decoder_ids, values):
+    """Combine the probability mass of IDs sharing the fallback label."""
+    labels = [index_map[i] for i in decoder_ids]
+    other = [i for i, label in enumerate(labels) if label == "other"]
+    if len(other) > 1:
+        combined = values[..., other].sum(axis=-1)
+        values = np.delete(values, other[1:], axis=-1)
+        values[..., other[0]] = combined
+        labels = list(dict.fromkeys(labels))
+    return labels, values
+
+
 def infer_generative(config, inferer, data, column_data_types):
     if config.generation_steps is not None and isinstance(data, pl.DataFrame):
         data = _autoregressive_seed_dataframe(config, data)
@@ -1003,12 +1015,12 @@ def infer_generative(config, inferer, data, column_data_types):
                 decoder_ids = inferer.target_decoder_ids.get(
                     target_column, range(probs[target_column].shape[-1])
                 )
-                labels = (
-                    [inferer.index_map[target_column][i] for i in decoder_ids]
-                    if inferer.decode_categories
-                    else decoder_ids
-                )
+                labels = decoder_ids
                 values = probs[target_column]
+                if inferer.decode_categories:
+                    labels, values = _decoded_probabilities(
+                        inferer.index_map[target_column], decoder_ids, values
+                    )
                 if values.ndim == 3:
                     layout = config.dataset_metadata.depth_layouts.layout_for_column(
                         target_column
@@ -1145,7 +1157,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
                 raise ValueError(
                     f"rollout predictor must produce one scalar for {column!r}"
                 )
-            decoded[column] = float(codec.decode(column, value).reshape(-1)[0])
+            decoded[column] = np.asarray(codec.decode(column, value)).item()
         return decoded
 
     # Instantiate only after validating the seed; collect_rollout owns close(),
@@ -1443,6 +1455,12 @@ class Inferer:
                 model, config.device, config.infer_with_dropout
             )
             self.target_decoder_ids = self.inference_model.target_decoder_ids
+
+        # Keep the output dtype stable across batches if a numeric category
+        # can share a prediction column with the text fallback.
+        for target, labels in self.index_map.items():
+            if any(i not in labels for i in self.target_decoder_ids.get(target, ())):
+                labels.update({i: str(label) for i, label in labels.items()})
 
     @beartype
     def invert_normalization(

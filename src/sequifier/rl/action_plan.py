@@ -265,7 +265,6 @@ class ActionExecutionPlan:
         self,
         decoder,
         context,
-        valid,
         statistics,
         decision: ActionDecision,
         support,
@@ -292,7 +291,7 @@ class ActionExecutionPlan:
                 teacher = self._teacher(
                     decision.values.get(previous),
                     support.get(previous),
-                    valid,
+                    context,
                     statistics.get(previous),
                 )
                 prefix = branch.append_prefix(prefixes[branch_name], previous, teacher)
@@ -300,14 +299,15 @@ class ActionExecutionPlan:
             yield name, branch.decode_prefix(prefix, (name,))[name]
 
     @staticmethod
-    def _teacher(value, support, valid, stats):
+    def _teacher(value, support, context, stats):
         if value is None:
             dtype = torch.long if support is not None else torch.float32
-            return valid.new_zeros(valid.shape, dtype=dtype)
+            return context.new_zeros(context.shape[:1], dtype=dtype)
         if support is not None:
-            return support[value.long()].to(valid.device).masked_fill(~valid, 0)
+            # Keep the executed prefix even when the selected history slot is padding.
+            return support[value.long()].to(context.device)
         teacher = normalize_values(value, stats) if stats is not None else value
-        return teacher.float().to(valid.device).expand(valid.shape[0])
+        return teacher.float().to(context.device).expand(context.shape[0])
 
     def indices(self, device):
         # The shared network can move independently of its policy view.

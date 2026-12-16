@@ -15,6 +15,7 @@ from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
     SequenceImportConfig,
 )
+from sequifier.config.splits import SequencePreprocessingSettings
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import publish_directory
 from sequifier.io.output_paths import require_public_destination
@@ -72,7 +73,7 @@ def sequence_inputs(source, project, binding, *, include_static=True):
 
 
 def input_files(config, project, binding):
-    from sequifier.io.images import media_files
+    from sequifier.io.images import is_timed_video, media_files
     from sequifier.io.prepare_inference import (
         is_sequence_input,
         prediction_static_fields,
@@ -148,8 +149,13 @@ def input_files(config, project, binding):
         locations = [source.path for source in config.image_sources.values()]
         if prefix := config.preconditioning_image:
             locations.extend((prefix.paths or {}).values())
+    # Rebuild earlier timed video selections, including already embedded frames.
+    binding.pop("timed_video_alignment", None)
     for location in filter(None, locations):
-        files.extend(media_files(location, str(root)))
+        media = media_files(location, str(root))
+        files.extend(media)
+        if any(is_timed_video(path) for path in media):
+            binding["timed_video_alignment"] = "us"
     return files
 
 
@@ -192,6 +198,19 @@ def directory_members(path):
 def settings_for(config, project, authored=None):
     indexed = isinstance(config, PreprocessorModel) and config.storage == "indexed"
     effective = config.model_dump(mode="json")
+    runtime = []
+    if (
+        isinstance(config, SequencePreprocessingSettings)
+        and config.metadata_config_path
+    ):
+        # Older receipts recorded the configured flag even when the encoder
+        # always used the fitted setting. Record which source controls it.
+        effective["normalization_source"] = (
+            "metadata" if config.inherits_normalization else "config"
+        )
+        if config.inherits_normalization:
+            del effective["normalize_real_columns"]
+        runtime.append("settings.normalization_source")
     if indexed:
         for field in (
             "write_format",
@@ -214,7 +233,6 @@ def settings_for(config, project, authored=None):
         authored.setdefault("run", {}).setdefault("reproducibility", {})["seed"] = (
             "random"
         )
-    runtime = []
     if isinstance(config, (PreparePolicyConfig, PrepareInferenceConfig)) or indexed:
         del effective["run"]["execution"]["data_loading"]["num_workers"]
     elif isinstance(config, PreprocessorModel) and not config.num_workers:
@@ -461,7 +479,7 @@ def reconcile(
         if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
-                "source membership or shard order changed",
+                "source membership, shard order or video alignment changed",
                 warnings=decision.warnings,
             )
         if preview and lineage:

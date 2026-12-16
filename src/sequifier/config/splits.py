@@ -236,6 +236,17 @@ def validate_disjoint_roles(categorical, real):
 class SequencePreprocessingSettings(WindowStrideSettings):
     categorical_columns: list[str] | None = None
     real_columns: list[str] | None = None
+    metadata_config_path: str | None = None
+    normalize_real_columns: bool = True
+
+    @property
+    def inherits_normalization(self) -> bool:
+        return bool(self.metadata_config_path) and (
+            "normalize_real_columns" not in self.model_fields_set
+        )
+
+    def resolve_normalization(self, fitted: bool) -> bool:
+        return fitted if self.inherits_normalization else self.normalize_real_columns
 
     @field_validator("categorical_columns", "real_columns")
     @classmethod

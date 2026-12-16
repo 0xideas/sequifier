@@ -93,6 +93,7 @@ class OptimizationBoundaryState:
     scaler: dict[str, Any]
     optimizer_step: int
     skip_next_scheduler_step: bool
+    optimizer_groups: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass
@@ -343,15 +344,30 @@ class OptimizationRuntime:
         self.optimizer_step = int(state.optimizer_step)
         self.skip_next_scheduler_step = bool(state.skip_next_scheduler_step)
 
-    def capture_boundary_state(self) -> OptimizationBoundaryState:
+    def capture_boundary_state(
+        self, *, include_groups: bool = False
+    ) -> OptimizationBoundaryState:
+        # Epoch schedulers can change rates and momentum outside their own
+        # state dict. Save those settings only across the epoch transition.
+        groups = ()
+        if include_groups:
+            groups = tuple(
+                deepcopy({k: v for k, v in group.items() if k != "params"})
+                for group in self.optimizer.param_groups
+            )
         return OptimizationBoundaryState(
             scheduler=deepcopy(self.scheduler.state_dict()),
             scaler=deepcopy(self.scaler.state_dict()),
             optimizer_step=self.optimizer_step,
             skip_next_scheduler_step=self.skip_next_scheduler_step,
+            optimizer_groups=groups,
         )
 
     def restore_boundary_state(self, state: OptimizationBoundaryState) -> None:
+        if state.optimizer_groups:
+            groups = self.optimizer.param_groups
+            for group, saved in zip(groups, state.optimizer_groups, strict=True):
+                group.update(deepcopy(saved))
         self.scheduler.load_state_dict(deepcopy(state.scheduler))
         self.scaler.load_state_dict(deepcopy(state.scaler))
         self.optimizer_step = state.optimizer_step

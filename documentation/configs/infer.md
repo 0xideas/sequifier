@@ -307,10 +307,13 @@ invocation leaves the previous result visible. An explicit retry starts fresh.
 Prediction and embedding outputs include `sequenceId` and `itemPosition`.
 The [window settings](../training/artifacts.md#inference-and-collection-outputs)
 determine when `subsequenceId` and `windowStartOffset` are needed. Probability files
-contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
-predictions are decoded when `output.decode_categories` is enabled, and normalized
-real predictions are restored to their original scale. Every input writes one
-or more numbered parts.
+contain one column per class in decoder order. Forecast and policy Parquet
+probability files store these columns as Float64. With `output.decode_categories`
+enabled, forecast IDs missing from a fitted map decode to `other`. The `other`
+column sums the probabilities of all IDs with that label, separately from
+the reserved `[other]` token. Disable decoding to retain individual IDs and
+probabilities. Normalized real predictions are restored to their original
+scale. Every input writes one or more numbered parts.
 
 ## Portable depth models and dropout modes
 
@@ -501,8 +504,9 @@ that includes labels must use the model's fitted transforms for those labels.
 
 If training used an observation mask, include the same column in fresh data.
 Sequifier applies it automatically. If training used no mask, you can add one
-with `input.mask_column` for direct inference or `mask_column` when running
-`prepare_inference`. The prediction manifest records the mask.
+with `input.mask_column` for direct inference using `input.layout: raw` or
+`mask_column` when running `prepare_inference`. The prediction manifest records
+the mask. The `auto` and `indexed` layouts reject an `input.mask_column` override.
 
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset

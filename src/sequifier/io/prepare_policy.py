@@ -117,7 +117,7 @@ def _prepare_policy(config, writer, resolved, original):
             raise ValueError("cardinality_config must match metadata_config_path")
         cardinality = persisted
     normalize = (
-        frozen.normalize_real_columns
+        config.resolve_normalization(frozen.normalize_real_columns)
         if frozen is not None
         else config.normalize_real_columns
     )

@@ -14,7 +14,7 @@ from sequifier.config.metadata import FeatureTransforms, RawInputMetadata
 from sequifier.config.naming import ConfigModel
 from sequifier.diagnostics import InputError, brief, mapping_diff
 from sequifier.io.categorical import is_hash_bucket_label
-from sequifier.io.values import DomainValue
+from sequifier.io.values import DomainValue, numeric_scalar
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 
@@ -218,8 +218,22 @@ class PolicyBinding(PolicyConfigBase):
     def validate_input_bindings(self):
         if any(not name for name in self.actions):
             raise ValueError("actions require nonempty target names")
-        if set(self.previous_action_inputs.values()) - set(self.actions):
-            raise ValueError("feedback entries must reference declared actions")
+        for column, feedback in self.feedback.items():
+            if feedback.action not in self.actions:
+                raise ValueError("feedback entries must reference declared actions")
+            if feedback.initial is None:
+                continue
+            action = self.actions[feedback.action]
+            name = f"feedback.{column}.initial"
+            if action.type == "real":
+                numeric_scalar(feedback.initial, name)
+            elif action.values and not isinstance(
+                feedback.initial, type(action.values[0])
+            ):
+                raise ValueError(
+                    f"{name} must have type {type(action.values[0]).__name__} "
+                    f"to match action {feedback.action!r}"
+                )
         return self
 
 

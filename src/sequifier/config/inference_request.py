@@ -44,6 +44,8 @@ class InferenceInput(ConfigModel):
 
     @model_validator(mode="after")
     def select_split(self):
+        if self.mask_column is not None and self.layout != "raw":
+            raise ValueError("input.mask_column requires input.layout: raw")
         if self.read_format == "sequence" and self.layout != "raw":
             raise ValueError("Sequence manifest input requires input.layout: raw")
         if self.split is not None and (

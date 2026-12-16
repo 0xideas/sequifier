@@ -1052,10 +1052,6 @@ def preprocess_depth(owner, selected_columns):
             raise ValueError(
                 "metadata_config_path requires identical complete depth layouts"
             )
-        if existing["normalize_real_columns"] != owner.normalize_real_columns:
-            raise ValueError(
-                "Metadata normalization policy does not match preprocessing"
-            )
         fitted = owner._frozen_temporal_features(data_columns=columns)
     validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
     rules = FittingRules(

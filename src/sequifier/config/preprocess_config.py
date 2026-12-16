@@ -176,7 +176,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     allow_sequence_splitting: bool = False
     selected_columns: Optional[list[str]] = None
     column_data_types: Optional[dict[str, str]] = None
-    normalize_real_columns: bool = True
     normalize_on_all_data: bool = False
 
     max_rows: Optional[int] = None
@@ -186,7 +185,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     use_precomputed_maps: Optional[list[str]] = None
     discretization_config: dict[str, DiscretizationRule] = Field(default_factory=dict)
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
-    metadata_config_path: Optional[str] = None
     mask_column: Optional[str] = None
     curriculum_column: Optional[Union[str, list[str]]] = None
 

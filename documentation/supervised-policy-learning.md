@@ -81,7 +81,9 @@ actor_initialization: history_only
 ```
 
 Use the same named interface and compatible history inputs, preprocessing,
-context, attention, precision and backbone architecture. Preserve the order of
+context, attention, precision and backbone architecture. Match each history
+input's cardinality and hashing rules, the raw mask column and the time
+alignment column. Preserve the order of
 ingestion branches, grouped inputs, structured image cells and layout axes.
 Keep the same inputs marked as `observed_history` under `generation_inputs`.
 Declare the downstream action targets and an untied decoder.
@@ -108,6 +110,10 @@ Inputs retain the complete scalar/static/depth/image/mask execution schema.
 Prepared sources reuse depth masks and image stores; tables may contain nested
 Parquet payloads. Each `feedback.<input>` entry names its `action` and optional `initial` value for the first decision.
 The feedback input must have the same categorical or real role as the action.
+If supplied, a real feedback initializer must be numeric. A categorical
+initializer must match the action labels' type and may lie outside the
+executable vocabulary.
+For example, use `-1.0` for reset with action labels `[0.0, 1.0]`.
 Each input retains its fitted storage dtype in offline training, online histories
 and prediction. This includes `incomingActionPresent`, which uses the fitted
 vocabulary for integer columns and the numeric transform for floating columns.

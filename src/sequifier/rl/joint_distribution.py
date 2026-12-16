@@ -58,9 +58,9 @@ class JointActionDistribution:
         self.decoder = self.route.decoder
         self.positions = positions
         self.group_state = None
-        mask = self.metadata["attention_valid_mask"]
         if self.route.horizontal is not None:
             if positions is None:
+                mask = self.metadata["attention_valid_mask"]
                 rows = torch.arange(mask.shape[0], device=mask.device)
                 steps = torch.full_like(rows, mask.shape[1] + self.plan.position)
             else:
@@ -72,13 +72,12 @@ class JointActionDistribution:
                 rows=rows,
                 steps=steps,
             )
-            self.valid = mask[rows, steps]
         else:
             if self.representation is None:
                 self.representation = actor.network.encode(
                     self.features, self.metadata, interface_name=actor.interface_name
                 )
-            self.context, self.valid = self._decision_context(mask, positions)
+            self.context = self._decision_context(positions)
         self.batch = self.context.shape[0]
         self.action_device = action_device(
             self.context.device, real=bool(self.plan.record_layout.latents)
@@ -95,7 +94,7 @@ class JointActionDistribution:
             else {}
         )
 
-    def _decision_context(self, mask, positions):
+    def _decision_context(self, positions):
         assert self.representation is not None
         if positions is None:
             end = self.representation.shape[1] + self.plan.position + 1
@@ -104,13 +103,10 @@ class JointActionDistribution:
                 raise ValueError(
                     "decision_position lies outside the source decoder output"
                 )
-            context = self.route.decoder_input(self.representation[:, start:end])[:, 0]
-            return context, mask[:, self.plan.position]
+            return self.route.decoder_input(self.representation[:, start:end])[:, 0]
         rows, steps = positions
         contexts = self.route.decoder_input(self.representation)
-        return contexts[rows, steps - self.route.decoding_support + 1], mask[
-            rows, steps
-        ]
+        return contexts[rows, steps - self.route.decoding_support + 1]
 
     def row(self, index):
         """Select one decision independently of other rows' action RNG."""
@@ -139,7 +135,6 @@ class JointActionDistribution:
         return self.plan.outputs(
             self.decoder,
             context,
-            self.valid,
             self.statistics,
             decision,
             self.support,

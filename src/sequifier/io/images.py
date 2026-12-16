@@ -7,6 +7,8 @@ from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime
+from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -28,6 +30,8 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 _IMAGE_NAME = re.compile(r"^(-?\d+)-(\d+)(?:-(\d{9}|\d{17})(?:-(\d+))?)?$")
 _VIDEO_NAME = re.compile(r"^(-?\d+)(?:-(\d{9}|\d{17}))?$")
+# Millisecond filenames and coarse video time bases can alternate adjacent gaps.
+_FRAME_SPACING_TOLERANCE_US = 1000
 
 
 @dataclass(frozen=True)
@@ -38,9 +42,9 @@ class _VideoIndex:
     by_pts: dict[int, int]
 
 
-def _civil_milliseconds(value: datetime) -> int:
+def _civil_microseconds(value: datetime) -> int:
     delta = value.replace(tzinfo=None) - datetime(1970, 1, 1)
-    return delta.days * 86_400_000 + delta.seconds * 1000 + delta.microseconds // 1000
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
 def item_time_mode(value: Any) -> str:
@@ -55,21 +59,21 @@ def item_time_mode(value: Any) -> str:
     raise ValueError(f"Invalid time_alignment_column value: {value!r}")
 
 
-def _time_ms(value: Any, *, absolute: bool) -> int:
-    """Convert a civil timestamp or a clock duration to milliseconds.
+def _time_us(value: Any, *, absolute: bool) -> int:
+    """Convert a civil timestamp or a clock duration to microseconds.
 
     Absolute timestamps are compared as written; no timezone conversion occurs.
     """
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value) if absolute else f"{value:09d}"
     if isinstance(value, datetime):
-        if not absolute or value.microsecond % 1000:
-            raise ValueError(f"Invalid millisecond timestamp: {value!r}")
-        return _civil_milliseconds(value)
+        if not absolute:
+            raise ValueError(f"Invalid relative time: {value!r}")
+        return _civil_microseconds(value)
     if isinstance(value, date):
         if not absolute:
             raise ValueError(f"Invalid relative time: {value!r}")
-        return _civil_milliseconds(datetime.combine(value, datetime.min.time()))
+        return _civil_microseconds(datetime.combine(value, datetime.min.time()))
     if not isinstance(value, str):
         raise ValueError(f"Invalid time value: {value!r}")
     if absolute:
@@ -82,14 +86,14 @@ def _time_ms(value: Any, *, absolute: bool) -> int:
                 r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\.\d{3,6}(?:Z|[+-]\d{2}:\d{2})?",
                 value,
             ):
-                raise ValueError(f"Absolute timestamp needs milliseconds: {value!r}")
+                raise ValueError(
+                    f"Absolute timestamp needs 3 to 6 fractional digits: {value!r}"
+                )
             try:
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
             except ValueError as error:
                 raise ValueError(f"Invalid absolute timestamp: {value!r}") from error
-        if parsed.microsecond % 1000:
-            raise ValueError(f"Timestamp needs millisecond precision: {value!r}")
-        return _civil_milliseconds(parsed)
+        return _civil_microseconds(parsed)
     if len(value) != 9 or not value.isdigit():
         raise ValueError(f"Relative time must be HHmmssSSS: {value!r}")
     hours, minutes, seconds, millis = (
@@ -100,7 +104,14 @@ def _time_ms(value: Any, *, absolute: bool) -> int:
     )
     if hours > 23 or minutes > 59 or seconds > 59:
         raise ValueError(f"Invalid relative time: {value!r}")
-    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
+    return ((hours * 60 + minutes) * 60 + seconds) * 1_000_000 + millis * 1000
+
+
+def is_timed_video(path: Path) -> bool:
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return False
+    match = _VIDEO_NAME.fullmatch(path.stem)
+    return match is not None and match[2] is not None
 
 
 def media_files(path: str, project_root: str) -> list[Path]:
@@ -202,9 +213,8 @@ def _scan_video(path: Path) -> dict[str, Any]:
             stamps = []
             anchors = []
             seek_points = []
-            times = []
+            times: list[int] | None = []
             origin = None
-            has_all_timestamps = True
             for number, frame in enumerate(container.decode(video=0)):
                 stamps.append(frame.pts)
                 if frame.key_frame:
@@ -216,21 +226,20 @@ def _scan_video(path: Path) -> dict[str, Any]:
                         and base is not None
                         else None
                     )
-                frame_time = frame.time
-                if frame_time is None:
-                    has_all_timestamps = False
-                else:
+                if frame.pts is None or frame.time_base is None:
+                    times = None
+                elif times is not None:
+                    # The first eligible item is at or after the exact PTS.
+                    # Subtract the origin in rational time before rounding up.
+                    frame_time = frame.pts * frame.time_base
                     if origin is None:
                         origin = frame_time
-                    if has_all_timestamps:
-                        times.append(round((frame_time - origin) * 1000))
-            if not has_all_timestamps:
+                    times.append(ceil((frame_time - origin) * 1_000_000))
+            if times is None:
                 rate = stream.average_rate
-                times = (
-                    [round(index * 1000 / float(rate)) for index in range(len(stamps))]
-                    if rate is not None and rate > 0
-                    else None
-                )
+                if rate is not None and rate > 0:
+                    period = 1_000_000 / Fraction(rate)
+                    times = [ceil(index * period) for index in range(len(stamps))]
             return {
                 "version": ContractVersions.VIDEO_FRAME_INDEX,
                 "media": path.name,
@@ -239,7 +248,7 @@ def _scan_video(path: Path) -> dict[str, Any]:
                 "pts": stamps,
                 "keyframes": anchors,
                 "seek_pts": seek_points,
-                "frame_times_ms": times,
+                "frame_times_us": times,
             }
     except Exception as error:
         raise ValueError(f"Cannot decode video {path}: {error}") from error
@@ -251,7 +260,7 @@ def _validated_video_times(path: Path, offsets: list[int] | None) -> list[int]:
     if any(b <= a for a, b in zip(offsets, offsets[1:])):
         raise ValueError(f"Video {path} frame timestamps must increase")
     gaps = [b - a for a, b in zip(offsets, offsets[1:])]
-    if gaps and max(gaps) - min(gaps) > 1:
+    if gaps and max(gaps) - min(gaps) > _FRAME_SPACING_TOLERANCE_US:
         raise ValueError(f"Video {path} frames must be evenly spaced in time")
     return offsets
 
@@ -266,20 +275,20 @@ def _source_frame_times(
     mode, representation = filename_mode.split(":")
     absolute = representation == "absolute"
     if source.type == "videos":
-        start = _time_ms(stamps[0][0], absolute=absolute)
+        start = _time_us(stamps[0][0], absolute=absolute)
         offsets = _validated_video_times(files[0], video_offsets)
         times = [start + offset for offset in offsets]
     elif mode == "first":
-        start = _time_ms(stamps[0][0], absolute=absolute)
+        start = _time_us(stamps[0][0], absolute=absolute)
         interval = stamps[0][1]
         assert interval is not None
-        times = [start + frame * interval for frame in sorted(files)]
+        times = [start + frame * interval * 1000 for frame in sorted(files)]
     else:
         times = [
-            _time_ms(stamps[frame][0], absolute=absolute) for frame in sorted(files)
+            _time_us(stamps[frame][0], absolute=absolute) for frame in sorted(files)
         ]
         gaps = [b - a for a, b in zip(times, times[1:])]
-        if gaps and max(gaps) - min(gaps) > 1:
+        if gaps and max(gaps) - min(gaps) > _FRAME_SPACING_TOLERANCE_US:
             raise ValueError("Timestamped image frames must be evenly spaced")
     if not absolute and times and times[0] != 0:
         raise ValueError("Relative media time must start at 000000000")
@@ -335,7 +344,7 @@ class ImageStore:
                             sequence_id,
                         )
                     if source.timing_mode is not None:
-                        self.video_starts[path] = _time_ms(
+                        self.video_starts[path] = _time_us(
                             timing[sequence_id][0][0],
                             absolute=source.timing_mode == "absolute",
                         )
@@ -363,6 +372,8 @@ class ImageStore:
                             normalize_path(source.time_index_path, project_root)
                         )
                     validate_sequence_ids(data)
+                    if "timeUs" not in data.columns and "timeMs" in data.columns:
+                        data = data.with_columns(timeUs=pl.col("timeMs") * 1000)
                     self.item_times = {}
                     for sequence_id, frame in data.partition_by(
                         "sequenceId", as_dict=True
@@ -379,7 +390,7 @@ class ImageStore:
                             raise ValueError(
                                 f"Invalid item-time index for sequence {key}"
                             )
-                        self.item_times[int(key)] = ordered["timeMs"].to_list()
+                        self.item_times[int(key)] = ordered["timeUs"].to_list()
         self.prefix_indices = (
             {
                 name: _index(path, project_root, kind="images", preconditioning=True)[0]
@@ -489,14 +500,14 @@ class ImageStore:
                         )
                         or len(record["keyframes"]) != len(record["seek_pts"])
                         or (
-                            record.get("frame_times_ms") is not None
+                            record.get("frame_times_us") is not None
                             and (
-                                not isinstance(record["frame_times_ms"], list)
-                                or len(record["frame_times_ms"]) != len(record["pts"])
+                                not isinstance(record["frame_times_us"], list)
+                                or len(record["frame_times_us"]) != len(record["pts"])
                                 or any(
                                     not isinstance(stamp, int)
                                     or isinstance(stamp, bool)
-                                    for stamp in record["frame_times_ms"]
+                                    for stamp in record["frame_times_us"]
                                 )
                             )
                         )
@@ -527,9 +538,12 @@ class ImageStore:
         times = self.frame_times[name]
         if sequence_id not in times:
             path = self.indices[name][sequence_id][0]
-            offsets = _validated_video_times(
-                path, self._video_record(path)["frame_times_ms"]
-            )
+            record = self._video_record(path)
+            if "frame_times_us" not in record:
+                raise ValueError(
+                    f"Video index for {path} lacks microsecond timing. Re-run preprocessing."
+                )
+            offsets = _validated_video_times(path, record["frame_times_us"])
             times[sequence_id] = [
                 self.video_starts[path] + offset for offset in offsets
             ]

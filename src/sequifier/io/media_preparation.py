@@ -19,7 +19,7 @@ from sequifier.io.images import (
     _index,
     _scan_video,
     _source_frame_times,
-    _time_ms,
+    _time_us,
     item_time_mode,
 )
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, ROW_GROUP_SIZE
@@ -204,8 +204,8 @@ def _coordinates(paths, time_column, max_rows, repeated, read_format):
                         "time_alignment_column must use one time representation"
                     )
                 mode = current
-                times.append(_time_ms(value, absolute=mode == "absolute"))
-            frame = frame.select(coordinates).with_columns(pl.Series("timeMs", times))
+                times.append(_time_us(value, absolute=mode == "absolute"))
+            frame = frame.select(coordinates).with_columns(pl.Series("timeUs", times))
         parts.append(frame)
     if not parts:
         raise ValueError("Image sources require at least one sequence")
@@ -227,7 +227,7 @@ def _coordinates(paths, time_column, max_rows, repeated, read_format):
     starts = {}
     if time_column:
         rows = rows.sort(coordinates)
-        stamps = pl.col("timeMs")
+        stamps = pl.col("timeUs")
         times = rows.group_by("sequenceId").agg(
             start=stamps.first(),
             increasing=(stamps.diff() > 0).all(),
@@ -336,7 +336,7 @@ def prepare_media(
                     files,
                     timing[sequence_id],
                     filename_mode,
-                    record["frame_times_ms"] if record is not None else None,
+                    record["frame_times_us"] if record is not None else None,
                 )
                 if not times:
                     raise ValueError(

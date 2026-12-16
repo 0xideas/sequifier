@@ -92,8 +92,10 @@ Use `source.action_columns` to map logical actions to physical columns,
 Forecast predictions used as actions require `action_semantics: executed_predictions`.
 
 Setting `partition.validation_fraction` generates train and validation views from sequence IDs, the configured seed, and declared groups. Explicit `evaluation.sources` uses the selected records directly. Codecs and moments are fitted on training coverage. Indexed storage and bounded episode caches are shared across phases;
-windows are constructed on demand. `import_sequences` exports a canonical raw
-Parquet observation table and its manifest. See the
+windows are constructed on demand. `import_sequences` checks recorded actions
+against the policy binding before publishing a canonical raw Parquet observation
+table and its manifest. This includes any incoming action on the first row
+and actions in the supplied history. See the
 [import example](example_inputs/configs/import-policy-sequences.yaml).
 
 Imitation learning and IQL require disjoint training and evaluation `sequenceId`

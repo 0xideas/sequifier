@@ -327,6 +327,9 @@ at its own input position. Training computes loss over all valid decoded
 positions, regardless of `prediction_length`. Forward prediction phases
 require causal attention to keep future inputs out of these predictions.
 
+BERT predicts the item at the same position as its input. It defaults to
+`model.execution.target_offset: 0` and rejects any other value.
+
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action
 already paired with its decision history.
@@ -509,6 +512,8 @@ augmentation:
 
 Each training minibatch draws one integer lag uniformly from the inclusive
 range. The same lag applies to every mapped column, image and frame mask.
+In distributed training, each rank draws its own lag and noise from a
+reproducible stream that resumes with the checkpoint.
 Use real temporal columns in the same units and image views of matching shape.
 When real columns use different normalization statistics, lookback converts
 the source value to its original units and applies the destination's normalization.
@@ -706,15 +711,18 @@ In an `autoregressive_transformer` decoder branch, a hashed target must be the
 last target in that branch's `target_columns` order. Earlier targets use a
 full-size feedback embedding inside the decoder.
 
-Folder dataset parts accept `file_order: shuffled` (the default) or
-`file_order: name`. For curriculum training, these respectively reshuffle file
-blocks each epoch or keep them in lexicographic path order; curriculum order is
-local to each file. Without curriculum training, eager `shuffled` loading keeps
-the ordinary global sample shuffle. The setting has no effect on single-file
-parts.
-Set `curriculum.column` on the phase to visit lower values first within
-each physical training file. Equal-valued samples are reshuffled each epoch.
-Validation retains its usual order.
+Set `curriculum.column` on the phase to visit lower values first within each
+training file. Equal-valued samples are reshuffled each epoch. For folders,
+`file_order: shuffled` (the default) reshuffles file blocks each epoch and
+`file_order: name` keeps lexicographic path order. Without a curriculum,
+eager `shuffled` loading keeps the ordinary global sample shuffle.
+
+Indexed datasets use chunks of up to 256 stored windows in index order,
+even when all rows come from one file. Each rank receives its chunks before
+ordering them. `file_order: name` preserves their index order and
+`file_order: shuffled` reshuffles them each epoch. Curriculum sorting applies
+to the samples expanded from each chunk, so values can decrease at a chunk
+boundary. Validation retains its usual order.
 
 ```yaml
 run:
@@ -877,8 +885,11 @@ For BERT validation, set `phases.<name>.learning.objective.evaluation_mask_seed`
 to an integer from 0 through 4294967295 to choose an independent masking seed.
 The default mask seed is `0`. Use `run` to derive
 the masks from the phase seed, including when `run.reproducibility.seed` is
-`random`. Each validation batch adds offsets for its phase, epoch, and batch
-index. BERT evaluation recomputes its previous-input baseline from the corrupted inputs on the same selected positions. Training masks use the training random stream.
+`random`. Rank zero uses the configured seed. Other ranks derive their own
+seeds from it. Each validation batch adds offsets for its phase, epoch, and
+batch index. BERT evaluation recomputes its previous-input baseline from the
+corrupted inputs on the same selected positions. Training masks use the
+checkpointed training random stream, with independent draws per rank.
 
 Frozen normalization is an interface input contract or inherited artifact fact.
 To extend a completed run, append uniquely named phases to `plan` in the

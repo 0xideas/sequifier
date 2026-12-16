@@ -16,6 +16,7 @@ from sequifier.helpers import construct_index_maps
 from sequifier.io.tensors import gather_tensor
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
+from sequifier.runtime.random_streams import rank_seed
 from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
 from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics import class_shares
@@ -248,6 +249,7 @@ class EvaluationService:
                     mask_seed = bert.evaluation_mask_seed if bert is not None else 0
                     if mask_seed == "run":
                         mask_seed = phase.seed
+                    mask_seed = rank_seed(mask_seed, context.rank)
                     for batch_index, runtime_batch in enumerate(
                         source.iter_batches("validation")
                     ):

@@ -5,6 +5,7 @@ from itertools import islice
 from pathlib import Path
 
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.actions import validate_episode_actions
 from sequifier.io.sequence import register_sequence_name, seed_metadata
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
@@ -104,6 +105,7 @@ def build_import(config):
     def tables(entries):
         for index, reference in entries:
             episode = reference.load()
+            validate_episode_actions(episode, policy)
             seq = episode.sequence_id if episode.sequence_id is not None else index
             register_sequence_name(names, seq, episode.episode_id)
             # Canonical tables start at zero even when importing a later split.

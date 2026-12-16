@@ -56,6 +56,7 @@ def _history_contract(config, interface_name):
         else None,
         "preconditioning_image_encoder": interface.preconditioning_image_encoder,
         "normalize_real_columns": interface.normalize_real_columns,
+        **execution.interface_storage[interface_name].raw_input_contract(columns),
         "special_token_ids": interface.special_token_ids,
         "input_metadata": {
             column: {

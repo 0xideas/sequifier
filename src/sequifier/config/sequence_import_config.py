@@ -201,8 +201,6 @@ class PreparePolicyConfig(
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
     normalize_on_all_data: bool = False
 
-    normalize_real_columns: bool = True
-    metadata_config_path: str | None = None
     mask_column: str | None = Field(default=None, min_length=1)
     indexed_passthrough: list[str] = Field(default_factory=list)
 

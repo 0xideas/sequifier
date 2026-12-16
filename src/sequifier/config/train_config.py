@@ -350,10 +350,6 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             raise ValueError(
                 f"{phase.name}: autoregressive generation requires a causal objective and target_offset=1"
             )
-        if stage_objective.name == "policy":
-            stage_objective.validate_window_view(
-                settings.context_length, settings.target_offset
-            )
         if stage_objective.uses_causal_attention and settings.attention != "causal":
             task = (
                 "forward prediction"
@@ -372,6 +368,7 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             raise ValueError(
                 f"{phase.name}: BERT training requires learning.objective masking settings"
             )
+        stage_objective.validate_window_view(context_length, settings.target_offset)
 
     for name, interface in model.interfaces.items():
         if interface.decoder.support_length > context_length:

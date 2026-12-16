@@ -7,6 +7,7 @@ import torch
 
 from sequifier.io.image_feature_cache import IMAGE_CACHE_PREFIX
 from sequifier.io.preprocessing import denormalize_values, normalize_input_values
+from sequifier.runtime.random_streams import training_generator
 
 
 def augments_teacher_prefix(config, layout):
@@ -23,7 +24,9 @@ def sample_lookback(config):
     if config is None or config.lookback is None:
         return None
     spec = config.lookback
-    steps = torch.randint(spec.min_steps, spec.max_steps + 1, ()).item()
+    steps = torch.randint(
+        spec.min_steps, spec.max_steps + 1, (), generator=training_generator("cpu")
+    ).item()
     return spec, steps
 
 
@@ -82,11 +85,14 @@ def noisy_features(features, metadata, config, step, *, observation_columns=None
     if "bert_mask" in metadata:
         valid = valid & ~metadata["bert_mask"]
     result = dict(features)
+    generator = training_generator(valid.device)
     for name in spec.columns:
         value = features.get(name)
         if value is None or not value.is_floating_point() or value.shape != valid.shape:
             raise ValueError(f"noise requires a real temporal column: {name}")
-        delta = torch.empty_like(value).uniform_(-amplitude, amplitude)
+        delta = torch.empty_like(value).uniform_(
+            -amplitude, amplitude, generator=generator
+        )
         selected = _visible(valid, metadata, name, observation_columns)
         result[name] = torch.where(selected, value + delta, value)
     return result

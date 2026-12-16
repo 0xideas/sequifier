@@ -9,6 +9,7 @@ from torch import Tensor
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.io.tensors import gather_tensor
+from sequifier.runtime.random_streams import training_generator
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
@@ -492,11 +493,11 @@ def apply_bert_masking(
                 f"expected {expected}"
             )
 
-    generator: Optional[torch.Generator] = None
-    if eval_seed is not None:
-        seeded_generator = torch.Generator(device=device)
-        seeded_generator.manual_seed(eval_seed)
-        generator = seeded_generator
+    generator = (
+        training_generator(device)
+        if eval_seed is None
+        else torch.Generator(device=device).manual_seed(eval_seed)
+    )
 
     bert_spec = config.learning.bert_spec
     if bert_spec is None:

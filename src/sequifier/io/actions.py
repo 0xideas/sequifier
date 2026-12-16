@@ -51,6 +51,16 @@ def encode_action(value, config):
     return result
 
 
+def validate_episode_actions(episode, config):
+    """Check all recorded actions, including any history preceding the first row."""
+    for frame in episode.context:
+        if frame.previous_action is not None:
+            encode_action(frame.previous_action, config)
+    for action in episode.incoming_actions:
+        if action is not None:
+            encode_action(action, config)
+
+
 def action_device(device: str | torch.device, *, real: bool) -> torch.device:
     """Keep entire joint decisions together wherever FP64 replay is supported."""
     target = torch.device(device)

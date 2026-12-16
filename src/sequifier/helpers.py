@@ -619,6 +619,13 @@ def try_catch_excess_keys(
         raise e
 
 
+class _CategoryLabels(dict[int, str | int]):
+    """Sparse vocabularies can predict IDs without a fitted label."""
+
+    def __missing__(self, token: int) -> str:
+        return "other"
+
+
 @beartype
 def construct_index_maps(
     id_maps: Optional[dict[str, dict[Union[str, int], int]]],
@@ -631,7 +638,7 @@ def construct_index_maps(
         if id_maps is None:
             raise ValueError("id_maps cannot be None when decode_categories is True")
         for target_column in target_columns_index_map:
-            map_ = {v: k for k, v in id_maps[target_column].items()}
+            map_ = _CategoryLabels((v, k) for k, v in id_maps[target_column].items())
             val = next(iter(map_.values()))
             if not isinstance(val, (str, int)):
                 raise TypeError(

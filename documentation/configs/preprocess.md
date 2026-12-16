@@ -113,27 +113,32 @@ preprocessing config. Timed media filenames use one of these patterns for every
 sequence ID in a view:
 
 - Videos: `{sequence_id}-{time}` (one video per sequence). The filename gives
-  the first frame's time; subsequent frame times come from video presentation
-  timestamps.
+  the first frame's time. Subsequent frame times come from video presentation
+  timestamps, or the average frame rate if any timestamps are missing.
 - Images with a known interval: frame zero is
   `{sequence_id}-0-{time}-{frame_interval_ms}`; later frames are
   `{sequence_id}-{frame_index}`. The positive interval is in milliseconds.
 - Images with every frame timestamped:
   `{sequence_id}-{frame_index}-{time}` for all frames.
 
-`time` is either `HHmmssSSS` (relative time) or `yyyyMMddHHmmssSSS`
-(absolute time). The time column must use the same kind of value for all rows:
-relative `HHmmssSSS` or absolute timestamps with millisecond precision, including
-the 17-digit filename format. A `Date` value represents midnight on that date;
-date-only ISO strings use the same convention. Relative media and item times start at
-`000000000` for every sequence. Absolute values are compared as written; users
-must keep their inputs consistent. Sequifier performs no timezone conversion.
+In filenames, `time` is either `HHmmssSSS` (relative time) or
+`yyyyMMddHHmmssSSS` (absolute time). All rows in the time column must use the
+same time representation as the media. Relative times use `HHmmssSSS` and
+start at `000000000` for every sequence. Absolute times accept the 17-digit
+filename format, `Datetime` values and ISO timestamps with 3 to 6 fractional
+digits. A `Date` value or date-only ISO string represents midnight on that
+date. Sequifier compares absolute values as written without timezone conversion.
 Filename modes and time representations must be uniform across sequence IDs in
 each view. Timed views require a positive per-view `max_frames_per_item` and do
 not use `alignment` to determine frame counts.
 If `max_frames_per_item` is set, it must be at least
 `ceil(alignment.frames / alignment.items)`; untimed views otherwise lose frames.
 Leave `alignment` at its default for timed views.
+
+Sequifier orders frames and items in microseconds, rounding fractional video
+frame times up to the next microsecond. At 30 fps the second frame becomes
+available 33,334 microseconds after the first. An item at 33 milliseconds
+still uses the first frame.
 
 At each item, images since the previous item time (including images exactly at
 the current item time) are pooled. If more than `max_frames_per_item` arrived,
@@ -170,7 +175,9 @@ timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
 temporary indexed cache of transformed frames. Older metadata without video
-indexes remains readable through a worker-local scan.
+indexes remains readable through a worker-local scan. Rerun preprocessing
+for timed videos prepared with millisecond indexes to regenerate the frame
+times or embedded frames.
 
 ### 2\. Column Selection & Filtering
 
@@ -183,7 +190,7 @@ indexes remains readable through a worker-local scan.
 | `cardinality_config` | `dict[str, object]` | No | `{}` | Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See [Categorical cardinality and hashing](#4-categorical-cardinality-and-hashing). |
 | `discretization_config` | `dict[str, object]` | No | `{}` | Convert numeric features into categorical bins using [fixed thresholds](#discretizing-numeric-features). |
 | `column_data_types` | `dict[str, str]` | No | `null` | Optional output dtype map for processed columns, such as `Float32`, `Float64`, `Int32`, or `Int64`. For categorical features the integer width applies to the encoded IDs. A `Date` or `Datetime` dtype is accepted for a `time_alignment_column` or a `value_cutoff` column excluded from the output. Omit the dtype for a retained timestamp so preprocessing can infer it. Temporal and static feature overrides can be specified independently. Unspecified columns retain their inferred type. Names such as `float64` and `Float64` are equivalent. Parquet uses one unified sequence dtype. `pt` writes each variable to its configured tensor dtype. |
-| `normalize_real_columns` | `bool` | No | `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
+| `normalize_real_columns` | `bool` | No | Fitted setting or `true` | If `true`, Z-score normalizes real-valued columns. Set to `false` to preserve their original values. Statistics are still recorded in metadata. |
 | `normalize_on_all_data` | `bool` | No | `false` | If `false`, numeric statistics and dynamic categorical vocabularies are fitted only on split 0; values seen only in later splits map to `[other]` or a configured hash bucket. Set to `true` to fit on all splits. |
 | `max_rows` | `int` | No | `null` | Limits processing to the first N rows. Useful for rapid debugging. |
 | `metadata_config_path` | `Optional[str]` | No | `null` | Use a preexisting metadata config for tokenizing discrete columns and, when enabled, standardizing real-valued columns. |
@@ -201,6 +208,11 @@ For real features, Sequifier fits statistics and applies normalization in
 `Float64` before casting the result to the configured output dtype. This
 preserves small differences around a large mean, such as seconds between
 timestamps stored as numeric features.
+
+With `metadata_config_path`, omitting `normalize_real_columns` retains the fitted
+setting. An explicit `true` or `false` overrides it while reusing the fitted
+statistics. This applies to materialized windows, indexed datasets, depth
+features and policy preparation. New fits default to `true`.
 
 With `metadata_config_path`, files and folders can use a subset of the fitted
 features. Set `selected_columns` for temporal features and
@@ -525,7 +537,10 @@ By default, Sequifier dynamically builds ID maps from the data found in the inpu
 To use a static vocabulary:
 1. Create a folder `configs/id_maps/` in your project root.
 2. Add JSON files named `{COLUMN_NAME}.json` and list the desired columns in `use_precomputed_maps`.
-3. The format must be a dictionary mapping ordinary data values to integers **starting at 3**. Reserved labels may be included only with their fixed IDs.
+3. Map ordinary data values to distinct integers **at least 3**. Reserved labels may be included only with their fixed IDs.
+
+IDs may have gaps. The decoder can predict those IDs. A decoded forecast
+reports them as `other`, separate from the reserved token `[other]`.
 
 > **Reserved Indices:**
 > * **0**: Reserved for `[unknown]` (padding/missing).
@@ -780,13 +795,10 @@ The policy binding defines the action and feedback vocabularies.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
-policy training. Assignment uses sequence IDs. For raw tables it keeps matching recorded rows
-(including item positions and selected static values) and explicit collection groups
-together, including transitive matches. When preprocessing uses external images or
-videos, a content match also requires identical file bytes and frame timing.
-Identity fields and `__collection` are excluded from the content comparison.
-Given the same records, eligible IDs, fractions and seed, each mode fits its features
-on the same training sequences. Give differently annotated copies of the same policy demonstration a common `groupId` to keep them together after policy feature selection. Use `within_sequence` for fractional temporal
+policy training. Assignment uses sequence IDs and any declared `groupId` values.
+Identical observations or media do not link different sequences. Give copies
+of the same demonstration a common `groupId` to keep them in one split.
+Use `within_sequence` for fractional temporal
 ranges or `value_cutoff` with a monotonic source column as `split_column`.
 For example, set `split_column: tick` and declare only `obs` as a policy
 observation to split by time while fitting only `obs`.

@@ -6,7 +6,7 @@ import math
 import time
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -400,7 +400,7 @@ class TrainingEngine:
         current_batches_total = 1
 
         def run_phase(transition):
-            nonlocal access, pending, last_identity
+            nonlocal access, pending, last_identity, committing
             nonlocal boundary, boundary_identity
             nonlocal current_epoch, current_batch, current_batches_total
             nonlocal stop_requested, completion_reason
@@ -450,6 +450,9 @@ class TrainingEngine:
             run.dependencies.revalidate()
             run.metrics.set_phase(phase)
             if phase_index != state.phase_index:
+                # The previous commit remains authoritative until the handoff,
+                # incoming optimizer and new loaders form one recovery point.
+                committing = True
                 previous = transition.previous
                 if previous.handoff == "best":
                     selected = run.distributed.broadcast(state.selection.weights)
@@ -471,26 +474,6 @@ class TrainingEngine:
                 if run.optimization_phase_index == phase_index
                 else run.dataset_factory(phase)
             )
-            if (
-                phase.evaluation
-                and phase.evaluation.before_phase
-                and phase_index not in state.initial_evaluated_phases
-            ):
-                self._evaluate(
-                    run,
-                    phase,
-                    datasets,
-                    self._evaluation_context(
-                        run,
-                        kind="initial",
-                        phase_index=phase_index,
-                        phase_epoch=0,
-                        epoch=state.epoch,
-                        batch=0,
-                        batches_total=1,
-                    ),
-                )
-                state.initial_evaluated_phases.append(phase_index)
             sources = [
                 build_source_runtime(source, datasets, phase)
                 for source in phase.sources
@@ -530,6 +513,27 @@ class TrainingEngine:
                     run.optimization.optimizer.zero_grad(set_to_none=True)
                     boundary = capture_runtime_boundary(run)
                     boundary_identity = last_identity
+                    committing = False
+                if (
+                    phase.evaluation
+                    and phase.evaluation.before_phase
+                    and phase_index not in state.initial_evaluated_phases
+                ):
+                    self._evaluate(
+                        run,
+                        phase,
+                        datasets,
+                        self._evaluation_context(
+                            run,
+                            kind="initial",
+                            phase_index=phase_index,
+                            phase_epoch=0,
+                            epoch=current_epoch - 1,
+                            batch=0,
+                            batches_total=1,
+                        ),
+                    )
+                    state.initial_evaluated_phases.append(phase_index)
                 run.callable_network.train()
                 current_batches_total = sum(source.num_batches() for source in sources)
                 epoch_start = (phase_epoch - 1) * current_batches_total
@@ -764,6 +768,12 @@ class TrainingEngine:
                         evaluation.sources[monitor.source].total_loss
                         if monitor is not None and monitor.source in evaluation.sources
                         else None
+                    )
+                    boundary = replace(
+                        boundary,
+                        optimization_state=run.optimization.capture_boundary_state(
+                            include_groups=True
+                        ),
                     )
                     run.optimization.step_scheduler(metric)
                 state.iterator_positions = {}

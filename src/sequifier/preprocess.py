@@ -938,8 +938,9 @@ class Preprocessor:
                 config, frozen["column_data_types"], indexed=output.indexed
             )
             frozen = {**frozen, "column_data_types": types}
-            if output.indexed:
-                self.normalize_real_columns = frozen["normalize_real_columns"]
+            self.normalize_real_columns = config.resolve_normalization(
+                frozen["normalize_real_columns"]
+            )
         self._frozen_metadata = frozen
         self.csv_schema = csv_label_schema(
             (frozen or {}).get("categorical_label_types", {}),
