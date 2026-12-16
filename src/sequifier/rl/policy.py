@@ -247,11 +247,14 @@ class Policy(ExecutablePolicy):
     ):
         distribution = self.distribution(inputs, positions=positions)
         if actions is None:
-            selection = distribution.select_and_score(deterministic, generator)
-            record, score = selection.actions, selection.log_prob
-        else:
-            record, score = {}, distribution.log_prob(actions)
-        return record, score, distribution.entropy(generator) if entropy else None
+            selection = distribution.select_and_score(
+                deterministic, generator, entropy=entropy
+            )
+            return selection.actions, selection.log_prob, selection.entropy
+        score, estimate = distribution.score_actions(
+            actions, entropy=entropy, generator=generator
+        )
+        return {}, score, estimate
 
     def act(self, inputs: SequifierInputs, *, deterministic: bool, generator):
         record, score, _ = self.action_scores(

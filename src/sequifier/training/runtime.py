@@ -34,6 +34,7 @@ from sequifier.model.network import ComposableTransformerNetwork, GenerationRequ
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.objectives import CausalObjective, Objective, create_objective
 from sequifier.training.criteria import unreduced_criterion
+from sequifier.training.loss_plan import LossPlan
 from sequifier.training.plan import (
     CompiledSupervisedPhase,
     PhaseLoading,
@@ -279,6 +280,7 @@ class DatasetRuntime:
     generation: GenerationRequest | None = None
     horizontal_tokens_per_sample: int = 0
     metrics: DatasetMetrics = field(default_factory=DatasetMetrics)
+    loss_plan: LossPlan | None = field(default=None, init=False, repr=False)
 
 
 class DatasetRuntimeRegistry:

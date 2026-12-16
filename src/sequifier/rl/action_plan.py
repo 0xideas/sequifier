@@ -151,6 +151,17 @@ class ActionExecutionPlan:
             and all(actions[name] == first for name in self.order)
             else None
         )
+        # A recorded prefix must be validated before the next field consumes it.
+        # Independent categoricals can instead share a likelihood calculation,
+        # even when their decoder vocabularies differ.
+        categories = {}
+        if not self.has_autoregression:
+            for name, field in self.fields.items():
+                if field.support and not field.activity:
+                    categories.setdefault(len(field.support), []).append(name)
+        self.categorical_groups = tuple(
+            tuple(names) for names in categories.values() if len(names) > 1
+        )
         self._indices = {}
 
     def _action_groups(self, actor, horizontal):

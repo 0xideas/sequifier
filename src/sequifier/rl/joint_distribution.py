@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from sequifier.io.actions import stack_action_fields
+from sequifier.io.actions import real_action_dtype, stack_action_fields
 from sequifier.io.preprocessing import denormalize_values
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
@@ -19,6 +19,7 @@ class ScoredSelection:
     log_prob: Tensor
     probabilities: dict[str, Tensor]
     _plan: ActionExecutionPlan
+    entropy: Tensor | None
 
     @property
     def actions(self) -> dict[str, Tensor]:
@@ -130,20 +131,23 @@ class JointActionDistribution:
             positions=positions,
         )
 
+    def _outputs(self, decision, context, group=0):
+        return self.plan.outputs(
+            self.decoder,
+            context,
+            self.valid,
+            self.statistics,
+            decision,
+            self.support,
+            group=group,
+        )
+
     def field_distributions(self, decision: ActionDecision, *, categorical_only=False):
         # A fresh prefix for every sample or replay. Selection fills in decision
         # as we yield fields; replay supplies the complete recorded action.
         state, context = self.group_state, self.context
         for group in range(len(self.plan.groups)):
-            for name, output in self.plan.outputs(
-                self.decoder,
-                context,
-                self.valid,
-                self.statistics,
-                decision,
-                self.support,
-                group=group,
-            ):
+            for name, output in self._outputs(decision, context, group):
                 if not categorical_only or name in self.support:
                     yield name, self._field(name, output)
             if group < len(self.plan.feedback):
@@ -186,9 +190,47 @@ class JointActionDistribution:
             active = matches if active is None else active & matches
         return active
 
+    def _selection_fields(self, decision, batches, deterministic):
+        if not self.plan.categorical_groups:
+            for name, distribution in self.field_distributions(decision):
+                batches.append(((name,), distribution))
+                yield name, distribution
+            return
+
+        # Only the random draws must follow policy order. Compute modes or
+        # probabilities together, then draw from each field's view in turn.
+        fields = {}
+        for names, distribution in self._scoring_distributions(
+            decision, self.plan.order
+        ):
+            batches.append((names, distribution))
+            if len(names) == 1:
+                fields[names[0]] = distribution
+            else:
+                assert isinstance(distribution, CategoricalActionDistribution)
+                values = (
+                    distribution.mode()
+                    if deterministic
+                    else distribution.distribution.probs
+                )
+                fields.update(zip(names, values.unbind(1), strict=True))
+        for name in self.plan.order:
+            yield name, fields[name]
+
     def _select(self, deterministic, generator):
-        decision, fields = ActionDecision(), {}
-        for name, distribution in self.field_distributions(decision):
+        decision, batches = ActionDecision(), []
+        for name, distribution in self._selection_fields(
+            decision, batches, deterministic
+        ):
+            if isinstance(distribution, Tensor):
+                decision.values[name] = (
+                    distribution
+                    if deterministic
+                    else CategoricalActionDistribution.sample_probabilities(
+                        distribution, generator
+                    )
+                )
+                continue
             value = (
                 distribution.mode() if deterministic else distribution.sample(generator)
             )
@@ -210,8 +252,7 @@ class JointActionDistribution:
                     if deterministic
                     else distribution.sampled_component
                 )
-            fields[name] = distribution, active
-        return decision, fields
+        return decision, batches
 
     def select_decision(self, deterministic, generator) -> ActionDecision:
         # Validate independent coordinates together. Sampling retains its field
@@ -247,15 +288,19 @@ class JointActionDistribution:
         return self.plan.to_record(self.select_decision(deterministic, generator))
 
     def select_and_score(
-        self, deterministic, generator, *, include_probabilities=False
+        self, deterministic, generator, *, include_probabilities=False, entropy=False
     ):
         """Score the selected action with the distributions used to select it."""
-        decision, fields = self._select(deterministic, generator)
+        decision, batches = self._select(deterministic, generator)
+        score, estimate = self._score(decision, batches, entropy, generator)
         return ScoredSelection(
             decision,
-            self._score(decision, fields.items()),
-            self.field_probabilities(fields) if include_probabilities else {},
+            score,
+            self.field_probabilities(decision, batches)
+            if include_probabilities
+            else {},
             self.plan,
+            estimate,
         )
 
     def sample(self, generator=None):
@@ -263,19 +308,6 @@ class JointActionDistribution:
 
     def mode(self):
         return self.select(True, None)
-
-    def _score(self, decision: ActionDecision, fields, details=None):
-        score = self.context.new_zeros(
-            self.batch,
-            dtype=torch.float32 if self.context.device.type == "mps" else torch.float64,
-        )
-        for name, (distribution, active) in fields:
-            part = self.field_log_prob(name, distribution, decision, active)
-            if details is not None:
-                mode = distribution.mode() if name in self.support else None
-                details[name] = (part, mode)
-            score = score + part
-        return score.float()
 
     def field_log_prob(self, name, distribution, decision, active, valid=None):
         field = self.plan.fields[name]
@@ -297,10 +329,9 @@ class JointActionDistribution:
 
     @staticmethod
     def _masked_log_prob(distribution, value, latent, component, active, padded):
-        if active is not None:
-            value = torch.where(active, value, distribution.mode().detach())
         if isinstance(distribution, RealPredictionDistribution):
             if active is not None:
+                value = torch.where(active, value, distribution.mode().detach())
                 if padded and latent is None:
                     latent = torch.full_like(value, torch.nan)
                 if latent is not None:
@@ -309,6 +340,8 @@ class JointActionDistribution:
                     component = torch.where(active, component, -1)
             log_prob = distribution.log_prob(value, latent=latent, component=component)
         else:
+            if active is not None:
+                value = value.masked_fill(~active, 0)
             log_prob = distribution.log_prob(value)
         return log_prob if active is None else torch.where(active, log_prob, 0.0)
 
@@ -322,16 +355,8 @@ class JointActionDistribution:
         raise ValueError("joint likelihood requires named action fields")
 
     def _shared_real_distribution(self, decision, field, names):
-        outputs = self.plan.outputs(
-            self.decoder,
-            self.context,
-            self.valid,
-            self.statistics,
-            decision,
-            self.support,
-        )
         locations = {}
-        for name, output in outputs:
+        for name, output in self._outputs(decision, self.context):
             output = self.decoder.resolve_target(name, output)
             locations[name] = self._real_location(name, output, field)
         if field.scale == "model":
@@ -351,9 +376,24 @@ class JointActionDistribution:
             validate=self.validate,
         )
 
-    def _shared_real_parts(self, decision, field, names, valid=None):
-        distribution = self._shared_real_distribution(decision, field, names)
+    def _batch_log_probs(self, decision, distribution, names, valid):
+        if len(names) == 1:
+            name = names[0]
+            return self.field_log_prob(
+                name,
+                distribution,
+                decision,
+                self.active_mask(name, decision),
+                valid.squeeze(-1) if valid is not None else None,
+            ).unsqueeze(-1)
         values = stack_action_fields(decision.values, names)
+        if isinstance(distribution, CategoricalActionDistribution):
+            # Stacking mixed integer types would silently promote malformed IDs.
+            if any(decision.values[name].dtype != torch.int64 for name in names):
+                raise ValueError("categorical action IDs must be int64")
+            return self._masked_log_prob(
+                distribution, values, None, None, valid, valid is not None
+            )
         latents = (
             stack_action_fields(decision.latents, names) if decision.latents else None
         )
@@ -372,27 +412,67 @@ class JointActionDistribution:
                 return None
         return self.plan.shared_real_field
 
-    def horizon_log_probs(self, decision, names, valid):
-        """Score padded actions, respecting conditional and autoregressive order."""
+    def _scoring_distributions(self, decision, names):
+        """Group independent fields, leaving conditional prefixes in execution order."""
         field = self._shared_field(decision)
         if field is not None:
-            return self._shared_real_parts(decision, field, names, valid), {}
+            yield names, self._shared_real_distribution(decision, field, names)
+            return
+        if not self.plan.categorical_groups:
+            for name, distribution in self.field_distributions(decision):
+                yield (name,), distribution
+            return
 
-        masks = dict(zip(names, valid.unbind(-1), strict=True))
-        parts, modes = {}, {}
-        for name, distribution in self.field_distributions(decision):
-            parts[name] = self.field_log_prob(
-                name,
-                distribution,
-                decision,
-                self.active_mask(name, decision),
-                masks[name],
-            )
-            if name in self.support:
-                modes[name] = distribution.mode()
-        return stack_action_fields(parts, names), modes
+        outputs = dict(self._outputs(decision, self.context))
+        for group in self.plan.categorical_groups:
+            logits = [
+                self.decoder.resolve_target(name, outputs.pop(name)).index_select(
+                    -1, self.support[name]
+                )
+                for name in group
+            ]
+            packed = torch.stack(logits, dim=1)
+            yield group, CategoricalActionDistribution(packed, validate=self.validate)
+        for name, output in outputs.items():
+            yield (name,), self._field(name, output)
+
+    def _parts(self, decision, batches, names, *, valid=None, modes=None):
+        parts = {}
+        masks = None
+        for group, distribution in batches:
+            if (
+                isinstance(distribution, CategoricalActionDistribution)
+                and modes is not None
+            ):
+                values = distribution.mode().reshape(self.batch, len(group))
+                modes.update(zip(group, values.unbind(-1), strict=True))
+            if group == names:
+                return self._batch_log_probs(decision, distribution, group, valid)
+            mask = None
+            if valid is not None:
+                if masks is None:
+                    masks = dict(zip(names, valid.unbind(-1), strict=True))
+                mask = (
+                    masks[group[0]].unsqueeze(-1)
+                    if len(group) == 1
+                    else stack_action_fields(masks, group)
+                )
+            scores = self._batch_log_probs(decision, distribution, group, mask)
+            parts.update(zip(group, scores.unbind(-1), strict=True))
+        return stack_action_fields(parts, names)
+
+    def horizon_log_probs(self, decision, names, valid):
+        """Score padded actions, respecting conditional and autoregressive order."""
+        modes = {}
+        batches = self._scoring_distributions(decision, names)
+        parts = self._parts(decision, batches, names, valid=valid, modes=modes)
+        return parts, modes
 
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor], *, details=None):
+        return self.score_actions(actions, details=details)[0]
+
+    def score_actions(self, actions, *, details=None, entropy=False, generator=None):
+        """Replay a recorded decision and reuse its distributions for exact entropy."""
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
             raise ValueError("joint likelihood requires every action field")
@@ -401,67 +481,74 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
-        field = self._shared_field(decision)
-        if field is not None:
-            names = self.plan.order
-            parts = self._shared_real_parts(decision, field, names)
-            if details is not None:
-                details.update(
-                    (name, (part, None))
-                    for name, part in zip(names, parts.unbind(-1), strict=True)
-                )
-            return parts.sum(-1).float()
-        # Validate each recorded value before it enters the next group's input.
-        fields = (
-            (name, (distribution, self.active_mask(name, decision)))
-            for name, distribution in self.field_distributions(decision)
-        )
-        return self._score(decision, fields, details)
+        batches = self._scoring_distributions(decision, self.plan.order)
+        return self._score(decision, batches, entropy, generator, details)
 
-    def field_probabilities(self, fields):
+    def _score(self, decision, batches, entropy, generator, details=None):
+        if entropy and self.entropy_is_exact:
+            batches = tuple(batches)
+        names = self.plan.order
+        modes = {} if details is not None else None
+        parts = self._parts(decision, batches, names, modes=modes)
+        if details is not None and modes is not None:
+            details.update(
+                (name, (part, modes.get(name)))
+                for name, part in zip(names, parts.unbind(-1), strict=True)
+            )
+        estimate = None
+        if entropy:
+            estimate = (
+                self._exact_entropy(batches)
+                if self.entropy_is_exact
+                else self.entropy(generator)
+            )
+        score = parts.sum(-1, dtype=real_action_dtype(self.context.device)).float()
+        return score, estimate
+
+    def field_probabilities(self, decision, batches):
         result = {}
-        for name in self.plan.action_names:
-            if name not in fields:
+        for names, distribution in batches:
+            if not isinstance(distribution, CategoricalActionDistribution):
                 continue
-            distribution, active = fields[name]
-            if isinstance(distribution, CategoricalActionDistribution):
-                probabilities = distribution.distribution.probs
-                if active is not None:
-                    point = torch.zeros_like(probabilities)
-                    point[:, self.plan.fields[name].inactive] = 1
-                    probabilities = torch.where(active[:, None], probabilities, point)
-                result[name] = probabilities
-        return result
+            probabilities = distribution.distribution.probs
+            if len(names) > 1:
+                result.update(zip(names, probabilities.unbind(1), strict=True))
+                continue
+            name = names[0]
+            active = self.active_mask(name, decision)
+            if active is not None:
+                point = torch.zeros_like(probabilities)
+                point[:, self.plan.fields[name].inactive] = 1
+                probabilities = torch.where(active[:, None], probabilities, point)
+            result[name] = probabilities
+        return {name: result[name] for name in self.plan.action_names if name in result}
 
     def categorical_probabilities(self, actions):
         """Per-field conditional probabilities at the supplied action prefix."""
         decision = self._decision(actions)
-        return self.field_probabilities(
-            {
-                name: (distribution, self.active_mask(name, decision))
-                for name, distribution in self.field_distributions(
-                    decision, categorical_only=True
-                )
-            }
+        batches = (
+            ((name,), distribution)
+            for name, distribution in self.field_distributions(
+                decision, categorical_only=True
+            )
         )
+        return self.field_probabilities(decision, batches)
 
     @property
     def entropy_is_exact(self):
         return self.plan.entropy_is_exact
 
+    def _exact_entropy(self, batches):
+        terms = [
+            distribution.entropy().reshape(self.batch, len(names))
+            for names, distribution in batches
+        ]
+        return torch.cat(terms, -1).sum(-1).float()
+
     def entropy(self, generator=None):
         if self.entropy_is_exact:
-            return (
-                torch.stack(
-                    [
-                        distribution.entropy()
-                        for _, distribution in self.field_distributions(
-                            ActionDecision()
-                        )
-                    ]
-                )
-                .sum(dim=0)
-                .float()
+            return self._exact_entropy(
+                self._scoring_distributions(ActionDecision(), self.plan.order)
             )
         # Sampled actions are detached. The score-function surrogate includes
         # the likelihood of the sampled prefixes.

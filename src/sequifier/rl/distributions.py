@@ -43,7 +43,11 @@ class CategoricalActionDistribution:
         | None = None,
     ) -> Tensor:
         """Keep probability computation batched, with optional per-row RNGs."""
-        probabilities = self.distribution.probs
+        return self.sample_probabilities(self.distribution.probs, generator)
+
+    @staticmethod
+    def sample_probabilities(probabilities: Tensor, generator) -> Tensor:
+        """Draw from a single field, including a view of batched probabilities."""
         if isinstance(generator, (list, tuple)):
             if len(generator) != probabilities.shape[0]:
                 raise ValueError("one action RNG is required per leading batch row")
@@ -84,7 +88,7 @@ class CategoricalActionDistribution:
             raise ValueError(
                 "categorical action IDs must be int64 and match the logits batch shape"
             )
-        if (actions < 0).any() or (actions >= self.logits.shape[-1]).any():
+        if ((actions < 0) | (actions >= self.logits.shape[-1])).any():
             raise ValueError("categorical action ID is out of range")
         return self.distribution.log_prob(actions)
 
