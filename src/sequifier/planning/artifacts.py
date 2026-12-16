@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from functools import cached_property
 from importlib.metadata import version
 from pathlib import Path
+from reprlib import Repr
+
+from sequifier.diagnostics import InputError
+from sequifier.diagnostics import brief as brief
+
+_display = Repr()
+_display.maxstring = 160
 
 RECEIPT_FORMAT = "sequifier.stage-receipt/v3"
 TRAINING_RECEIPT_FORMAT = "sequifier.stage-receipt/v4"
@@ -145,32 +152,86 @@ class ProjectFiles:
         return entries
 
 
-def matches(saved, current, *, strict=None):
-    if not saved or not current or saved["kind"] != current["kind"]:
-        return False
+def _input_change(saved, current, strict):
+    if not current:
+        return "Missing"
+    if not saved:
+        return "Added"
+    if saved["kind"] != current["kind"]:
+        return f"{saved['kind']} became {current['kind']}"
     if strict is None:
         strict = comparison.get().strict
     if not strict or current["kind"] == "directory":
-        return True
+        return None
+    if saved["size"] != current["size"]:
+        return "Size changed"
     precision = max(saved["precision_ns"], current["precision_ns"])
-    if (
-        saved["size"] != current["size"]
-        or saved["mtime_ns"] // precision != current["mtime_ns"] // precision
-    ):
-        return False
+    if saved["mtime_ns"] // precision != current["mtime_ns"] // precision:
+        return "Modification time changed"
     comparable = (
         saved["workspace"] == current["workspace"]
         and saved["local"][0] == current["local"][0]
     )
-    return not comparable or saved["local"] == current["local"]
+    if comparable and saved["local"] != current["local"]:
+        return "Local file identity or status changed"
+    return None
+
+
+def matches(saved, current, *, strict=None):
+    return _input_change(saved, current, strict) is None
+
+
+def _input_changes(previous, current, strict):
+    for name in sorted(previous.keys() | current.keys()):
+        if name not in current:
+            yield name, "No longer listed"
+        elif reason := _input_change(previous.get(name), current[name], strict):
+            yield name, reason
 
 
 def differences(previous, current, *, strict=None):
-    return [
-        name
-        for name in sorted(previous.keys() | current.keys())
-        if not matches(previous.get(name), current.get(name), strict=strict)
-    ]
+    return [name for name, _ in _input_changes(previous, current, strict)]
+
+
+def _path_summary(names):
+    """Factor out repeated absolute directories without resolving filesystem paths."""
+    if len(names) == 1 or not all(os.path.isabs(name) for name in names):
+        return None, brief(names)
+    try:
+        root = Path(os.path.commonpath([os.path.dirname(name) for name in names]))
+        sample = brief(names, render=lambda name: str(Path(name).relative_to(root)))
+    except ValueError:  # Paths may span Windows drives.
+        return None, brief(names)
+    return root, sample
+
+
+def require_same_inputs(previous, current, message, *, strict=None):
+    """Report changed dependencies without printing the entire input inventory."""
+    groups = {}
+    for name, reason in _input_changes(previous, current, strict):
+        groups.setdefault(reason, []).append(name)
+    if not groups:
+        return
+
+    lines = [f"{message} (previous: {len(previous)}, current: {len(current)})"]
+    roots = {}
+    for reason, names in groups.items():
+        root, sample = _path_summary(names)
+        if root:
+            roots[reason] = root
+        location = f" under {root}" if root else ""
+        lines.append(f"  {reason} ({len(names)}){location}: {sample}")
+
+    old_root = roots.get("No longer listed")
+    new_root = roots.get("Added")
+    if old_root and new_root and old_root != new_root:
+        removed, added = groups["No longer listed"], groups["Added"]
+        if len(removed) == len(added) and all(
+            Path(old).relative_to(old_root) == Path(new).relative_to(new_root)
+            for old, new in zip(removed, added)
+        ):
+            lines.append("  Relative paths match. Check whether the dataset moved.")
+    raise InputError("\n".join(lines))
 
 
 def files_under(paths):
@@ -181,13 +242,6 @@ def files_under(paths):
             )
         else:
             yield path
-
-
-def brief(items, limit=3):
-    items = list(map(str, items))
-    return ", ".join(items[:limit]) + (
-        f" (+{len(items) - limit} more)" if len(items) > limit else ""
-    )
 
 
 @dataclass(frozen=True)
@@ -268,7 +322,7 @@ def compare_settings(saved, current, replay):
         final_fields = {key for key, _, _ in final}
         runtime = set(saved["runtime"]) | set(current["runtime"])
         warnings = tuple(
-            f"Sequifier {old_version} → {new_version}, {key}: {old!r} → {new!r}"
+            f"Sequifier {old_version} → {new_version}, {key}: {_display.repr(old)} → {_display.repr(new)}"
             for key, old, new in drift
             if key not in runtime and overlaps(key, final_fields)
         )
@@ -282,7 +336,10 @@ def compare_settings(saved, current, replay):
         ]
     if changed:
         key, old, new = changed[0]
-        return f"{key} changed from {old!r} to {new!r}", warnings
+        return (
+            f"{key} changed from {_display.repr(old)} to {_display.repr(new)}",
+            warnings,
+        )
     return "", warnings
 
 
@@ -314,5 +371,5 @@ def setting_difference(saved, current, path="settings", *, ordered=False):
             current, (dict, list, tuple)
         ):
             return f"{path}: changed from {type(saved).__name__} to {type(current).__name__}"
-        return f"{path}: checkpoint={saved!r}, current={current!r}"
+        return f"{path}: checkpoint={_display.repr(saved)}, current={_display.repr(current)}"
     return None

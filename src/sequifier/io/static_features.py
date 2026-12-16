@@ -8,6 +8,7 @@ import polars as pl
 import torch
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, normalize_path
 from sequifier.io.sequence import validate_sequence_ids
 from sequifier.io.tensors import gather_tensor
@@ -25,7 +26,7 @@ class StaticFeatureTable:
         )
         missing = set(columns) - set(frame.columns)
         if missing:
-            raise ValueError(f"Static table lacks columns: {sorted(missing)}")
+            raise InputError(f"Static table lacks columns: {brief(sorted(missing))}")
         validate_sequence_ids(frame)
         self.sequence_ids = torch.tensor(
             frame.get_column("sequenceId").to_numpy(), dtype=torch.int64
@@ -46,7 +47,7 @@ class StaticFeatureTable:
         safe = positions.clamp(max=self.sequence_ids.numel() - 1)
         if not torch.equal(self.sequence_ids[safe], requested):
             missing = requested[self.sequence_ids[safe] != requested].unique().tolist()
-            raise ValueError(f"Static table lacks sequenceId values: {missing[:10]}")
+            raise InputError(f"Static table lacks sequenceId values: {brief(missing)}")
         return {
             column: gather_tensor(value, safe) for column, value in self.values.items()
         }

@@ -6,6 +6,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, validate_column_names
 from sequifier.config.naming import ConfigModel
+from sequifier.diagnostics import InputError, brief, field_diff
 
 
 class TrajectoryInputBinding(ConfigModel):
@@ -100,10 +101,9 @@ class RolloutConfig(RolloutSelection):
         bound = {binding.input for binding in self.bindings}
         inputs = [key for key in inputs if key != INCOMING_ACTION_PRESENT]
         if bound != set(inputs):
-            raise ValueError(
+            raise InputError(
                 "rollout requires exactly one producer per changing input; "
-                f"missing={sorted(set(inputs) - bound)}, "
-                f"unknown/static={sorted(bound - set(inputs))}"
+                f"{field_diff(inputs, bound)}"
             )
         unknown = {
             binding.key
@@ -111,6 +111,6 @@ class RolloutConfig(RolloutSelection):
             if binding.source == "prediction" and binding.key not in targets
         }
         if unknown:
-            raise ValueError(
-                f"rollout bindings reference unknown predictions: {sorted(unknown)}"
+            raise InputError(
+                f"rollout bindings reference unknown predictions: {brief(sorted(unknown))}"
             )

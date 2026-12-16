@@ -11,6 +11,7 @@ import torch
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.actions import decode_action, encode_action
 from sequifier.io.inference_workspace import probability_table, publish_inference
 from sequifier.io.policy_window import PolicyWindowView
@@ -60,7 +61,9 @@ def infer_policy(config: ResolvedPolicyInferenceConfig) -> None:
             raise ValueError("policy inference input must be nonempty")
         first_rows, _, _ = first
         if missing := required - set(first_rows.columns):
-            raise ValueError(f"policy inference is missing columns: {sorted(missing)}")
+            raise InputError(
+                f"policy inference is missing columns: {brief(sorted(missing))}"
+            )
         frames = chain((first,), frames)
         if config.rollout is not None:
             offset = config.rollout.seed_row_index
@@ -158,8 +161,8 @@ def _indexed_policy_frames(view, spec, config):
     raw_columns = set(metadata.indexed_passthrough)
     conflicts = raw_columns.intersection(spec.observation_columns + spec.static_columns)
     if config.rollout is None and conflicts:
-        raise ValueError(
-            f"Policy model inputs are stored as raw auxiliary columns: {sorted(conflicts)}"
+        raise InputError(
+            f"Policy model inputs are stored as raw auxiliary columns: {brief(sorted(conflicts))}"
         )
     from sequifier.io.indexed_sequences import PREFIX_IMAGE
 

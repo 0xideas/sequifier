@@ -1,6 +1,7 @@
 import contextlib
 import json
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ from pydantic import BaseModel
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.io.atomic import atomic_save, write_json_atomic
 from sequifier.planning.artifacts import setting_difference
 from sequifier.planning.ownership import output_directory, published
@@ -162,8 +164,10 @@ def _validate_dtypes(state_dict: dict[str, Tensor]) -> None:
         if value.dtype not in SUPPORTED_DTYPES
     }
     if invalid_dtypes:
-        raise ValueError(
-            f"Backbone state dict contains unsupported dtypes: {invalid_dtypes}"
+        counts = Counter(invalid_dtypes.values())
+        raise InputError(
+            f"Backbone state dict contains unsupported dtypes: {dict(counts)}. "
+            f"Affected parameters: {brief(invalid_dtypes)}"
         )
 
 
@@ -179,11 +183,8 @@ def _validate_state_dict(backbone: nn.Module, state_dict: Any) -> None:
 
     expected = backbone.state_dict()
     if set(state_dict) != set(expected):
-        missing = sorted(set(expected) - set(state_dict))
-        unexpected = sorted(set(state_dict) - set(expected))
-        raise ValueError(
-            "Backbone state-dict keys do not match exactly: "
-            f"missing={missing}, unexpected={unexpected}."
+        raise InputError(
+            f"Backbone state-dict keys do not match exactly: {field_diff(expected, state_dict)}"
         )
     _validate_dtypes(state_dict)
     shape_mismatches = {
@@ -192,8 +193,12 @@ def _validate_state_dict(backbone: nn.Module, state_dict: Any) -> None:
         if value.shape != expected[key].shape
     }
     if shape_mismatches:
-        raise ValueError(
-            f"Backbone state dict contains incompatible shapes: {shape_mismatches}"
+        examples = (
+            f"{key}: expected {expected_shape}, found {actual_shape}"
+            for key, (actual_shape, expected_shape) in shape_mismatches.items()
+        )
+        raise InputError(
+            f"Backbone state dict contains incompatible shapes ({len(shape_mismatches)}): {brief(examples)}"
         )
 
 

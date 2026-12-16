@@ -19,6 +19,7 @@ import torch
 from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.execution_schema import (
     DROPOUT_MODE_KEY,
     EXECUTION_SCHEMA_KEY,
@@ -322,8 +323,12 @@ def _validate_dropout_sites(graph, expected, aliases, probabilities):
         if actual[name] != count
     }
     if missing:
-        raise ValueError(
-            f"Exporter did not retain individually attributable dropout sites: {missing}"
+        examples = (
+            f"{name}: retained {counts['retained']} of {counts['expected']}"
+            for name, counts in missing.items()
+        )
+        raise InputError(
+            f"Exporter did not retain individually attributable dropout sites: {brief(examples)}"
         )
     return inventory
 

@@ -15,6 +15,7 @@ from sequifier.config.depth_layout import (
 from sequifier.config.image_config import image_columns
 from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
 from sequifier.config.splits import validate_disjoint_roles
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -220,9 +221,9 @@ def _prepare_policy(config, writer, resolved, original):
     declared_media = {
         name for name in observations if name.startswith(("__image:", "__image_mask:"))
     }
-    if missing := media_inputs ^ declared_media:
-        raise ValueError(
-            f"Policy image inputs differ from the media schema: {sorted(missing)}"
+    if media_inputs != declared_media:
+        raise InputError(
+            f"Policy image inputs differ from the media schema: {field_diff(media_inputs, declared_media)}"
         )
     if (prefix is not None) != (PREFIX_IMAGE in policy.static_columns):
         raise ValueError(
@@ -230,7 +231,9 @@ def _prepare_policy(config, writer, resolved, original):
         )
     depth_masks = {depth_mask_metadata_key(name) for name in layouts.root}
     if missing := depth_masks - set(observations):
-        raise ValueError(f"Policy preparation lacks depth masks: {sorted(missing)}")
+        raise InputError(
+            f"Policy preparation lacks depth masks: {brief(sorted(missing))}"
+        )
     features = [name for name in observations if name not in media_inputs | depth_masks]
     layout = TrajectoryRowLayout(
         policy.observation_columns,
@@ -261,7 +264,9 @@ def _prepare_policy(config, writer, resolved, original):
             - {config.split_column}
         )
         if missing:
-            raise ValueError(f"Unknown policy selected_columns: {sorted(missing)}")
+            raise InputError(
+                f"Unknown policy selected_columns: {brief(sorted(missing))}"
+            )
     types = {
         name: dtype
         for name, dtype in (config.column_data_types or {}).items()
@@ -269,8 +274,8 @@ def _prepare_policy(config, writer, resolved, original):
         or not dtype.startswith(("Date", "Datetime"))
     }
     if unknown := set(types) - set(columns):
-        raise ValueError(
-            f"column_data_types names unknown policy columns: {sorted(unknown)}"
+        raise InputError(
+            f"column_data_types names unknown policy columns: {brief(sorted(unknown))}"
         )
     if frozen is not None and types:
         for name, dtype in types.items():
@@ -394,12 +399,12 @@ def _prepare_policy(config, writer, resolved, original):
             policy.raw_mask_column,
         }
         if collisions := reserved.intersection(auxiliary):
-            raise ValueError(
-                f"Indexed passthrough overlaps policy fields: {sorted(collisions)}"
+            raise InputError(
+                f"Indexed passthrough overlaps policy fields: {brief(sorted(collisions))}"
             )
         if collisions := set(feedback) & set(schema.names):
-            raise ValueError(
-                f"Action columns collide with recorded fields: {sorted(collisions)}"
+            raise InputError(
+                f"Action columns collide with recorded fields: {brief(sorted(collisions))}"
             )
         stored = columns + [
             name

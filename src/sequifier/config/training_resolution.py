@@ -38,6 +38,7 @@ from sequifier.config.train_config import (
     resolve_supervised_datasets,
     validate_training_contract,
 )
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import (
     ModelWindowView,
     derive_target_column_types,
@@ -99,7 +100,7 @@ def _scheduled_dataset(dataset, views_used, physical_parts):
                 views[member] = DatasetView(parts=[physical], split=view.split)
                 parts.add(physical)
     if not parts:
-        raise ValueError(f"Unknown dataset view in {sorted(views_used)}")
+        raise InputError(f"Unknown dataset view in {brief(sorted(views_used))}")
     return dataset.model_copy(
         update={
             "views": views,
@@ -481,8 +482,8 @@ def _inferred_metadata(config, name, binding, settings):
     if binding.return_conditioned:
         eligible.discard("__policy_return")
     if invalid := cardinality.keys() - eligible:
-        raise ValueError(
-            f"{name}: cardinality_config requires observation or static features: {sorted(invalid)}"
+        raise InputError(
+            f"{name}: cardinality_config requires observation or static features: {brief(sorted(invalid))}"
         )
     types.update(dict.fromkeys(maps.keys() | cardinality.keys(), "Int64"))
     counts = {column: max(mapping.values()) + 1 for column, mapping in maps.items()}
@@ -596,8 +597,8 @@ def _fit_input_metadata(
     if phase is None or phase.source_kind == "none":
         missing = metadata.cardinality_config.keys() - metadata.id_maps.keys()
         if missing:
-            raise ValueError(
-                f"{name}: fitting cardinality_config for {sorted(missing)} requires "
+            raise InputError(
+                f"{name}: fitting cardinality_config for {brief(sorted(missing))} requires "
                 "an offline first phase or a frozen input vocabulary"
             )
         return metadata

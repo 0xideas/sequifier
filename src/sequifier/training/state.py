@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 from sequifier.artifacts.phase import CommittedPhases
 from sequifier.artifacts.reports import HandoffCandidate
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.runtime.plan import new_run_id
 
 
@@ -73,10 +74,9 @@ class RunState:
     @classmethod
     def from_state_dict(cls, state: Mapping[str, Any], phases) -> "RunState":
         fields = cls.__dataclass_fields__
-        different = state.keys() ^ fields.keys()
-        if different:
-            raise ValueError(
-                f"Unexpected or missing run-state fields: {sorted(different)!r}"
+        if state.keys() != fields.keys():
+            raise InputError(
+                f"Unexpected or missing run-state fields: {field_diff(fields, state)}"
             )
         values = deepcopy(dict(state))
         values["selection"] = HandoffCandidate(**values["selection"])

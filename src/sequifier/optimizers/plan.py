@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from sequifier.config.optimizer_config import OptimizerPlan
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.optimizers.optimizers import get_optimizer_class
 
@@ -111,9 +112,9 @@ class CompositeOptimizer(torch.optim.Optimizer):
         ]
         current_ids = [group["group_id"] for group in self.param_groups]
         if saved_ids != current_ids:
-            raise ValueError(
+            raise InputError(
                 "Checkpoint optimizer groups do not match the current plan: "
-                f"{saved_ids!r} != {current_ids!r}."
+                f"{field_diff(current_ids, saved_ids)}"
             )
         super().load_state_dict(state_dict)
         for child, group in zip(self._children, self.param_groups):

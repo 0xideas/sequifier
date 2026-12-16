@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from itertools import islice
 from pathlib import Path
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.sequence import register_sequence_name, seed_metadata
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
@@ -125,8 +126,8 @@ def build_import(config):
                             | set(policy.feedback)
                         )
                         if overlap := reserved.intersection(extra):
-                            raise ValueError(
-                                f"Passthrough columns overlap sequence fields: {sorted(overlap)}"
+                            raise InputError(
+                                f"Passthrough columns overlap sequence fields: {brief(sorted(overlap))}"
                             )
                         positions = range(
                             episode.first_position,

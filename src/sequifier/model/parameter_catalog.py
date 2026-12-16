@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from sequifier.artifacts.state_dict import canonical_parameter_name
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.parameter_groups import semantic_batches
 from sequifier.typechecking import beartype
 
@@ -253,7 +254,7 @@ class ParameterCatalog:
         if selector.module is not None:
             paths.add(selector.module)
         if unknown := paths - self._modules:
-            raise ValueError(f"unknown selector modules: {sorted(unknown)}")
+            raise InputError(f"unknown selector modules: {brief(sorted(unknown))}")
 
         included_patterns = set()
         excluded_patterns = set()
@@ -281,8 +282,8 @@ class ParameterCatalog:
             ),
         ):
             if missing := set(patterns or ()) - matched:
-                raise ValueError(
-                    f"{field} patterns {sorted(missing)} matched no parameters in the selector's eligible scope"
+                raise InputError(
+                    f"{field} patterns {brief(sorted(missing))} matched no parameters in the selector's eligible scope"
                 )
         return selected
 

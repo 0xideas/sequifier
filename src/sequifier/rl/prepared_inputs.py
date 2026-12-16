@@ -8,6 +8,7 @@ from pathlib import Path
 from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.policy_config import PolicyBinding
 from sequifier.config.policy_inputs import PolicyFittingSpec
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.memory_budget import resident_bytes
 from sequifier.runtime.resource_accounting import ResourceAccounting
@@ -148,8 +149,8 @@ class PreparedTrainingInputs:
                 for pair in self.preference_pairs(path):
                     names.update((pair.chosen.source, pair.rejected.source))
             if names - inputs.sources.keys():
-                raise ValueError(
-                    f"preferences reference unknown sources: {sorted(names - inputs.sources.keys())}"
+                raise InputError(
+                    f"preferences reference unknown sources: {brief(sorted(names - inputs.sources.keys()))}"
                 )
         else:
             preferences = {}

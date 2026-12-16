@@ -7,6 +7,7 @@ from torch import Tensor, nn
 from torch.nn import ModuleDict
 
 from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.decoder_features import (
     DepthReadout,
     FeatureReadout,
@@ -620,8 +621,8 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         batch, time, _ = context.shape
         missing = set(self.target_columns).difference(teacher_targets)
         if missing:
-            raise ValueError(
-                f"Missing teacher targets for decoder branch: {sorted(missing)!r}."
+            raise InputError(
+                f"Missing teacher targets for decoder branch: {brief(sorted(missing))}."
             )
         shifted = list(self._initial_slots(context))
         valid_mask = (
@@ -957,9 +958,9 @@ def resolve_decoding_plan(hparams: ResolvedModelInterface) -> DecodingPlan:
 
         missing_columns = set(target_columns) - set(hparams.target_columns)
         if missing_columns:
-            raise ValueError(
+            raise InputError(
                 f"Target decoding branch {branch_name!r} references unknown "
-                f"target_columns: {sorted(missing_columns)}"
+                f"target_columns: {brief(sorted(missing_columns))}"
             )
         if branch_config.type == "autoregressive_transformer":
             if hparams.window_view.objective == "bert":
@@ -1028,9 +1029,9 @@ def resolve_decoding_plan(hparams: ResolvedModelInterface) -> DecodingPlan:
 
     undecoded_columns = set(hparams.target_columns) - set(target_to_branch)
     if undecoded_columns:
-        raise ValueError(
+        raise InputError(
             "model.decoder must decode every target column; "
-            f"missing {sorted(undecoded_columns)}"
+            f"missing {brief(sorted(undecoded_columns))}"
         )
     return DecodingPlan(tuple(branches), target_to_branch)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sequifier.artifacts.reports import publish_run_report, report_paths
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
+from sequifier.diagnostics import InputError
 from sequifier.io.output_paths import run_manifest_path, validate_training_destinations
 from sequifier.planning.artifacts import (
     Decision,
@@ -772,7 +773,7 @@ def training_plan(config, *, inspect_finished=False):
 
     def fresh(reason):
         if resume.policy == "required":
-            raise ValueError(
+            raise InputError(
                 f"Required checkpoint {checkpoint} cannot satisfy this run: {reason}"
             )
         return fresh_plan(config, reason, warnings)
@@ -782,7 +783,7 @@ def training_plan(config, *, inspect_finished=False):
     report = load_report(config, checkpoint)
     if appending and previous:
         if not previous["checkpoint_path"] or not checkpoint.is_file():
-            raise ValueError(
+            raise InputError(
                 "Appending phases requires the completed run's final checkpoint"
             )
         # A previous attempt at the extension may have advanced latest already.
@@ -838,7 +839,7 @@ def training_plan(config, *, inspect_finished=False):
         }
     if not same_checkpoint:
         if not identity or "effective" not in identity:
-            raise ValueError(f"Unsupported checkpoint settings at {checkpoint}")
+            raise InputError(f"Unsupported checkpoint settings at {checkpoint}")
         dependencies = {project.name(p): stamp for p, stamp in dependencies.items()}
         selection = {
             **selection,
@@ -853,17 +854,19 @@ def training_plan(config, *, inspect_finished=False):
         from sequifier.artifacts.extension import extension_size
 
         if envelope["phase_boundary"]["run_id"] != previous["run_id"]:
-            raise ValueError("The selected checkpoint belongs to a different run")
+            raise InputError("The selected checkpoint belongs to a different run")
         if count := extension_size(config, envelope):
             if changed := changed_dependencies(dependencies, selection, project):
-                raise ValueError(f"Training inputs changed: {brief(changed)}")
+                raise InputError(
+                    f"Cannot extend training. Training inputs changed ({len(changed)}): {brief(changed)}"
+                )
             if reason := checkpoint_mismatch(config, envelope, extension=count):
-                raise ValueError(f"Cannot extend the completed plan: {reason}")
+                raise InputError(f"Cannot extend the completed plan: {reason}")
             return TrainingPlan(
                 Decision("resume", "appended phases", phase_budget(config, count))
             )
         if change:
-            raise ValueError(f"Cannot resume the extended plan: {change}")
+            raise InputError(f"Cannot resume the extended plan: {change}")
 
     if change and (
         resume.policy != "required" or warnings and comparison.get().apply_new_defaults
@@ -938,7 +941,7 @@ def reuse_portable_completion(config):
         if len(current["training_plan"]) > len(
             saved.get("training_plan", report["phases"])
         ):
-            raise ValueError(
+            raise InputError(
                 "Appending phases requires the completed run's final checkpoint"
             )
         raise ValueError(

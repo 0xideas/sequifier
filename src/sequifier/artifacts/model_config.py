@@ -10,11 +10,13 @@ from sequifier.config.model_interface import (
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
 )
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import ModelWindowView, StoredWindowLayout
 from sequifier.model.execution import ModelExecution
 from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.objectives import target_offset_for_objective
+from sequifier.planning.artifacts import setting_difference
 from sequifier.typechecking import beartype
 
 
@@ -31,14 +33,23 @@ def validate_execution_attachment(
     source = model_execution_config(source_config)
     current = model_execution_config(current_execution)
     if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
-        raise ValueError("model attachment cannot change backbone architecture")
+        diff = setting_difference(
+            source["backbone"]["architecture"],
+            current["backbone"]["architecture"],
+            "backbone.architecture",
+        )
+        raise InputError(
+            f"Model attachment cannot change backbone architecture: {diff}"
+        )
     if (
         not phase_handoff
         and source["layer_type_dtypes"] != current["layer_type_dtypes"]
     ):
         raise ValueError("model attachment cannot silently change parameter precision")
     if source["context_length"] != current["context_length"]:
-        raise ValueError("model attachment cannot change context length")
+        raise InputError(
+            f"Model attachment cannot change context length from {source['context_length']} to {current['context_length']}"
+        )
 
     if source["forward_attention"] != current["forward_attention"]:
         raise ValueError("model attachment cannot change forward attention")
@@ -71,12 +82,13 @@ def validate_execution_attachment(
             "static_conditioning",
             "feature_layout",
         ):
-            if to_jsonable_python(interface[key]) != to_jsonable_python(
-                current["interfaces"][name][key]
-            ):
-                raise ValueError(
-                    f"initial model execution differs at interfaces.{name}.{key}"
+            previous = to_jsonable_python(interface[key])
+            requested = to_jsonable_python(current["interfaces"][name][key])
+            if previous != requested:
+                diff = setting_difference(
+                    previous, requested, f"interfaces.{name}.{key}"
                 )
+                raise InputError(f"Initial model execution differs at {diff}")
         # A policy binding can change the owner of a target even if the input
         # groups and all parameter shapes are unchanged.
         original = horizontal_layout(source_config.interface(name))
@@ -90,8 +102,8 @@ def validate_execution_attachment(
 
 def validate_interface_storage_versions(values: dict, depth_layouts=None) -> None:
     if missing := {"storage_layout", *RawInputMetadata.model_fields} - values.keys():
-        raise ValueError(
-            f"Model interface is missing preprocessing fields: {sorted(missing)}"
+        raise InputError(
+            f"Model interface is missing preprocessing fields: {brief(sorted(missing))}"
         )
     StoredWindowLayout(**values["storage_layout"])
     validate_tensor_payload_contract(
@@ -208,8 +220,9 @@ def extend_prediction_distributions(execution, declared_model):
             ].items():
                 tokens.setdefault(target, value)
     if declared != existing:
-        raise ValueError(
-            "declared model architecture differs from initialize_from model"
+        diff = setting_difference(existing, declared, "model")
+        raise InputError(
+            f"Declared model architecture differs from initialize_from model: {diff}"
         )
     for name, declared in declared_model.interfaces.items():
         interface = execution.interface(name)
@@ -252,8 +265,8 @@ def load_attached_model_weights(network, artifact):
             if target not in original
         )
     if missing - allowed:
-        raise ValueError(
-            f"initial model is missing weights: {sorted(missing - allowed)}"
+        raise InputError(
+            f"initial model is missing weights: {brief(sorted(missing - allowed))}"
         )
     network.load_state_dict(
         {**{key: expected[key] for key in missing}, **source}, strict=True

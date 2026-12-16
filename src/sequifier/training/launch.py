@@ -13,6 +13,7 @@ from sequifier.artifacts.dependencies import supervised_dependencies
 from sequifier.artifacts.run_checkpoint import checkpoint_path
 from sequifier.config.train_config import ResolvedSequifierConfig as TrainModel
 from sequifier.config.training_resolution import prepare_locked_run
+from sequifier.diagnostics import InputError
 from sequifier.distributed.env import setup_distributed_env
 from sequifier.integration import IntegrationSpec
 from sequifier.io.output_paths import validate_training_destinations
@@ -228,7 +229,9 @@ def launch_training(
         )
     if distribution.strategy != "local" and dist.is_initialized():
         if dist.get_backend() != distribution.backend:
-            raise ValueError("The initialized process group uses a different backend")
+            raise InputError(
+                f"Process group backend mismatch: initialized {dist.get_backend()!r}, requested {distribution.backend!r}"
+            )
         local_rank = int(
             os.environ.get(
                 "LOCAL_RANK",

@@ -23,6 +23,7 @@ from sequifier.config.train_config import (
     SelectedObjectiveConfig,
     dataset_part_view,
 )
+from sequifier.diagnostics import InputError
 from sequifier.helpers import normalize_path
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.folder_dataset import load_folder_dataset
@@ -624,7 +625,9 @@ class SourceScheduler:
         self.epoch = int(state["epoch"])
         self.consumed_by_source = [int(value) for value in state["consumed_by_source"]]
         if len(self.consumed_by_source) != len(self.sources):
-            raise ValueError("Checkpoint source counts disagree with the phase")
+            raise InputError(
+                f"Checkpoint has {len(self.consumed_by_source)} sources, phase requires {len(self.sources)}"
+            )
         self.exhausted_sources = {int(value) for value in state["exhausted_sources"]}
         pending = state["pending_source"]
         self.pending_source = None if pending is None else int(pending)

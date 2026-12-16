@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.iql_dataset import IQLTransitionDataset
 from sequifier.io.policy_dataset import EpisodeDecisions, episode_partition_indices
 from sequifier.rl.offline_windows import ImitationWindows
@@ -198,8 +199,8 @@ def validate_reward_coverage(part):
         for episode, reason in part.exclusions.items()
         if reason == "missing_rewards"
     ]:
-        raise ValueError(
-            f"return conditioning requires recorded rewards for episodes {missing[:10]}"
+        raise InputError(
+            f"return conditioning requires recorded rewards for episodes {brief(missing)}"
         )
 
 

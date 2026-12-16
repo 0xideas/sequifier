@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.values import DomainValue, domain_scalar
 
 INLINE_STATIC_LIMIT = 4096
@@ -76,8 +77,9 @@ def validate_static_coverage(sequence_ids, counts):
     """Require one static row for each sequence participating in this operation."""
     bad = [sequence for sequence in sequence_ids if counts.get(sequence, 0) != 1]
     if bad:
-        raise ValueError(
-            f"Static data requires one row per selected sequenceId: {sorted(bad)[:10]}"
+        raise InputError(
+            "Static data requires one row per selected sequenceId. "
+            f"Row counts: {brief(f'{key}={counts.get(key, 0)}' for key in sorted(bad))}"
         )
 
 

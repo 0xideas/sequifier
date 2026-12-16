@@ -11,6 +11,7 @@ from torch.distributed.tensor import DTensor
 from sequifier.artifacts.model_artifact import ModelExecutionConfig
 from sequifier.artifacts.reports import HandoffCandidate, PhaseResult
 from sequifier.config.policy_plan import PhaseConfig
+from sequifier.diagnostics import InputError
 from sequifier.io.tensors import all_finite
 from sequifier.planning.artifacts import setting_difference
 from sequifier.rl.compilation import compile_critics
@@ -46,7 +47,7 @@ DataType = TypeVar("DataType")
 def require_equal(expected, actual, field, *, ordered=False):
     """Locate the first mismatching contract field rather than a generic failure."""
     if diff := setting_difference(expected, actual, field, ordered=ordered):
-        raise ValueError(diff)
+        raise InputError(diff)
 
 
 @dataclass(frozen=True)

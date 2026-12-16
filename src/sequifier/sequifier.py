@@ -3,7 +3,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
+from sequifier.diagnostics import InputError, validation_message
 from sequifier.docs import docs
 from sequifier.hyperparameter_search import hyperparameter_search
 from sequifier.infer import infer
@@ -48,6 +50,7 @@ def build_args_config(args: Any) -> dict[str, Any]:
         and k
         not in [
             "command",
+            "debug",
             "config_path",
             "plan_command",
             "global_scope",
@@ -77,6 +80,9 @@ def build_args_config(args: Any) -> dict[str, Any]:
 def setup_parser() -> ArgumentParser:
     """Build the sequifier CLI parser."""
     parser = ConfigArgumentParser()
+    parser.add_argument(
+        "--debug", action="store_true", help="Show tracebacks for input errors"
+    )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     parser_make = subparsers.add_parser("make", help="Set up sequifier project")
@@ -300,7 +306,9 @@ def preview_global_plan(parser, args, commands):
         else:
             plan.run(args.plan_command, args.config_path)
     except (OSError, ValueError) as error:
-        parser.exit(1, f"{error}\n")
+        if args.debug:
+            raise
+        parser.exit(1, f"{validation_message(error)}\n")
     if plan.blocked:
         parser.exit(1)
 
@@ -312,15 +320,26 @@ def main() -> None:
     """
     parser = setup_parser()
     args = parser.parse_args()
+    try:
+        run_command(parser, args)
+    except (InputError, ValidationError, FileNotFoundError) as error:
+        if args.debug:
+            raise
+        parser.exit(1, f"{args.command}: {validation_message(error)}\n")
 
+
+def run_command(parser, args):
     if args.command == "purge":
         from sequifier.purge import purge
 
         try:
             count = purge(args.config_path)
         except (FileNotFoundError, ValueError) as error:
-            parser.error(str(error))
-        print(f"Removed {count} artifact{'s' if count != 1 else ''}.")
+            if args.debug:
+                raise
+            parser.error(validation_message(error))
+        else:
+            print(f"Removed {count} artifact{'s' if count != 1 else ''}.")
         return
 
     if args.command == "plan":
@@ -338,7 +357,9 @@ def main() -> None:
                 else:
                     index.show(args.affected_by, args.publication)
             except ValueError as error:
-                parser.error(str(error))
+                if args.debug:
+                    raise
+                parser.error(validation_message(error))
             return
         if args.plan_command is not None and (
             args.lineage is not None
@@ -378,6 +399,8 @@ def main() -> None:
                         return
                     commands[stage](args, args_config, preview=args.command == "plan")
             except FinishedOutputExistsError as error:
+                if args.debug:
+                    raise
                 parser.exit(1, f"{error}\n")
         elif args.command == "make":
             make(args)

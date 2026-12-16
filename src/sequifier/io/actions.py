@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 
 import torch
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.values import domain_scalar, numeric_scalar
 
@@ -18,7 +19,7 @@ def encode_action(value, config):
     if not isinstance(value, Mapping):
         raise ValueError("actions must contain exactly the declared named fields")
     if missing := config.actions.keys() - value.keys():
-        raise ValueError(f"action record lacks fields: {sorted(missing)}")
+        raise InputError(f"action record lacks fields: {brief(sorted(missing))}")
     result = {}
     for name, field in config.actions.items():
         item = domain_scalar(value[name], name)

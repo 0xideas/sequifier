@@ -11,6 +11,7 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.image_config import bind_image_paths, image_columns
 from sequifier.config.metadata import load_dataset_metadata
 from sequifier.config.preprocess_config import PreprocessorModel
+from sequifier.diagnostics import InputError, brief
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
@@ -211,12 +212,14 @@ def _prepare_inference(
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
     if missing:
-        raise ValueError(f"Fresh data is missing model columns: {sorted(missing)}")
+        raise InputError(
+            f"Fresh data is missing model columns: {brief(sorted(missing))}"
+        )
     optional = set(optional_passthrough)
     for schema in schemas:
         if partial := (optional & set(schema.names())) - available:
-            raise ValueError(
-                f"Auxiliary columns must occur in every input file: {sorted(partial)}"
+            raise InputError(
+                f"Auxiliary columns must occur in every input file: {brief(sorted(partial))}"
             )
     passthrough = set(passthrough_columns) | ((optional & available) - required_columns)
     if manifest is not None:
@@ -227,11 +230,13 @@ def _prepare_inference(
             if name in optional and physical not in required_columns
         )
     if conflicts := passthrough & required_columns:
-        raise ValueError(
-            f"Raw auxiliary columns also used as model inputs: {sorted(conflicts)}"
+        raise InputError(
+            f"Raw auxiliary columns also used as model inputs: {brief(sorted(conflicts))}"
         )
     if missing := passthrough - available:
-        raise ValueError(f"Fresh data is missing auxiliary columns: {sorted(missing)}")
+        raise InputError(
+            f"Fresh data is missing auxiliary columns: {brief(sorted(missing))}"
+        )
     temporal_columns = [
         column
         for column in metadata.column_data_types
@@ -445,7 +450,9 @@ def _prepare_structured_rollout(
     if mask_column:
         required.add(mask_column)
     if missing := required - set(schema.names()):
-        raise ValueError(f"Rollout lacks structured input columns: {sorted(missing)}")
+        raise InputError(
+            f"Rollout lacks structured input columns: {brief(sorted(missing))}"
+        )
     selected = ["sequenceId", "itemPosition", *sorted(required)]
     physical = projection.physical_columns(selected)
     table = IndexedTable(scan.select(physical), "sequenceId", paths=projection.paths)

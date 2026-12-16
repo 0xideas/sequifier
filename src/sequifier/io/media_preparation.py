@@ -14,6 +14,7 @@ from sequifier.config.image_config import (
     PreconditioningImageConfig,
     image_columns,
 )
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.io.atomic import atomic_path
 from sequifier.io.images import (
     ImageStore,
@@ -311,10 +312,9 @@ def prepare_media(
         if timed and source.max_frames_per_item is None:
             raise ValueError(f"Timed image view {name!r} requires max_frames_per_item")
         if set(index) != set(sequence_lengths):
-            raise ValueError(
+            raise InputError(
                 f"Image view {name!r} sequence IDs differ from tabular data: "
-                f"missing={sorted(set(sequence_lengths) - set(index))[:10]}, "
-                f"extra={sorted(set(index) - set(sequence_lengths))[:10]}"
+                f"{field_diff(sequence_lengths, index)}"
             )
         for sequence_id, length in sequence_lengths.items():
             files = index[sequence_id]
@@ -323,9 +323,9 @@ def prepare_media(
             if source.type == "images":
                 required = len(files) if timed else expected
                 if set(files) != set(range(required)):
-                    raise ValueError(
+                    raise InputError(
                         f"Image view {name!r}, sequence {sequence_id}: expected "
-                        f"frame indices 0..{required - 1}, found {sorted(files)}"
+                        f"{required} frames, found {len(files)}. Frame indices: {field_diff(range(required), files)}"
                     )
                 for file in files.values():
                     try:

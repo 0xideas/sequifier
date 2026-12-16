@@ -29,6 +29,7 @@ from sequifier.config.phase_controls import (
 from sequifier.config.policy_optimization import OptimizationConfig
 from sequifier.config.rollout_config import SequenceOutputColumns
 from sequifier.config.sources import TrainingSourceSpecModel
+from sequifier.diagnostics import InputError, brief
 
 
 class OfflineEvaluationMonitor(ConfigModel):
@@ -84,7 +85,9 @@ class PhaseConfig(PhaseControls):
     def optimization_configs(self):
         unknown = self.optimization.keys() - set(self.optimization_roles)
         if unknown:
-            raise ValueError(f"unsupported optimization roles: {sorted(unknown)}")
+            raise InputError(
+                f"unsupported optimization roles: {brief(sorted(unknown))}"
+            )
         return {
             role: self.optimization.get(role, OptimizationConfig())
             for role in self.optimization_roles

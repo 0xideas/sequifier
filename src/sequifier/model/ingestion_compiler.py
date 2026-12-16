@@ -11,6 +11,7 @@ from sequifier.config.components import (
 )
 from sequifier.config.image_config import image_views, ingestion_leaves
 from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.model.ingestions import (
     STRUCTURED_BLOCK_HANDLERS,
     AxisShape,
@@ -137,8 +138,8 @@ def _structured_columns_for_config(
     _ = allow_default_columns
     layout = _layout_for_config(hparams, config)
     if missing := set(config.image_cells) - set(layout.columns):
-        raise ValueError(
-            f"Structured image cells are outside layout: {sorted(missing)}"
+        raise InputError(
+            f"Structured image cells are outside layout: {brief(sorted(missing))}"
         )
     return [
         column for column in layout.columns if column not in config.image_cells
@@ -149,24 +150,24 @@ def _structured_columns_for_config(
 def _validate_ingestion_columns(hparams: Any, usage: str, columns: list[str]) -> None:
     missing_columns = set(columns) - set(hparams.input_columns)
     if missing_columns:
-        raise ValueError(
-            f"{usage} references unknown input columns: {sorted(missing_columns)}"
+        raise InputError(
+            f"{usage} references unknown input columns: {brief(sorted(missing_columns))}"
         )
 
     auxiliary_columns = set(hparams.ingestion.auxiliary_input_columns)
     consumed_auxiliary_columns = set(columns) & auxiliary_columns
     if consumed_auxiliary_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} consumes auxiliary input columns: "
-            f"{sorted(consumed_auxiliary_columns)}"
+            f"{brief(sorted(consumed_auxiliary_columns))}"
         )
 
     typed_columns = set(hparams.categorical_columns) | set(hparams.real_columns)
     untyped_columns = set(columns) - typed_columns
     if untyped_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} references columns that must be declared in "
-            f"categorical_columns or real_columns: {sorted(untyped_columns)}"
+            f"categorical_columns or real_columns: {brief(sorted(untyped_columns))}"
         )
 
 
@@ -186,9 +187,9 @@ def _validate_embedding_config(
     if feature_embedding_dims is not None and set(feature_embedding_dims) != set(
         columns
     ):
-        raise ValueError(
+        raise InputError(
             f"{usage} feature_embedding_dims must contain exactly its input "
-            f"columns. Expected {columns}, got {list(feature_embedding_dims)}"
+            f"columns. {field_diff(columns, feature_embedding_dims)}"
         )
 
     if feature_embedding_dims is not None:
@@ -211,10 +212,10 @@ def _validate_embedding_config(
             f"number of real variables ({len(real_columns)})."
         )
     if categorical_columns and config.output_dim < 2 * len(categorical_columns):
-        raise ValueError(
+        raise InputError(
             f"{usage} output_dim ({config.output_dim}) must be at least twice "
             f"the number of categorical variables ({len(categorical_columns)}: "
-            f"{categorical_columns})."
+            f"{brief(categorical_columns)})."
         )
 
 
@@ -231,9 +232,9 @@ def _validate_passthrough_config(
         columns, hparams.categorical_columns, hparams.real_columns
     )
     if categorical_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} type 'passthrough' only supports real columns; "
-            f"got categorical columns {categorical_columns}"
+            f"got categorical columns {brief(categorical_columns)}"
         )
     if not real_columns:
         raise ValueError(f"{usage} type 'passthrough' requires real columns")
@@ -402,12 +403,12 @@ def resolve_ingestion_plan(
             for child in children:
                 overlap = consumed.intersection(child.columns)
                 if overlap and config.type == "horizontal":
-                    raise ValueError(
-                        f"{path}: horizontal groups share columns {sorted(overlap)}"
+                    raise InputError(
+                        f"{path}: horizontal groups share columns {brief(sorted(overlap))}"
                     )
                 if overlap and not config.allow_shared_columns:
-                    raise ValueError(
-                        f"{path}: branches share columns {sorted(overlap)}; set allow_shared_columns here"
+                    raise InputError(
+                        f"{path}: branches share columns {brief(sorted(overlap))}; set allow_shared_columns here"
                     )
                 consumed.update(child.columns)
             if consumed.intersection(config.auxiliary_input_columns):
@@ -491,8 +492,8 @@ def resolve_ingestion_plan(
     unused = set(hparams.input_columns) - set(root.columns)
     unexpected = unused - set(ingestion_spec.auxiliary_input_columns)
     if unexpected and not ingestion_spec.allow_unused_input_columns:
-        raise ValueError(
-            f"model.ingestion must consume every input column; unused columns: {sorted(unexpected)}"
+        raise InputError(
+            f"model.ingestion must consume every input column; unused columns: {brief(sorted(unexpected))}"
         )
     if unused and ingestion_spec.allow_unused_input_columns:
         logger.warning(f"model.ingestion unused columns: {sorted(unused)}")
@@ -655,7 +656,7 @@ def _build_structured_handler(
 def _image_columns(hparams, config, allow_default_columns):
     missing = set(config.views) - set(hparams.image_sources)
     if missing:
-        raise ValueError(f"Unknown image views: {sorted(missing)}")
+        raise InputError(f"Unknown image views: {brief(sorted(missing))}")
     return [], None
 
 

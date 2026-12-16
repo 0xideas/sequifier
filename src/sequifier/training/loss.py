@@ -10,6 +10,7 @@ import torch
 import torch.distributed as dist
 from torch import Tensor
 
+from sequifier.diagnostics import brief
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.network import ComposableTransformerNetwork, ModelOutput
@@ -230,7 +231,7 @@ class LossService:
         target_names = list(interface.target_columns)
         missing = set(target_names).difference(batch.targets)
         if missing:
-            raise RuntimeError(f"Missing target columns: {sorted(missing)!r}.")
+            raise RuntimeError(f"Missing target columns: {brief(sorted(missing))}.")
         decoded_length = max(value.shape[1] for value in output.logits.values())
         local_count = _loss_counts(batch.loss_valid_mask, decoded_length, interface)
         sums: dict[str, Tensor] = {}

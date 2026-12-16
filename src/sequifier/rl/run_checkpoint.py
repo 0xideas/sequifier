@@ -20,6 +20,7 @@ from sequifier.artifacts.run_checkpoint import (
     select_run_checkpoint,
 )
 from sequifier.contract_versions import ContractVersions
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.rl.references import validate_reference_state
 from sequifier.rl.run_state import (
     ActorRepresentation,
@@ -180,7 +181,9 @@ class RunCheckpoint:
             if data_identity is not None:
                 checkpoint.validate_dependencies(data_identity)
             if len(saved_plan["phases"]) != len(checkpoint.data_contract):
-                raise ValueError("Policy recovery has inconsistent data partitions")
+                raise InputError(
+                    f"Policy checkpoint has {len(saved_plan['phases'])} phases but {len(checkpoint.data_contract)} data partitions"
+                )
             checkpoint.command_identity = config.parent._command_identity
             checkpoint.plan = plan
             if len(saved_plan["phases"]) < len(config.phases):
@@ -203,10 +206,11 @@ class RunCheckpoint:
             raise ValueError(f"malformed policy run checkpoint: {exc}") from exc
 
     def validate_dependencies(self, data_identity):
-        from sequifier.planning.artifacts import differences
+        from sequifier.planning.artifacts import require_same_inputs
 
-        if changed := differences(self.data_identity, data_identity):
-            raise ValueError(f"Training inputs changed: {changed}")
+        require_same_inputs(
+            self.data_identity, data_identity, "Training inputs changed"
+        )
 
     def restore_inputs(self, dependencies, adapters, data):
         """Verify original phase inputs before binding any appended phases."""
@@ -296,24 +300,29 @@ class RunCheckpoint:
     def validate_actor(self, actor):
         self.representation.validate_actor(actor, "resume.representation")
         expected = actor.network.state_dict()
-        weights = [self.incoming_actor]
+        weights = {"incoming_actor": self.incoming_actor}
         if self.phase_state is not None:
             state = self.phase_state
-            weights += [
-                state["networks"]["actor"],
-                state["reference"],
-                state["selection"]["best"]["weights"],
-            ]
-        for snapshot in weights:
+            weights.update(
+                actor=state["networks"]["actor"],
+                reference=state["reference"],
+                best_actor=state["selection"]["best"]["weights"],
+            )
+        for role, snapshot in weights.items():
             if snapshot is None:
                 continue
-            if snapshot.keys() != expected.keys() or any(
-                snapshot[k].shape != v.shape or snapshot[k].dtype != v.dtype
-                for k, v in expected.items()
-            ):
-                raise ValueError(
-                    "checkpoint actor tensors disagree with the resolved model"
+            if snapshot.keys() != expected.keys():
+                raise InputError(
+                    f"Checkpoint {role} tensors disagree with the resolved model: "
+                    f"{field_diff(expected, snapshot)}"
                 )
+            for name, tensor in expected.items():
+                saved = snapshot[name]
+                if saved.shape != tensor.shape or saved.dtype != tensor.dtype:
+                    raise InputError(
+                        f"Checkpoint {role}.{name}: expected {tuple(tensor.shape)} {tensor.dtype}, "
+                        f"found {tuple(saved.shape)} {saved.dtype}"
+                    )
         actor.network.load_state_dict(self.incoming_actor, strict=True)
 
     def phase_boundary(self):

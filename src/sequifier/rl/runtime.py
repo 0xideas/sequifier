@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from sequifier.config.policy_infer_config import PolicyRolloutConfig
 from sequifier.config.rollout_config import TrajectoryInputBinding
+from sequifier.diagnostics import InputError, mapping_diff
 from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import encode_action
 from sequifier.io.values import portable_fields
@@ -48,7 +49,9 @@ def collect_policy_rollout(
             raise ValueError("action_selection must be deterministic or stochastic")
         spec, units = policy.config, config.environment.units
         if units != policy.units:
-            raise ValueError("rollout environment units differ from the policy")
+            raise InputError(
+                f"Rollout environment units differ from the policy: {mapping_diff(policy.units, units)}"
+            )
         seed = SeedHistory.model_validate(seed.model_dump())
         count = sum(seed.attention_valid_mask)
         if len(seed.attention_valid_mask) != spec.context_length:

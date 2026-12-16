@@ -6,6 +6,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import WindowSampleIndex
 
 # Private storage names; user-facing curriculum columns are explicitly configured.
@@ -149,9 +150,9 @@ def curriculum_sample_positions(
     column = configured_curriculum_column(config)
     if sample_positions.ndim == 2:
         if column not in stored_columns:
-            raise ValueError(
+            raise InputError(
                 f"Curriculum column {column!r} is unavailable in {source}; "
-                f"available columns are {list(stored_columns)!r}."
+                f"available columns: {brief(stored_columns) or 'none'}."
             )
         sample_positions = sample_positions[:, stored_columns.index(column)]
     return sample_positions

@@ -8,6 +8,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from sequifier.config.column_names import TRANSITION_COLUMNS, validate_column_names
 from sequifier.config.metadata import FeatureTransforms, RawInputMetadata
 from sequifier.config.naming import ConfigModel
+from sequifier.diagnostics import InputError, brief, mapping_diff
 from sequifier.io.values import DomainValue
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
@@ -125,15 +126,15 @@ class PolicyBinding(PolicyConfigBase):
             else (),
         )
         if conflicts := set(values).intersection(TRANSITION_COLUMNS):
-            raise ValueError(
-                f"{info.field_name} uses reserved transition columns: {sorted(conflicts)}"
+            raise InputError(
+                f"{info.field_name} uses reserved transition columns: {brief(sorted(conflicts))}"
             )
         return values
 
     def validate_source_units(self, units):
         if units is not None and units != self.units:
-            raise ValueError(
-                f"source units {units!r} differ from policy units {self.units!r}"
+            raise InputError(
+                f"Source units differ from policy units: {mapping_diff(self.units, units)}"
             )
 
     @property
