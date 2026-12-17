@@ -654,6 +654,14 @@ class ResolvedSequifierConfig(ConfigModel):
                     learning.validate_interface(interface, f"{phase.name}: {name}")
             else:
                 binding = self.policy_binding(phase.model_interface)
+                interface = self.interface(binding.interface_name)
+                for name, branch in interface.decoder_branches.items():
+                    if branch.type == "mlp" and branch.hidden_weight_l2:
+                        raise ValueError(
+                            f"{phase.name}: interface {interface.name!r} decoder "
+                            f"branch {name!r} uses hidden_weight_l2, which requires "
+                            "supervised learning"
+                        )
                 for environment in (
                     phase.training_environment,
                     phase.evaluation_environment,

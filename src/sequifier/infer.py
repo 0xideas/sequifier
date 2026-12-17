@@ -51,10 +51,7 @@ from sequifier.model.generation import (
 )
 from sequifier.model.horizontal import horizontal_layout
 from sequifier.objectives import get_objective_class
-from sequifier.special_tokens import (
-    ONNX_CATEGORICAL_TARGET_CODECS_KEY,
-    SPECIAL_TOKEN_IDS,
-)
+from sequifier.special_tokens import ONNX_CATEGORICAL_TARGET_CODECS_KEY, bert_mask_index
 from sequifier.train import (
     infer_observed_memory,
     infer_with_embedding_model,
@@ -1481,15 +1478,12 @@ class Inferer:
         target_column: str,
     ) -> np.ndarray:
         """Remove the input-only BERT mask class and renormalize rows."""
-        if self.training_objective != "bert":
-            return values
-
         decoder_ids = self.target_decoder_ids.get(
             target_column, range(values.shape[-1])
         )
-        if SPECIAL_TOKEN_IDS.mask not in decoder_ids:
+        mask_id = bert_mask_index(self.training_objective, decoder_ids)
+        if mask_id is None:
             return values
-        mask_id = decoder_ids.index(SPECIAL_TOKEN_IDS.mask)
 
         adjusted = np.array(values, copy=True)
         adjusted[..., mask_id] = -np.inf

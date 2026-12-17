@@ -17,6 +17,7 @@ from sequifier.io.tensors import gather_tensor
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.random_streams import rank_seed
+from sequifier.special_tokens import bert_mask_index
 from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
 from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics import class_shares
@@ -228,6 +229,10 @@ class EvaluationService:
                         target: torch.zeros_like(count)
                         for target, count in correct_counts.items()
                     }
+                    mask_indices = {
+                        target: bert_mask_index(dataset.objective.name, ids)
+                        for target, ids in dataset.interface.target_decoder_ids.items()
+                    }
                     baseline_key = (
                         source_config.source,
                         self._baseline_definition(dataset),
@@ -329,6 +334,10 @@ class EvaluationService:
                                         f"target_depth_valid_mask:{layout}"
                                     ][:, -length:]
                                 )
+                            # Keep the full decoder vocabulary for the loss.
+                            if (index := mask_indices[target]) is not None:
+                                logits = logits.clone()
+                                logits[..., index] = -torch.inf
                             predicted = logits.argmax(dim=-1)[mask]
                             labels = gather_tensor(
                                 prepared.loss_targets[target][:, -length:], mask

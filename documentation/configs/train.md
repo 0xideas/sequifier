@@ -898,6 +898,10 @@ batch index. BERT evaluation recomputes its previous-input baseline from the
 corrupted inputs on the same selected positions. Training masks use the
 checkpointed training random stream, with independent draws per rank.
 
+When a BERT decoder includes `mask`, validation excludes that class before
+choosing the prediction for accuracy and predicted class shares, just as
+forecasting does. Training and validation loss use the full decoder vocabulary.
+
 Frozen normalization is an interface input contract or inherited artifact fact.
 To extend a completed run, append uniquely named phases to `plan` in the
 original config. Keep the completed phases unchanged and retain the final
@@ -1516,12 +1520,19 @@ and [`support_groups`](#horizontal-feature-groups).
 
 | Type | Settings | Output |
 | --- | --- | --- |
+| `mlp` | `hidden_dims`, optional `activation`, `dropout`, `hidden_weight_l2` | A shared MLP reads the flattened support window and feeds a separate head per target. |
 | `feature_pool` | `token_dim` | One learned token per target conditions a shared context projection. Each token has its own categorical or real head. |
 | `grouped` | `token_dim`, `groups` | Each named group has an independent feature-token readout. Groups partition the branch targets. |
 | `siamese` | `token_dim` | Target tokens distinguish entities. Output heads are shared between targets with the same type and output dimensions. |
 | `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states. Provide at least `1 + dilation * (kernel_size - 1)` support tokens, counting each group when `support_groups: all`. |
 | `static_readout` | `token_dim` | One prediction per target per sampled sequence window, using its final contextualized state. Training looks up the label by `sequenceId` in the prepared static table. Keep the target out of the conditioning inputs. |
 | `depth_layout` | `layout`, `architecture` | Learned physical-slot queries and a transformer produce one prediction per child column and slot. One additional `depth_occupancy:<layout>` output holds the occupancy logits. |
+
+For an `mlp` decoder or branch, `hidden_weight_l2` defaults to zero. A positive
+value adds the coefficient times the sum of squared hidden weights to the
+supervised training objective. Biases and output heads are excluded. Every
+interface used by a policy training phase must leave this setting at zero.
+A separate supervised interface in the same plan may still use the penalty.
 
 When an interface mixes static and temporal targets, each eligible window
 contributes once to the static loss and accuracy, regardless of its length.
@@ -1588,6 +1599,11 @@ decoder vocabulary includes `other` and excludes `mask`. For
 [discretized targets](preprocess.md#discretizing-numeric-features), the
 default vocabulary contains only the bins because they cover every finite
 value. An explicit special-token list overrides either default.
+
+The `embedding.position` group includes learned image positions. The
+`attention.output` group includes the self-attention and cross-attention
+output projections of `joint_targets` decoders. These groups apply to both
+initialization and parameter selection.
 
 Initialization overrides inherit per semantic group and per weight/bias target.
 A child overrides only the targets it specifies; `preserve` keeps the constructed

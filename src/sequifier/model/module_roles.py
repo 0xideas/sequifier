@@ -8,6 +8,7 @@ from sequifier.model.decoders import (
     TargetDecoderBranch,
     TargetDecoding,
 )
+from sequifier.model.images import ImageFeatureIngestion
 from sequifier.model.ingestions import IngestionOutputProjection
 
 _POSITION_MODULES = {
@@ -38,12 +39,19 @@ def decoder_modules(model: nn.Module):
 
 
 def position_embedding_ids(model: nn.Module) -> set[int]:
-    return {
+    positions = {
         id(module)
         for name, module in model.named_modules(remove_duplicate=False)
         if isinstance(module, nn.Embedding)
         and _POSITION_MODULES.intersection(name.split("."))
     }
+    # "position" can also be the name of an ordinary categorical feature.
+    positions.update(
+        id(module.position)
+        for module in model.modules()
+        if isinstance(module, ImageFeatureIngestion) and module.position is not None
+    )
+    return positions
 
 
 def ingestion_projection_ids(model: nn.Module) -> set[int]:

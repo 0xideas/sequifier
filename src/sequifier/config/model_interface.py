@@ -17,11 +17,13 @@ from pydantic import (
 from sequifier.config.column_names import validate_column_names
 from sequifier.config.components import (
     BackboneComponentConfig,
+    BranchDecodingConfig,
     CategoricalHashingConfig,
     DecoderComponentConfig,
     FeatureLayoutRegistryModel,
     ImageEncoderConfig,
     IngestionComponentConfig,
+    JointTargetsConfig,
     horizontal_length,
 )
 from sequifier.config.identifiers import identifier as _identifier
@@ -154,15 +156,18 @@ class ModelInterfaceSpecModel(ConfigModel):
             )
 
     @property
+    def decoder_branches(
+        self,
+    ) -> Mapping[str, BranchDecodingConfig | JointTargetsConfig]:
+        if self.decoder.type == "composite":
+            return self.decoder.branches
+        return {"default": self.decoder}
+
+    @property
     def static_target_columns(self) -> list[str]:
-        branches = (
-            self.decoder.branches.values()
-            if self.decoder.type == "composite"
-            else (self.decoder,)
-        )
         return [
             name
-            for branch in branches
+            for branch in self.decoder_branches.values()
             if branch.type == "static_readout"
             for name in (branch.target_columns or self.target_columns)
         ]
@@ -272,12 +277,7 @@ class ModelInterfaceSpecModel(ConfigModel):
                         f"feature_layout {layout_name!r} references unknown "
                         f"columns outside input_columns: {brief(sorted(missing))}"
                     )
-        branches = (
-            self.decoder.branches.items()
-            if self.decoder.type == "composite"
-            else (("default", self.decoder),)
-        )
-        for branch_name, branch in branches:
+        for branch_name, branch in self.decoder_branches.items():
             if branch.type != "autoregressive_transformer":
                 continue
             nonfinal_hashed_targets = [

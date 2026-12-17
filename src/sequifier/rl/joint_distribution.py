@@ -343,18 +343,20 @@ class JointActionDistribution:
             decision.latents.get(name),
             decision.components.get(name),
             active,
-            valid is not None,
         )
 
     @staticmethod
-    def _masked_log_prob(distribution, value, latent, component, active, padded):
+    def _masked_log_prob(distribution, value, latent, component, active):
         if isinstance(distribution, RealPredictionDistribution):
             if active is not None:
+                # The transformed location can round to an endpoint. Keep its
+                # latent for inactive or padded rows so it never needs inversion.
                 value = torch.where(active, value, distribution.mode().detach())
-                if padded and latent is None:
-                    latent = torch.full_like(value, torch.nan)
-                if latent is not None:
-                    latent = torch.where(active, latent, distribution.location.detach())
+                latent = torch.where(
+                    active,
+                    latent if latent is not None else torch.nan,
+                    distribution.location.detach(),
+                )
                 if component is not None:
                     component = torch.where(active, component, -1)
             log_prob = distribution.log_prob(value, latent=latent, component=component)
@@ -411,9 +413,7 @@ class JointActionDistribution:
             # Stacking mixed integer types would silently promote malformed IDs.
             if any(decision.values[name].dtype != torch.int64 for name in names):
                 raise ValueError("categorical action IDs must be int64")
-            return self._masked_log_prob(
-                distribution, values, None, None, valid, valid is not None
-            )
+            return self._masked_log_prob(distribution, values, None, None, valid)
         latents = (
             stack_action_fields(decision.latents, names) if decision.latents else None
         )
@@ -422,9 +422,7 @@ class JointActionDistribution:
             if decision.components
             else None
         )
-        return self._masked_log_prob(
-            distribution, values, latents, components, valid, valid is not None
-        )
+        return self._masked_log_prob(distribution, values, latents, components, valid)
 
     def _shared_field(self, decision):
         for auxiliary in (decision.latents, decision.components):

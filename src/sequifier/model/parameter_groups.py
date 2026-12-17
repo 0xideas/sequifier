@@ -73,7 +73,11 @@ def _module_batches(model: nn.Module) -> Iterator[ParameterBatch]:
     for decoder in decoder_modules(model):
         outputs = decoder_output_ids(decoder)
         for layer in decoder.modules():
-            if isinstance(layer, nn.Linear) and layer not in classified:
+            # Claim out_proj before the decoder walk reaches its Linear child.
+            if isinstance(layer, nn.MultiheadAttention):
+                if layer.out_proj not in classified:
+                    yield from affine("attention.output", layer.out_proj)
+            elif isinstance(layer, nn.Linear) and layer not in classified:
                 yield from affine(
                     "decoder.output" if id(layer) in outputs else "decoder.hidden",
                     layer,

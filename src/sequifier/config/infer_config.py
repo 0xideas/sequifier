@@ -278,6 +278,54 @@ def _model_input(config, source: InferenceMetadataSource):
     return metadata, view, layout
 
 
+def _validate_window_features(
+    data_path: str,
+    stored: DatasetMetadata,
+    selected_metadata: DatasetMetadata,
+    selection: FeatureSelection,
+) -> None:
+    """Check selected feature meanings for both merged and sharded windows."""
+    required_semantics = {
+        "id_maps",
+        "selected_columns_statistics",
+        "normalize_real_columns",
+    }
+    missing_semantics = sorted(required_semantics - stored.model_fields_set)
+    if missing_semantics:
+        raise ValueError(
+            f"Inference data {data_path!r} has metadata.json missing "
+            f"semantic fields {missing_semantics}; reprocess this data to verify "
+            "its category and normalization meanings."
+        )
+
+    # Validate labels when supplied. A target that also feeds the model is
+    # still required, as are all static conditioning features.
+    required = set(selection.inputs) | set(selection.static)
+    columns = [
+        name
+        for name in selection.columns
+        if name in required or name in stored.column_data_types
+    ]
+    fields = columns, selection.images, selection.use_prefix
+    expected = selected_metadata.feature_contract(*fields, raw_inputs=True)
+    actual = stored.feature_contract(*fields, raw_inputs=True)
+    mismatches = [key for key, value in expected.items() if actual[key] != value]
+    if selection.static and (
+        not set(selection.static) <= set(stored.static_columns)
+        or stored.static_features_path is None
+    ):
+        mismatches.append("static_features")
+    if stored.tensor_payload_kind != selected_metadata.tensor_payload_kind:
+        mismatches.append("tensor_payload_kind")
+    if stored.max_target_offset != selected_metadata.max_target_offset:
+        mismatches.append("storage_layout")
+    if mismatches:
+        raise ValueError(
+            f"Inference data {data_path!r} has metadata fields that do not "
+            f"match the selected metadata: {mismatches}."
+        )
+
+
 @beartype
 def _assert_folder_metadata_matches(
     data_path: str,
@@ -297,45 +345,12 @@ def _assert_folder_metadata_matches(
             "the stored-window contract cannot be validated."
         )
     folder_metadata = load_dataset_metadata(metadata_path)
-    required_semantics = {
-        "id_maps",
-        "selected_columns_statistics",
-        "normalize_real_columns",
-    }
-    missing_semantics = sorted(required_semantics - folder_metadata.model_fields_set)
-    if missing_semantics:
-        raise ValueError(
-            f"Inference data folder {data_path!r} has metadata.json missing "
-            f"semantic fields {missing_semantics}; reprocess this data to verify "
-            "its category and normalization meanings."
-        )
-
-    # Validate labels when supplied. A target that also feeds the model is
-    # still required, as are all static conditioning features.
-    required = set(selection.inputs) | set(selection.static)
-    columns = [
-        name
-        for name in selection.columns
-        if name in required or name in folder_metadata.column_data_types
-    ]
-    fields = columns, selection.images, selection.use_prefix
-    expected = selected_metadata.feature_contract(*fields, raw_inputs=True)
-    actual = folder_metadata.feature_contract(*fields, raw_inputs=True)
-    mismatches = [key for key, value in expected.items() if actual[key] != value]
-    if selection.static and (
-        not set(selection.static) <= set(folder_metadata.static_columns)
-        or folder_metadata.static_features_path is None
-    ):
-        mismatches.append("static_features")
+    _validate_window_features(data_path, folder_metadata, selected_metadata, selection)
+    mismatches = []
     expected_layout = placement.storage_layout
     if folder_metadata.split_index is not None:
         expected_layout = placement.layout_for_split(folder_metadata.split_index)
-    folder_layout = folder_metadata.storage_layout
-    layout_matches = folder_layout == expected_layout or (
-        folder_layout.window_length > expected_layout.window_length
-        and folder_layout.max_target_offset == expected_layout.max_target_offset
-    )
-    if not layout_matches:
+    if folder_metadata.window_length < expected_layout.window_length:
         mismatches.append("storage_layout")
     if (
         folder_metadata.prediction_aligned_splits != placement.prediction_aligned_splits
@@ -350,14 +365,43 @@ def _assert_folder_metadata_matches(
         )
     ):
         mismatches.append("prediction_alignment")
-    if folder_metadata.tensor_payload_kind != placement.tensor_payload_kind:
-        mismatches.append("tensor_payload_kind")
     if mismatches:
         raise ValueError(
             f"Inference data folder {data_path!r} has metadata fields that do not "
             f"match the selected metadata: {mismatches}."
         )
     return folder_metadata
+
+
+def _merged_window_metadata(
+    data_path: str,
+    config: "InferenceConfig",
+    placement: DatasetMetadata,
+    metadata: DatasetMetadata,
+    selection: FeatureSelection,
+) -> tuple[DatasetMetadata, str | None]:
+    """Use the metadata that owns this split, including its local resources."""
+    path = Path(data_path).parent / "metadata.json"
+    if path.is_file():
+        stored = load_dataset_metadata(str(path))
+        if stored.split_index_for_path(data_path, config.project_root) is not None:
+            _validate_window_features(data_path, stored, metadata, selection)
+            return stored, str(path)
+
+    needs_static = bool(selection.static) and not config.static_features_path
+    needs_indexes = any(
+        source.time_index_path or source.video_index_paths
+        for name, source in placement.image_sources.items()
+        if name in selection.images
+    )
+    if (needs_static or needs_indexes) and placement.split_index_for_path(
+        data_path, config.project_root
+    ) is None:
+        raise ValueError(
+            f"Inference file {data_path!r} needs metadata.json listing this split "
+            "to resolve its static features or media indexes"
+        )
+    return placement, None
 
 
 def _resolve_policy_inference(
@@ -635,11 +679,9 @@ def _resolve_inference_request(public_request, config_path):
     )
     execution, interface_name = model.execution, model.interface_name
     interface = execution.interface(interface_name)
-    decoder = interface.decoder
-    branches = decoder.branches.values() if decoder.type == "composite" else (decoder,)
     autoregressive_decoder_targets.update(
         target
-        for branch in branches
+        for branch in interface.decoder_branches.values()
         if branch.type == "autoregressive_transformer"
         for target in branch.target_columns
     )
@@ -708,23 +750,6 @@ def _resolve_inference_config(
     fresh = config.input_layout == "raw" or (
         indexed_view is not None and indexed_view.view["view"] == "predict"
     )
-    if indexed_view is not None:
-        placement_metadata = indexed_view.metadata()
-    else:
-        placement_metadata = metadata if fresh else route_metadata or metadata
-    if (
-        not fresh
-        and "prediction_alignment_steps" in config.model_fields_set
-        and config.prediction_alignment_steps
-        != placement_metadata.prediction_alignment_steps
-    ):
-        raise ValueError(
-            "Inference config prediction_alignment_steps does not match dataset "
-            "metadata: configured "
-            f"{config.prediction_alignment_steps}, "
-            f"metadata {placement_metadata.prediction_alignment_steps}."
-        )
-    storage_layout = placement_metadata.storage_layout
     available_column_data_types = config.column_data_types or metadata.column_data_types
     input_columns = (
         [
@@ -777,18 +802,35 @@ def _resolve_inference_config(
     )
     data_path = config.data_path
     normalized_data_path = normalize_path(data_path, config.project_root)
-    if config.input_layout == "raw":
+    folder_metadata = None
+    merged_metadata_path = None
+    if indexed_view is not None:
+        placement_metadata = indexed_view.metadata()
+    elif fresh:
         normalized_data_path = os.path.abspath(normalized_data_path)
-    folder_metadata = (
-        None
-        if config.input_layout == "raw"
-        else _assert_folder_metadata_matches(
-            normalized_data_path,
-            metadata,
-            selection,
-            placement=placement_metadata,
+        placement_metadata = metadata
+    else:
+        placement_metadata = route_metadata or metadata
+        folder_metadata = _assert_folder_metadata_matches(
+            normalized_data_path, metadata, selection, placement=placement_metadata
         )
-    )
+        if folder_metadata is None:
+            placement_metadata, merged_metadata_path = _merged_window_metadata(
+                normalized_data_path, config, placement_metadata, metadata, selection
+            )
+    if (
+        not fresh
+        and "prediction_alignment_steps" in config.model_fields_set
+        and config.prediction_alignment_steps
+        != placement_metadata.prediction_alignment_steps
+    ):
+        raise ValueError(
+            "Inference config prediction_alignment_steps does not match dataset "
+            "metadata: configured "
+            f"{config.prediction_alignment_steps}, "
+            f"metadata {placement_metadata.prediction_alignment_steps}."
+        )
+    storage_layout = placement_metadata.storage_layout
     media_metadata = bind_indexed_input_resources(
         metadata, folder_metadata or placement_metadata, static_inputs=static_columns
     )
@@ -897,6 +939,7 @@ def _resolve_inference_config(
         resolved._subsequence_spacing = None
     resolved._model = model
     resolved._indexed_view = indexed_view
+    resolved._merged_metadata_path = merged_metadata_path
     return resolved
 
 
@@ -946,9 +989,12 @@ class _InferenceConfigBase(
     infer_with_dropout: bool = Field(default=False)
     rollout: RolloutConfig | None = None
     generation_steps: int | None = Field(default=None, gt=0)
+    _merged_metadata_path: str | None = PrivateAttr(default=None)
 
     def input_paths(self) -> list[str]:
         inputs = super().input_paths()
+        if self._merged_metadata_path:
+            inputs.append(self._merged_metadata_path)
         if self.static_features_path:
             inputs.append(normalize_path(self.static_features_path, self.project_root))
         if self.training_config_path:

@@ -204,6 +204,16 @@ With `task: embedding`, aligned splits label each embedding by its target
 embedding represents the context used to predict that row. Other splits label
 embeddings by the input activation position.
 
+Keep merged CSV and Parquet splits beside the `metadata.json` produced by
+preprocessing. Inference matches the file against `split_paths`, checks the
+selected feature meanings against the model, and uses that split's window
+width, prediction alignment, static table and media indexes. Labels may be
+omitted when they are not model inputs.
+
+For a standalone file outside the recorded splits, supply any required
+prepared static table through `input.static_features_path`. If the model
+requires time or video indexes, use a recorded split with its own metadata.
+
 Prepared PT and Parquet folders must carry `metadata.json` with matching storage
 and semantic metadata, including category maps and normalization statistics.
 Inference reads the shards listed in `batch_files` in order and ignores unlisted
