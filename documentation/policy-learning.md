@@ -87,6 +87,15 @@ after zero carries the complete action that produced its observation. Optional
 The history through row `t` predicts the action on row `t+1`. Termination disables
 bootstrap. A truncation retains its observed successor.
 
+At position zero, a reset has no incoming action. A continuation can carry
+the action that led to its first observation. When present,
+`incomingActionPresent` records this distinction. Use `0` or `false` for a reset
+and `1` or `true` for an arrival. A reset can have placeholder values in the
+action columns. An arrival requires a complete action, including any genuine
+zero values. For raw tables without the flag, leave all action fields null
+at a reset. Preparation tracks presence before encoding or filling those
+fields. Hiding an observation leaves its incoming action available.
+
 Use `source.action_columns` to map logical actions to physical columns.
 Unspecified actions keep the recording's column names. In a plain table,
 they default to the logical names. Each action needs its own column. When a
@@ -397,6 +406,27 @@ thread and response timeout settings as `collection.parallel`. Each active
 seed has its own simulator slot, history and action RNG. The actor batches
 their decisions on the evaluation device and the report lists episodes in seed
 order. The overall `evaluation.timeout_seconds` includes worker startup.
+
+## Policy input tensors
+
+In Python, `act`, `evaluate_actions` and `predict_actions` interpret plain
+`SequifierInputs` the same way. Supply real features in their original units
+and categorical features as integer IDs from the fitted input vocabulary.
+The encoder applies the fitted statistics and casts to the stored feature
+dtypes. A window built by `PolicyWindowView` carries its encoding state so
+the policy can reuse already transformed values.
+
+Use boolean masks of shape `[batch, context_length]`. A false
+`attention_valid_mask` entry marks left padding. A true `observation_mask`
+entry hides the measurements at a valid position. Hidden real measurements
+become zero in model units, hidden scalar categories use the mask ID, and
+depth slots and image frames become unavailable. Static inputs, recorded
+feedback and return budgets remain available.
+
+When the interface includes `incomingActionPresent`, supply its fitted IDs
+for a categorical flag or zero and one for a real flag. At a reset the
+encoder uses the configured initial feedback. Without a flag, a dense
+history must supply its feedback values at every valid position.
 
 ## ONNX export
 

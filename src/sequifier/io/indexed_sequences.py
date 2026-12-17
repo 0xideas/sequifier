@@ -30,6 +30,7 @@ from sequifier.config.metadata import (
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
@@ -488,12 +489,19 @@ class IndexedView:
         )
 
     @cached_property
+    def incoming_action_columns(self):
+        """Recover feedback roles on plain predictions as well as recorded sequences."""
+        provenance = self.dataset.get("provenance", {})
+        return provenance.get("action_columns") or RecordedActions.fitted_columns(
+            self._metadata, provenance.get("action_aliases")
+        )
+
+    @cached_property
     def decoder(self):
         from sequifier.io.feature_fitting import FeatureDecoder
 
         return FeatureDecoder(
-            self._metadata,
-            action_columns=self.dataset.get("provenance", {}).get("action_columns"),
+            self._metadata, action_columns=self.incoming_action_columns
         )
 
     def metadata(self):

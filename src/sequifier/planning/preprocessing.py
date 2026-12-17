@@ -4,6 +4,7 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.naming import resolve_run_seed
 from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
@@ -90,7 +91,7 @@ def input_files(config, project, binding):
             files.append(root / config.initialize_from)
     else:
         if isinstance(config, (PrepareInferenceConfig, ExportMetadataConfig)):
-            metadata, model_files, _ = preparation_metadata(config)
+            metadata, model_files, actions = preparation_metadata(config)
             files.extend(model_files)
             # Rebuild earlier predictions that treated feedback as an observation.
             retained = {*metadata.mask_exempt_columns, *metadata.arrival_action_columns}
@@ -100,6 +101,11 @@ def input_files(config, project, binding):
                 binding.pop("recorded_inputs", None)
             if isinstance(config, ExportMetadataConfig):
                 return files
+            # Rebuild older views whose encoded reset values lost their nullness.
+            binding.pop("action_presence", None)
+            auxiliary = config.action_columns or config.passthrough_columns
+            if retained or auxiliary or actions:
+                binding["action_presence"] = INCOMING_ACTION_PRESENT
             source = root / config.preprocessing_data_path
             sequence = is_sequence_input(source, config.read_format)
             uses_static = bool(

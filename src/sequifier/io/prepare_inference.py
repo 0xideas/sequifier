@@ -93,7 +93,18 @@ def preparation_metadata(config):
                 ],
             }
         )
-    actions = interface.policy.actions if interface.policy is not None else None
+    policy = interface.policy
+    actions = policy.actions if policy is not None else None
+    if policy is not None and actions and not metadata.arrival_action_columns:
+        # A policy can be attached to a model trained without arrival metadata.
+        # A same-named observation still needs a separate recorded action column.
+        observations = set(getattr(interface, "input_columns", ())) - set(
+            policy.feedback
+        )
+        recorded = (actions.keys() & metadata.column_data_types.keys()) - observations
+        metadata = metadata.model_copy(
+            update={"arrival_action_columns": sorted(recorded)}
+        )
     return metadata, (path, *model.external_files), actions
 
 
@@ -107,6 +118,7 @@ def build_inference_dataset(config):
             name: action
             for name, action in actions.items()
             if name in config.passthrough_columns
+            or name not in metadata.column_data_types
         }
     return _prepare_inference(
         config,
@@ -243,8 +255,16 @@ def _prepare_inference(
         optional = set(columns.values())
     else:
         optional = {recorded.get(name, name) for name in actions or ()}
+    # Bind arrival roles once, even when values use the ordinary feature transform.
+    bound = recorded or RecordedActions.fitted_columns(metadata, aliases)
+    arrival_columns = set(bound.values()) | (optional - required_columns)
+    flag = INCOMING_ACTION_PRESENT
+    if flag not in metadata.column_data_types and (
+        arrival_columns or passthrough_columns
+    ):
+        optional.add(flag)
     for schema in schemas:
-        if partial := (optional & set(schema.names())) - available:
+        if partial := ({*optional, flag} & set(schema.names())) - available:
             raise InputError(
                 f"Auxiliary columns must occur in every input file: {brief(sorted(partial))}"
             )
@@ -269,11 +289,6 @@ def _prepare_inference(
         .startswith(("date", "datetime"))
     ]
     if manifest is not None:
-        if (
-            set(manifest["action_columns"].values()).intersection(temporal_columns)
-            and INCOMING_ACTION_PRESENT not in temporal_columns
-        ):
-            passthrough.add(INCOMING_ACTION_PRESENT)
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
         raise ValueError(
@@ -374,7 +389,10 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        overrides = {"static_columns": static_columns}
+        overrides = {
+            "static_columns": static_columns,
+            "arrival_action_columns": sorted(arrival_columns & available),
+        }
         if (actions or aliases) and read_format == "csv":
             # A model supplies declared action labels. Exported metadata carries
             # their fitted types under the logical names.

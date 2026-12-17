@@ -106,13 +106,16 @@ def forecast_source_seed(config, sequence, rows, action_columns):
     ):
         if actions is not None:
             actions.append(decoder.incoming(row, fields))
+            present = actions[-1] is not None
+        else:
+            present = decoder.action_present(row, feedback)
         observation = {}
         for name in config.input_columns:
-            if name in feedback and row[name] is None:
-                # A nullable passthrough action has no stored model input at reset.
+            if name in feedback and not present:
+                # Reset placeholders must encode as zero in the model's units.
                 value = decoder.statistics.get(name, {}).get("mean", 0.0)
             elif name == INCOMING_ACTION_PRESENT:
-                value = float(decoder.action_present(row, feedback))
+                value = float(present)
             else:
                 value = decoder.value(
                     row,

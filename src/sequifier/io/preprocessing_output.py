@@ -9,6 +9,7 @@ from typing import Literal, cast
 
 import polars as pl
 
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.io.pt_payload import load_pt_payload
 from sequifier.io.window_placement import indexed_ranges
 from sequifier.preprocess import (
@@ -192,8 +193,12 @@ class IndexedOutput:
     def write_metadata(self, metadata, columns):
         run = self.run
         self.feature_columns = columns
+        passthrough = run.config.indexed_passthrough
+        flag = INCOMING_ACTION_PRESENT
+        if run.output_features.action_columns and flag not in columns + passthrough:
+            passthrough = [*passthrough, flag]
         metadata.update(
-            indexed_passthrough=run.config.indexed_passthrough,
+            indexed_passthrough=passthrough,
             fit_split_indices=(
                 []
                 if run._frozen_metadata is not None

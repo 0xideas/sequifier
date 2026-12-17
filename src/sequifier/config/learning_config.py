@@ -117,8 +117,7 @@ class EventObjective(NextOccurrenceConfigModel):
     def target_ids(self, interface) -> list[int]:
         column = self.column_name
         ids = []
-        for value in self.target_values:
-            token = interface.label_id(column, value)
+        for value, token in interface.resolve_labels(column, self.target_values):
             if token is None:
                 raise ValueError(
                     "learning.objective.target_values must match keys in "

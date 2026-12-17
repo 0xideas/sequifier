@@ -548,6 +548,12 @@ To use a static vocabulary:
 
 Write IDs as JSON numbers with integral values. Both `3` and `3.0` are valid.
 Sequifier rejects fractional values, strings, booleans and `null`.
+Keys must also be distinct in the column's fitted label type. For example,
+`{"01": 3, "1": 4}` is valid for a text column. An integer column would give
+both keys the label `1`, so preprocessing rejects that map in either order.
+Event triggers, categorical actions, and decoded forecasts use the same fitted
+label type. Decoding also checks reserved IDs. For example, `{"red": 1}`
+is invalid because ID `1` belongs to `[other]`.
 IDs may have gaps. The decoder can predict those IDs. A decoded forecast
 reports them as `other`, separate from the reserved token `[other]`.
 
@@ -692,6 +698,15 @@ information. When importing a split that starts mid-episode, Sequifier numbers
 the rows from `itemPosition: 0` and retains the original episode offset for
 finite-horizon returns and IQL bootstrapping. Policy training can also use raw
 tables directly.
+
+Importing an encoded source requires a recoverable raw label for every
+visible categorical observation and static input. Reserved tokens such as
+`[other]`, hash buckets and discretization bins cannot identify the original
+value. Import stops at the affected column, sequence and item position. Use
+the original raw table for the import, or use the prepared split directly
+for model inputs. Masked observations and empty depth slots need no label.
+Categorical actions must match the policy vocabulary after decoding. A policy
+that expects integer `1` rejects a text action such as `"01"`.
 
 For table sources, set `passthrough_columns: [tick]` on `import_sequences` to
 retain an auxiliary column in the published decision table. A later preprocessing

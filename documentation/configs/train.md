@@ -1588,7 +1588,10 @@ decoder:
 
 Shared groups must contain categorical targets with identical decoder-ID
 mappings. Weight tying aliases each categorical input table with its output
-projection. A composite decoder may mix this branch with ordinary linear or
+projection. The two roles share initialization, storage dtype, trainability
+and optimizer assignment. See [parameter selection](ownership.md#parameter-selection)
+for how Sequifier resolves settings on tied weights.
+A composite decoder may mix this branch with ordinary linear or
 MLP branches. For variable-length byte patches, predict length first and encode
 unused slots with an explicit padding category.
 

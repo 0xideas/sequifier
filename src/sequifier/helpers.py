@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from torch import Tensor
 
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.categorical import inverse_id_map
 from sequifier.io.tensors import gather_tensor
 from sequifier.logging_paths import model_log_directory
 from sequifier.objectives import (
@@ -21,7 +22,6 @@ from sequifier.objectives import (
     OBJECTIVE_NAME_MESSAGE,
     get_objective_class,
 )
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
 _LOGGER_CONFIGURATION: tuple[int, str, str, int, str | None, bool] | None = None
@@ -619,7 +619,7 @@ def try_catch_excess_keys(
         raise e
 
 
-class _CategoryLabels(dict[int, str | int]):
+class _CategoryLabels(dict[int, str | int | float]):
     """Sparse vocabularies can predict IDs without a fitted label."""
 
     def __missing__(self, token: int) -> str:
@@ -631,22 +631,21 @@ def construct_index_maps(
     id_maps: Optional[dict[str, dict[Union[str, int], int]]],
     target_columns_index_map: list[str],
     decode_categories: Optional[bool],
-) -> dict[str, dict[int, Union[str, int]]]:
+    *,
+    label_types: dict[str, str] | None = None,
+) -> dict[str, dict[int, str | int | float]]:
     """Build index-to-ID maps, including reserved token labels."""
-    index_map = {}
-    if decode_categories is not None and decode_categories:
-        if id_maps is None:
-            raise ValueError("id_maps cannot be None when decode_categories is True")
-        for target_column in target_columns_index_map:
-            map_ = _CategoryLabels((v, k) for k, v in id_maps[target_column].items())
-            val = next(iter(map_.values()))
-            if not isinstance(val, (str, int)):
-                raise TypeError(
-                    f"Expected string or integer ID in map, got {type(val)}"
-                )
-            map_.update(SPECIAL_TOKEN_IDS.labels_by_id)
-            index_map[target_column] = map_
-    return index_map
+    if not decode_categories:
+        return {}
+    if id_maps is None:
+        raise ValueError("id_maps cannot be None when decode_categories is True")
+    label_types = label_types or {}
+    return {
+        name: _CategoryLabels(
+            inverse_id_map(id_maps[name], label_types.get(name), column=name)
+        )
+        for name in target_columns_index_map
+    }
 
 
 @beartype

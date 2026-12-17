@@ -274,13 +274,26 @@ of child values and uses predicted occupancy to mark its valid slots. Static
 conditioning stays fixed. A static readout appears on the final generated row
 of each seed window.
 
-For prepared CSV and Parquet tables, autoregressive inference selects the
-smallest `subsequenceId` for each `sequenceId`, regardless of file or curriculum
-order. Sequifier keeps all stored windows of each sequence together in a
-Parquet shard. By default, generation uses the rightmost model window inside
-that first subsequence. Setting `input.window_stride` can select several model
-windows inside it. Prepared PT and indexed splits use every eligible stored
-window. Each selected model window generates `generation_steps` predictions.
+### Which windows start autoregressive forecasts?
+
+Setting `generation_steps` selects forecast origins according to the **prepared
+input format**. The choice of PyTorch or ONNX model does not affect this rule.
+
+| Prepared input | Stored windows used for each `sequenceId` |
+| --- | --- |
+| CSV or Parquet | Only the smallest `subsequenceId`, regardless of row or curriculum order |
+| PT or indexed split | Every eligible stored window |
+
+By default, each selected stored window contributes its rightmost model window.
+`input.window_stride` can select several model windows within it. Each model
+window starts an independent forecast of `generation_steps` steps.
+
+For example, suppose a sequence has three eligible stored windows, each
+contributing one model window. With `generation_steps: 4`, CSV or Parquet generates
+four predictions from the earliest window. PT or an indexed split generates
+twelve predictions from three origins. When comparing forecasts across formats,
+match the sequence and forecast origin first. Overlapping forecasts can predict
+the same item from different histories.
 
 ## CLI overrides
 
@@ -489,6 +502,13 @@ For table predictions using only `incomingActionPresent`, Sequifier can use
 the recorded flag alone. With neither a flag nor action columns, position zero
 is a reset and all later positions are arrivals. Supply the flag or incoming
 actions for a continuation that starts at position zero.
+
+An explicit `incomingActionPresent` flag takes precedence over placeholders in
+the recorded columns. Preparation keeps the flag separate from the encoded
+action. This matters when a real action equals the training mean. Both that
+action and a filled reset slot can hold a normalized zero. If an older indexed
+view lacks the flag and the original action, Sequifier reports the ambiguous
+reset. Run `prepare_inference` again from the raw table to restore presence.
 
 Return-conditioned predictions interpret `input.desired_return_column` in the
 same units as `desired_return`. Sequifier decodes a normalized input column

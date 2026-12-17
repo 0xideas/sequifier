@@ -109,7 +109,7 @@ def normalization_statistics(statistics: Mapping) -> dict[str, dict[str, float]]
     return result
 
 
-def _working_precision(values):
+def working_precision(values):
     """Keep offsets and small deviations in the same precision as fitted moments."""
     if isinstance(values, torch.Tensor):
         if values.device.type == "mps":
@@ -125,11 +125,11 @@ def _working_precision(values):
 def normalize_values(values, statistics):
     """Standardize scalar, NumPy, Torch, or Polars values with fixed statistics."""
     reciprocal = 1.0 / (statistics["std"] + NORMALIZATION_EPSILON)
-    return (_working_precision(values) - statistics["mean"]) * reciprocal
+    return (working_precision(values) - statistics["mean"]) * reciprocal
 
 
 def denormalize_values(values, statistics):
-    values = _working_precision(values)
+    values = working_precision(values)
     return values * (statistics["std"] + NORMALIZATION_EPSILON) + statistics["mean"]
 
 

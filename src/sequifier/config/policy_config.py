@@ -125,8 +125,7 @@ class ActionFieldConfig(PolicyConfigBase):
         if self.type != "categorical" or name not in transforms.id_maps:
             return None
         ids = []
-        for label in self.values:
-            token = transforms.label_id(name, label)
+        for label, token in transforms.resolve_labels(name, self.values):
             if token is None:
                 raise InputError(
                     f"{name}: action label {label!r} is absent from the model codec"

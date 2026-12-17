@@ -488,10 +488,10 @@ def table_episode(
     def action_at(row):
         if decoder is not None:
             action = decoder.incoming(row, action_fields, policy.actions)
-        else:
+        elif row[INCOMING_ACTION_PRESENT]:
             action = {name: row[column] for name, column in action_fields.items()}
-            if all(value is None for value in action.values()):
-                action = None
+        else:
+            action = None
         if action is None and row["itemPosition"] == 0:
             return None
         if action is None or any(value is None for value in action.values()):
@@ -530,6 +530,8 @@ def table_episode(
         return entries[0]
 
     first_position = data["itemPosition"][0]
+    if decoder is None:
+        data = data.with_columns(RecordedActions.presence(data, action_columns))
     selected_actions = [
         pl.lit(sequence_id).alias("sequenceId"),
         "itemPosition",
@@ -564,7 +566,10 @@ def table_episode(
             "sequenceId": sequence_id,
             "itemPosition": first_position,
         }
-        static = {name: input_decoder.value(static_row, name) for name in static_inputs}
+        static = {
+            name: input_decoder.value(static_row, name, concrete=True)
+            for name in static_inputs
+        }
 
     observation_values = {}
     for name in observations:
@@ -574,7 +579,7 @@ def table_episode(
                 columns.append(input_decoder.depth_masks[name])
             rows = data.select(columns).iter_rows(named=True)
             observation_values[name] = tuple(
-                input_decoder.value(row, name, masked=masked)
+                input_decoder.value(row, name, masked=masked, concrete=not masked)
                 for row, masked in zip(rows, masks, strict=True)
             )
         elif compact_media and name.startswith(("__image:", "__image_mask:")):

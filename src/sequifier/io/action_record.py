@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from functools import lru_cache
 
+import polars as pl
+
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, TRANSITION_COLUMNS
 from sequifier.diagnostics import InputError, brief, field_diff
 
@@ -79,6 +81,37 @@ def action_record_layout(config):
 
 class RecordedActions:
     """Bind policy actions to stored columns and carry their replay fields with them."""
+
+    @staticmethod
+    def fitted_columns(metadata, aliases=None):
+        """Older masked datasets recorded actions only as mask exemptions."""
+        names = metadata.arrival_action_columns or metadata.mask_exempt_columns
+        return {name: name for name in names if name != INCOMING_ACTION_PRESENT} | (
+            aliases or {}
+        )
+
+    @staticmethod
+    def presence(data, columns):
+        """Resolve the joint action before any nulls are replaced with model values."""
+        flag = INCOMING_ACTION_PRESENT
+        fields = pl.col(list(columns))
+        if flag in data.columns:
+            values = data[flag]
+            if values.null_count() or not (
+                values.dtype == pl.Boolean
+                or (values.dtype.is_numeric() and values.is_in([0, 1]).all())
+            ):
+                raise InputError(f"{flag}: expected a boolean or 0/1 presence flag")
+            present = values.cast(pl.Boolean)
+        else:
+            present = data.select(
+                pl.any_horizontal(fields.is_not_null()).alias(flag)
+            ).to_series()
+        if columns:
+            incomplete = pl.any_horizontal(fields.is_null()) & present
+            if data.select(incomplete.any()).item():
+                raise InputError("Every arrival requires a complete incoming action")
+        return present
 
     @staticmethod
     def resolve_columns(names, aliases, recorded=None, *, mask_column=None):

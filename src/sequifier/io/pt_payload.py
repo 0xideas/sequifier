@@ -222,6 +222,7 @@ def tabular_tensor_batch(
     data, column_data_types, columns, window_length, *, curriculum=(), sort_rows=True
 ) -> StoredTensorBatch:
     """Decode features, coordinates and curriculum values in the same window order."""
+    import numpy as np
     import polars as pl
 
     from sequifier.helpers import columns_from_slice
@@ -284,7 +285,20 @@ def tabular_tensor_batch(
             rows = identities.join(rows, on=keys, validate="1:1", maintain_order="left")
             if rows.height != identities.height:
                 raise ValueError(f"{name}: expected one feature row per stored window")
-        return torch.tensor(rows.select(steps).to_numpy(), dtype=dtype)
+        values = rows.select(steps).to_numpy()
+        stored = torch.tensor(values, dtype=dtype)
+        # A table can use a common floating dtype for real features, IDs and masks.
+        # Check the cast before a truncated ID or a truthy mask becomes valid.
+        if dtype.is_floating_point:
+            return stored
+        cast = stored.numpy()
+        if values.dtype != cast.dtype and not np.array_equal(values, cast):
+            if dtype == torch.bool:
+                raise ValueError(f"{name}: expected boolean or 0/1 mask values")
+            raise ValueError(
+                f"{name}: categorical IDs must be exact integers in {dtype}"
+            )
+        return stored
 
     def coordinate(name):
         return torch.tensor(

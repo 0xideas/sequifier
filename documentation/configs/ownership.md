@@ -195,6 +195,21 @@ an encoder, selecting one branch alone fails preflight. Select their common
 parent to include the encoder, or narrow the selector to private parameters
 such as a branch's view embedding.
 
+One parameter can have several semantic roles. With tied decoder embeddings,
+both `embedding.input` and `decoder.output` select the same weight. Freezing
+either role freezes the weight for both uses. An exclusion removes the whole
+weight from that selector. Put both roles in a single optimizer group if they
+should follow the same schedule. Assigning the weight to two groups is an error.
+
+Initialization and `layer_type_dtypes` also resolve shared weights once. An
+explicit setting on either role takes precedence over a default. Explicit
+settings on both roles must agree. For example, a tied table and projection
+cannot store their shared weight in two different dtypes.
+
+For policy value and Q networks, `component: backbone` selects the history
+backbone. Scalar value and Q heads belong to `decoder`, and the Q action
+encoders belong to `ingestion`.
+
 Each role accepts either `freeze` or `freeze_except`. Empty `freeze` masks nothing;
 empty `freeze_except` masks everything and fails if an update has no trainable
 parameters. Structural constraints remain: fixed Gaussian scales and frozen image

@@ -7,10 +7,11 @@ import torch
 from torch import nn
 
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_window import normalize_policy_features
+from sequifier.io.policy_materialization import PolicyInputEncoder
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.factory import build_history_encoder
 from sequifier.model.history_transfer import copy_history_weights
+from sequifier.rl.attachment import bind_policy
 
 
 def critic_history_options(actor, phase, *, metadata_only=False, restoring=False):
@@ -99,6 +100,9 @@ class HistoryCritic(nn.Module):
         super().__init__()
         self.interface_name = interface_name
         self.interface = execution_config.interface(interface_name)
+        self.input_encoder = PolicyInputEncoder(
+            bind_policy(execution_config, interface_name)
+        )
         with device if device.type == "meta" else nullcontext():
             self.network = build_history_encoder(
                 execution_config,
@@ -143,8 +147,8 @@ class HistoryCritic(nn.Module):
     ):
         if (action is None) != (self.action_embedding is None):
             raise ValueError("Q requires a current action and V forbids one")
-        features = normalize_policy_features(history, self.interface)
-        return self.prepared_value(features, history.metadata, action)
+        encoded = self.input_encoder.encode(history)
+        return self.prepared_value(encoded.inputs, encoded.metadata, action)
 
     def prepared_value(self, features, metadata, action=None):
         """Score the same normalized history used by the collecting actor."""

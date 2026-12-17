@@ -30,6 +30,7 @@ from sequifier.helpers import (
     is_integer_dtype_name,
     normalize_path,
 )
+from sequifier.io.categorical import category_maps
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
 
@@ -91,19 +92,21 @@ class FeatureTransforms(ConfigModel):
     )
     normalize_real_columns: bool = True
 
+    def resolve_labels(self, column, labels):
+        """Pair labels with their IDs using the fitted key type."""
+        label_type = self.categorical_label_types.get(column)
+        mapping, _ = category_maps(
+            self.id_maps[column].items(), label_type, column=column
+        )
+        for label in labels:
+            token = mapping.get(label)
+            # Older datasets can lack the type hint for serialized numeric keys.
+            if token is None and not label_type and not isinstance(label, str):
+                token = mapping.get(str(label))
+            yield label, token
+
     def label_id(self, column: str, label: str | int | float) -> int | None:
-        """Look up a fitted label, including numeric keys serialized by JSON."""
-        mapping = self.id_maps[column]
-        if isinstance(label, (str, int)) and label in mapping:
-            return mapping[label]
-        # Older datasets can lack the type hint. Never reinterpret an integer
-        # as a label in a known string vocabulary.
-        if (
-            not isinstance(label, str)
-            and self.categorical_label_types.get(column) != "str"
-        ):
-            return mapping.get(str(label))
-        return None
+        return next(self.resolve_labels(column, (label,)))[1]
 
     @model_validator(mode="after")
     def validate_discretized_features(self):

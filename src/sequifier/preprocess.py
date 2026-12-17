@@ -1213,7 +1213,7 @@ class Preprocessor:
             )
         self._export_metadata(fitted)
         data = fitted.transform(
-            data,
+            data.hstack(extra) if extra.width else data,
             self.normalize_real_columns,
             self.cardinality_config,
             config.mask_column,
@@ -1221,7 +1221,6 @@ class Preprocessor:
             retain_mask=True,
         )
 
-        data = data.hstack(extra) if extra.width else data
         self.output.write_sequences(data, sequence_split_assignments)
 
     def _process_folder(self, selected_columns):
@@ -1497,11 +1496,18 @@ class Preprocessor:
             raise InputError(
                 f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
+        actions = set()
+        if self.output.indexed:
+            retained = data_columns + self.config.indexed_passthrough
+            actions = (self.arrival_actions or self.recorded_inputs).intersection(
+                retained
+            )
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
+            action_columns=actions,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         self.cardinality_config = {
@@ -1934,7 +1940,10 @@ class Preprocessor:
             "tensor_payload_version": dataset_tensor_version(tensor_kind),
             **self.config.window_metadata(),
         }
-        if actions := self.arrival_actions.intersection(columns):
+        if (
+            actions := self.output_features.action_columns
+            or self.arrival_actions.intersection(columns)
+        ):
             metadata["arrival_action_columns"] = sorted(actions)
         return metadata
 

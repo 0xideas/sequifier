@@ -6,7 +6,7 @@ import torch
 
 from sequifier.io.actions import action_batch, transfer_actions
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_window import PolicyWindowView, checked_policy_features
+from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord, collate_tensor_records
 from sequifier.io.values import numeric_scalar
 
@@ -62,8 +62,7 @@ class IQLTransitionDataset:
             step = length - 1
             if self._ends_at_horizon(episode, step):
                 continue
-            inputs = self.view.successor_inputs(episode, step)
-            checked_policy_features(inputs, interface)
+            self.view.successor_inputs(episode, step)
 
     def _ends_at_horizon(self, episode, step):
         return episode.remaining_horizon(self.view.config.episode_horizon) == step + 1

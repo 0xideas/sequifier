@@ -45,7 +45,7 @@ def _branch_path(name: str) -> tuple[str, ...]:
     )
 
 
-def _component(name: str) -> ParameterComponent:
+def parameter_component(name: str) -> ParameterComponent:
     parts = _unwrapped(name).split(".")
     root = parts[0]
     route_component = parts[2] if root == "interfaces" and len(parts) > 2 else root
@@ -55,9 +55,10 @@ def _component(name: str) -> ParameterComponent:
         "static_condition_encoder",
         "preconditioning_image_encoder",
         "prefix_projection",
+        "action_embedding",
     }:
         return "ingestion"
-    if route_component in {"decoder", "prediction_scales"}:
+    if route_component in {"decoder", "prediction_scales", "head"}:
         return "decoder"
     return "backbone"
 
@@ -89,7 +90,7 @@ class ParameterDescriptor:
             return False
         branch = tuple(selector.branch_path or ())
         matches = [
-            (not selector.component or selector.component == _component(alias))
+            (not selector.component or selector.component == parameter_component(alias))
             and (not branch or branch == _branch_path(alias)[: len(branch)])
             and (not selector.module or selector.module in paths)
             and (not selector.interface or f"interfaces.{selector.interface}" in paths)
@@ -130,39 +131,34 @@ class ParameterCatalog:
         for batch in semantic_batches(model):
             for parameter in batch.parameters:
                 if parameter is not None:
-                    roles.setdefault(id(parameter), {}).setdefault(
-                        batch.group, batch.kind
-                    )
+                    roles.setdefault(parameter, {}).setdefault(batch.group, batch.kind)
 
         depth_parameters = {
-            id(parameter)
+            parameter
             for module in model.modules()
             if isinstance(module, DepthTransformerIngestion)
             for parameter in module.parameters()
         }
-        aliases_by_identity: dict[int, list[str]] = {}
-        parameter_by_identity: dict[int, nn.Parameter] = {}
+        aliases_by_parameter: dict[nn.Parameter, list[str]] = {}
         for name, parameter in model.named_parameters(remove_duplicate=False):
-            identity = id(parameter)
-            parameter_by_identity[identity] = parameter
+            names = aliases_by_parameter.setdefault(parameter, [])
             canonical = canonical_parameter_name(name)
-            if canonical not in aliases_by_identity.setdefault(identity, []):
-                aliases_by_identity[identity].append(canonical)
+            if canonical not in names:
+                names.append(canonical)
 
         descriptors: list[ParameterDescriptor] = []
         parameters: dict[str, nn.Parameter] = {}
         aliases: dict[str, str] = {}
-        for identity, names in aliases_by_identity.items():
-            parameter = parameter_by_identity[identity]
+        for parameter, names in aliases_by_parameter.items():
             canonical_name = names[0]
             parameter_id = canonical_name
-            groups = roles[identity]
+            groups = roles[parameter]
             primary = next(iter(groups))
             descriptor = ParameterDescriptor(
                 parameter_id=parameter_id,
                 canonical_name=canonical_name,
                 aliases=tuple(names),
-                component=_component(canonical_name),
+                component=parameter_component(canonical_name),
                 semantic_group=primary,
                 semantic_aliases=tuple(sorted(groups)),
                 parameter_kind=self._kind(canonical_name)
@@ -174,7 +170,7 @@ class ParameterCatalog:
                 else tuple(parameter.shape),
                 dtype=parameter.dtype,
                 shared_parameter_id=parameter_id if len(names) > 1 else None,
-                depth_parameter=bool(identity in depth_parameters),
+                depth_parameter=parameter in depth_parameters,
                 branch_path=_branch_path(canonical_name),
             )
             descriptors.append(descriptor)
@@ -184,7 +180,7 @@ class ParameterCatalog:
         self._descriptors = tuple(descriptors)
         self._parameters = parameters
         self._aliases = aliases
-        self._ids = {id(parameter): key for key, parameter in parameters.items()}
+        self._ids = {parameter: key for key, parameter in parameters.items()}
         module_names = (
             canonical_parameter_name(name)
             for name, _ in model.named_modules(remove_duplicate=False)
@@ -237,7 +233,7 @@ class ParameterCatalog:
 
     def parameter_ids(self, parameters: Iterable[nn.Parameter]) -> set[str]:
         try:
-            return {self._ids[id(parameter)] for parameter in parameters}
+            return {self._ids[parameter] for parameter in parameters}
         except KeyError as error:
             raise ValueError(
                 "Parameter is outside the model parameter catalog"

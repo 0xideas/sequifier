@@ -1,5 +1,7 @@
 """Shared categorical lookup rules for preprocessing and policy histories."""
 
+import math
+
 import numpy as np
 import polars as pl
 
@@ -7,12 +9,6 @@ from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 
 HASH_BUCKET_LABEL_PREFIX = "[hash_bucket:"
 _MASK = (1 << 64) - 1
-_LABEL_CONVERTERS = {
-    "bool": lambda value: bool(int(value)),
-    "int": int,
-    "float": float,
-    "str": str,
-}
 
 
 def categorical_label_type(dtype):
@@ -36,17 +32,66 @@ def is_hash_bucket_label(value):
     )
 
 
-def inverse_id_map(mapping, label_type, hashing=None):
-    """Restore the fitted label types lost when JSON stringifies map keys."""
-    convert = _LABEL_CONVERTERS.get(label_type)
-    return {
-        code: convert(label)
-        if convert
-        and label not in SPECIAL_TOKEN_LABELS
-        and not (hashing and is_hash_bucket_label(label))
-        else label
-        for label, code in mapping.items()
-    }
+def _typed_label(key, label_type, hashing):
+    if (
+        not label_type
+        or key in SPECIAL_TOKEN_LABELS
+        or (hashing and is_hash_bucket_label(key))
+    ):
+        return key
+    if label_type == "bool":
+        number = int(key)
+        if number not in (0, 1):
+            raise ValueError
+        return bool(number)
+    if label_type == "float":
+        number = float(key)
+        if not math.isfinite(number):
+            raise ValueError
+        return number
+    if label_type == "int":
+        return int(key)
+    return str(key)
+
+
+def category_maps(entries, label_type=None, hashing=True, *, column):
+    """Build both directions together, before JSON or type conversion can merge keys."""
+    ids = {}
+    labels: dict[int, str | int | float] = {**SPECIAL_TOKEN_IDS.labels_by_id}
+    error = f"{column or 'Categorical feature'}: categorical map is not invertible"
+    for key, code in entries:
+        if isinstance(code, float) and code.is_integer():
+            code = int(code)
+        if not isinstance(code, int) or isinstance(code, bool) or code < 0:
+            raise ValueError(
+                f"{error}. ID for {key!r} must be a nonnegative integer, got {code!r}"
+            )
+        try:
+            label = _typed_label(key, label_type, hashing)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"{error}. Invalid {label_type} category label {key!r}"
+            ) from exc
+        if label in ids:
+            raise ValueError(
+                f"{error}. IDs {ids[label]} and {code} have duplicate "
+                f"{label_type or 'category'} label {label!r}"
+            )
+        if label in SPECIAL_TOKEN_LABELS and labels.get(code) != label:
+            raise ValueError(f"{error}. Reserved label {label!r} cannot use ID {code}")
+        if code in labels and labels[code] != label:
+            raise ValueError(
+                f"{error}. ID {code} maps to both {labels[code]!r} and {label!r}"
+            )
+        ids[label] = code
+        labels[code] = label
+    return ids, labels
+
+
+def inverse_id_map(mapping, label_type, hashing=True, *, column=None):
+    """Decode fitted labels, including the canonical reserved IDs."""
+    _, labels = category_maps(mapping.items(), label_type, hashing, column=column)
+    return labels
 
 
 def validate_category_values(column: pl.Series, *, hashing: bool) -> None:
@@ -97,6 +142,9 @@ class CategoricalCodec:
         self.cardinality = bool(cardinality)
         self.missing = SPECIAL_TOKEN_IDS.unknown if cardinality else self.other
         self.hashing = (cardinality or {}).get("hashing")
+        mapping, _ = category_maps(
+            mapping.items(), label_type, bool(self.hashing), column=column
+        )
         if self.hashing:
             buckets = {k: v for k, v in mapping.items() if is_hash_bucket_label(k)}
             self.bucket_count = int(self.hashing["num_buckets"])
@@ -107,23 +155,15 @@ class CategoricalCodec:
             self.bucket_start = min(buckets.values())
             self.buckets = buckets
             self.seed = int(self.hashing.get("seed", 0))
-        mapping = {
+        self.mapping = {
             key: value
             for key, value in mapping.items()
             if not (self.hashing and is_hash_bucket_label(key))
             and not (cardinality and key == "[mask]")
+            and (label_type == "str" or key not in SPECIAL_TOKEN_LABELS)
         }
-        if label_type != "str":
-            convert = _LABEL_CONVERTERS[label_type]
-            self.mapping = {
-                convert(key): value
-                for key, value in mapping.items()
-                if key not in SPECIAL_TOKEN_LABELS
-            }
-        else:
-            self.mapping = {str(key): value for key, value in mapping.items()}
-            if cardinality:
-                self.mapping.update({"[unknown]": self.missing, "[other]": self.other})
+        if label_type == "str" and cardinality:
+            self.mapping.update({"[unknown]": self.missing, "[other]": self.other})
 
     def _numeric_label(self, value):
         if self.cast == pl.Int64:

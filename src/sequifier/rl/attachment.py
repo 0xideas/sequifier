@@ -21,14 +21,13 @@ def _action_labels(interface, name):
     if mapping is None:
         return support
     labels = inverse_id_map(
-        {
-            label: token
-            for label, token in mapping.items()
-            if not is_reserved_action_label(label)
-        },
-        interface.categorical_label_types.get(name),
+        mapping, interface.categorical_label_types.get(name), column=name
     )
-    return [labels[token] for token in support if token in labels]
+    return [
+        labels[token]
+        for token in support
+        if token in labels and not is_reserved_action_label(labels[token])
+    ]
 
 
 def resolve_action_ids(interface, name, field):

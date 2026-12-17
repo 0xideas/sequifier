@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import torch
@@ -10,7 +11,7 @@ from torch import Tensor, nn
 
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_window import checked_policy_features
+from sequifier.io.policy_materialization import PolicyInputEncoder
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.tensors import TensorChecks
 from sequifier.model.execution import ModelExecution
@@ -39,17 +40,25 @@ class ExecutablePolicy(nn.Module):
     def units(self) -> dict[str, str]:
         return self.config.units
 
+    @cached_property
+    def input_encoder(self):
+        return PolicyInputEncoder(self.config)
+
     def model_inputs(
         self, inputs: SequifierInputs, *, input_encoding=None
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
-        """Encode raw named histories without mutating stored data or masks."""
+        """Encode raw real values and fitted categorical IDs without mutating inputs.
+
+        ModelEncodedPolicyInputs and explicit input_encoding="model" tensors
+        already carry normalized, masked features in the model's vocabulary.
+        """
         checks = TensorChecks()
         self.validate_inputs(inputs, checks=checks)
-        features = checked_policy_features(
-            inputs, self.interface, input_encoding=input_encoding, input_checks=checks
+        encoded = self.input_encoder.encode(
+            inputs, input_encoding=input_encoding, checks=checks
         )
         checks.validate()
-        return features, inputs.metadata
+        return encoded.inputs, encoded.metadata
 
     def validate_inputs(
         self, inputs: SequifierInputs, *, checks: TensorChecks | None = None
@@ -177,7 +186,7 @@ class Policy(ExecutablePolicy):
         )
 
     def predict_actions(self, inputs, deterministic, generator, *, probabilities):
-        distribution = self.distribution(inputs, input_encoding="model")
+        distribution = self.distribution(inputs)
         if probabilities:
             selected = distribution.select_and_score(
                 deterministic, generator, include_probabilities=True

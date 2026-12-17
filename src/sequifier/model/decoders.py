@@ -375,6 +375,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
 
         self.value_embeddings = ModuleDict()
         self.output_layers = ModuleDict()
+        self._tied_targets: list[str] = []
         shared_embeddings: dict[int, nn.Embedding] = {}
         shared_outputs: dict[int, nn.Linear] = {}
         self._lookup_buffer_names: dict[str, str] = {}
@@ -417,6 +418,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                             f"Missing tied value embedding for target {target!r}."
                         )
                     output.weight = embedding.weight
+                    self._tied_targets.append(target)
                 buffer_name = f"global_to_decoder_{target_index}"
                 self.register_buffer(
                     buffer_name,
@@ -445,6 +447,13 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             causal_mask.view(1, 1, sequence_length, sequence_length),
             persistent=False,
         )
+
+    def _apply(self, fn, recurse=True):
+        # Device moves can replace a Parameter separately under each owner.
+        super()._apply(fn, recurse=recurse)
+        for target in self._tied_targets:
+            self.output_layers[target].weight = self.value_embeddings[target].weight
+        return self
 
     def _add_positions(self, sequence: Tensor) -> Tensor:
         if self.position_embedding is None:

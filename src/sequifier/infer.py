@@ -1084,7 +1084,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
     )
 
     view = config._indexed_view
-    action_columns = view.dataset.get("provenance", {}).get("action_columns", {})
+    action_columns = view.incoming_action_columns
     codec = FixedNumericPreprocessing(
         columns,
         metadata.selected_columns_statistics,
@@ -1373,6 +1373,7 @@ class Inferer:
                 if self.target_column_types[name] == "categorical"
             ],
             config.decode_categories,
+            label_types=metadata.categorical_label_types,
         )
         self.device = config.device
         self.sample_from_distribution_columns = config.sample_from_distribution_columns
@@ -1453,11 +1454,13 @@ class Inferer:
             )
             self.target_decoder_ids = self.inference_model.target_decoder_ids
 
-        # Keep the output dtype stable across batches if a numeric category
-        # can share a prediction column with the text fallback.
+        # A numeric category may share its output column with a reserved token
+        # or a sparse fallback. Choose one dtype before the first batch.
         for target, labels in self.index_map.items():
-            if any(i not in labels for i in self.target_decoder_ids.get(target, ())):
-                labels.update({i: str(label) for i, label in labels.items()})
+            ids = self.target_decoder_ids.get(target, ())
+            if any(isinstance(labels[i], str) for i in ids):
+                for i, label in labels.items():
+                    labels[i] = str(label)
 
     @beartype
     def invert_normalization(

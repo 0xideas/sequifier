@@ -53,8 +53,8 @@ class OnnxPolicy(ExecutablePolicy):
         self.input_names = {item.name for item in self.session.get_inputs()}
         self.eval()
 
-    def _select(self, inputs, deterministic, generator, input_encoding):
-        features, metadata = self.model_inputs(inputs, input_encoding=input_encoding)
+    def _select(self, inputs, deterministic, generator):
+        features, metadata = self.model_inputs(inputs)
         batch = inputs.attention_valid_mask.shape[0]
         count = len(self.config.actions)
         draws = torch.zeros((batch, 1 + 2 * count), dtype=torch.float64)
@@ -103,9 +103,7 @@ class OnnxPolicy(ExecutablePolicy):
         return unpack_policy_outputs(self.config, outputs)
 
     def predict_actions(self, inputs, deterministic, generator, *, probabilities):
-        record, scores, conditional = self._select(
-            inputs, deterministic, generator, "model"
-        )
+        record, scores, conditional = self._select(inputs, deterministic, generator)
         actions = [
             decode_action(action_record(record, index), self.config)
             for index in range(scores.shape[0])
@@ -119,5 +117,5 @@ class OnnxPolicy(ExecutablePolicy):
     def action_scores(self, inputs, *, deterministic, generator, entropy):
         if entropy:
             raise ValueError("The ONNX action graph does not output entropy")
-        record, scores, _ = self._select(inputs, deterministic, generator, None)
+        record, scores, _ = self._select(inputs, deterministic, generator)
         return record, scores, None

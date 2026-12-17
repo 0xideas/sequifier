@@ -7,6 +7,7 @@ from typing import Any, cast
 import torch
 from torch import nn
 
+from sequifier.artifacts.state_dict import canonical_parameter_name
 from sequifier.config.initialization_config import ModelInitializationConfig
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import get_torch_dtype
@@ -22,8 +23,14 @@ from sequifier.model.initialization import (
     initialize_owned_ingestion,
 )
 from sequifier.model.initialization_seed import derived_seed, isolated_initialization
-from sequifier.model.layers import RMSNorm, SequifierEncoderLayer
+from sequifier.model.layers import SequifierEncoderLayer
 from sequifier.model.network import ComposableTransformerNetwork, ModelInterfaceModule
+from sequifier.model.parameter_catalog import parameter_component
+from sequifier.model.parameter_groups import (
+    CONVOLUTIONS,
+    NORMALIZATIONS,
+    ParameterAssignments,
+)
 from sequifier.model.static_conditioning import StaticConditionEncoder
 from sequifier.objectives import BERTObjective, CausalObjective
 from sequifier.typechecking import beartype
@@ -81,40 +88,46 @@ def _apply_layer_dtypes(network: nn.Module, config: Any) -> None:
     layer_config = config.options.layer_type_dtypes
     if not layer_config:
         return
-    for name, module in network.named_modules():
-        if isinstance(module, nn.Linear):
-            is_decoder = name.startswith("decoder.") or ".decoder." in name
-            if is_decoder and "decoder" in layer_config:
-                module.to(dtype=get_torch_dtype(layer_config["decoder"]))
-            elif "linear" in layer_config:
-                module.to(dtype=get_torch_dtype(layer_config["linear"]))
-        elif isinstance(module, nn.Embedding) and "embedding" in layer_config:
-            module.to(dtype=get_torch_dtype(layer_config["embedding"]))
-        elif isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d, LoRAConv2d)):
-            dtype_name = (
-                layer_config.get("conv")
-                or layer_config.get("linear")
-                or layer_config.get("embedding")
-            )
-            if dtype_name is not None:
-                module.to(dtype=get_torch_dtype(dtype_name))
-        elif isinstance(module, nn.MultiheadAttention) and "linear" in layer_config:
-            module.to(dtype=get_torch_dtype(layer_config["linear"]))
-        elif (
-            isinstance(
-                module,
-                (
-                    nn.LayerNorm,
-                    RMSNorm,
-                    nn.GroupNorm,
-                    nn.BatchNorm1d,
-                    nn.BatchNorm2d,
-                    nn.BatchNorm3d,
-                ),
-            )
-            and "norm" in layer_config
+    owners: dict[torch.Tensor, set[nn.Module]] = {}
+    requests = []
+    for name, module in network.named_modules(remove_duplicate=False):
+        if isinstance(module, nn.Linear) and (
+            parameter_component(canonical_parameter_name(name)) == "decoder"
         ):
-            module.to(dtype=get_torch_dtype(layer_config["norm"]))
+            keys = ("decoder", "linear")
+        elif isinstance(module, (nn.Linear, nn.MultiheadAttention)):
+            keys = ("linear",)
+        elif isinstance(module, nn.Embedding):
+            keys = ("embedding",)
+        elif isinstance(module, (*CONVOLUTIONS, LoRAConv2d)):
+            keys = ("conv", "linear", "embedding")
+        elif isinstance(module, NORMALIZATIONS):
+            keys = ("norm",)
+        else:
+            continue
+        # Match the recursive scope of Module.to(), including attention.out_proj.
+        for parameter in module.parameters():
+            owners.setdefault(parameter, set()).add(module)
+        if key := next((k for k in keys if k in layer_config), None):
+            requests.append((module, key))
+
+    # A tied projection needs one dtype for its weight and bias. Follow ties
+    # through their owners before casting, even when only one alias has a rule.
+    assignments = ParameterAssignments[str](network, "layer_type_dtypes")
+    resolved = {}
+    while requests:
+        module, key = requests.pop()
+        dtype = layer_config[key]
+        assignments.assign(module.parameters(), key, dtype)
+        if module in resolved:
+            continue
+        resolved[module] = dtype
+        for parameter in module.parameters():
+            for owner in owners.pop(parameter, ()):
+                if owner not in resolved:
+                    requests.append((owner, key))
+    for module, dtype in resolved.items():
+        module.to(dtype=get_torch_dtype(dtype))
 
 
 @dataclass(frozen=True)

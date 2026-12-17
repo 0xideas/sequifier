@@ -38,13 +38,21 @@ def decoder_modules(model: nn.Module):
             yield module
 
 
-def position_embedding_ids(model: nn.Module) -> set[int]:
-    positions = {
-        id(module)
-        for name, module in model.named_modules(remove_duplicate=False)
-        if isinstance(module, nn.Embedding)
-        and _POSITION_MODULES.intersection(name.split("."))
+def _role_layers(model, attributes, layer_type):
+    """Only registered attributes denote roles. ModuleDict keys are user names."""
+    return {
+        id(layer)
+        for owner in model.modules()
+        if not isinstance(owner, nn.ModuleDict)
+        for name, child in owner.named_children()
+        if name in attributes
+        for layer in child.modules()
+        if isinstance(layer, layer_type)
     }
+
+
+def position_embedding_ids(model: nn.Module) -> set[int]:
+    positions = _role_layers(model, _POSITION_MODULES, nn.Embedding)
     # "position" can also be the name of an ordinary categorical feature.
     positions.update(
         id(module.position)
@@ -55,14 +63,10 @@ def position_embedding_ids(model: nn.Module) -> set[int]:
 
 
 def ingestion_projection_ids(model: nn.Module) -> set[int]:
-    return {
+    return _role_layers(model, _INGESTION_PROJECTION_MODULES, nn.Linear) | {
         id(module)
-        for name, module in model.named_modules(remove_duplicate=False)
-        if isinstance(module, nn.Linear)
-        and (
-            isinstance(module, IngestionOutputProjection)
-            or _INGESTION_PROJECTION_MODULES.intersection(name.split("."))
-        )
+        for module in model.modules()
+        if isinstance(module, IngestionOutputProjection)
     }
 
 

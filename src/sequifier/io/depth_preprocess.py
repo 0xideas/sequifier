@@ -618,6 +618,13 @@ class DepthItemEncoder:
         data = pl.DataFrame([raw for _, raw in rows], schema=self.schema)
         if self.policy.mask_column is not None:
             data = data.with_columns(pl.lit(hidden).alias(self.policy.mask_column))
+        if self.features.action_columns:
+            row = item.rows[0]
+            data = data.with_columns(
+                pl.lit(row[name]).alias(name)
+                for name in (*self.features.action_columns, INCOMING_ACTION_PRESENT)
+                if name in row and name not in data.columns
+            )
         data = self.features.transform(
             data,
             self.normalize,
@@ -630,6 +637,8 @@ class DepthItemEncoder:
         mask = np.zeros(capacity, dtype=bool)
         mask[slots] = not hidden
         values = {}
+        if INCOMING_ACTION_PRESENT in data.columns:
+            values[INCOMING_ACTION_PRESENT] = data[INCOMING_ACTION_PRESENT][0]
         for column in self.features.data_columns:
             if column in self.shallow:
                 values[column] = data[column][0]

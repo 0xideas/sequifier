@@ -414,6 +414,7 @@ class EvaluationService:
                         dataset.interface.id_maps,
                         list(class_counts),
                         True,
+                        label_types=dataset.interface.categorical_label_types,
                     )
                     for target, counts in class_counts.items():
                         if (

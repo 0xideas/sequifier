@@ -17,10 +17,12 @@ from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.discretization import DiscretizationRule
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import is_float_dtype_name, is_integer_dtype_name
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.categorical import (
     HASH_BUCKET_LABEL_PREFIX,
     CategoricalCodec,
     categorical_label_type,
+    category_maps,
     inverse_id_map,
     is_hash_bucket_label,
     validate_category_values,
@@ -110,19 +112,10 @@ def load_precomputed_id_maps(project_root, data_columns, required_maps=None):
             raise ValueError(
                 f"{path.name} does not correspond to any column in the data"
             )
-        entries = json.loads(path.read_text())
-        mapping = {}
-        for label, value in entries.items():
-            if not isinstance(value, int) and not (
-                isinstance(value, float) and value.is_integer()
-            ):
-                raise ValueError(
-                    f"{path.name}: ID for {label!r} must be an integer, got {value!r}"
-                )
-            mapping[label] = int(value)
-        for key, expected in SPECIAL_TOKEN_IDS.ids_by_label.items():
-            if key in mapping and mapping[key] != expected:
-                raise ValueError(f"{key} in map {path.name} must map to {expected}")
+        entries = json.loads(path.read_text(), object_pairs_hook=tuple)
+        if not isinstance(entries, tuple):
+            raise ValueError(f"{path.name}: expected a JSON mapping of labels to IDs")
+        mapping, _ = category_maps(entries, column=path.name)
         user_values = [
             value for key, value in mapping.items() if key not in SPECIAL_TOKEN_LABELS
         ]
@@ -134,8 +127,6 @@ def load_precomputed_id_maps(project_root, data_columns, required_maps=None):
             raise ValueError(
                 f"minimum non-reserved value in map {path.name} must be {SPECIAL_TOKEN_IDS.user_start}"
             )
-        if len(set(mapping.values())) != len(mapping):
-            raise ValueError(f"map in {path.name} contains duplicate IDs")
         maps[name] = mapping
     return maps
 
@@ -445,7 +436,9 @@ def csv_label_schema(label_types, discretization):
     return {
         name: dtypes[kind]
         for name, kind in label_types.items()
-        if name not in discretization and kind != "int"
+        if name not in discretization
+        and name != INCOMING_ACTION_PRESENT
+        and kind != "int"
     }
 
 
@@ -468,6 +461,7 @@ class FittedColumns:
     col_types: dict[str, str]
     label_types: dict[str, str] = field(default_factory=dict)
     discretization: dict[str, DiscretizationRule] = field(default_factory=dict)
+    action_columns: frozenset[str] = frozenset()
 
     @classmethod
     def resolve(cls, columns, maps, stats, schema, *, types=None, discretization=None):
@@ -505,7 +499,9 @@ class FittedColumns:
         )
 
     @classmethod
-    def from_metadata(cls, columns, metadata, *, categorical=None, real=None):
+    def from_metadata(
+        cls, columns, metadata, *, categorical=None, real=None, action_columns=()
+    ):
         def selected(values):
             return {name: values[name] for name in columns if name in values}
 
@@ -533,6 +529,7 @@ class FittedColumns:
                     metadata.get("discretization_config", {})
                 ).items()
             },
+            frozenset(action_columns),
         )
 
         for name in categorical or ():
@@ -599,6 +596,18 @@ class FittedColumns:
         incoming_actions=(),
         retain_mask=False,
     ):
+        flag = INCOMING_ACTION_PRESENT
+        absent = None
+        if self.action_columns or flag in data.columns:
+            present = RecordedActions.presence(data, self.action_columns)
+            absent = ~present
+            if flag in self.id_maps:
+                # The fitted vocabulary can represent binary flags as numeric labels.
+                dtype = {"bool": pl.Boolean, "float": pl.Float64, "str": pl.String}.get(
+                    self.label_types.get(flag, "int"), pl.Int64
+                )
+                present = present.cast(pl.Int64).cast(dtype)
+            data = data.with_columns(present)
         data = cast_input_columns(
             data,
             self.data_columns,
@@ -620,7 +629,10 @@ class FittedColumns:
             )
             dtype = transform.output_dtype
             value = transform.expression(name).cast(dtype)
-            hidden = pl.col(name).is_null() if name in incoming_actions else mask
+            if name in self.action_columns:
+                hidden = absent
+            else:
+                hidden = pl.col(name).is_null() if name in incoming_actions else mask
             if hidden is not None and name != INCOMING_ACTION_PRESENT:
                 fill = SPECIAL_TOKEN_IDS.mask if name in self.n_classes else 0
                 value = pl.when(hidden).then(pl.lit(fill, dtype=dtype)).otherwise(value)
@@ -647,12 +659,17 @@ class FeatureDecoder:
     def __init__(self, metadata, *, action_columns=None):
         # Preserved values use the producer's logical names, even when the
         # consumer binds those physical columns to different actions.
-        self.recorded_actions = {
-            column: name for name, column in (action_columns or {}).items()
-        }
+        columns = action_columns or RecordedActions.fitted_columns(metadata)
+        self.recorded_actions = {column: name for name, column in columns.items()}
         self.encoded = set(metadata.column_data_types) - set(
             metadata.indexed_passthrough
         )
+        self.arrival_fills = {}
+        if metadata.indexed_views:
+            self.arrival_fills = {
+                name: SPECIAL_TOKEN_IDS.mask if name in metadata.id_maps else 0
+                for name in self.encoded.intersection(self.recorded_actions)
+            }
         self.statistics = (
             metadata.selected_columns_statistics
             if metadata.normalize_real_columns
@@ -662,15 +679,15 @@ class FeatureDecoder:
             name: depth_mask_metadata_key(layout)
             for name, layout in metadata.depth_layouts.column_to_layout.items()
         }
-        reserved = SPECIAL_TOKEN_IDS.labels_by_id
         self.inverse = {}
         self.tokens = {}
         for name in self.encoded.intersection(metadata.id_maps):
             hashing = metadata.cardinality_config.get(name, {}).get("hashing")
-            self.inverse[name] = reserved | inverse_id_map(
+            self.inverse[name] = inverse_id_map(
                 metadata.id_maps[name],
                 metadata.categorical_label_types.get(name),
-                hashing,
+                bool(hashing),
+                column=name,
             )
             self.tokens[name] = SPECIAL_TOKEN_LABELS.union(
                 label
@@ -732,7 +749,10 @@ class FeatureDecoder:
                 label = self.inverse[name][value]
                 if concrete and label in self.tokens[name]:
                     raise self.error(
-                        row, name, f"{label!r} has no concrete input label"
+                        row,
+                        name,
+                        f"categorical ID {value} ({label!r}) is not invertible. "
+                        "No concrete input label can be recovered. Supply the original raw data.",
                     )
                 return label
             if value is None:
@@ -753,14 +773,34 @@ class FeatureDecoder:
         return scalar(row[name])
 
     def action_present(self, row, columns):
-        if INCOMING_ACTION_PRESENT not in row:
-            return any(row.get(name) is not None for name in columns)
-        stored = row[INCOMING_ACTION_PRESENT]
-        if stored not in self.presence:
-            raise self.error(
-                row, INCOMING_ACTION_PRESENT, f"invalid presence {stored!r}"
+        if INCOMING_ACTION_PRESENT in row:
+            stored = row[INCOMING_ACTION_PRESENT]
+            if stored not in self.presence:
+                raise self.error(
+                    row, INCOMING_ACTION_PRESENT, f"invalid presence {stored!r}"
+                )
+            return self.presence[stored]
+        # Older indexed predictions could store identical values for a reset
+        # and a continuation. A nullable source or an exact command is decisive.
+        if (
+            row["itemPosition"] == 0
+            and columns
+            and all(
+                name in self.arrival_fills and row.get(name) == self.arrival_fills[name]
+                for name in columns
             )
-        return self.presence[stored]
+        ):
+            executed = row.get(ACTION_METADATA) or {}
+            for name in columns:
+                original = self.recorded_actions.get(name, name)
+                if original in executed:
+                    return executed[original] is not None
+            raise self.error(
+                row,
+                INCOMING_ACTION_PRESENT,
+                "ambiguous encoded action at position zero. Reprepare the raw table.",
+            )
+        return any(row.get(name) is not None for name in columns)
 
     def incoming(self, row, fields, actions=None):
         """Read a joint arrival action after resolving its stored presence flag."""
@@ -780,20 +820,13 @@ class FeatureDecoder:
             )
             if actions and actions[name].type == "categorical" and actions[name].values:
                 labels = actions[name].values
-                if column in self.inverse:
-                    try:
-                        typed = type(labels[0])(value)
-                    except (ValueError, TypeError):
-                        typed = value
-                    if (
-                        isinstance(value, str)
-                        or isinstance(typed, str)
-                        or typed == value
-                    ):
-                        value = typed
                 if value not in labels:
                     raise self.error(
-                        row, column, f"{value!r} outside action {name!r} vocabulary"
+                        row,
+                        column,
+                        f"{value!r} outside action {name!r} vocabulary. "
+                        f"Expected a label of type {type(labels[0]).__name__} "
+                        "from the executable vocabulary.",
                     )
             result[name] = value
         return result

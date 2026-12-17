@@ -377,7 +377,8 @@ def _mask_features(rows, features, fitted, layouts, *, masked):
     for name in features:
         fill = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0
         layout = layouts.layout_for_column(name)
-        value = [fill] * layout.max_depth_length if layout else fill
+        # A hidden depth item has no occupied slots, even for categorical children.
+        value = [0] * layout.max_depth_length if layout else fill
         expressions.append(
             pl.when(masked)
             .then(pl.lit(value, dtype=rows.schema[name]))
