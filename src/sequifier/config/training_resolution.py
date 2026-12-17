@@ -950,6 +950,13 @@ def resolve_training_run(
         declarations,
         metadata_from_file=metadata_by_part is None,
     )
+    # As with supervised datasets, select the first active view in declaration
+    # order. A separate input contract supplies transforms, not split locations.
+    policy_views = {}
+    for ref, part in (sources.parts | sources.physical).items():
+        episode = episode_sources.get(ref)
+        if episode is not None and episode.view is not None:
+            policy_views.setdefault(part.interface, episode.view)
 
     project = ProjectFiles(root)
     interfaces = {}
@@ -974,6 +981,20 @@ def resolve_training_run(
     for name in interface_order:
         spec = config.model.interfaces[name]
         dataset_metadata, dataset_storage = dataset_inputs.get(name, (None, None))
+        if dataset_storage is None and name in policy_views:
+            indexed = policy_views[name]
+            recorded = indexed.metadata()
+            if window_view.objective == "policy" and recorded.max_target_offset == 0:
+                # The episode supplies the action separately from the history.
+                layout = replace(
+                    recorded.storage_layout,
+                    window_length=max(
+                        recorded.window_length, window_view.context_length
+                    ),
+                )
+            else:
+                layout = indexed.layout(window_view)
+            dataset_storage = ResolvedInterfaceStorage.from_metadata(recorded, layout)
         value = (
             metadata.get(name)
             if needs_policy_contracts
@@ -982,7 +1003,7 @@ def resolve_training_run(
         binding = config.policy_bindings.get(name)
         if source is not None and not history_only:
             interface = source.interface(name)
-            selected_storage = source.interface_storage[name]
+            source_storage = source.interface_storage[name]
             if value is not None:
                 features = _part_features(value, spec, require_static_table=False)
                 _assert_compatible(interface.signature(), features.signature(), name)
@@ -992,10 +1013,12 @@ def resolve_training_run(
                 _assert_compatible(interface.target_column_types, target_types, name)
                 columns = interface.column_data_types
                 _assert_compatible(
-                    selected_storage.raw_input_contract(columns),
+                    source_storage.raw_input_contract(columns),
                     value.raw_input_contract(columns),
                     name,
                 )
+            # Keep the fitted transforms, but publish the current dataset's splits.
+            selected_storage = dataset_storage or source_storage
         else:
             if name == history_interface and value is None:
                 assert source is not None
@@ -1027,8 +1050,7 @@ def resolve_training_run(
             selected_storage = (
                 dataset_storage or ResolvedInterfaceStorage.from_metadata(value)
             )
-
-            selected_storage.validate_view(interface.window_view)
+        selected_storage.validate_view(interface.window_view)
         if dataset_metadata is not None and value is not dataset_metadata:
             # Fitting or an explicit declaration must agree with the encoded supervised data.
             features = _part_features(dataset_metadata, spec)

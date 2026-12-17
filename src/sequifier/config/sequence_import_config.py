@@ -157,14 +157,6 @@ class SequenceImportConfig(EpisodeSourceConfig[CommandRunSettings]):
     operation: Literal["import_sequences"]
     passthrough_columns: list[str] = Field(default_factory=list)
     episodes_per_shard: int | None = Field(default=None, gt=0)
-    mask_column: str | None = Field(default=None, min_length=1)
-
-    @field_validator("mask_column")
-    @classmethod
-    def validate_mask_column(cls, name):
-        if name:
-            validate_column_names([name], "mask_column")
-        return name
 
     @field_validator("passthrough_columns")
     @classmethod
@@ -201,7 +193,6 @@ class PreparePolicyConfig(
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
     normalize_on_all_data: bool = False
 
-    mask_column: str | None = Field(default=None, min_length=1)
     indexed_passthrough: list[str] = Field(default_factory=list)
 
     @field_validator("column_data_types")
@@ -316,7 +307,7 @@ class PreparePolicyConfig(
     def validate_resources(self):
         from sequifier.config.splits import validate_preprocessing_columns
 
-        validate_preprocessing_columns(self)
+        validate_preprocessing_columns(self, mask_column=self.source.mask_column)
         if any(not name.isidentifier() for name in self.image_sources):
             raise ValueError("Image view names must be identifiers")
         observed = set(self.source.columns.observations)

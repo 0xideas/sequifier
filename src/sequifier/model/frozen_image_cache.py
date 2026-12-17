@@ -164,7 +164,7 @@ def release_image_cache_entries(*models):
 
 
 @contextmanager
-def frozen_image_cache_scope(actor, reference, budget):
+def frozen_image_cache_scope(actor, reference, budget, *, rank=0, world_size=1):
     """Install optional GRPO caches, releasing all entries on success or failure.
 
     Sharing requires matching module names and exact frozen backbone state.
@@ -202,7 +202,7 @@ def frozen_image_cache_scope(actor, reference, budget):
                 ).acquire()
                 encoder._cache_signature = signature
                 active[name] = encoder
-        with image_identity_scope(bool(saved)):
+        with image_identity_scope(bool(saved), rank=rank, world_size=world_size):
             yield
     finally:
         for encoder, cache, signature in reversed(saved):

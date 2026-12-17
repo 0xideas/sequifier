@@ -82,7 +82,11 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
         # optimizations are disabled for configurations that omit their opt-ins.
         resources.enter_context(
             frozen_image_cache_scope(
-                actor, context.reference, phase.collection.image_feature_cache_bytes
+                actor,
+                context.reference,
+                phase.collection.image_feature_cache_bytes,
+                rank=strategy.rank,
+                world_size=strategy.world_size,
             )
         )
         parallel = phase.collection.parallel

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from sequifier.config.column_names import validate_column_names
+from sequifier.config.column_names import validate_action_columns, validate_column_names
 from sequifier.config.policy_config import NonemptyStr, PolicyConfigBase
 
 
@@ -48,8 +48,8 @@ class SequenceSourceConfig(PolicyConfigBase):
 
     @field_validator("action_columns")
     @classmethod
-    def validate_action_columns(cls, mapping):
-        validate_column_names(mapping.values(), "source.action_columns")
+    def validate_source_action_columns(cls, mapping):
+        validate_action_columns(mapping)
         if len(set(mapping.values())) != len(mapping):
             raise ValueError("Source action columns must be distinct")
         return mapping

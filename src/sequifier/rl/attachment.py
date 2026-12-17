@@ -33,29 +33,14 @@ def _action_labels(interface, name):
 
 def resolve_action_ids(interface, name, field):
     """Resolve physical labels through the fitted codec, or raw IDs without a codec."""
-    mapping = interface.id_maps.get(name)
-    if mapping is not None:
-        field.validate_label_type(name, interface)
-    support = set(interface.target_decoder_ids[name])
-    ids = []
-    for label in field.values:
-        if mapping is not None:
-            token = interface.label_id(name, label)
-            if token is None:
-                raise ValueError(
-                    f"{name}: action label {label!r} is absent from the model codec"
-                )
-        else:
-            token = label
-        if not isinstance(token, int) or token not in support:
-            raise ValueError(f"{name}: action is absent from decoder support")
-        if token in SPECIAL_TOKEN_ID_VALUES:
+    ids = field.fitted_action_ids(name, interface)
+    if ids is None:
+        ids = list(field.values)
+        if SPECIAL_TOKEN_ID_VALUES.intersection(ids):
             raise ValueError(f"{name}: reserved tokens cannot be policy actions")
-        ids.append(token)
-    if not ids or len(ids) != len(set(ids)):
-        raise ValueError(
-            f"{name}: categorical actions need distinct executable decoder IDs"
-        )
+    support = set(interface.target_decoder_ids[name])
+    if not ids or any(not isinstance(i, int) or i not in support for i in ids):
+        raise ValueError(f"{name}: action is absent from decoder support")
     return ids
 
 
@@ -135,7 +120,8 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
             actions[action].type == "categorical"
         ):
             raise ValueError(f"{column}: feedback type differs from action {action!r}")
-        actions[action].validate_label_type(column, interface)
+        if column != action:
+            actions[action].fitted_action_ids(column, interface)
     resolved = ResolvedPolicyBinding.model_validate(values)
     interface.policy = resolved.task_binding
     return resolved

@@ -1,5 +1,6 @@
 """Prediction coordinates and reserved names in column declarations."""
 
+PARAMETER_WRAPPERS = frozenset({"module", "_orig_mod"})
 NEXT_ACTION_OFFSET = 1
 PREDICTION_COORDINATES = (
     "sequenceId",
@@ -28,8 +29,19 @@ _STORAGE_COLUMNS = {
 }
 
 
+def validate_parameter_columns(names, field):
+    """Keep authored and inferred features distinct from model wrapper names."""
+    conflicts = sorted(
+        name for name in names if any(part in name for part in PARAMETER_WRAPPERS)
+    )
+    if conflicts:
+        raise ValueError(f"{field} uses reserved parameter name fragments: {conflicts}")
+
+
 def validate_column_names(names, field, *, allowed=(), prefixes=()):
     """Reject storage and output names while allowing explicit recorded-field references."""
+    names = tuple(names)
+    validate_parameter_columns(names, field)
     reserved = set(PREDICTION_COORDINATES) | _STORAGE_COLUMNS | {ACTION_LOG_PROBABILITY}
     conflicts = sorted(
         name
@@ -52,6 +64,11 @@ def validate_column_names(names, field, *, allowed=(), prefixes=()):
     )
     if conflicts:
         raise ValueError(f"{field} uses reserved Sequifier column names: {conflicts}")
+
+
+def validate_action_columns(columns):
+    validate_column_names(columns, "action_columns actions")
+    validate_column_names(columns.values(), "action_columns inputs")
 
 
 def normalize_column_dtypes(types, *, temporal_columns=()):

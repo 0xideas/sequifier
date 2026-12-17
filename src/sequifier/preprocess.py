@@ -24,6 +24,7 @@ from sequifier.config.column_names import (
     ARRIVAL_AUXILIARY_COLUMNS,
     INCOMING_ACTION_PRESENT,
     OBSERVATION_MASK,
+    validate_parameter_columns,
 )
 from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.metadata import (
@@ -1384,6 +1385,8 @@ class Preprocessor:
             )
         if not columns:
             raise ValueError("Static data must contain at least one feature column")
+        if not declared:
+            validate_parameter_columns(columns, "inferred static columns")
         static = scan.select("sequenceId", *columns).collect()
         source_files = self.raw_table_files()
         for source in source_files:
@@ -2089,11 +2092,13 @@ def _data_column_names(
         SPLIT_VALUE_COLUMN,
         *curriculum_columns(curriculum_column),
     }
-    return [
+    features = [
         name
         for name in columns
         if name not in excluded and not name.startswith(CURRICULUM_COLUMN_PREFIX)
     ]
+    validate_parameter_columns(features, "data columns")
+    return features
 
 
 @beartype

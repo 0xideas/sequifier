@@ -90,7 +90,7 @@ def input_files(config, project, binding):
             files.append(root / config.initialize_from)
     else:
         if isinstance(config, (PrepareInferenceConfig, ExportMetadataConfig)):
-            metadata, model_files = preparation_metadata(config)
+            metadata, model_files, _ = preparation_metadata(config)
             files.extend(model_files)
             # Rebuild earlier predictions that treated feedback as an observation.
             retained = {*metadata.mask_exempt_columns, *metadata.arrival_action_columns}
@@ -261,6 +261,11 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
     warnings = ()
     if not saved:
         reason = "no preprocessing receipt"
+    elif "mask_column" in (previous := saved["settings"]["authored"]) and previous.get(
+        "operation"
+    ) in {"prepare_policy", "import_sequences"}:
+        # The old request cannot be replayed under the source-only mask contract.
+        reason = "policy mask settings moved to source.mask_column"
     else:
 
         def replay(authored):

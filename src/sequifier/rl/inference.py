@@ -111,8 +111,7 @@ def _policy_input_frames(spec, config):
     if config.input_layout == "raw":
         from sequifier.io.prepare_inference import fresh_view_from_raw
 
-        # Recorded actions are nullable at reset even for actors without feedback.
-        auxiliary = set(config.action_columns.values())
+        auxiliary = set()
         if (
             spec.return_conditioned
             and config.desired_return is None
@@ -137,16 +136,17 @@ def _policy_input_frames(spec, config):
 def _indexed_policy_frames(view, spec, config):
     metadata = view.metadata()
     provenance = view.dataset.get("provenance", {})
+    aliases = provenance.get("action_aliases", {}) | config.action_columns
     recorded = provenance.get("action_columns")
     if (
         recorded
-        and not config.action_columns
+        and not aliases
         and config.rollout is None
         and not spec.uses_incoming_actions
     ):
         recorded = None
     mapping = RecordedActions(
-        spec, config.action_columns, recorded, mask_column=metadata.raw_mask_column
+        spec, aliases, recorded, mask_column=metadata.raw_mask_column
     )
     # A same-named observation is never implicitly a recorded action.
     inputs = {*spec.observation_columns, *spec.static_columns}

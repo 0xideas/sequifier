@@ -785,7 +785,9 @@ plan:
 Each target’s `losses.<target>.weight` scales each target's contribution to the training and reported
 aggregate loss. A weight of `0.0` disables that target's backward-loss
 component while retaining its output and per-target accounting. At least one
-target in each dataset must have a positive weight.
+target in each dataset must have a positive weight. Each evaluation source
+must supply at least one valid label for every positive-weight target across
+all batches and ranks. Individual batches and ranks may lack labels.
 
 ## Optimizer plans
 
@@ -1318,10 +1320,11 @@ The trainable projection is always recomputed with autograd enabled. Trainable
 backbones always bypass caching. Outside GRPO's cache scope, encoding follows
 the ordinary microbatched path.
 
-Owned policy frames receive process-local identities only while caching is active;
-no pixels are hashed and identities are never written into model artifacts or
-checkpoints. Entries are discarded when encoder tensor versions, normalization,
-device or dtype change. Inference tensors without version counters bypass caching.
+While caching is active, each rank assigns unique frame IDs from a disjoint
+set of values so replayed frames keep their identity on other ranks.
+Sequifier never hashes pixels or saves these IDs in model artifacts or checkpoints.
+Entries are discarded when encoder tensor versions, normalization, device or
+dtype change. Inference tensors without version counters bypass caching.
 External code that mutates frozen weights using `.data` must call
 `encoder.clear_feature_cache()`; ordinary weight loading/in-place updates are
 tracked automatically. Entries are released after each iteration and on phase

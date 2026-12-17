@@ -16,6 +16,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.feature_fitting import action_label_types, csv_label_schema
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
@@ -63,7 +64,7 @@ def preparation_metadata(config):
 
     root = Path(config.run.project_root).resolve()
     if getattr(config, "metadata_config_path", None):
-        return load_dataset_metadata(str(root / config.metadata_config_path)), ()
+        return load_dataset_metadata(str(root / config.metadata_config_path)), (), None
     path = root / config.model_path
     model = ResolvedInferenceModel.load(
         str(path), interface_name=config.model_interface, task=None
@@ -92,12 +93,21 @@ def preparation_metadata(config):
                 ],
             }
         )
-    return metadata, (path, *model.external_files)
+    actions = interface.policy.actions if interface.policy is not None else None
+    return metadata, (path, *model.external_files), actions
 
 
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
-    metadata, _ = preparation_metadata(config)
+    metadata, _, actions = preparation_metadata(config)
+    if actions and not config.action_columns:
+        # Without a policy mapping the view may serve forecasts. Only explicit
+        # passthrough columns should bypass the ordinary feature transforms.
+        actions = {
+            name: action
+            for name, action in actions.items()
+            if name in config.passthrough_columns
+        }
     return _prepare_inference(
         config,
         metadata=metadata,
@@ -108,6 +118,7 @@ def build_inference_dataset(config):
         num_workers=config.run.execution.data_loading.num_workers,
         required_columns=(),
         passthrough_columns=config.passthrough_columns,
+        actions=actions,
     )
 
 
@@ -216,20 +227,29 @@ def _prepare_inference(
         raise InputError(
             f"Fresh data is missing model columns: {brief(sorted(missing))}"
         )
-    optional = set(actions or ())
+    # Recorded actions are nullable at reset even for actors without feedback.
+    aliases = getattr(config, "action_columns", {})
+    recorded = (manifest or {}).get("action_columns", {})
+    if aliases:
+        if not actions and not recorded:
+            if unknown := aliases.keys() - metadata.column_data_types.keys():
+                raise InputError(f"Unknown policy actions: {brief(sorted(unknown))}")
+        columns = RecordedActions.resolve_columns(
+            (actions or recorded or aliases).keys(),
+            aliases,
+            recorded,
+            mask_column=mask_column,
+        )
+        optional = set(columns.values())
+    else:
+        optional = {recorded.get(name, name) for name in actions or ()}
     for schema in schemas:
         if partial := (optional & set(schema.names())) - available:
             raise InputError(
                 f"Auxiliary columns must occur in every input file: {brief(sorted(partial))}"
             )
     passthrough = set(passthrough_columns) | ((optional & available) - required_columns)
-    if manifest is not None:
-        action_mapping = manifest.get("action_columns", {})
-        passthrough.update(
-            physical
-            for name, physical in action_mapping.items()
-            if name in optional and physical not in required_columns
-        )
+    passthrough.update(aliases.values())
     if conflicts := passthrough & required_columns:
         raise InputError(
             f"Raw auxiliary columns also used as model inputs: {brief(sorted(conflicts))}"
@@ -279,6 +299,10 @@ def _prepare_inference(
         )
         inline_media = bool(media_columns <= available and prefix_available)
     sequence_provenance = dict((manifest or {}).get("provenance", {}))
+    if aliases:
+        # A prediction request may supply only a subset of aliases. Keep them
+        # separate from the complete action mapping of a recorded trajectory.
+        sequence_provenance["action_aliases"] = aliases
     if manifest is not None:
         sequence_provenance["action_columns"] = {
             name: physical
@@ -351,12 +375,17 @@ def _prepare_inference(
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
         overrides = {"static_columns": static_columns}
-        if actions and read_format == "csv":
-            # Parse passthrough actions in domain units, without a feature codec.
-            overrides["categorical_label_types"] = (
-                metadata.categorical_label_types
-                | action_label_types(actions, config.action_columns)
-            )
+        if (actions or aliases) and read_format == "csv":
+            # A model supplies declared action labels. Exported metadata carries
+            # their fitted types under the logical names.
+            labels = metadata.categorical_label_types
+            physical_labels = {
+                column: labels[name]
+                for name, column in aliases.items()
+                if name in labels
+            }
+            physical_labels.update(action_label_types(actions or {}, aliases))
+            overrides["categorical_label_types"] = labels | physical_labels
         metadata = metadata.model_copy(update=overrides)
         if static_path and static_columns:
             options.static_data_path = str(static_path)
@@ -593,7 +622,7 @@ def export_policy_metadata(config):
 def write_policy_metadata(config):
     """Export the frozen contract of a policy trained before explicit preparation."""
     root = Path(config.run.project_root)
-    metadata, _ = preparation_metadata(config)
+    metadata, _, _ = preparation_metadata(config)
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:

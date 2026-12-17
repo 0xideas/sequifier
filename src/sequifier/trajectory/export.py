@@ -58,21 +58,10 @@ def build_import(config):
     destination.mkdir(parents=True)
     resolved_source = config.resolved_source()
     policy = config.resolved_policy(resolved_source)
-    if (
-        config.mask_column
-        and not resolved_source.declaration.mask_column
-        and not (resolved_source.manifest or {}).get("mask_column")
-        and resolved_source.view is None
-    ):
-        from dataclasses import replace
-
-        resolved_source = replace(
-            resolved_source,
-            declaration=resolved_source.declaration.model_copy(
-                update={"mask_column": config.mask_column}
-            ),
-        )
     metadata = resolved_source.metadata
+    mask_column = resolved_source.declaration.mask_column
+    if raw_inputs := policy.raw_inputs or metadata:
+        mask_column = raw_inputs.resolve_mask_column(mask_column)
     if config.initialize_from is None and metadata is not None:
         policy = policy.model_copy(
             update={
@@ -90,10 +79,7 @@ def build_import(config):
         policy.observation_columns,
         policy.static_columns,
         policy.actions,
-        mask_column=config.mask_column
-        or policy.raw_mask_column
-        or resolved_source.declaration.mask_column
-        or (resolved_source.manifest or {}).get("mask_column"),
+        mask_column=mask_column or (resolved_source.manifest or {}).get("mask_column"),
         aliases=resolved_source.action_mapping(policy).columns,
     )
     names = {}

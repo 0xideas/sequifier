@@ -111,7 +111,15 @@ def load_precomputed_id_maps(project_root, data_columns, required_maps=None):
                 f"{path.name} does not correspond to any column in the data"
             )
         entries = json.loads(path.read_text())
-        mapping = {key: int(value) for key, value in entries.items()}
+        mapping = {}
+        for label, value in entries.items():
+            if not isinstance(value, int) and not (
+                isinstance(value, float) and value.is_integer()
+            ):
+                raise ValueError(
+                    f"{path.name}: ID for {label!r} must be an integer, got {value!r}"
+                )
+            mapping[label] = int(value)
         for key, expected in SPECIAL_TOKEN_IDS.ids_by_label.items():
             if key in mapping and mapping[key] != expected:
                 raise ValueError(f"{key} in map {path.name} must map to {expected}")

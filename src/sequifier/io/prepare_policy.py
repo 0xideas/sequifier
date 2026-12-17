@@ -198,9 +198,9 @@ def _prepare_policy(config, writer, resolved, original):
         config, resolved, writer, media, time_column, layouts, frozen
     )
     raw_inputs = frozen or policy.raw_inputs or resolved.metadata
-    if config.mask_column:
+    if requested := resolved.declaration.mask_column:
         raw_inputs = raw_inputs or RawInputMetadata()
-        mask_column = raw_inputs.resolve_mask_column(config.mask_column)
+        mask_column = raw_inputs.resolve_mask_column(requested)
         raw_inputs = raw_inputs.model_copy(update={"raw_mask_column": mask_column})
     policy = policy.model_copy(update={"raw_inputs": raw_inputs})
     depth = (
@@ -238,7 +238,6 @@ def _prepare_policy(config, writer, resolved, original):
         policy.static_columns,
         policy.actions,
         mask_column=policy.raw_mask_column
-        or resolved.declaration.mask_column
         or (resolved.manifest or {}).get("mask_column"),
         aliases=resolved.action_mapping(policy).columns,
     )
@@ -316,7 +315,7 @@ def _prepare_policy(config, writer, resolved, original):
     for name, source_action in action_inputs.items():
         action = policy.actions[source_action]
         if frozen is not None:
-            action.validate_label_type(name, frozen)
+            action.fitted_action_ids(name, frozen)
         (categorical if action.type == "categorical" else real).append(name)
     categorical, real = list(dict.fromkeys(categorical)), list(dict.fromkeys(real))
     validate_disjoint_roles(categorical, real)
@@ -443,7 +442,7 @@ def _prepare_policy(config, writer, resolved, original):
         retained = set(config.indexed_passthrough).union(
             *(audit.retained_fields for audit in audits)
         )
-        if policy.raw_mask_column or resolved.declaration.mask_column:
+        if policy.raw_mask_column:
             retained.add(mask_column)
         omitted = {
             SEQUENCE_NAME_COLUMN,
@@ -594,7 +593,6 @@ def _depth_projection(resolved, layouts, policy, config):
         *manifest.get("action_columns", {}).values(),
         *resolved.declaration.action_columns.values(),
         manifest.get("mask_column"),
-        resolved.declaration.mask_column,
         ACTION_METADATA,
         *policy.observation_columns,
         *policy.static_columns,
@@ -611,10 +609,7 @@ def _depth_projection(resolved, layouts, policy, config):
     columns = coordinates + [
         field for field in schema if field in required and field not in coordinates
     ]
-    masks = {
-        resolved.declaration.mask_column or policy.raw_mask_column,
-        manifest.get("mask_column"),
-    }
+    masks = {policy.raw_mask_column, manifest.get("mask_column")}
     return DepthProjection(
         name, layout, columns, tuple(c for c in columns if c in masks)
     )
@@ -700,6 +695,10 @@ def _audit_episodes(config, sources, fit, workers, combined):
         AuditEpisode(fit, combined), sources, jobs, workers
     ):
         record = audit.record
+        if record.exclusion == "missing_rewards":
+            raise InputError(
+                f"return conditioning requires recorded rewards for episode {record.episode_id!r}"
+            )
         register_sequence_name(names, record.sequence_id, record.episode_id)
         try:
             schema = (

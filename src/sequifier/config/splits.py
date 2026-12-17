@@ -171,7 +171,7 @@ class WindowStrideSettings(ConfigModel):
             )
 
 
-def validate_preprocessing_columns(config):
+def validate_preprocessing_columns(config, *, mask_column):
     from sequifier.config.column_names import validate_column_names
     from sequifier.io.sample_order import curriculum_columns
 
@@ -186,12 +186,16 @@ def validate_preprocessing_columns(config):
         "use_precomputed_maps",
     ):
         validate_column_names(getattr(config, field) or (), field)
-    for field in ("split_column", "time_alignment_column", "mask_column"):
-        if (name := getattr(config, field)) is not None:
+    for field, name in (
+        ("split_column", config.split_column),
+        ("time_alignment_column", config.time_alignment_column),
+        ("mask_column", mask_column),
+    ):
+        if name is not None:
             if not name:
                 raise ValueError(f"{field} cannot be empty")
             validate_column_names([name], field)
-    if config.split_column and config.split_column == config.mask_column:
+    if config.split_column and config.split_column == mask_column:
         raise ValueError("split_column cannot also be mask_column")
     static = config.static_categorical_columns + config.static_real_columns
     if "" in static or len(static) != len(set(static)):
@@ -201,7 +205,7 @@ def validate_preprocessing_columns(config):
         "",
         "sequenceId",
         "itemPosition",
-        config.mask_column,
+        mask_column,
         config.split_column,
         *(layout.position_column for _, layout in config.depth_layouts.items()),
         *config.depth_layouts.deep_columns,

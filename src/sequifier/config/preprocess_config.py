@@ -9,7 +9,7 @@ from sequifier.config.cardinality import (
     CardinalityHashingModel as CardinalityHashingModel,
 )
 from sequifier.config.cardinality import CardinalityLimitModel
-from sequifier.config.column_names import validate_column_names
+from sequifier.config.column_names import validate_action_columns, validate_column_names
 from sequifier.config.command_ownership import (
     CommandRunSettings,
     PreprocessingRunSettings,
@@ -124,6 +124,7 @@ class PrepareInferenceConfig(ConfigModel):
     output_path: str
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     static_data_path: str | None = None
+    action_columns: dict[str, str] = Field(default_factory=dict)
     passthrough_columns: list[str] = Field(default_factory=list)
     image_paths: dict[str, str] = Field(default_factory=dict)
     preconditioning_image_paths: dict[str, str] | None = None
@@ -137,6 +138,7 @@ class PrepareInferenceConfig(ConfigModel):
             )
         if self.model_interface and not self.model_path:
             raise ValueError("model_interface requires model_path")
+        validate_action_columns(self.action_columns)
         validate_column_names(
             self.passthrough_columns,
             "passthrough_columns",
@@ -204,7 +206,7 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_resources(self):
         from sequifier.config.splits import validate_preprocessing_columns
 
-        validate_preprocessing_columns(self)
+        validate_preprocessing_columns(self, mask_column=self.mask_column)
         if self.storage == "indexed" and not self.output_path:
             raise ValueError("Indexed preprocessing requires output_path")
         if self.storage == "windows" and (self.embed_media or self.indexed_passthrough):

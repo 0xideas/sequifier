@@ -80,8 +80,9 @@ def action_record_layout(config):
 class RecordedActions:
     """Bind policy actions to stored columns and carry their replay fields with them."""
 
-    def __init__(self, policy, aliases, recorded=None, *, mask_column=None):
-        names = policy.actions.keys()
+    @staticmethod
+    def resolve_columns(names, aliases, recorded=None, *, mask_column=None):
+        """Resolve physical columns before the table reader interprets their labels."""
         if unknown := aliases.keys() - names:
             raise InputError(f"Unknown policy actions: {brief(sorted(unknown))}")
         defaults = recorded or {name: name for name in names}
@@ -104,6 +105,13 @@ class RecordedActions:
             raise InputError(
                 "Action columns must be distinct from the observation mask"
             )
+        return columns
+
+    def __init__(self, policy, aliases, recorded=None, *, mask_column=None):
+        names = policy.actions.keys()
+        columns = self.resolve_columns(
+            names, aliases, recorded, mask_column=mask_column
+        )
         inputs = {*policy.observation_columns, *policy.static_columns}
         if inputs.intersection(aliases.values()):
             raise InputError("Action and observation columns must be distinct")
@@ -113,7 +121,8 @@ class RecordedActions:
         # A plain table declares its aliases at read time. For a permutation of
         # named action columns, the stored record follows the original names.
         self.renames = {}
-        if columns == defaults or (not recorded and physical != names):
+        defaults = recorded or {name: name for name in names}
+        if columns == defaults or (not recorded and set(columns.values()) != names):
             return
         original = {column: name for name, column in defaults.items()}
         source = _layout(

@@ -184,7 +184,8 @@ Imitation learning monitors the matching validation loss (`validation_action_nll
 with direction `min`. IQL monitors `validation_action_nll` and DPO monitors
 `validation_dpo_loss`. Return conditioning requires rewards and a known tail
 through true termination or an explicit finite return horizon. The label at
-`t` includes `r_t`, and unknown tails are excluded.
+`t` includes `r_t`. Policy preparation fails when required rewards are
+missing. With rewards present, it excludes targets whose tails are unknown.
 
 IQL requires complete `reward`, `terminated` and `truncated` columns. Sequifier
 derives the bootstrap flag from termination and the configured finite horizon.

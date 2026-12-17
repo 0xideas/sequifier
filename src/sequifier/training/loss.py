@@ -372,6 +372,17 @@ class LossService:
         denominators = count.clamp_min(1)
         if denominators.ndim:
             indices = readouts_for(dataset).indices
+            if not allow_empty:
+                counts = count.tolist()
+                missing = [
+                    name
+                    for name in logical_targets
+                    if configured.get(name, 1.0) > 0 and not counts[indices[name]]
+                ]
+                if missing:
+                    raise RuntimeError(
+                        f"No valid loss tokens for positive-weight targets: {brief(missing)}."
+                    )
             denominators = denominators[[indices[name] for name in owners]]
         values = torch.stack([sums[name] for name in targets])
         losses = values / denominators * values.new_tensor(weights)

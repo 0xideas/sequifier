@@ -202,6 +202,9 @@ times or embedded frames.
 | `curriculum_column` | `Optional[str \| list[str]]` | No | `null` | One or more optional integer input columns to preserve as per-subsequence curriculum metadata. |
 | `use_precomputed_maps`| `list[str]` | No | `null` | Load only the named temporal or static feature maps from `configs/id_maps/`. An omitted or empty list fits all vocabularies from the data. |
 
+Column names cannot contain `module` or `_orig_mod`. Sequifier reserves these
+fragments for model wrappers when saving and loading parameters.
+
 When fitting a new numeric category vocabulary, labels must be whole numbers.
 For example, the labels `1000` and `2000` can use `Int8` storage when their
 encoded IDs fit in that range. Supplying an integer dtype for fractional
@@ -543,6 +546,8 @@ To use a static vocabulary:
 2. Add JSON files named `{COLUMN_NAME}.json` and list the desired columns in `use_precomputed_maps`.
 3. Give each ordinary data value a distinct integer ID. The smallest ordinary ID must be **3**. Reserved labels may be included only with their fixed IDs.
 
+Write IDs as JSON numbers with integral values. Both `3` and `3.0` are valid.
+Sequifier rejects fractional values, strings, booleans and `null`.
 IDs may have gaps. The decoder can predict those IDs. A decoded forecast
 reports them as `other`, separate from the reserved token `[other]`.
 
@@ -773,9 +778,10 @@ Image configuration uses `image_sources`, `preconditioning_image`, and
 `time_alignment_column`. Policy preparation preserves external media references by default.
 Set `embed_media: true` to embed all views, including prefix images. Media
 recorded inline by a simulator stays inline.
-Set `mask_column` to the raw observation mask, for example `hide`. Either that
-column or the mask declared in a sequence manifest can hide a row. Masked observations
-are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
+For `prepare_policy` and `import_sequences`, declare the raw observation mask
+only in `source.mask_column`. A frozen mask name is inherited and a conflicting
+name raises an error. Either the source mask or a sequence manifest’s mask can
+hide a row. Masked observations are excluded from feature fitting. Set `indexed_passthrough` to retain auxiliary
 columns such as a timestamp. These columns keep their recorded types. Sequence
 manifests carry rewards and boundary flags through preparation automatically.
 Include `__collection` in `indexed_passthrough` to keep recorded scores.
@@ -795,7 +801,10 @@ Use `cardinality_config` to fit bounded observation or static-feature vocabulari
 for example `{place: {max_categories: 100, hashing: {num_buckets: 16, seed: 7}}}`.
 Policy preparation uses the same count thresholds, ranking and hashing as supervised
 preprocessing. A supplied rule must agree with reused preprocessing metadata.
-The policy binding defines the action and feedback vocabularies.
+The policy binding defines the action and feedback vocabularies. When reusing
+a frozen categorical vocabulary for a recorded action or its feedback, each
+declared action label needs a distinct, non-reserved ID in that vocabulary.
+This includes labels absent from the episodes being prepared.
 List `train` first in both modes. It owns fitting by default. Set `normalize_on_all_data: true` to fit on all splits.
 Omitting `window_stride` or setting it to `null` uses the training split’s window length
 for every split. Policy preparation uses the same between-sequence assignment as supervised preprocessing and direct
@@ -842,9 +851,14 @@ preprocessing_data_path: data/fresh-control-decisions.csv
 read_format: csv
 model_path: models/policy.pt
 model_interface: actor
-passthrough_columns: [incoming_action]
+action_columns: {move: incoming_action}
 output_path: data/prediction
 ```
+
+Use `action_columns` to map logical actions to recorded columns. Preparation
+preserves the mapped columns and saves the mapping for indexed prediction.
+For CSV, declaring the mapping here lets Sequifier read a text action like
+`001` using its original label type. A later mapping cannot restore lost zeros.
 
 Select `model_interface` for a multi-interface policy model. If the training
 dataset metadata is already available, you can use that JSON as the source.

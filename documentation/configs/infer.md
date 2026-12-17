@@ -453,9 +453,16 @@ input:
   split: validation
 ```
 
-With a named split, the model supplies the path. If the model records several
-splits, select one explicitly, including `input.split: test` for the test split.
-Only a sole recorded split is selected automatically.
+With a named split, the model supplies the path. After training with
+`initialize_from`, each interface with new prepared data records the new
+dataset’s split paths. If an interface uses several datasets, the first
+supervised dataset in declaration order supplies its paths. With only policy
+data, the first active indexed view supplies them. Interfaces without new
+prepared data retain their original paths.
+
+If the model records several splits, select one explicitly, including
+`input.split: test` for the test split. Only a sole recorded split is selected
+automatically.
 
 Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
 a named split uses each covered target with an available predecessor. A policy
@@ -524,10 +531,13 @@ Every sequence includes its final observation.
 
 For policy prediction, the direct and prepared paths use the same categorical
 lookup and numeric normalization. An unseen category in an ordinary vocabulary
-maps to `[other]` (ID 1). When preparing a policy view explicitly, list recorded
-action columns used for lagged feedback in `passthrough_columns` to preserve
-their original values. With a rollout manifest, policy inference uses the
-manifest's action column mapping to read the incoming action at the current position.
+maps to `[other]` (ID 1). For a CSV with a recorded column `incoming_action` for
+the action `move`, set `input.action_columns: {move: incoming_action}` for
+direct prediction. For `prepare_inference`, set `action_columns: {move: incoming_action}`
+at the top level. Both routes parse the recorded values using the action’s
+label type. Indexed prediction inherits the prepared mapping by default.
+With a rollout manifest, policy inference uses the manifest's action column
+mapping to read the incoming action at the current position.
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
 table when the selected model uses static conditioning inputs. A recorded rollout can supply these

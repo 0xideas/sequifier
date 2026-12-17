@@ -16,7 +16,11 @@ from sequifier.diagnostics import InputError, brief, mapping_diff
 from sequifier.io.categorical import is_hash_bucket_label
 from sequifier.io.values import DomainValue, numeric_scalar
 from sequifier.model.execution_schema import ExecutionSchema
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
+from sequifier.special_tokens import (
+    SPECIAL_TOKEN_ID_VALUES,
+    SPECIAL_TOKEN_IDS,
+    SPECIAL_TOKEN_LABELS,
+)
 
 NonemptyStr = Annotated[str, Field(min_length=1)]
 
@@ -111,13 +115,28 @@ class ActionFieldConfig(PolicyConfigBase):
             raise ValueError("point masses must lie within the declared action domain")
         return self
 
-    def validate_label_type(self, name, transforms):
-        """A fitted label dtype describes the physical action, before ID lookup."""
+    def fitted_action_ids(self, name, transforms) -> list[int] | None:
+        """Resolve every executable label in a fitted target or feedback vocabulary."""
         expected = transforms.categorical_label_types.get(name)
         if self.values and expected and type(self.values[0]).__name__ != expected:
             raise ValueError(
                 f"{name}: action label {self.values[0]!r} must have type {expected}"
             )
+        if self.type != "categorical" or name not in transforms.id_maps:
+            return None
+        ids = []
+        for label in self.values:
+            token = transforms.label_id(name, label)
+            if token is None:
+                raise InputError(
+                    f"{name}: action label {label!r} is absent from the model codec"
+                )
+            if token in SPECIAL_TOKEN_ID_VALUES:
+                raise InputError(f"{name}: reserved tokens cannot be policy actions")
+            ids.append(token)
+        if len(set(ids)) != len(ids):
+            raise InputError(f"{name}: categorical actions need distinct IDs")
+        return ids
 
 
 class ActionFeedback(PolicyConfigBase):
