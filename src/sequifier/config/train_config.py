@@ -1612,6 +1612,7 @@ class SequifierConfig(ConfigModel):
             self.run,
             supervised=any(p.algorithm == "supervised" for p in active),
             policy=any(p.algorithm != "supervised" for p in active),
+            imitation_only=all(p.algorithm == "policy_imitation" for p in active),
         )
         if self.run.execution.offline is not None and not any(
             p.algorithm != "supervised" and p.source_kind != "none" for p in active

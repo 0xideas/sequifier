@@ -1146,9 +1146,10 @@ def policy_run_config(
     from sequifier.config.components import ResumeConfig
     from sequifier.rl.run_config import ResolvedPolicyRun
 
-    if config.execution.options.layer_type_dtypes:
-        # Manual parameter casting belongs to supervised execution. A policy
-        # group rebuilds the same model with standard parameter precision.
+    if config.execution.options.layer_type_dtypes and not all(
+        phase.algorithm == "policy_imitation" for phase in config.training_plan
+    ):
+        # Keep supervised precision overrides out of mixed-plan policy groups.
         options = config.execution.options.model_copy(
             update={"layer_type_dtypes": None}
         )
