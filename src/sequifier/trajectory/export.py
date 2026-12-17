@@ -94,8 +94,7 @@ def build_import(config):
         or policy.raw_mask_column
         or resolved_source.declaration.mask_column
         or (resolved_source.manifest or {}).get("mask_column"),
-        aliases=resolved_source.declaration.action_columns
-        or (resolved_source.manifest or {}).get("action_columns"),
+        aliases=resolved_source.action_mapping(policy).columns,
     )
     names = {}
     seeds = {}

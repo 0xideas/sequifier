@@ -240,8 +240,7 @@ def _prepare_policy(config, writer, resolved, original):
         mask_column=policy.raw_mask_column
         or resolved.declaration.mask_column
         or (resolved.manifest or {}).get("mask_column"),
-        aliases=resolved.declaration.action_columns
-        or (resolved.manifest or {}).get("action_columns"),
+        aliases=resolved.action_mapping(policy).columns,
     )
     action_columns = layout.actions
     actions = list(action_columns.values())

@@ -269,10 +269,9 @@ def evaluate_policy(
         if not timed_out and len(episodes) == len(evaluation.seeds):
             score = statistics.fmean(episode["return"] for episode in episodes)
             if score_scale is not None:
-                scaled = torch.tensor(score * score_scale, dtype=torch.float32)
-                if not torch.isfinite(scaled):
+                score *= score_scale
+                if not torch.isfinite(torch.tensor(score, dtype=torch.float32)):
                     raise ValueError("GRPO evaluation score exceeds finite FP32 range")
-                score = float(scaled)
             result["score_mean"] = score
         elif evaluation.monitor.metric == "score_mean":
             raise ValueError("Evaluation requires every finite-horizon score")

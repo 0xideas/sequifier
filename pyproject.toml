@@ -48,6 +48,7 @@ sequifier = "sequifier.sequifier:main"
 sequifier = ["consolidated-docs.md", "templates/*.yaml"]
 
 [project.optional-dependencies]
+csv = ["csvkit>=2.0"]
 images = [
     "torchvision>=0.20",
     "pillow>=10.0",

@@ -714,7 +714,7 @@ full-size feedback embedding inside the decoder.
 Set `curriculum.column` on the phase to visit lower values first within each
 training file. Equal-valued samples are reshuffled each epoch. For folders,
 `file_order: shuffled` (the default) reshuffles file blocks each epoch and
-`file_order: name` keeps lexicographic path order. Without a curriculum,
+`file_order: name` sorts files by lexicographic path. Without a curriculum,
 eager `shuffled` loading keeps the ordinary global sample shuffle.
 
 Indexed datasets use chunks of up to 256 stored windows in index order,
@@ -723,6 +723,11 @@ ordering them. `file_order: name` preserves their index order and
 `file_order: shuffled` reshuffles them each epoch. Curriculum sorting applies
 to the samples expanded from each chunk, so values can decrease at a chunk
 boundary. Validation retains its usual order.
+
+Without a curriculum, `file_order` controls the order before workers divide
+the samples. With multiple loader workers, batches from different files or
+chunks can interleave. For strict file or chunk order, use `file_order: name`
+and set `run.execution.supervised.data_loading.num_workers` to 0 or 1.
 
 ```yaml
 run:
@@ -973,8 +978,9 @@ Each phase owns `batch_size` (32 by default), `accumulation_batches` (1), and
 `optimization.<role>`. Supervised phases have the single role `model`, meaning
 the trainable model parameters. Imitation learning, DPO and GRPO have `actor`; PPO also
 has `value`; IQL has `actor`, `value`, and `critic`. Unknown roles fail validation.
-Omitted roles use Adam, learning rate 0.0003 and gradient clip 1.0. Set
-`gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
+Omitted roles use Adam with learning rate 0.0003. Supervised training leaves
+gradients unclipped by default. Policy roles default to `gradient_clip_norm: 1.0`.
+Set `gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
 their groups. Supervised roles default to StepLR (`step_size: 1`, `gamma: 0.99`);
 policy roles default to ConstantLR (`factor: 1`, `total_iters: 1`).
 

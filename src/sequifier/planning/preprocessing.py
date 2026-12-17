@@ -82,8 +82,6 @@ def input_files(config, project, binding):
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
     root = Path(config.run.project_root)
-    if isinstance(config, ExportMetadataConfig):
-        return list(preparation_metadata(config)[1])
     files = []
     uses_static = True
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
@@ -91,16 +89,25 @@ def input_files(config, project, binding):
         if config.initialize_from:
             files.append(root / config.initialize_from)
     else:
-        source = Path(config.preprocessing_data_path)
-        if isinstance(config, PrepareInferenceConfig):
-            source = root / source
-        sequence = is_sequence_input(source, config.read_format)
-        if isinstance(config, PrepareInferenceConfig):
+        if isinstance(config, (PrepareInferenceConfig, ExportMetadataConfig)):
             metadata, model_files = preparation_metadata(config)
             files.extend(model_files)
+            # Rebuild earlier predictions that treated feedback as an observation.
+            retained = {*metadata.mask_exempt_columns, *metadata.arrival_action_columns}
+            if retained:
+                binding["recorded_inputs"] = sorted(retained)
+            else:
+                binding.pop("recorded_inputs", None)
+            if isinstance(config, ExportMetadataConfig):
+                return files
+            source = root / config.preprocessing_data_path
+            sequence = is_sequence_input(source, config.read_format)
             uses_static = bool(
                 prediction_static_fields(config, metadata, recorded=sequence)
             )
+        else:
+            source = Path(config.preprocessing_data_path)
+            sequence = is_sequence_input(source, config.read_format)
         if sequence:
             from sequifier.config.policy_train_config import SequenceSourceConfig
 
@@ -479,7 +486,7 @@ def reconcile(
         if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
-                "source membership, shard order or video alignment changed",
+                "source membership, shard order, recorded inputs or video alignment changed",
                 warnings=decision.warnings,
             )
         if preview and lineage:

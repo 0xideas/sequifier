@@ -231,12 +231,15 @@ parameters:
 | `evaluation_script_path` | `str` or `null` | With metrics | `null` | Script invoked with the selected model's evaluation ID. |
 | `evaluation_inference_config_path` | `str` or `null` | No | `null` | Inference config run before the custom evaluation script. |
 
-For grid search, omitting `trials` runs the complete finite grid. If it is
-provided, it must exactly equal the grid size. For Bayesian and random search,
-`trials` is a target total across invocations of the persisted study. If an
-identical completed or pruned parameter set is proposed again, it is recorded
-as a failed duplicate and does not consume a generated run number or count
-toward the target.
+For grid search, omitting `trials` runs the complete finite grid. If provided,
+it must exactly equal the grid size. Rerunning the same study skips combinations
+that already completed or were pruned. Failed or interrupted combinations remain
+eligible. Once every combination has a result, rerunning starts no new trials.
+
+For Bayesian and random search, `trials` is a target total across invocations
+of the persisted study. If the sampler proposes a completed or pruned parameter
+set again, Sequifier records a failed duplicate. It does not consume a generated
+run number or count toward the target.
 
 If evaluation fails after training, rerun the search with the same study name.
 The failed attempt keeps its run number, model, and generated config. The next

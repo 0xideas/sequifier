@@ -51,6 +51,7 @@ _search_config: ContextVar[str | None] = ContextVar("search_config", default=Non
 
 _DUPLICATE_OF_USER_ATTR = "sequifier_duplicate_of"
 _MAX_CONSECUTIVE_DUPLICATE_PROPOSALS = 1000
+_TRAINED_STATES = (TrialState.COMPLETE, TrialState.PRUNED)
 
 
 @dataclass(frozen=True)
@@ -457,8 +458,7 @@ def _parameter_signature(params: dict[str, Any]) -> str:
 def _trained_parameter_signatures(study: optuna.Study) -> dict[str, int]:
     """Map trained parameter sets to the first trial that used each set."""
     signatures: dict[str, int] = {}
-    trained_states = (TrialState.COMPLETE, TrialState.PRUNED)
-    for trial in study.get_trials(deepcopy=False, states=trained_states):
+    for trial in study.get_trials(deepcopy=False, states=_TRAINED_STATES):
         signatures.setdefault(_parameter_signature(trial.params), trial.number)
     return signatures
 
@@ -475,9 +475,61 @@ def _trial_counts(study: optuna.Study) -> tuple[int, int]:
             continue
         # A failed or interrupted evaluation can leave a published model and YAML.
         next_run += 1
-        if trial.state in (TrialState.COMPLETE, TrialState.PRUNED):
+        if trial.state in _TRAINED_STATES:
             trained += 1
     return trained, next_run
+
+
+class _ResumedGridSampler(optuna.samplers.BaseSampler):
+    """Let Optuna explore only the grid points still missing a result."""
+
+    def __init__(self, study):
+        # BruteForceSampler considers failed attempts visited and can stop
+        # early on interrupted ones. Keep those attempts in the real study
+        # for run numbering, pruning and artifact history.
+        self.visited = optuna.create_study(
+            directions=study.directions, sampler=study.sampler
+        )
+        self.visited.add_trials(
+            study.get_trials(deepcopy=False, states=_TRAINED_STATES)
+        )
+
+    def infer_relative_search_space(self, study, trial):
+        return {}
+
+    def sample_relative(self, study, trial, search_space):
+        return {}
+
+    def sample_independent(self, study, trial, param_name, param_distribution):
+        return self.visited.sampler.sample_independent(
+            self.visited, trial, param_name, param_distribution
+        )
+
+    def record_result(self, study, trial):
+        if trial.state in _TRAINED_STATES:
+            self.visited.add_trial(trial)
+
+
+@beartype
+def _optimize_grid(study: optuna.Study, config: Any) -> None:
+    grid_size = config.trials if config.trials is not None else config.grid_size()
+    visited = len(_trained_parameter_signatures(study))
+    if visited >= grid_size:
+        return
+
+    _, run_index = _trial_counts(study)
+    run_indices = count(run_index)
+    callbacks = []
+    if run_index > visited:
+        resumed = _ResumedGridSampler(study)
+        study.sampler = resumed
+        callbacks.append(resumed.record_result)
+
+    @beartype
+    def grid_objective(trial: optuna.Trial):
+        return objective(trial, next(run_indices), config)
+
+    study.optimize(grid_objective, n_trials=grid_size - visited, callbacks=callbacks)
 
 
 @beartype
@@ -610,24 +662,12 @@ def _run_study(config, storage_path):
 
     _bind_study_objective(study, config.objective_identity)
 
-    trials = config.trials
-    if trials is None and config.method != "grid":
-        raise ValueError("trials must be specified for hyperparameter search.")
-
     if config.method == "grid":
-        accepted_trials, run_index = _trial_counts(study)
-        remaining_trials = None if trials is None else max(0, trials - accepted_trials)
-        run_indices = count(run_index)
-
-        @beartype
-        def grid_objective(trial: optuna.Trial):
-            return objective(trial, next(run_indices), config)
-
-        if remaining_trials is None or remaining_trials > 0:
-            study.optimize(grid_objective, n_trials=remaining_trials)
+        _optimize_grid(study, config)
     else:
-        assert trials is not None
-        _optimize_distinct_trials(study, config, trials)
+        if config.trials is None:
+            raise ValueError("trials must be specified for hyperparameter search.")
+        _optimize_distinct_trials(study, config, config.trials)
 
     if not study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,)):
         logger.info("Study finished without a completed trial.")

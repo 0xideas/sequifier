@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.metadata import DatasetMetadata, load_dataset_metadata
 from sequifier.config.policy_train_config import SequenceSourceConfig
+from sequifier.io.action_record import RecordedActions
 from sequifier.trajectory.manifest import committed_member, read_sequence_manifest
 
 if TYPE_CHECKING:
@@ -58,6 +59,28 @@ class ResolvedSequenceSource:
     dependencies: DependencyManifest
     manifest: dict | None = None
     recorded_static: Path | None = None
+
+    @property
+    def source_provenance(self):
+        source = self.view.dataset if self.view else self.manifest or {}
+        return (
+            source.get("provenance") or getattr(self.metadata, "provenance", None) or {}
+        )
+
+    def action_mapping(self, policy):
+        manifest = self.manifest or {}
+        recorded = manifest.get("action_columns") or self.source_provenance.get(
+            "action_columns"
+        )
+        mask_column = (
+            manifest.get("mask_column")
+            or self.declaration.mask_column
+            or (self.metadata and self.metadata.raw_mask_column)
+            or policy.raw_mask_column
+        )
+        return RecordedActions(
+            policy, self.declaration.action_columns, recorded, mask_column=mask_column
+        )
 
     def provenance(self):
         """Confirm the published dataset still describes the inputs we read."""

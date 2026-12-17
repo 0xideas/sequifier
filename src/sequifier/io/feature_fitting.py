@@ -636,7 +636,12 @@ def preserve_executed_actions(rows, actions):
 class FeatureDecoder:
     """Project the encoded columns of one storage view back into input space."""
 
-    def __init__(self, metadata):
+    def __init__(self, metadata, *, action_columns=None):
+        # Preserved values use the producer's logical names, even when the
+        # consumer binds those physical columns to different actions.
+        self.recorded_actions = {
+            column: name for name, column in (action_columns or {}).items()
+        }
         self.encoded = set(metadata.column_data_types) - set(
             metadata.indexed_passthrough
         )
@@ -759,9 +764,10 @@ class FeatureDecoder:
         for name, column in fields.items():
             if row.get(column) is None:
                 raise self.error(row, column, "incomplete incoming action")
+            original = self.recorded_actions.get(column, name)
             value = (
-                executed[name]
-                if column in self.encoded and name in executed
+                executed[original]
+                if column in self.encoded and original in executed
                 else self.value(row, column, concrete=True)
             )
             if actions and actions[name].type == "categorical" and actions[name].values:

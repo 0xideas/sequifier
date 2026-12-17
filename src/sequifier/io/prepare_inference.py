@@ -485,6 +485,9 @@ def _prepare_structured_rollout(
         static = select_static_rows(static, table.ranges)
         static, _ = _encode_recorded_features(static, static_columns, metadata)
     actions = set((sequence_provenance or {}).get("action_columns", {}).values())
+    actions.update(metadata.arrival_action_columns)
+    actions.update(metadata.mask_exempt_columns)
+    actions.discard(INCOMING_ACTION_PRESENT)
     retained = {INCOMING_ACTION_PRESENT, *actions}.intersection(columns)
     with IndexedSequenceWriter(destination, transient=transient) as writer:
         if static is not None:

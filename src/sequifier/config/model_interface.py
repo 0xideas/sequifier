@@ -319,6 +319,7 @@ class ResolvedInterfaceStorage(RawInputMetadata):
     split_names: list[str] = Field(default_factory=list)
     split_paths: list[str] = Field(default_factory=list)
     mask_exempt_columns: list[str] = Field(default_factory=list)
+    arrival_action_columns: list[str] = Field(default_factory=list)
     prediction_aligned_splits: list[int] = Field(default_factory=list)
     prediction_alignment_steps: int = 1
     window_lengths: Optional[list[int]] = None
@@ -329,10 +330,12 @@ class ResolvedInterfaceStorage(RawInputMetadata):
 
     @model_serializer(mode="wrap")
     def serialize_storage(self, handler):
-        # Keep resume settings unchanged for datasets without exemptions.
+        # Keep resume settings unchanged for datasets without recorded feedback.
         values = handler(self)
         if not self.mask_exempt_columns:
             values.pop("mask_exempt_columns", None)
+        if not self.arrival_action_columns:
+            values.pop("arrival_action_columns", None)
         return values
 
     def validate_view(self, view: ModelWindowView) -> None:
@@ -452,7 +455,10 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
             "max_target_offset": layout.max_target_offset,
         }
         if raw:
-            values.update(storage.raw_input_contract(self.feature_selection.columns))
+            columns = self.feature_selection.columns
+            values.update(storage.raw_input_contract(columns))
+            for role in ("mask_exempt_columns", "arrival_action_columns"):
+                values[role] = [c for c in getattr(storage, role) if c in columns]
             values["image_sources"] = {
                 name: source.compatibility_signature()
                 for name, source in self.image_sources.items()

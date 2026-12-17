@@ -5,6 +5,7 @@ from pathlib import Path
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
+from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.trajectory.schema import SeedHistory
 
 
@@ -97,8 +98,9 @@ def forecast_source_seed(config, sequence, rows, action_columns):
     feedback = set(action_columns.values())
     observations = []
     columns = {"sequenceId", "itemPosition", *config.input_columns, *fields.values()}
-    if INCOMING_ACTION_PRESENT in rows.columns:
-        columns.add(INCOMING_ACTION_PRESENT)
+    columns.update(
+        {INCOMING_ACTION_PRESENT, ACTION_METADATA}.intersection(rows.columns)
+    )
     for row, masked in zip(
         rows.select(sorted(columns)).iter_rows(named=True), masks, strict=True
     ):

@@ -87,8 +87,14 @@ after zero carries the complete action that produced its observation. Optional
 The history through row `t` predicts the action on row `t+1`. Termination disables
 bootstrap. A truncation retains its observed successor.
 
-Use `source.action_columns` to map logical actions to physical columns,
-`sequenceName` for a stable episode label, and `groupId` for related episodes.
+Use `source.action_columns` to map logical actions to physical columns.
+Unspecified actions keep the recording's column names. In a plain table,
+they default to the logical names. Each action needs its own column. When a
+manifest or indexed source declares the action columns, a mapping can reorder
+them and must use the full recorded set. The executed value, replay metadata
+and seed history follow the selected column.
+
+Use `sequenceName` for a stable episode label and `groupId` for related episodes.
 Forecast predictions used as actions require `action_semantics: executed_predictions`.
 
 Setting `partition.validation_fraction` generates train and validation views from sequence IDs, the configured seed, and declared groups. Explicit `evaluation.sources` uses the selected records directly. Codecs and moments are fitted on training coverage. Indexed storage and bounded episode caches are shared across phases;
@@ -180,8 +186,10 @@ with direction `min`. IQL monitors `validation_action_nll` and DPO monitors
 through true termination or an explicit finite return horizon. The label at
 `t` includes `r_t`, and unknown tails are excluded.
 
-IQL requires complete reward, terminated, truncated and bootstrap columns, plus
-true successors for bootstrapped transitions. It samples uniformly with replacement,
+IQL requires complete `reward`, `terminated` and `truncated` columns. Sequifier
+derives the bootstrap flag from termination and the configured finite horizon.
+Truncated transitions bootstrap from the final observed successor unless the
+finite horizon has been reached. IQL samples uniformly with replacement,
 fits expectile V and twin Q-functions, updates target Q-functions with Polyak
 averaging, and weights actor NLL by
 `min(exp(inverse_temperature * (min(target_Q1,target_Q2)-V)), max_advantage_weight)`.

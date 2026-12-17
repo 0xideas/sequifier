@@ -463,8 +463,10 @@ decision from row 7 emits `itemPosition=8`, matching a one-step forecast.
 Join predictions to recorded actions on `sequenceId` and `itemPosition`.
 A fresh prediction view can request the next action at every observation,
 including the final one. Its target coordinate can extend beyond the input.
-With ordinary input tables, use `input.action_columns` if the
-physical column names differ from the policy action names. Feedback at a decision
+Use `input.action_columns` to map policy actions to distinct physical columns.
+Omitted entries keep their recorded aliases, or default to their policy names
+on plain tables. The [same mapping rules](../policy-learning.md) apply during
+training and prediction. Feedback at a decision
 uses the incoming action recorded alongside the observation at that position.
 For table predictions using only `incomingActionPresent`, Sequifier can use
 the recorded flag alone. With neither a flag nor action columns, position zero
@@ -507,6 +509,9 @@ Sequifier applies it automatically. If training used no mask, you can add one
 with `input.mask_column` for direct inference using `input.layout: raw` or
 `mask_column` when running `prepare_inference`. The prediction manifest records
 the mask. The `auto` and `indexed` layouts reject an `input.mask_column` override.
+On a hidden row, Sequifier masks the observations and keeps recorded action
+inputs and their presence flag. Plain CSV and Parquet tables inherit these
+roles from the fitted metadata.
 
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset

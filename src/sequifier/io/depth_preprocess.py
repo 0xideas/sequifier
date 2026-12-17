@@ -867,7 +867,7 @@ def preprocess_depth(owner, selected_columns):
     files = owner.raw_table_files()
     policy = _ObservationPolicy(
         config.mask_column,
-        frozenset(owner.sequence_table_provenance.get("action_columns", {}).values()),
+        frozenset(owner.recorded_inputs),
     )
     if {INCOMING_ACTION_PRESENT, *policy.actions}.intersection(layout.columns):
         raise ValueError("Incoming action fields must be shallow columns")

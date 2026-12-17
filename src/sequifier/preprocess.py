@@ -686,6 +686,15 @@ class Preprocessor:
         self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
+        if (
+            self.config.storage == "windows"
+            and self.config.write_format == "csv"
+            and shutil.which("csvstack") is None
+        ):
+            raise InputError(
+                "CSV window output requires csvstack on PATH. "
+                "Install the sequifier[csv] extra in the active environment."
+            )
         frozen = self._read_frozen_metadata()
         if frozen is not None:
             mask = frozen.resolve_mask_column(self.config.mask_column)
@@ -942,9 +951,20 @@ class Preprocessor:
                 frozen["normalize_real_columns"]
             )
         self._frozen_metadata = frozen
+        # A plain prediction table has no manifest to declare which inputs
+        # are recorded feedback. Keep those roles from the fitted dataset.
+        recorded = self.sequence_table_provenance.get("action_columns", {})
+        fitted = frozen or {}
+        self.arrival_actions = {
+            *recorded.values(),
+            *fitted.get("arrival_action_columns", ()),
+        }
+        self.recorded_inputs = self.arrival_actions.union(
+            fitted.get("mask_exempt_columns", ())
+        ) - {INCOMING_ACTION_PRESENT}
         self.csv_schema = csv_label_schema(
-            (frozen or {}).get("categorical_label_types", {}),
-            (frozen or {}).get("discretization_config", {}),
+            fitted.get("categorical_label_types", {}),
+            fitted.get("discretization_config", {}),
         )
         self.n_splits = len(config.window_lengths)
         self.storage_layout = StoredWindowLayout(
@@ -952,7 +972,7 @@ class Preprocessor:
             config.max_target_offset,
         )
         self.window_plan = SplitWindowPlan.from_settings(
-            config, arrivals=bool(self.sequence_table_provenance.get("action_columns"))
+            config, arrivals=bool(recorded)
         )
         if config.split_method == "within_sequence" and config.split_ratios is not None:
             self.window_plan.validate_training_share(config.split_ratios)
@@ -1103,7 +1123,7 @@ class Preprocessor:
 
     def _process_file(self, selected_columns):
         config = self.config
-        actions = set(self.sequence_table_provenance.get("action_columns", {}).values())
+        actions = self.recorded_inputs
         data = _load_and_preprocess_data(
             config.preprocessing_data_path,
             config.read_format,
@@ -1696,6 +1716,7 @@ class Preprocessor:
                 False,
                 self.window_plan.cutoff,
                 passthrough=self.config.indexed_passthrough,
+                nullable_actions=self.recorded_inputs,
                 csv_schema=self.csv_schema,
             )
             data = _transform_folder_data(
@@ -1705,6 +1726,7 @@ class Preprocessor:
                 self.normalize_real_columns,
                 self.cardinality_config,
                 path,
+                self.recorded_inputs,
             )
             rows_read += data.height
             yield path, data
@@ -1809,6 +1831,7 @@ class Preprocessor:
             self.cardinality_config,
             self.num_workers if process_by_file else 1,
             self.csv_schema,
+            self.recorded_inputs,
         )
         file_paths = fit.files
         if process_by_file:
@@ -1889,12 +1912,12 @@ class Preprocessor:
     def _shared_metadata(self) -> dict[str, Any]:
         """Keep each standalone split's feature contract identical to the dataset's."""
         tensor_kind = dataset_tensor_kind(self.config.depth_layouts)
-        actions = self.sequence_table_provenance.get("action_columns", {})
-        retained = {INCOMING_ACTION_PRESENT, *actions.values()}
-        return {
+        columns = self.output_features.data_columns
+        retained = {INCOMING_ACTION_PRESENT, *self.recorded_inputs}
+        metadata = {
             **self.output_features.metadata(),
             "mask_exempt_columns": (
-                sorted(retained.intersection(self.output_features.data_columns))
+                sorted(retained.intersection(columns))
                 if self.config.mask_column
                 else []
             ),
@@ -1908,6 +1931,9 @@ class Preprocessor:
             "tensor_payload_version": dataset_tensor_version(tensor_kind),
             **self.config.window_metadata(),
         }
+        if actions := self.arrival_actions.intersection(columns):
+            metadata["arrival_action_columns"] = sorted(actions)
+        return metadata
 
     @beartype
     def _export_metadata(self, fitted: FittedColumns) -> None:
@@ -2044,8 +2070,6 @@ class Preprocessor:
             "total_samples": total_samples,
             "batch_files": batch_files_metadata,
         }
-        if actions := self.sequence_table_provenance.get("action_columns"):
-            metadata["arrival_action_columns"] = list(actions.values())
         if self.has_sample_positions:
             metadata["curriculum_column"] = self.config.curriculum_column
 
@@ -2369,7 +2393,9 @@ def _invalid_value_counts(label, path, counts):
     return f"{label} in {path} (total: {sum(affected.values())}). Counts by column: {examples}"
 
 
-def _transform_folder_data(config, features, data, normalize, cardinality, path):
+def _transform_folder_data(
+    config, features, data, normalize, cardinality, path, recorded_inputs
+):
     columns = _get_data_columns(data, config.mask_column)
     expected = [*features.data_columns, *config.indexed_passthrough]
     if set(columns) != set(expected):
@@ -2382,6 +2408,7 @@ def _transform_folder_data(config, features, data, normalize, cardinality, path)
         cardinality,
         config.mask_column,
         input_types=config.column_data_types,
+        incoming_actions=recorded_inputs,
         retain_mask=True,
     )
 
@@ -2394,6 +2421,7 @@ def _process_batches_multiple_files_inner(
     cardinality,
     num_workers,
     csv_schema,
+    recorded_inputs,
     process_id,
     file_paths,
 ):
@@ -2422,11 +2450,12 @@ def _process_batches_multiple_files_inner(
                 config.mask_column,
                 config.curriculum_column,
                 cutoff=plan.windows.cutoff,
+                nullable_actions=recorded_inputs,
                 csv_schema=csv_schema,
             )
             rows_read += data.height
             data = _transform_folder_data(
-                config, features, data, normalize, cardinality, path
+                config, features, data, normalize, cardinality, path, recorded_inputs
             )
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:

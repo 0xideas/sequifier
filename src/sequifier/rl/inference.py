@@ -12,6 +12,7 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_O
 from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.actions import decode_action, encode_action
 from sequifier.io.inference_workspace import probability_table, publish_inference
 from sequifier.io.policy_window import PolicyWindowView
@@ -136,7 +137,22 @@ def _policy_input_frames(spec, config):
 def _indexed_policy_frames(view, spec, config):
     metadata = view.metadata()
     provenance = view.dataset.get("provenance", {})
-    action_mapping = config.action_columns or provenance.get("action_columns") or None
+    recorded = provenance.get("action_columns")
+    if (
+        recorded
+        and not config.action_columns
+        and config.rollout is None
+        and not spec.uses_incoming_actions
+    ):
+        recorded = None
+    mapping = RecordedActions(
+        spec, config.action_columns, recorded, mask_column=metadata.raw_mask_column
+    )
+    # A same-named observation is never implicitly a recorded action.
+    inputs = {*spec.observation_columns, *spec.static_columns}
+    action_mapping = {
+        name: column for name, column in mapping.columns.items() if column not in inputs
+    }
 
     def sequence_seed(key, first_position):
         record = view.dataset["sequences"][key]
@@ -146,10 +162,10 @@ def _indexed_policy_frames(view, spec, config):
         context = seed.get("context")
         from sequifier.io.prepare_inference import encode_seed_context
 
-        if context and media is not None:
-            frames = media.complete_context(
-                CONTEXT_RECORDS.validate_json(context), int(key), first_position
-            )
+        if context and (media is not None or mapping.renames):
+            frames = mapping.context(CONTEXT_RECORDS.validate_json(context))
+            if media is not None:
+                frames = media.complete_context(frames, int(key), first_position)
             context = CONTEXT_RECORDS.dump_json(frames).decode()
         if context and config.rollout is None:
             context = encode_seed_context(context, metadata, spec.observation_columns)
@@ -201,7 +217,6 @@ def _indexed_policy_frames(view, spec, config):
             static,
             media,
             metadata,
-            spec,
             config,
             decoder=view.decoder,
             action_mapping=action_mapping,
@@ -220,7 +235,6 @@ def _indexed_policy_frames(view, spec, config):
                 static,
                 media,
                 metadata,
-                spec,
                 config,
                 decoder=view.decoder,
                 action_mapping=action_mapping,
@@ -250,7 +264,6 @@ def _indexed_policy_frames(view, spec, config):
                 static,
                 media,
                 metadata,
-                spec,
                 config,
                 decoder=view.decoder,
                 action_mapping=action_mapping,
@@ -265,11 +278,10 @@ def _prepared_frame(
     static,
     media,
     metadata,
-    spec,
     config,
     *,
     decoder,
-    action_mapping=None,
+    action_mapping,
     trajectory=None,
 ):
     if static is not None:
@@ -284,15 +296,8 @@ def _prepared_frame(
     mask_column = metadata.raw_mask_column
     if mask_column:
         rows = rows.with_columns(observation_mask(rows, mask_column).alias(mask_column))
-    actions = (
-        action_mapping
-        or config.action_columns
-        or {
-            name: name
-            for name in spec.actions
-            if name not in {*spec.observation_columns, *spec.static_columns}
-        }
-    )
+    if missing := set(config.action_columns.values()) - set(rows.columns):
+        raise InputError(f"Missing recorded action columns: {brief(sorted(missing))}")
     seed = trajectory or {}
     previous = None
     if start is not None and rows["itemPosition"][0] < start:
@@ -301,7 +306,7 @@ def _prepared_frame(
     return (
         rows,
         previous,
-        (actions, mask_column, seed.get("context"), decoder),
+        (action_mapping, mask_column, seed.get("context"), decoder),
     )
 
 

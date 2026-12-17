@@ -56,6 +56,10 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 >   * If `write_format` is **`csv`**, `merge_output` must be **`true`**.
 > For distributed training, `merge_output` must be set to **`false`**.
 
+Install `sequifier[csv]` to write materialized CSV windows. This extra
+provides the `csvstack` command used to merge worker outputs. Reading CSV
+inputs and writing CSV predictions do not require the extra.
+
 An explicit `static_data_path` supplies the static features and takes precedence
 over recorded features in a sequence manifest. Sequence names and groups still
 come from the recording. When either static role list is provided, the two lists
@@ -537,7 +541,7 @@ By default, Sequifier dynamically builds ID maps from the data found in the inpu
 To use a static vocabulary:
 1. Create a folder `configs/id_maps/` in your project root.
 2. Add JSON files named `{COLUMN_NAME}.json` and list the desired columns in `use_precomputed_maps`.
-3. Map ordinary data values to distinct integers **at least 3**. Reserved labels may be included only with their fixed IDs.
+3. Give each ordinary data value a distinct integer ID. The smallest ordinary ID must be **3**. Reserved labels may be included only with their fixed IDs.
 
 IDs may have gaps. The decoder can predict those IDs. A decoded forecast
 reports them as `other`, separate from the reserved token `[other]`.

@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from functools import lru_cache
 
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT, TRANSITION_COLUMNS
+from sequifier.diagnostics import InputError, brief, field_diff
+
 
 @dataclass(frozen=True)
 class ActionRecordField:
@@ -72,3 +75,71 @@ def _layout(actions):
 
 def action_record_layout(config):
     return _layout(tuple((name, field.type) for name, field in config.actions.items()))
+
+
+class RecordedActions:
+    """Bind policy actions to stored columns and carry their replay fields with them."""
+
+    def __init__(self, policy, aliases, recorded=None, *, mask_column=None):
+        names = policy.actions.keys()
+        if unknown := aliases.keys() - names:
+            raise InputError(f"Unknown policy actions: {brief(sorted(unknown))}")
+        defaults = recorded or {name: name for name in names}
+        columns = {name: defaults[name] for name in names if name in defaults} | aliases
+        if columns.keys() != names:
+            raise InputError(
+                f"Recorded action columns differ from policy actions: {field_diff(names, columns)}"
+            )
+        physical = set(columns.values())
+        if len(physical) != len(columns):
+            raise InputError("Multiple actions use the same recorded column")
+        if recorded and physical != set(recorded.values()):
+            raise InputError(
+                "Action mappings must use the recorded action columns: "
+                f"{field_diff(recorded.values(), physical)}"
+            )
+        if physical.intersection((*TRANSITION_COLUMNS, INCOMING_ACTION_PRESENT)):
+            raise InputError("Action columns must be distinct from transition fields")
+        if mask_column in physical:
+            raise InputError(
+                "Action columns must be distinct from the observation mask"
+            )
+        inputs = {*policy.observation_columns, *policy.static_columns}
+        if inputs.intersection(aliases.values()):
+            raise InputError("Action and observation columns must be distinct")
+        self.columns = columns
+        self.recorded = recorded
+
+        # A plain table declares its aliases at read time. For a permutation of
+        # named action columns, the stored record follows the original names.
+        self.renames = {}
+        if columns == defaults or (not recorded and physical != names):
+            return
+        original = {column: name for name, column in defaults.items()}
+        source = _layout(
+            tuple(
+                (original[columns[name]], field.type)
+                for name, field in policy.actions.items()
+            )
+        )
+        target = action_record_layout(policy)
+        self.renames = {
+            old.key: new.key
+            for old, new in zip(source.fields, target.fields, strict=True)
+            if old.key != new.key
+        }
+
+    def remap(self, record):
+        if not self.renames or not record:
+            return record
+        return {self.renames.get(key, key): value for key, value in record.items()}
+
+    def context(self, frames):
+        if not self.renames:
+            return frames
+        return tuple(
+            step.model_copy(
+                update={"previous_action": self.remap(step.previous_action)}
+            )
+            for step in frames
+        )

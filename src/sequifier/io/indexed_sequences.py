@@ -491,7 +491,10 @@ class IndexedView:
     def decoder(self):
         from sequifier.io.feature_fitting import FeatureDecoder
 
-        return FeatureDecoder(self._metadata)
+        return FeatureDecoder(
+            self._metadata,
+            action_columns=self.dataset.get("provenance", {}).get("action_columns"),
+        )
 
     def metadata(self):
         return self._metadata.model_copy(deep=True)

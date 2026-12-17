@@ -13,7 +13,8 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.metadata import DatasetMetadata, FeatureTransforms
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
-from sequifier.diagnostics import InputError, brief, field_diff
+from sequifier.diagnostics import InputError, brief
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.feature_fitting import (
     FeatureDecoder,
     action_label_types,
@@ -290,7 +291,7 @@ class TableEpisodeReference:
     decoder: FeatureDecoder | None = None
     static_table: IndexedTable | None = None
     image_store: ImageStore | None = None
-    action_mapping: dict | None = None
+    action_mapping: RecordedActions | None = None
     mask_column: str | None = None
     recorded_mask_column: str | None = None
     seed: dict | None = None
@@ -449,23 +450,13 @@ def table_episode(
 
     observations = policy.observation_columns
     static_inputs = policy.static_columns
-    action_names = policy.action_columns
     if data["itemPosition"][0] != 0 and not allow_fragment:
         raise ValueError("Trajectory tables must start at itemPosition zero")
-    action_fields = action_mapping or {name: name for name in action_names}
-    if set(action_fields) != set(action_names):
-        raise InputError(
-            f"Recorded action columns differ from policy actions: {field_diff(action_names, action_fields)}"
+    if not isinstance(action_mapping, RecordedActions):
+        action_mapping = RecordedActions(
+            policy, action_mapping or {}, mask_column=mask_column
         )
-    if len(set(action_fields.values())) != len(action_fields):
-        from collections import Counter
-
-        duplicates = (
-            name for name, count in Counter(action_fields.values()).items() if count > 1
-        )
-        raise InputError(
-            f"Multiple actions use the same recorded column: {brief(duplicates)}"
-        )
+    action_fields = action_mapping.columns
     action_columns = set(action_fields.values())
     inputs = set(observations) | (set(static_inputs) if static_data is None else set())
     if action_columns & inputs:
@@ -508,14 +499,8 @@ def table_episode(
                 f"Every arrival requires a complete action and a preceding observation: "
                 f"sequenceId={sequence_id}, itemPosition={row['itemPosition']}, fields={brief(sorted(action_columns))}"
             )
-        return {
-            **{
-                name: value
-                for name, value in (row.get(ACTION_METADATA) or {}).items()
-                if value is not None
-            },
-            **action,
-        }
+        metadata = action_mapping.remap(row.get(ACTION_METADATA)) or {}
+        return {**{k: v for k, v in metadata.items() if v is not None}, **action}
 
     if (
         decoder is not None
@@ -608,7 +593,7 @@ def table_episode(
         name in data.columns and data[name].head(-1).any() for name in TRANSITION_FLAGS
     ):
         raise ValueError("A trajectory cannot continue after a boundary")
-    context = seed_context
+    context = action_mapping.context(seed_context)
     if owned_start is not None and owned_start > first_position:
         offset = owned_start - first_position
         first = max(0, offset - policy.context_length + 1)
@@ -694,12 +679,8 @@ def table_episodes(
         raise ValueError("table columns must name declared policy features")
     static_path, image_store = resolved.static_path, None
     manifest = resolved.manifest or {}
-    provenance = (
-        (view.dataset if view else manifest).get("provenance")
-        or getattr(resolved.metadata, "provenance", None)
-        or {}
-    )
-    action_mapping = manifest.get("action_columns") or provenance.get("action_columns")
+    provenance = resolved.source_provenance
+    action_mapping = resolved.action_mapping(policy)
     sequence_seeds = provenance.get("sequence_seeds", {})
     policy.validate_source_units(provenance.get("policy_binding", {}).get("units"))
     policy.validate_source_units(provenance.get("source", {}).get("units"))
@@ -711,10 +692,6 @@ def table_episodes(
             "Forecast sources require action_semantics='executed_predictions'"
         )
 
-    if source.action_columns:
-        action_mapping = {
-            name: name for name in policy.action_columns
-        } | source.action_columns
     mask_column = source.mask_column
     recorded_mask_column = manifest.get("mask_column")
     metadata = resolved.metadata
@@ -725,7 +702,7 @@ def table_episodes(
             transforms = getattr(policy, "transforms", metadata)
         labels = transforms.categorical_label_types if transforms is not None else {}
         csv_schema = csv_label_schema(
-            labels | action_label_types(policy.actions, action_mapping),
+            labels | action_label_types(policy.actions, action_mapping.columns),
             transforms.discretization_config if transforms is not None else {},
         )
     excluded = (
@@ -756,7 +733,7 @@ def table_episodes(
                 GROUP_COLUMN,
                 *policy.observation_columns,
                 *policy.static_columns,
-                *(action_mapping.values() if action_mapping else policy.action_columns),
+                *action_mapping.columns.values(),
                 INCOMING_ACTION_PRESENT,
                 ACTION_METADATA,
                 "__collection",
@@ -832,7 +809,9 @@ def table_episodes(
     decoder = (
         view.decoder
         if view is not None
-        else (FeatureDecoder(metadata) if source.encoding == "model" else None)
+        else FeatureDecoder(metadata, action_columns=action_mapping.recorded)
+        if source.encoding == "model"
+        else None
     )
     return [
         TableEpisodeReference(

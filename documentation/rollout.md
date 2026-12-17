@@ -197,7 +197,8 @@ exhaustion sets `collection_cutoff` without inventing a boundary. Optional
 `max_episode_steps` imposes a truncation. For return-conditioned policies with a
 finite return horizon, that horizon ends the episode without bootstrap. It is
 used automatically, and an explicit `max_episode_steps` must match it.
-Terminal policy steps may omit successors.
+Every policy step must return its actual successor observation, including
+the terminal step. Supply that observation before resetting the environment.
 The collector closes adapters on success/failure; construction failures remain the
 factory's cleanup responsibility.
 
