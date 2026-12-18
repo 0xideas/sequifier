@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from sequifier.artifacts.dependencies import dependency_path
 from sequifier.artifacts.reports import publish_run_report, report_paths
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
 from sequifier.diagnostics import InputError
@@ -303,12 +304,10 @@ def embedded_references(config, committed):
     for index, phase in enumerate(config.training_plan):
         reference = getattr(phase, "reference_config", None)
         if reference and reference.path:
-            path = str((Path(config.project_root) / reference.path).absolute())
+            path = dependency_path(Path(config.project_root) / reference.path)
             (ready if index < committed else pending).add(path)
     if config.initialize_from:
-        pending.add(
-            str((Path(config.project_root) / config.initialize_from).absolute())
-        )
+        pending.add(dependency_path(Path(config.project_root) / config.initialize_from))
     return sorted(ready - pending)
 
 

@@ -47,7 +47,7 @@ def read_sequence_manifest(path, dependencies=None):
         ContractVersions.SEQUENCE_DATA_MANIFEST,
     )
     if dependencies is not None:
-        dependencies.sequences[str(path)] = sequence_members(manifest)
+        dependencies.add_sequence_manifest(path, sequence_members(manifest))
     return manifest
 
 
