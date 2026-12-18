@@ -712,15 +712,18 @@ last target in that branch's `target_columns` order. Earlier targets use a
 full-size feedback embedding inside the decoder.
 
 Set `curriculum.column` on the phase to visit lower values first within each
-training file. Equal-valued samples are reshuffled each epoch. For folders,
-`file_order: shuffled` (the default) reshuffles file blocks each epoch and
-`file_order: name` sorts files by lexicographic path. Without a curriculum,
-eager `shuffled` loading keeps the ordinary global sample shuffle.
+training file. Sequifier reshuffles equal-valued samples each epoch by
+default. With [proportional mixing](#proportional-source-mixing), it
+reshuffles each view when that view starts a new pass. The same timing
+applies to file and chunk shuffling. For folders, `file_order: shuffled`
+(the default) reshuffles file blocks and `file_order: name` sorts files by
+lexicographic path. Without a curriculum, eager `shuffled` loading keeps the
+ordinary global sample shuffle.
 
 Indexed datasets use chunks of up to 256 stored windows in index order,
 even when all rows come from one file. Each rank receives its chunks before
 ordering them. `file_order: name` preserves their index order and
-`file_order: shuffled` reshuffles them each epoch. Curriculum sorting applies
+`file_order: shuffled` reshuffles them. Curriculum sorting applies
 to the samples expanded from each chunk, so values can decrease at a chunk
 boundary. Validation retains its usual order.
 
@@ -1048,9 +1051,9 @@ For epoch OneCycleLR, the resolved `total_steps` is the phase's epoch count, or
 the sum of epochs in its contiguous continuation chain. An explicit value must
 match. For batch OneCycleLR, an explicit `total_steps` is used as configured
 without checking it against the number of optimizer updates. If omitted, preflight
-derives the value by counting loader batches using the same sequential/interleaved
-source scheduler, phase seeds and accumulation rules as training, including partial
-updates flushed at dataset boundaries and epoch ends.
+derives the value using the same source schedule, phase seeds and accumulation
+rules as training, including proportional quotas and partial updates flushed
+at dataset boundaries and epoch ends.
 The derived budget sums over a contiguous continuation chain. Every phase in the
 chain must resolve to the same `total_steps`. Resuming supervised training also
 requires the same effective budget. Counting batches preserves the loader's
@@ -1081,11 +1084,86 @@ durable model execution facts have separate owners; see [ownership](ownership.md
 
 ## Training plans
 
-A sequential phase exhausts each source in listed order and permits repeated
-entries. An interleaved phase requires unique `dataset.view` references and
-uses `round_robin` or `weighted_random`. Each selection consumes at most
-`batches_per_selection`. Every source is exhausted once per phase epoch.
-Source `selection_weight` values affect order and burst frequency, not the amount of data consumed.
+A supervised phase defaults to `mode: sequential`. It reads each listed
+source to exhaustion in order, allowing repeated entries. With
+`mode: interleaved`, list each `dataset.view` once. Each selection takes
+up to that source's `batches_per_selection`, which defaults to the phase's
+`accumulation_batches`.
+
+| Interleaved selection | How sources are mixed | End of epoch |
+| --- | --- | --- |
+| `round_robin` (default) | Take turns in list order, skipping exhausted sources | One full pass per view |
+| `weighted_random` | Draw among remaining sources using `selection_weight` (default 1) | One full pass per view |
+| `proportional` | Spread each view's share of batches across the epoch | Exactly `budget.batches_per_epoch` batches |
+
+### Proportional source mixing
+
+Use `selection: proportional` to control how much training data comes from
+each view. This phase takes **700 batches from events and 300 from telemetry**
+in each completed epoch. It assumes a categorical `event` target for
+`events` and a real `value` target for `telemetry`.
+
+```yaml
+phases:
+  mixed:
+    algorithm: supervised
+    mode: interleaved
+    selection: proportional
+    budget: {epochs: 3, batches_per_epoch: 1000}
+    sources:
+      - {source: events.train, selection_weight: 70}
+      - {source: telemetry.train, selection_weight: 30}
+    learning:
+      datasets:
+        events:
+          losses:
+            event: {criterion: CrossEntropyLoss}
+        telemetry:
+          losses:
+            value: {criterion: MSELoss}
+plan: [mixed]
+```
+
+Only proportional selection accepts `budget.batches_per_epoch`. Set it to
+a positive integer and give every training view a finite, positive
+`selection_weight`. Weights are relative. The same mix works with 7 and 3,
+or 0.7 and 0.3. Add as many views as needed. For example, weights 5, 3 and
+2 give 500, 300 and 200 batches at the same epoch size.
+
+Each view continues from its previous position across epochs. If the example
+views contain 900 and 100 batches, the first epoch reads 700 batches of
+`events.train` and makes three passes through `telemetry.train`. The next
+epoch finishes the remaining 200 event batches before taking 500 from the
+next pass. Each pass visits all parts of the view in order. A new phase
+starts each view from the beginning.
+
+Sequifier assigns whole microbatches to each view in proportion to its weight.
+It carries fractional rounding across epochs, breaking ties in source order.
+Three equally weighted views sharing ten batches get `4/3/3`, then `3/4/3`,
+then `3/3/4`. A small share can round to zero for an epoch. The scheduler
+spreads selections deterministically through the epoch and shortens the last
+selection for each view to fit its quota. Changing `batches_per_selection`
+preserves these totals.
+
+The training preview shows the next epoch's quotas and the totals for the
+full phase. At phase startup, Sequifier reports how many batches each
+view will contribute from repeat passes and warns if a view receives no
+batches across the phase. The epoch log records actual counts by view.
+
+Even a short final batch counts once. The shares of examples, valid tokens
+and optimizer updates can therefore differ from the batch shares. Source
+weights leave loss scaling and evaluation unchanged. Evaluation reads each
+selected view in full. Exact resume requires the same source order, weights
+and epoch size.
+
+### Dataset interfaces and gradient accumulation
+
+Every batch uses its dataset's interface, losses and trainability settings.
+For separate ingestion modules and decoders on a shared backbone, set
+`datasets.<name>.model_interface` to a different entry under
+`model.interfaces` for each dataset. Compatible datasets can share a named
+interface and its weights. All parts and views of a dataset use the same
+interface.
 
 Supervised gradient accumulation pools the valid positions for temporal targets
 and the eligible windows for static targets across all microbatches and ranks.
@@ -1098,6 +1176,8 @@ replays the entire unfinished group from the last saved optimizer boundary.
 Dataset-specific frozen gradients are removed before
 the optimizer step, preventing momentum and weight decay from changing frozen
 parameters.
+
+### Evaluation and checkpoints
 
 With several evaluation sources, configure an explicit monitor when
 validation-based saving or early stopping is enabled:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import islice
 from typing import Any, Literal, TypeVar
 
 import torch
@@ -36,6 +37,7 @@ from sequifier.objectives import CausalObjective, Objective, create_objective
 from sequifier.training.augmentation import augments_teacher_prefix
 from sequifier.training.criteria import unreduced_criterion
 from sequifier.training.loss_plan import LossPlan, Readouts
+from sequifier.training.mixing import ProportionalMix
 from sequifier.training.plan import (
     CompiledSupervisedPhase,
     PhaseLoading,
@@ -146,7 +148,15 @@ class PartLoaderFactory:
         if split in self.loaders:
             return self.loaders[split]
         with logger.contextualize(dataset=self.dataset_name):
-            dataset = self._build_dataset(phase.loading, split)
+            try:
+                dataset = self._build_dataset(phase.loading, split)
+            except (ValueError, KeyError, FileNotFoundError) as error:
+                if phase.selection != "proportional" or split != "training":
+                    raise
+                raise ValueError(
+                    f"phases.{phase.name} {split} source "
+                    f"{self.dataset_name}.{self.part_name}: {error}"
+                ) from error
         data_loading = self.config.run.execution.supervised_settings.data_loading
         generator = self.generators.get(split)
         if generator is None:
@@ -211,6 +221,19 @@ class DatasetPartRuntime:
     ) -> Iterator[Any]:
         loader = self.loader(phase, split)
         generator = self.factory.generators[split]
+        if split == "training" and phase.selection == "proportional":
+            # The pass number and batch offset fully determine window order.
+            # Opening a pass (possibly during lookahead) must not advance the
+            # checkpointed generator on a restart or at a dataset boundary.
+            self._restore_from_iterator_start.discard(split)
+            self.iterator_start_states.pop(split, None)
+            state = generator.get_state()
+            try:
+                iterator = iter(loader)
+            finally:
+                generator.set_state(state)
+            yield from iterator
+            return
         if split in self._restore_from_iterator_start:
             generator.set_state(self.iterator_start_states[split])
             self._restore_from_iterator_start.remove(split)
@@ -378,20 +401,61 @@ class TrainingSourceRuntime:
         for _, loader in self._loaders(split):
             dataset = loader.dataset
             if isinstance(dataset, WindowDataset):
+                # This loader may have served a resumed pass in an earlier phase.
+                dataset.set_start_batch(0)
                 dataset.set_epoch(epoch)
 
     @beartype
     def iter_batches(
-        self, split: Literal["training", "validation"] = "training"
+        self, split: Literal["training", "validation"] = "training", *, offset: int = 0
     ) -> Iterator[RuntimeBatch]:
-        for part_name, _ in self._loaders(split):
-            for batch in self.dataset.parts[part_name].iter_loader(self.phase, split):
+        for part_name, loader in self._loaders(split):
+            if offset and offset >= len(loader):
+                offset -= len(loader)
+                continue
+            batches = self.dataset.parts[part_name].iter_loader(self.phase, split)
+            if offset:
+                if isinstance(loader.dataset, WindowDataset):
+                    loader.dataset.set_start_batch(offset)
+                else:
+                    batches = islice(batches, offset, None)
+                offset = 0
+            for batch in batches:
                 if not isinstance(batch, SequifierBatch):
                     raise TypeError(
                         "Sequifier loaders must yield SequifierBatch, got "
                         f"{type(batch).__name__}"
                     )
                 yield RuntimeBatch(self.dataset.config.name, part_name, batch)
+
+    def proportional_stream(
+        self, consumed: int, planned: int
+    ) -> Iterator[RuntimeBatch]:
+        """Validate even zero-quota views and seek once to the committed batch."""
+        lengths = [len(loader) for _, loader in self._loaders("training")]
+        name = f"{self.phase.name}: {self.config.source}"
+        if not lengths or not all(lengths):
+            raise InputError(f"{name} has no usable batches")
+        size = sum(lengths)
+        if planned:
+            logger.info(
+                f"{name} has {size} batches per pass, {planned} planned across the "
+                f"phase, {max(0, planned - size)} batches from repeat passes"
+            )
+        else:
+            logger.warning(f"{name} receives no batches in the planned phase")
+        return self._iter_passes(size, consumed)
+
+    def _iter_passes(self, size: int, consumed: int) -> Iterator[RuntimeBatch]:
+        completed, offset = divmod(consumed, size)
+        while True:
+            self.set_epoch(completed + 1, "training")
+            # A shortened pass would invalidate the offsets used for recovery.
+            batches = self.iter_batches(offset=offset)
+            for _, batch in zip(range(offset, size), batches, strict=True):
+                yield batch
+            completed += 1
+            offset = 0
 
     @beartype
     def num_batches(self, split: Literal["training", "validation"] = "training"):
@@ -576,7 +640,7 @@ BatchItem = TypeVar("BatchItem")
 
 
 class SourceScheduler:
-    """Deterministic sequential/interleaved selection for one phase epoch."""
+    """Schedule source batches for a supervised phase, including exact resume."""
 
     @beartype
     def __init__(
@@ -607,10 +671,45 @@ class SourceScheduler:
         self.pending_source: int | None = None
         self.pending_batches = 0
         self.sequential_source = 0
+        self.mix = ProportionalMix(phase) if phase.selection == "proportional" else None
+        self.total_by_source = [0] * len(self.sources)
+        self._streams: list[Iterator[RuntimeBatch]] | None = None
+
+    def training_epoch(self, epoch: int, sources: Sequence[TrainingSourceRuntime]):
+        """Open finite views per epoch and continuous views once per phase."""
+        if self.mix is None:
+            size = sum(source.num_batches() for source in sources)
+            for source in sources:
+                source.set_epoch(epoch, "training")
+            streams = [source.iter_batches() for source in sources]
+        else:
+            size = self.mix.batches_per_epoch
+            if self._streams is None:
+                _, totals = self.mix.summary()
+                self._streams = [
+                    source.proportional_stream(consumed, planned)
+                    for source, consumed, planned in zip(
+                        sources, self.total_by_source, totals, strict=True
+                    )
+                ]
+            streams = self._streams
+        return size, self.iter_epoch(epoch, streams)
+
+    def log_epoch(self, logger, committed: dict[str, Any]) -> None:
+        """Report applied batches, excluding lookahead on an integration stop."""
+        if self.mix is None:
+            return
+        summary = ", ".join(
+            f"{ref.source}={count}"
+            for ref, count in zip(self.sources, committed["consumed_by_source"])
+        )
+        logger.info(
+            f"{self.phase.name} epoch {self.epoch} training batches by view: {summary}"
+        )
 
     @beartype
     def state_dict(self) -> dict[str, Any]:
-        return {
+        state = {
             "rng_state": self.rng.getstate(),
             "round_robin_cursor": self.round_robin_cursor,
             "epoch": self.epoch,
@@ -620,6 +719,9 @@ class SourceScheduler:
             "pending_batches": self.pending_batches,
             "sequential_source": self.sequential_source,
         }
+        if self.mix is not None:
+            state["total_by_source"] = list(self.total_by_source)
+        return state
 
     @beartype
     def load_state_dict(self, state: dict[str, Any]) -> None:
@@ -636,6 +738,54 @@ class SourceScheduler:
         self.pending_source = None if pending is None else int(pending)
         self.pending_batches = int(state["pending_batches"])
         self.sequential_source = int(state["sequential_source"])
+        if self.mix is not None:
+            self._streams = None
+            self.total_by_source = list(state["total_by_source"])
+            self._validate_mix_state()
+
+    def _epoch_quotas(self) -> list[int]:
+        """Recover the rounding balance from counts before the current epoch."""
+        assert self.mix is not None
+        prior = [
+            total - used
+            for total, used in zip(self.total_by_source, self.consumed_by_source)
+        ]
+        if (
+            len(self.total_by_source) != len(self.sources)
+            or any(total < 0 for total in prior)
+            or sum(prior) != max(0, self.epoch - 1) * self.mix.batches_per_epoch
+        ):
+            raise InputError(f"{self.phase.name}: invalid proportional source totals")
+        return self.mix.quotas(self.epoch, prior) if self.epoch else [0] * len(prior)
+
+    def _validate_mix_state(self) -> None:
+        assert self.mix is not None
+        quotas = self._epoch_quotas()
+        if any(
+            not 0 <= used <= quota
+            for used, quota in zip(self.consumed_by_source, quotas)
+        ):
+            raise InputError(f"{self.phase.name}: invalid proportional source position")
+        index = self.pending_source
+        if self.pending_batches and (
+            index is None
+            or not 0 <= index < len(quotas)
+            or not 0 < self.pending_batches <= self.mix.limits[index]
+            or self.consumed_by_source[index] + self.pending_batches > quotas[index]
+        ):
+            raise InputError(f"{self.phase.name}: invalid pending source selection")
+
+    def _selections(self, active: list[int], choose_locally: bool):
+        """Finish a restored selection before computing the next burst."""
+        if self.pending_source is not None and self.pending_batches:
+            yield self.pending_source, self.pending_batches
+        if self.mix is not None:
+            yield from self.mix.bursts(self._epoch_quotas(), self.consumed_by_source)
+        else:
+            while active:
+                # Only rank zero advances the RNG or round-robin cursor.
+                index = self._choose(active) if choose_locally else 0
+                yield index, self.sources[index].batches_per_selection
 
     @beartype
     def _choose(self, active: list[int]) -> int:
@@ -660,6 +810,7 @@ class SourceScheduler:
         *,
         synchronize: bool = True,
     ) -> Iterator[BatchItem]:
+        """Consume fresh finite streams or already-positioned continuous streams."""
         if self.epoch != epoch:
             self.epoch = epoch
             self.consumed_by_source = [0 for _ in self.sources]
@@ -667,14 +818,16 @@ class SourceScheduler:
             self.pending_source = None
             self.pending_batches = 0
             self.sequential_source = 0
-        for source_index, consumed in enumerate(self.consumed_by_source):
-            for _ in range(consumed):
-                try:
-                    next(iterators[source_index])
-                except StopIteration as exc:
-                    raise RuntimeError(
-                        "Saved source position exceeds the reconstructed loader"
-                    ) from exc
+        elif self.mix is None:
+            # Continuous views seek to the committed position when opened.
+            for source_index, consumed in enumerate(self.consumed_by_source):
+                for _ in range(consumed):
+                    try:
+                        next(iterators[source_index])
+                    except StopIteration as exc:
+                        raise RuntimeError(
+                            "Saved source position exceeds the reconstructed loader"
+                        ) from exc
         if self.phase.mode == "sequential":
             for source_index in range(self.sequential_source, len(self.sources)):
                 self.sequential_source = source_index
@@ -692,44 +845,45 @@ class SourceScheduler:
         ]
         distributed = synchronize and dist.is_initialized()
         choose_locally = not distributed or dist.get_rank() == 0
-        while active:
-            if self.pending_source is None or self.pending_batches == 0:
-                selected = self._choose(active) if choose_locally else 0
-                record = self.selections[selected]
-                if distributed:
-                    from sequifier.training.distributed import (
-                        broadcast_source_selection,
-                    )
+        for selected, count in self._selections(active, choose_locally):
+            if distributed and not self.pending_batches:
+                from sequifier.training.distributed import broadcast_source_selection
 
-                    record = broadcast_source_selection(
-                        record if choose_locally else None
+                expected = (*self.selections[selected][:4], count)
+                record = broadcast_source_selection(
+                    expected if choose_locally else None
+                )
+                selected, count = record[1], record[4]
+                # All ranks know the exact proportional schedule, including
+                # clipped bursts. For finite views rank zero chooses the source.
+                if selected not in active or record != (
+                    expected if self.mix else self.selections[selected]
+                ):
+                    raise RuntimeError(
+                        "Distributed source selection does not match the active phase/source state"
                     )
-                    selected = record[1]
-                    if (
-                        selected not in active
-                        or tuple(record) != self.selections[selected]
-                    ):
-                        raise RuntimeError(
-                            "Distributed source selection does not match the active phase/source state"
-                        )
-                self.pending_source = selected
-                self.pending_batches = record[4]
-            selected = self.pending_source
+            self.pending_source = selected
+            self.pending_batches = count
             iterator = iterators[selected]
             while self.pending_batches > 0:
                 try:
                     batch = next(iterator)
-                except StopIteration:
+                except StopIteration as exc:
+                    if self.mix is not None:
+                        raise RuntimeError(
+                            f"{self.phase.name}: {self.sources[selected].source} "
+                            "ended before reaching its quota"
+                        ) from exc
                     active.remove(selected)
                     self.exhausted_sources.add(selected)
-                    self.pending_source = None
                     self.pending_batches = 0
                     break
                 self.consumed_by_source[selected] += 1
+                if self.mix is not None:
+                    self.total_by_source[selected] += 1
                 self.pending_batches -= 1
                 yield batch
-            if self.pending_batches == 0:
-                self.pending_source = None
+            self.pending_source = None
 
 
 def validate_phase_learning(config, plan: SupervisedRunPlan, device):

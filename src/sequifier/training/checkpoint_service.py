@@ -150,7 +150,12 @@ class CheckpointCompatibility:
         )
         for phase in phases:
             phase.pop("trainability_summary", None)
-            for source in phase["sources"] + phase["evaluation_sources"]:
+            # A proportional cursor is an offset into the ordered parts of a view.
+            # Keep those bindings in the contract even across epoch boundaries.
+            sources = phase["evaluation_sources"]
+            if phase["selection"] != "proportional":
+                sources = phase["sources"] + sources
+            for source in sources:
                 source.pop("parts", None)
         return {
             "model": ModelExecutionConfig(execution).contract(),

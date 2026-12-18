@@ -93,7 +93,15 @@ datasets:
         type: prepared
 ```
 
-When shards do not divide evenly across ranks, Sequifier automatically pads shorter ranks with repeated samples for step alignment. Those repeats are masked out of loss calculation, so each real sample contributes once.
+When shards do not divide evenly across ranks, Sequifier pads shorter ranks
+with repeated samples to align steps. Padding is masked out of the loss.
+
+Use DDP for distributed supervised training with multiple datasets. With
+[proportional mixing](../configs/train.md#proportional-source-mixing), all
+ranks select the same view at each microbatch. The synchronized microbatch
+counts once toward `budget.batches_per_epoch`, regardless of world size.
+If a view starts another pass to meet its quota, real samples from that
+pass contribute to the loss again.
 
 ## 3. Launching the Training Job
 
@@ -133,6 +141,6 @@ srun torchrun \
 
 ### Important Considerations for Multi-Node
 
-* **Batch Size:** For supervised phases, `batch_size` is the **per-process** batch size. If `batch_size` is 100 and `world_size` is 32, each synchronized backward pass covers 3,200 samples. With gradient accumulation, the samples per optimizer update are `batch_size * world_size * accumulation_batches` (apart from a final partial accumulation window).
+* **Batch size** in supervised phases is per process. If `batch_size` is 100 and `world_size` is 32, a full synchronized backward pass covers 3,200 samples. A full update covers `batch_size * world_size * accumulation_batches` samples. Dataset changes and epoch ends can close a partial accumulation group.
 * **Learning Rate:** You may need to scale your `learning_rate` up if you drastically increase your global batch size via distributed training.
 * **Data Access:** All nodes must have access to the same shared filesystem (e.g., NFS, GPFS) where the `project_root` and the sharded preprocessing output are stored.

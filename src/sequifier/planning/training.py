@@ -456,11 +456,26 @@ def phase_budget(config, completed=0, progress=None):
     lines = []
     for index, phase in enumerate(phases[completed:], completed):
         limits = phase.budget.model_dump(exclude_none=True)
+        batches = limits.pop("batches_per_epoch", None)
+        completed_units = (progress or {}) if index == completed else {}
         budgets = []
         for unit, value in limits.items():
-            done = (progress or {}).get(unit, 0) if index == completed else 0
-            budgets.append(f"{max(value - done, 0)} {unit.replace('_', ' ')}")
-        lines.append(f"{phase.name} ({phase.algorithm}, up to {' / '.join(budgets)})")
+            remaining = max(value - completed_units.get(unit, 0), 0)
+            budgets.append(f"{remaining} {unit.replace('_', ' ')}")
+        budget = " / ".join(budgets)
+        if batches is not None:
+            budget += f" of {batches} batches"
+        lines.append(f"{phase.name} ({phase.algorithm}, up to {budget})")
+        epoch = completed_units.get("epochs", 0) + 1
+        if batches is not None and epoch <= limits["epochs"]:
+            from sequifier.training.mixing import ProportionalMix
+
+            quotas, totals = ProportionalMix(phase).summary(epoch)
+            for source, quota, total in zip(phase.sources, quotas, totals):
+                lines.append(
+                    f"{source.source} ({quota} batches in epoch {epoch}, "
+                    f"{total} in the full phase)"
+                )
         collection = getattr(phase, "collection", None)
         if collection is not None and collection.capture is not None:
             from sequifier.io.output_paths import collection_directory
@@ -505,7 +520,13 @@ def checkpoint_details(envelope):
     dependencies = dict(recovery["dependencies"])
     for items in recovery["deferred_dependencies"].values():
         dependencies.update(items)
-    return recovery["completed"], dependencies, {}
+    # A coordinated run embeds the active group's supervised epoch cursor.
+    # Rounding can give the next epoch different quotas from the first one.
+    native = recovery["native_checkpoint"]
+    progress = {}
+    if native is not None and native["recovery_type"] == "supervised":
+        _, _, progress = checkpoint_details(native)
+    return recovery["completed"], dependencies, progress
 
 
 def requested_exports(config, report):

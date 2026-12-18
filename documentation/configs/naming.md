@@ -35,6 +35,7 @@ The generated metadata records those names alongside physical split paths.
 | `max_concat_tensors` |
 | `run.execution.supervised.data_loading.num_workers` |
 | `selection_weight` |
+| `batches_per_selection` |
 
 `model_dim`, `hidden_dim`, `output_dim`, `cell_dim`, `hidden_dims`, and
 `feature_embedding_dims` describe different representation widths.
@@ -46,22 +47,29 @@ representations consumed by a decoder; `prediction_length` counts decoded positi
 `run.execution.supervised.max_concat_tensors` limits the number of feature tensors joined in
 one operation. It defaults to 12 and must be at least 2.
 
-Source `selection_weight` changes ordering and burst frequency, not the total
-amount consumed in an epoch. Class weights and loss weights retain their separate
-loss-scaling meanings.
+In an interleaved supervised phase, `batches_per_selection` limits the
+microbatches taken in one turn. With `selection: weighted_random`, a source's
+`selection_weight` changes how often it is chosen until all sources run out.
+With [`selection: proportional`](train.md#proportional-source-mixing), the
+weight sets its share of the epoch's microbatches. Class and loss weights
+control loss scaling independently.
 
 ## Training clocks and optimization
 
 A batch is one forward/backward microbatch. An optimizer step applies gradients
 for a role. An iteration is a complete policy transaction: imitation learning, IQL, and
 DPO perform one optimizer step per role; PPO and GRPO may perform several.
-An epoch is one pass through the applicable data. Environment steps count
-transitions; generation steps count temporal autoregressive output steps.
+An epoch is one pass through the applicable data, except in proportional
+supervised phases where it lasts `budget.batches_per_epoch` microbatches.
+Environment steps count transitions and generation steps count temporal
+autoregressive output steps.
 
 | Setting |
 | --- |
 | `accumulation_batches` |
 | `batch_size` |
+| `budget.epochs` |
+| `budget.batches_per_epoch` |
 | `budget.iterations` |
 | `collection.groups_per_iteration` |
 | `collection.env_steps_per_iteration` |

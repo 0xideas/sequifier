@@ -535,19 +535,15 @@ class TrainingEngine:
                     )
                     state.initial_evaluated_phases.append(phase_index)
                 run.callable_network.train()
-                current_batches_total = sum(source.num_batches() for source in sources)
+                current_batches_total, batches = scheduler.training_epoch(
+                    phase_epoch, sources
+                )
                 epoch_start = (phase_epoch - 1) * current_batches_total
                 current_batch = (
                     sum(state.iterator_positions.values()) if resuming else 0
                 )
-                for source in sources:
-                    source.set_epoch(phase_epoch, "training")
-                streams = [source.iter_batches("training") for source in sources]
-                batches = (
-                    ()
-                    if state.integration_stopped
-                    else scheduler.iter_epoch(phase_epoch, streams)
-                )
+                if state.integration_stopped:
+                    batches = ()
                 for runtime_batch, source_state, prepared_update in _training_batches(
                     run, batches, scheduler, phase.accumulation_batches
                 ):
@@ -779,6 +775,7 @@ class TrainingEngine:
                 state.iterator_positions = {}
                 if not state.integration_stopped:
                     state.source_scheduler_state = scheduler.state_dict()
+                scheduler.log_epoch(run.context.logger, state.source_scheduler_state)
                 monitored = self._update_monitor(run, evaluation, phase)
                 phase_stop = phase_stopping.observe(
                     phase.stopping,

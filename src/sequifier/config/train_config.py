@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,11 +176,19 @@ class EvaluationSpecModel(EvaluationTriggers):
         return self
 
 
+SourceSelection = Literal["round_robin", "weighted_random", "proportional"]
+
+
+class ProportionalBudget(ConfigModel):
+    epochs: int = Field(gt=0)
+    batches_per_epoch: int = Field(strict=True, gt=0)
+
+
 class SupervisedPhaseSettings(PhaseControls):
     augmentation: InputAugmentation | None = None
     algorithm: Literal["supervised"] = "supervised"
     name: SkipJsonSchema[str]
-    budget: EpochBudget
+    budget: ProportionalBudget | EpochBudget
     mode: Literal["sequential", "interleaved"] = "sequential"
     evaluation: EvaluationSpecModel | None = None
     learning: SupervisedLearningConfig = Field(default_factory=SupervisedLearningConfig)
@@ -189,6 +197,54 @@ class SupervisedPhaseSettings(PhaseControls):
     optimizer_state: Literal["reset", "continue"] = "reset"
     batch_size: int = Field(default=32, gt=0)
     accumulation_batches: int = Field(default=1, gt=0)
+
+    @field_validator("sources", mode="before", check_fields=False)
+    @classmethod
+    def validate_proportional_weights(cls, sources, info):
+        # Check before float coercion and before resolution supplies defaults.
+        if info.data.get("selection") != "proportional":
+            return sources
+        if not isinstance(sources, (list, tuple)) or not sources:
+            raise ValueError("Proportional selection requires a nonempty source list")
+        for ref in sources:
+            if isinstance(ref, SourceReference):
+                ref = ref.model_dump(exclude_unset=True)
+            if not isinstance(ref, Mapping):
+                continue
+            weight = ref.get("selection_weight")
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not 0 < weight < float("inf")
+            ):
+                raise ValueError(
+                    f"{info.data.get('name')}: {ref.get('source')} requires a "
+                    "positive finite selection_weight for proportional selection"
+                )
+        return sources
+
+    @model_validator(mode="after")
+    def validate_source_schedule(self):
+        proportional = getattr(self, "selection", None) == "proportional"
+        if proportional != isinstance(self.budget, ProportionalBudget):
+            raise ValueError(
+                f"{self.name}: configure proportional selection and "
+                "budget.batches_per_epoch together"
+            )
+        if proportional and self.mode != "interleaved":
+            raise ValueError(
+                f"{self.name}: proportional selection requires interleaved mode"
+            )
+        if self.mode == "interleaved":
+            seen = set()
+            for ref in self.data_sources.training:
+                if ref.source in seen:
+                    raise ValueError(
+                        f"{self.name}: Interleaved training sources must be unique, "
+                        f"duplicate {ref.source!r}"
+                    )
+                seen.add(ref.source)
+        return self
 
 
 class TrainingPhaseSpecModel(SupervisedPhaseSettings):
@@ -200,7 +256,7 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
     def optimization_configs(self):
         return {"model": self.optimization.get("model", SupervisedOptimizationConfig())}
 
-    selection: Optional[Literal["round_robin", "weighted_random"]] = None
+    selection: SourceSelection | None = None
     sources: list[TrainingSourceSpecModel] = Field(..., min_length=1)
 
     @field_validator("name")
@@ -231,14 +287,12 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
             if any(source.selection_weight is not None for source in self.sources):
                 raise ValueError("selection_weight is invalid in sequential phases")
         else:
-            if len({ref.source for ref in self.sources}) != len(self.sources):
-                raise ValueError("Interleaved training sources must be unique")
             self.selection = self.selection or "round_robin"
             if self.selection == "round_robin" and any(
                 source.selection_weight is not None for source in self.sources
             ):
                 raise ValueError(
-                    "selection_weight is only valid for weighted_random selection"
+                    "selection_weight requires weighted_random or proportional selection"
                 )
         return self
 
@@ -433,7 +487,7 @@ class ResolvedTrainingPhase(SupervisedPhaseSettings):
 
     optimization: dict[str, SupervisedOptimizationConfig]
 
-    selection: Literal["round_robin", "weighted_random"] = "round_robin"
+    selection: SourceSelection = "round_robin"
     sources: list[ResolvedTrainingSource]
 
     def part_roles(
