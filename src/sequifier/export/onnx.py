@@ -389,7 +389,10 @@ class OnnxModelExporter:
             "onnxruntime": (1, 20),
         }
         for package, minimum in minimums.items():
-            installed_version = version(package)
+            # Both onnxruntime and onnxruntime-gpu provide the same module.
+            installed_version = (
+                ort.__version__ if package == "onnxruntime" else version(package)
+            )
             match = re.match(r"[0-9.]+", installed_version)
             if match is None:
                 raise RuntimeError(
