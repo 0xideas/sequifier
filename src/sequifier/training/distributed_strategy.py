@@ -13,7 +13,6 @@ from torch.distributed.checkpoint.state_dict import (
     StateDictOptions,
     get_model_state_dict,
     get_optimizer_state_dict,
-    set_model_state_dict,
     set_optimizer_state_dict,
 )
 from torch.nn.parallel import DistributedDataParallel
@@ -296,25 +295,18 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
         return get_optimizer_state_dict(network, optimizer, options=options)
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        if self.cpu_offload:
-            from torch.distributed.tensor import DTensor, distribute_tensor
+        from torch.distributed.tensor import DTensor, distribute_tensor
 
-            local = network.state_dict()
-            state = dict(state)
-            for key, tensor in state.items():
-                target = local.get(key)
-                if isinstance(target, DTensor):
-                    shard = distribute_tensor(
-                        tensor, target.device_mesh, target.placements
-                    )
-                    state[key] = shard.to(target.device)
-            network.load_state_dict(state)
-            return
-        set_model_state_dict(
-            network,
-            dict(state),
-            options=StateDictOptions(full_state_dict=True, cpu_offload=True),
-        )
+        # DCP visits a shared module only once, but load_state_dict copies every
+        # registered path. Match each alias to its sharded destination.
+        local = network.state_dict()
+        restored = dict(state)
+        for key, tensor in state.items():
+            target = local.get(key)
+            if isinstance(target, DTensor):
+                shard = distribute_tensor(tensor, target.device_mesh, target.placements)
+                restored[key] = shard.to(target.device)
+        network.load_state_dict(restored, strict=True)
 
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
