@@ -429,9 +429,8 @@ next input, each forecast origin gets a separate masked history.
 The policy equivalent orders action feedback before the next observation,
 for example `[[previous_move], [previous_size], [observation]]`. Bind the first
 two columns to the corresponding actions in the policy feedback mapping.
-Choose both fields before advancing the environment once. The critic reads
-the last complete history item. Any prefix needed before the decision must
-be available from executed actions.
+Choose both fields before advancing the environment once. Any prefix needed
+before the decision must be available from executed actions.
 
 For a policy that predicts a plan jointly, observations can supply **all** the
 input groups. This example uses a backbone of width 128, at least three history
@@ -471,6 +470,11 @@ matters. RoPE operates inside attention. Static conditioning prefixes require
 at least one backbone layer. A `joint_targets` decoder can prepend its own
 learned vectors to the cross-attention memory with `memory_prefix_tokens`
 (default zero). They do not occupy history positions.
+
+With backbone attention, IQL critics read the last token of the complete
+history. With zero backbone layers, they read every group from the start of
+the actor's support window through the current observation. In this example
+that includes three camera frames and three pairs of coordinates.
 
 To share the same linear projection across `passthrough` groups, set
 `shared_encoder` to the same name on each group. Use matching input widths

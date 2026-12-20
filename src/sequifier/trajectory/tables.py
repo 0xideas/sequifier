@@ -329,7 +329,9 @@ class TableEpisodeReference:
                 )
         return EpisodeRows(rows, static)
 
-    def load(self, rows=None, *, compact_media=False) -> SequenceEpisode:
+    def load(
+        self, rows=None, *, compact_media=False, allow_fitted_tokens=False
+    ) -> SequenceEpisode:
         rows = self.read_rows() if rows is None else rows
         data = ordered_sequence_rows(rows.rows)
         owned_start = None
@@ -377,6 +379,7 @@ class TableEpisodeReference:
             episode_end=self.source.episode_end,
             episode_namespace=self.source.episode_namespace,
             decoder=self.decoder,
+            allow_fitted_tokens=allow_fitted_tokens,
             action_mapping=self.action_mapping,
             mask_column=self.mask_column
             or (self.metadata.raw_mask_column if self.metadata else None),
@@ -433,6 +436,7 @@ def table_episode(
     episode_end="unknown",
     episode_namespace="",
     decoder=None,
+    allow_fitted_tokens=False,
     action_mapping=None,
     mask_column=None,
     recorded_mask_column=None,
@@ -556,6 +560,7 @@ def table_episode(
         static_data = data
 
     input_decoder = decoder if policy.input_encoding == "raw" else None
+    fitted_inputs = policy.id_maps if allow_fitted_tokens else {}
     static = {
         name: constant(static_data[name].to_list(), f"static input {name}")
         for name in static_inputs
@@ -567,7 +572,9 @@ def table_episode(
             "itemPosition": first_position,
         }
         static = {
-            name: input_decoder.value(static_row, name, concrete=True)
+            name: input_decoder.value(
+                static_row, name, concrete=True, fitted_ids=fitted_inputs.get(name)
+            )
             for name in static_inputs
         }
 
@@ -578,8 +585,15 @@ def table_episode(
             if name in input_decoder.depth_masks:
                 columns.append(input_decoder.depth_masks[name])
             rows = data.select(columns).iter_rows(named=True)
+            fitted_ids = fitted_inputs.get(name)
             observation_values[name] = tuple(
-                input_decoder.value(row, name, masked=masked, concrete=not masked)
+                input_decoder.value(
+                    row,
+                    name,
+                    masked=masked,
+                    concrete=not masked,
+                    fitted_ids=fitted_ids,
+                )
                 for row, masked in zip(rows, masks, strict=True)
             )
         elif compact_media and name.startswith(("__image:", "__image_mask:")):

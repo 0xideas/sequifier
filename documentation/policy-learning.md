@@ -196,10 +196,15 @@ through true termination or an explicit finite return horizon. The label at
 `t` includes `r_t`. Policy preparation fails when required rewards are
 missing. With rewards present, it excludes targets whose tails are unknown.
 
-IQL requires complete `reward`, `terminated` and `truncated` columns. Sequifier
-derives the bootstrap flag from termination and the configured finite horizon.
-Truncated transitions bootstrap from the final observed successor unless the
-finite horizon has been reached. IQL samples uniformly with replacement,
+IQL requires complete `reward`, `terminated` and `truncated` columns. True
+termination stops bootstrapping. With the default `return_conditioned: false`,
+IQL ignores `returns.finite_horizon` and bootstraps truncated transitions from
+the final observed successor. With `return_conditioned: true`, a configured
+finite horizon also stops bootstrapping and excludes later decisions. Only the
+actor receives the recorded returns. IQL masks them throughout the histories
+used by the value and Q networks.
+
+IQL samples uniformly with replacement,
 fits expectile V and twin Q-functions, updates target Q-functions with Polyak
 averaging, and weights actor NLL by
 `min(exp(inverse_temperature * (min(target_Q1,target_Q2)-V)), max_advantage_weight)`.

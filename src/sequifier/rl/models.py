@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_materialization import PolicyInputEncoder
+from sequifier.io.policy_materialization import DESIRED_RETURN, PolicyInputEncoder
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.factory import build_history_encoder
 from sequifier.model.history_transfer import copy_history_weights
@@ -93,6 +93,7 @@ class HistoryCritic(nn.Module):
         interface_name: str,
         action_count: int | dict | None,
         *,
+        iql: bool = False,
         history_source=None,
         restore_history=False,
         device: torch.device,
@@ -100,9 +101,9 @@ class HistoryCritic(nn.Module):
         super().__init__()
         self.interface_name = interface_name
         self.interface = execution_config.interface(interface_name)
-        self.input_encoder = PolicyInputEncoder(
-            bind_policy(execution_config, interface_name)
-        )
+        binding = bind_policy(execution_config, interface_name)
+        self.input_encoder = PolicyInputEncoder(binding)
+        self.mask_returns = iql and binding.return_conditioned
         with device if device.type == "meta" else nullcontext():
             self.network = build_history_encoder(
                 execution_config,
@@ -111,6 +112,14 @@ class HistoryCritic(nn.Module):
                 restored_history=restore_history or history_source is not None,
             )
             width = self.network.model_dim
+            self.state_tokens = 1
+            if iql and not self.network.backbone.layers:
+                # Without attention each token is independent. Include every group
+                # from the start of the actor's support through the current item.
+                route = self.network.resolve_interface(interface_name)
+                items = route.decoding_support - binding.decision_position - 1
+                self.state_tokens = items * route.group_count
+            state_width = width * self.state_tokens
             self.action_embedding = (
                 ActionEncoder(
                     action_count,
@@ -125,7 +134,7 @@ class HistoryCritic(nn.Module):
                 else None
             )
             self.head = nn.Sequential(
-                nn.Linear(width * (2 if action_count else 1), width),
+                nn.Linear(state_width + (width if action_count else 0), width),
                 nn.ReLU(),
                 nn.Linear(width, 1),
             )
@@ -151,11 +160,20 @@ class HistoryCritic(nn.Module):
         return self.prepared_value(encoded.inputs, encoded.metadata, action)
 
     def prepared_value(self, features, metadata, action=None):
-        """Score the same normalized history used by the collecting actor."""
+        """Score a normalized history without changing the actor's inputs."""
+        if self.mask_returns:
+            # Earlier recorded returns also include the current and future rewards.
+            features = {
+                **features,
+                DESIRED_RETURN: torch.zeros_like(features[DESIRED_RETURN]),
+            }
         representation = self.network.encode(
-            features, metadata, interface_name=self.interface_name
+            features,
+            metadata,
+            interface_name=self.interface_name,
+            preserve_groups=self.state_tokens > 1,
         )
-        state = representation[:, -1]
+        state = representation[:, -self.state_tokens :].flatten(1)
         if self.action_embedding is not None:
             if action is None:
                 raise ValueError("Q requires a current action")
@@ -176,10 +194,12 @@ class HistoryCritic(nn.Module):
 def make_iql_critics(
     execution_config, interface_name: str, action_count: int | dict, **history
 ):
-    value = HistoryCritic(execution_config, interface_name, None, **history)
-    q1 = HistoryCritic(execution_config, interface_name, action_count, **history)
-    q2 = HistoryCritic(execution_config, interface_name, action_count, **history)
-    return value, q1, q2
+    def critic(actions=None):
+        return HistoryCritic(
+            execution_config, interface_name, actions, iql=True, **history
+        )
+
+    return critic(), critic(action_count), critic(action_count)
 
 
 def make_iql_models(

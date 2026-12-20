@@ -722,7 +722,7 @@ class FeatureDecoder:
             f"sequenceId={row['sequenceId']}, itemPosition={row['itemPosition']}, {name}: {reason}"
         )
 
-    def value(self, row, name, *, masked=False, concrete=False):
+    def value(self, row, name, *, masked=False, concrete=False, fitted_ids=None):
         if concrete and masked:
             raise self.error(row, name, "required observation is masked")
         if name not in self.encoded:
@@ -748,6 +748,13 @@ class FeatureDecoder:
                     raise self.error(row, name, f"invalid categorical ID {value!r}")
                 label = self.inverse[name][value]
                 if concrete and label in self.tokens[name]:
+                    # Only a model with the same fitted tokens can reuse a bin or
+                    # bucket. Numeric vocabularies omit the reserved fallback IDs.
+                    if fitted_ids is not None and (
+                        value in (SPECIAL_TOKEN_IDS.unknown, SPECIAL_TOKEN_IDS.other)
+                        or fitted_ids.get(label) == value
+                    ):
+                        return label
                     raise self.error(
                         row,
                         name,

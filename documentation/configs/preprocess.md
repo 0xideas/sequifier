@@ -695,9 +695,9 @@ within 4,096 characters. Larger or nested static inputs use `sequence-metadata.p
 indexed split references, or published sequence datasets selected with
 `source.manifest_path`. Import preserves domain values and missing transition
 information. When importing a split that starts mid-episode, Sequifier numbers
-the rows from `itemPosition: 0` and retains the original episode offset for
-finite-horizon returns and IQL bootstrapping. Policy training can also use raw
-tables directly.
+the rows from `itemPosition: 0` and retains the original episode offset.
+Return-conditioned policies use this offset to locate the finite horizon for
+returns and IQL bootstrapping. Policy training can also use raw tables directly.
 
 Importing an encoded source requires a recoverable raw label for every
 visible categorical observation and static input. Reserved tokens such as

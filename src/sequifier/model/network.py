@@ -620,11 +620,15 @@ class ComposableTransformerNetwork(nn.Module):
         *,
         interface_name: str | None = None,
         trace: TraceContext | None = None,
+        preserve_groups: bool = False,
     ) -> Tensor:
         route = self.resolve_interface(interface_name)
         hidden, valid, prefix = self._history_inputs(route, features, metadata, trace)
         hidden = self._encode_tokens(route, hidden, valid, prefix, trace)
         if route.horizontal:
+            if preserve_groups:
+                # Exclude the placeholder tokens for the next action prefix.
+                return hidden[:, : hidden.size(1) - route.tail]
             return hidden[:, route.group_count - 1 :: route.group_count]
         return hidden
 
