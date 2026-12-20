@@ -71,9 +71,11 @@ canonical `SequifierConfig` before training begins, so unknown paths, invalid
 references, incompatible component types, and cross-field violations fail with
 their canonical validation paths.
 
-`model_name` and `project_root` cannot appear in `parameters`. Generated model
-names use `[study_name]-run-[index]`, and `run.project_root` is controlled by the
-search run field.
+Search owns `run.model_name`, `run.study_name`, `run.project_root` and
+`run.outputs.model_path`. Setting any of these in `parameters` is an error,
+including inside a replacement or variant. Generated model names use
+`[study_name]-run-[index]`. A model output path in the base training config
+is ignored so each trial publishes under its own name.
 
 ## Policy and mixed plans
 
@@ -117,16 +119,30 @@ completed episodes, supply no intermediate value. The default objective requires
 a finite selected metric in the run manifest’s final phase summary. The phase’s `best` or `last`
 handoff determines which actor and score are selected.
 
-All trials using the default objective must select the same metric and evaluation
-source. Online trials use the same evaluation seeds, step and time limits, and
+All trials using the default objective must use the same final algorithm,
+monitor, evaluation source and model selection settings. Search also compares
+the settings that define the score after applying each trial's overrides.
+
+- Supervised scoring fixes the monitored dataset's loss criteria, target and
+  class weights, learning objective, window stride, generation steps, prediction
+  view and target offset. Earlier phases and training-only datasets may use
+  different losses.
+- Dataset-based scores keep the same target columns, prediction length,
+  target encoding and declared normalization. Model width, depth and context
+  length remain searchable.
+- Policy scoring fixes the policy binding. Imitation learning also fixes the
+  loss and evaluation lookback. DPO fixes `beta` and the reference configuration.
+
+Online trials use the same evaluation seeds, step and time limits, and
 action selection. A GRPO score monitor also fixes the reward scale. Generated
 evaluation partitions require the same numeric run seed across trials because
 that seed determines the held-out episodes or preference pairs.
+
 Search drivers for the same study run serially and share its total trial budget.
 Resuming a study checks its recorded objective identity. Use a new study
-name for a different objective or for an older study whose trials predate this
-record. Policy trials have ten minutes to checkpoint after a pruning request
-before the search terminates the worker.
+name for a different objective or if the stored identity lacks the scoring
+settings recorded by this version. Policy trials have ten minutes to checkpoint
+after a pruning request before the search terminates the worker.
 
 Collection output manifests and their part directories are scoped to each trial.
 Later phases can consume those outputs through the base plan’s `type: rollout`
@@ -150,6 +166,12 @@ have these forms:
 Bare lists, unprefixed operators, and bare numeric distribution mappings are
 rejected. `$` is reserved for search operators; their meaning does not depend on
 the base value's type.
+
+Each sampled field must have at least two possible values. Use a scalar or
+`$fixed` for constants. Search checks each choice and each range endpoint
+against the other fields' baseline values. It rejects alternatives that produce
+identical trial configs, including variants masked by sibling overrides, and
+parameters in phases that the plan never selects.
 
 Integer ranges default to `step: 1`. Grid search requires a `step` for float
 ranges because an unstepped float interval is infinite. Logarithmic integer
@@ -250,7 +272,9 @@ attempt gets a new number, and the failed attempt does not count toward `trials`
 A custom evaluation script scores the published model with the metrics and
 directions you specify. Multi-objective studies record a Pareto front.
 Intermediate pruning uses the training monitor for a single objective with
-a matching direction.
+a matching direction. When that monitor drives pruning, its scoring settings
+must also stay fixed. To tune a training loss that would change the monitored
+score, use a consistent external metric and set `prune_trials: false`.
 
 ```yaml
 evaluation_metrics:
