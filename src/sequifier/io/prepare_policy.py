@@ -20,6 +20,7 @@ from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
     FittingRules,
+    create_id_map,
     load_precomputed_id_maps,
     normalize_cardinality_config,
     precomputed_map_paths,
@@ -350,6 +351,11 @@ def _prepare_policy(config, writer, resolved, original):
     mappings.update(
         {name: declared_maps[name] for name in feedback if name in declared_maps}
     )
+    if INCOMING_ACTION_PRESENT in categorical:
+        # A continuation-only training split can lack the reset value.
+        mappings[INCOMING_ACTION_PRESENT] = create_id_map(
+            (0, 1), INCOMING_ACTION_PRESENT
+        )
     mappings.update(precomputed)
     rules = FittingRules(
         precomputed={name: mappings[name] for name in fit_columns if name in mappings},

@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 
 GROUP_COLUMN = "groupId"
 SEQUENCE_NAME_COLUMN = "sequenceName"
+# CSV identities are labels. Inferring them per file can change "001" into "1".
+CSV_IDENTITY_TYPES = {GROUP_COLUMN: pl.String, SEQUENCE_NAME_COLUMN: pl.String}
 REWARD_COLUMN = "reward"
 TRANSITION_FLAGS = ("terminated", "truncated")
 
@@ -60,7 +62,9 @@ def scan_tables(paths: tuple[Path, ...], *, consistent=(), csv_schema=None):
     for path in paths:
         if path.suffix.lower() == ".csv":
             scan = pl.scan_csv(
-                path, infer_schema_length=None, schema_overrides=csv_schema
+                path,
+                infer_schema_length=None,
+                schema_overrides=(csv_schema or {}) | CSV_IDENTITY_TYPES,
             )
         elif path.suffix.lower() == ".parquet" or path.is_dir():
             scan = pl.scan_parquet(path)

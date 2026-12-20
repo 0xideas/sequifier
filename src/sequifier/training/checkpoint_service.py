@@ -28,6 +28,7 @@ from sequifier.artifacts.run_checkpoint import (
 )
 from sequifier.integration.contexts import CheckpointSaved, CheckpointSaving
 from sequifier.planning.artifacts import setting_difference
+from sequifier.training.distributed_strategy import on_writer
 from sequifier.training.loader_state import LoaderStateService
 
 
@@ -35,6 +36,19 @@ from sequifier.training.loader_state import LoaderStateService
 class LoadedRunCheckpoint:
     checkpoint: RunCheckpoint
     path: Path
+
+
+def capture_supervised_weights(distributed, network):
+    """Validate the assembled state before retaining it as best or last."""
+    weights = distributed.capture_model_state(network)
+
+    def validate():
+        for name, value in weights.items():
+            if not value.isfinite().all():
+                raise ValueError(f"Non-finite supervised model tensor {name!r}")
+
+    on_writer(distributed, validate)
+    return weights
 
 
 def supervised_dataset_settings(config):
@@ -212,7 +226,6 @@ class CheckpointService:
         )
         from sequifier.artifacts.model_selection import model_selections
         from sequifier.artifacts.reports import HandoffCandidate
-        from sequifier.training.distributed_strategy import on_writer
 
         def model(weights):
             return build_model_artifact(
@@ -227,7 +240,7 @@ class CheckpointService:
 
         if commit and path == Path(run.config.outputs.model_path):
             # A portable-only finish has no optimizer capture or checkpoint events.
-            last = self.distributed.capture_model_state(run.network)
+            last = capture_supervised_weights(self.distributed, run.network)
 
             def finish():
                 best = run.state.selection
@@ -253,7 +266,7 @@ class CheckpointService:
         run.integrations.emit(
             CheckpointSaving(access=access, identity=identity, path=path)
         )
-        model_state = self.distributed.capture_model_state(run.network)
+        model_state = capture_supervised_weights(self.distributed, run.network)
         optimizer_state = self.distributed.capture_optimizer_state(
             run.network, run.optimization.optimizer
         )

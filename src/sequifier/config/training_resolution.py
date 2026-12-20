@@ -984,6 +984,15 @@ def resolve_training_run(
         declarations,
         metadata_from_file=metadata_by_part is None,
     )
+    # A head has one output space across datasets and phases. Learning config
+    # validation checks all active losses against this or the inherited link.
+    prediction_links = defaultdict(dict)
+    for phase in supervised:
+        for name, learning in phase.learning.datasets.items():
+            route = datasets[name].model_interface
+            for target, loss in learning.losses.items():
+                if loss.weight and (link := loss.prediction_link):
+                    prediction_links[route].setdefault(target, link)
     # As with supervised datasets, select the first active view in declaration
     # order. A separate input contract supplies transforms, not split locations.
     policy_views = {}
@@ -1080,7 +1089,9 @@ def resolve_training_run(
                     prepared_inputs,
                     training,
                 )
-            interface = _resolve_interface(name, spec, value, window_view)
+            interface = _resolve_interface(
+                name, spec, value, window_view, prediction_links=prediction_links[name]
+            )
             selected_storage = (
                 dataset_storage or ResolvedInterfaceStorage.from_metadata(value)
             )

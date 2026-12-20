@@ -271,6 +271,13 @@ model interface's `generation_inputs` settings. Each temporal input defaults
 to prediction feedback and requires a matching target. Columns and image
 views can instead hold their last observed value or condition every step on
 the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
+
+Forecast files retain the model's log rates, log probabilities or logits
+for real targets trained with `PoissonNLLLoss`, `KLDivLoss` or
+`BCEWithLogitsLoss`, respectively. When feeding predictions back into
+history or passing them to a numeric rollout adapter, Sequifier converts
+these scores to rates or probabilities.
+
 For horizontal ONNX graphs, each scalar `hold_last` input used before a later
 prediction has a boolean mask of shape `[batch, context_length]`. Its schema key
 is `input_observation_mask:<column>`. True marks hidden measurements. The CLI

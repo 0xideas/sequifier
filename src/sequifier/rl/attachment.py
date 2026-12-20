@@ -69,6 +69,10 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
             raise ValueError(f"{name}: policy action is not a model target")
         if name in interface.static_target_columns:
             raise ValueError(f"{name}: static_readout targets cannot be policy actions")
+        if name in interface.prediction_links:
+            raise ValueError(
+                f"{name}: a real policy action requires a prediction in target units"
+            )
         if field.scale == "model" and name not in interface.prediction_distributions:
             raise ValueError(
                 f"{name}: scale: model requires a model prediction_distributions entry"

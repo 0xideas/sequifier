@@ -37,6 +37,7 @@ from sequifier.config.metadata import (
 from sequifier.config.model_interface import (
     ModelInterfaceSpecModel,
     ModelSpecModel,
+    PredictionLink,
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
 )
@@ -863,6 +864,8 @@ def _resolve_interface(
     spec: ModelInterfaceSpecModel,
     metadata: DatasetMetadata,
     window_view: ModelWindowView,
+    *,
+    prediction_links: dict[str, PredictionLink] | None = None,
 ) -> ResolvedModelInterface:
     features = _part_features(metadata, spec, require_static_table=False)
     target_types = derive_target_column_types(
@@ -945,6 +948,7 @@ def _resolve_interface(
         )
     return ResolvedModelInterface(
         name=name,
+        prediction_links=prediction_links or {},
         policy=None,
         **{
             key: getattr(spec, key)

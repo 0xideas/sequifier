@@ -47,6 +47,7 @@ from sequifier.model.generation import (
     GROUP_CHOICES,
     GROUP_DRAWS,
     HISTORY_MEMORY,
+    feedback_value,
     held_seed_values,
 )
 from sequifier.model.horizontal import horizontal_layout
@@ -974,7 +975,10 @@ def infer_generative(config, inferer, data, column_data_types):
                 ).reshape(predictions.shape)
 
     for target_column, predictions in preds.items():
-        if inferer.target_column_types.get(target_column) == "real":
+        if (
+            inferer.target_column_types.get(target_column) == "real"
+            and target_column not in config.prediction_links
+        ):
             preds[target_column] = inferer.invert_normalization(
                 predictions, target_column
             )
@@ -1062,6 +1066,13 @@ def infer_generative(config, inferer, data, column_data_types):
     return predictions, tables
 
 
+def _forecast_feedback(config, column, value):
+    link = config.prediction_links.get(column)
+    if link is None:
+        return value
+    return feedback_value(torch.as_tensor(value), link).numpy()
+
+
 def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types):
     """Run the opt-in single-seed path through the shared forecast coordinator."""
     from sequifier.config.rollout_config import CoordinateSeed
@@ -1069,6 +1080,15 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
     from sequifier.rollout.coordinator import collect_rollout
     from sequifier.rollout.factories import load_adapter
     from sequifier.rollout.preprocessing import FixedNumericPreprocessing
+    from sequifier.rollout.seeds import (
+        forecast_source_seed,
+        indexed_history,
+        seed_origin,
+    )
+    from sequifier.trajectory.sequence_output import (
+        publish_inference_rollout,
+        trajectory_layout,
+    )
 
     rollout = config.rollout
     metadata = config.dataset_metadata
@@ -1076,11 +1096,6 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
         dict.fromkeys(
             config.input_columns + config.static_columns + config.target_columns
         )
-    )
-    from sequifier.rollout.seeds import (
-        forecast_source_seed,
-        indexed_history,
-        seed_origin,
     )
 
     view = config._indexed_view
@@ -1127,6 +1142,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
     origin = seed_origin(config, coordinate.sequenceId, coordinate.itemPosition)
     origin.update(window_origin)
     seed = forecast_source_seed(config, coordinate.sequenceId, rows, action_columns)
+    layout = trajectory_layout(seed, config.target_columns, rollout.output)
     schema = (
         ExecutionSchema.from_interface(
             inferer.inference_model.interface, config.window_view.context_length
@@ -1154,6 +1170,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
                 raise ValueError(
                     f"rollout predictor must produce one scalar for {column!r}"
                 )
+            value = _forecast_feedback(config, column, value)
             decoded[column] = np.asarray(codec.decode(column, value)).item()
         return decoded
 
@@ -1184,9 +1201,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             "seed_origin": origin,
         },
     )
-    from sequifier.trajectory.sequence_output import publish_inference_rollout
-
-    publish_inference_rollout(trajectory, config)
+    publish_inference_rollout(trajectory, config, layout)
 
 
 def _append_forecast(history: np.ndarray, value: np.ndarray) -> np.ndarray:
@@ -1260,7 +1275,7 @@ def forecast_steps(
 
         next_metadata = metadata_for_step.copy()
         next_values = {
-            col: preds_for_step[col]
+            col: _forecast_feedback(config, col, preds_for_step[col])
             for col in config.input_columns
             if behaviors.get(col, "prediction") == "prediction"
         }

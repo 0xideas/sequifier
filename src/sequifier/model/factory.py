@@ -304,6 +304,7 @@ def _build_composable_network(
             ),
             input_columns=tuple(interface.input_columns),
             generation_inputs=interface.generation_inputs,
+            prediction_links=interface.prediction_links,
             image_views=tuple(sorted(interface.feature_selection.images)),
             input_n_classes=interface.n_classes,
         )

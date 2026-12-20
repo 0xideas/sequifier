@@ -44,6 +44,7 @@ from sequifier.special_tokens import SPECIAL_TOKEN_NAMES
 from sequifier.typechecking import beartype
 
 GenerationInput = Literal["prediction", "hold_last", "observed_history"]
+PredictionLink = Literal["log", "logit"]
 
 
 def validate_generation_inputs(
@@ -358,6 +359,7 @@ class ResolvedInterfaceStorage(RawInputMetadata):
 
 
 class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
+    prediction_links: dict[str, PredictionLink] = Field(default_factory=dict)
     column_data_types: dict[str, str] = Field(...)
     n_classes: dict[str, int] = Field(...)
     id_maps: dict[str, dict[str | int, int]] = Field(...)
@@ -485,6 +487,11 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
 
     @model_validator(mode="after")
     def validate_prediction_targets(self):
+        for name in self.prediction_links:
+            if self.target_column_types.get(name) != "real":
+                raise ValueError(
+                    f"{name}: prediction links require a real model target"
+                )
         for name in self.prediction_distributions:
             if (
                 name not in self.target_columns

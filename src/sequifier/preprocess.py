@@ -948,19 +948,22 @@ class Preprocessor:
         """Read episode identities and locate optional action-presence flags."""
         from sequifier.io.sequence import episode_identity
         from sequifier.io.values import domain_scalar
+        from sequifier.trajectory.tables import CSV_IDENTITY_TYPES
 
         config = self.config
         files = self.raw_table_files()
-        reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
+        reader = (
+            pl.scan_parquet
+            if config.read_format == "parquet"
+            else partial(pl.scan_csv, schema_overrides=CSV_IDENTITY_TYPES)
+        )
         sources = []
         presence_flags = []
         for file in files:
             scan = self.arrivals if self.arrivals is not None else reader(file)
             schema = scan.collect_schema()
             presence_flags.append(INCOMING_ACTION_PRESENT in schema)
-            fields = [name for name in ("sequenceName", "groupId") if name in schema]
-            if fields and config.read_format == "csv":
-                scan = pl.scan_csv(file, infer_schema_length=None)
+            fields = [name for name in CSV_IDENTITY_TYPES if name in schema]
             sources.append((scan, fields))
         if not any(fields for _, fields in sources):
             return presence_flags
@@ -2004,6 +2007,18 @@ class Preprocessor:
     @beartype
     def _export_metadata(self, fitted: FittedColumns) -> None:
         """Write metadata config JSON for training/inference."""
+        if configured := self.config.column_data_types:
+            known = {
+                *fitted.data_columns,
+                self.config.split_column,
+                self.config.time_alignment_column,
+            }
+            if self._static_source is not None:
+                known.update(set(self._static_source.columns) - {"sequenceId"})
+            if unknown := configured.keys() - known:
+                raise InputError(
+                    f"column_data_types names unknown or unselected columns: {brief(sorted(unknown))}"
+                )
         self.output_features = fitted
         data_driven_config = {
             **self._shared_metadata(),

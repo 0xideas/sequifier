@@ -44,6 +44,7 @@ from sequifier.runtime.pruning import pruning_requested
 from sequifier.runtime.random_state import RandomState, evaluation_rng
 from sequifier.runtime.stopping import StoppingState
 from sequifier.training.augmentation import augment_supervised
+from sequifier.training.checkpoint_service import capture_supervised_weights
 from sequifier.training.loss import supervised_forward
 from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics_service import TrainingWindow
@@ -226,7 +227,7 @@ class TrainingEngine:
         run.state.last_validation_metric = value
 
         def capture():
-            weights = run.distributed.capture_model_state(run.network)
+            weights = capture_supervised_weights(run.distributed, run.network)
             return weights if run.distributed.rank == 0 else None
 
         run.state.selection = run.state.selection.observe(

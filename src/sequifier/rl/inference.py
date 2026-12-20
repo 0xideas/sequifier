@@ -331,6 +331,10 @@ def desired_return(config, spec, row, decoder, masked):
 
 def infer_rollout(policy, history, config, identity):
     from sequifier.rollout.seeds import seed_origin
+    from sequifier.trajectory.sequence_output import (
+        publish_inference_rollout,
+        trajectory_layout,
+    )
 
     spec = policy.config
     rollout = config.rollout
@@ -346,6 +350,9 @@ def infer_rollout(policy, history, config, identity):
             else None
             for frame in history
         ],
+    )
+    layout = trajectory_layout(
+        seed, spec.action_columns, rollout.output, spec.raw_mask_column
     )
     budget = history[-1].desired_return
     trajectory = collect_policy_rollout(
@@ -373,9 +380,7 @@ def infer_rollout(policy, history, config, identity):
             "seed": config.seed,
         }
     )
-    from sequifier.trajectory.sequence_output import publish_inference_rollout
-
-    publish_inference_rollout(trajectory, config)
+    publish_inference_rollout(trajectory, config, layout)
 
 
 @torch.no_grad()

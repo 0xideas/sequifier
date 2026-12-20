@@ -8,6 +8,7 @@ from typing import Any, Iterable, cast
 
 from torch import dtype, float16, nn
 from torch.amp.grad_scaler import GradScaler
+from torch.distributed.tensor import DTensor
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import OneCycleLR, ReduceLROnPlateau
 
@@ -27,6 +28,7 @@ from sequifier.integration.contexts import (
     TrainingAccess,
 )
 from sequifier.integration.controls import apply_training_directive
+from sequifier.io.tensors import all_finite
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.optimizers.optimizers import get_optimizer_class, get_scheduler_class
@@ -35,6 +37,7 @@ from sequifier.optimizers.plan import (
     route_optimizer_parameters,
     validate_optimizer_precision,
 )
+from sequifier.training.distributed_strategy import LocalStrategy
 
 
 @dataclass(frozen=True)
@@ -209,6 +212,8 @@ class OptimizationRuntime:
     ) -> StepResult:
         if policy.gradient_divisor <= 0:
             raise ValueError("gradient_divisor must be positive.")
+        if distributed is None:
+            distributed = LocalStrategy()
         access = self.access(network)
         parameters = tuple(network.parameters())
         # Frozen gradients must never participate in AMP overflow detection.
@@ -216,11 +221,10 @@ class OptimizationRuntime:
         for parameter in parameters:
             if id(parameter) in policy.frozen_parameter_ids:
                 parameter.grad = None
-        has_gradients = any(
-            p.grad is not None
-            for group in self.optimizer.param_groups
-            for p in group["params"]
-        )
+        optimizer_parameters = [
+            p for group in self.optimizer.param_groups for p in group["params"]
+        ]
+        has_gradients = any(p.grad is not None for p in optimizer_parameters)
         if has_gradients:
             self.scaler.unscale_(self.optimizer)
         for parameter in parameters:
@@ -242,12 +246,9 @@ class OptimizationRuntime:
                 clip_norm = None
             elif directive.gradient_clip_norm is not None:
                 clip_norm = directive.gradient_clip_norm
+        total_norm = None
         if clip_norm is not None:
-            total_norm = (
-                distributed.clip_gradients(network, clip_norm)
-                if distributed is not None
-                else nn.utils.clip_grad_norm_(parameters, clip_norm)
-            )
+            total_norm = distributed.clip_gradients(network, clip_norm)
             if integrations.enabled:
                 integrations.emit(
                     GradientsClipped(
@@ -258,6 +259,20 @@ class OptimizationRuntime:
                     )
                 )
         skip = bool(directive is not None and directive.skip_optimizer_step)
+        if not skip and not self.scaler.is_enabled():
+            # AMP handles overflow by skipping and rescaling. Unscaled updates
+            # must fail on every rank before any optimizer mutates its weights.
+            finite = (
+                bool(total_norm.isfinite())
+                if total_norm is not None
+                else all_finite(
+                    g.to_local() if isinstance(g, DTensor) else g
+                    for p in optimizer_parameters
+                    if (g := p.grad) is not None
+                )
+            )
+            if distributed.sum(int(not finite)):
+                raise ValueError("Non-finite supervised gradients")
         if integrations.enabled:
             integrations.emit(
                 OptimizerStepStarting(

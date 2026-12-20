@@ -111,6 +111,12 @@ def forecast_source_seed(config, sequence, rows, action_columns):
             present = actions[-1] is not None
         else:
             present = decoder.action_present(row, feedback)
+            if present and INCOMING_ACTION_PRESENT in config.input_columns:
+                raise decoder.error(
+                    row,
+                    INCOMING_ACTION_PRESENT,
+                    "a present seed action requires recorded values for every forecast target",
+                )
         observation = {}
         for name in config.input_columns:
             if name in feedback and not present:

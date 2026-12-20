@@ -1,4 +1,4 @@
-"""Seed values reused when advancing a temporal generation window."""
+"""Prediction feedback and seed values for generation."""
 
 import torch
 from torch import Tensor
@@ -10,6 +10,19 @@ from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 HISTORY_MEMORY = "__observed_history"
 GROUP_DRAWS = "__group_draws"
 GROUP_CHOICES = "__group_choices"
+
+
+def feedback_value(value: Tensor, link: str | None) -> Tensor:
+    """Convert a model score to the units of its teacher, retaining gradients."""
+    if link is None:
+        return value
+    if value.dtype in (torch.float16, torch.bfloat16):
+        value = value.float()
+    if link == "log":
+        return value.exp()
+    if link == "logit":
+        return value.sigmoid()
+    raise ValueError(f"Unknown prediction link {link!r}")
 
 
 def held_seed_values(

@@ -265,6 +265,10 @@ class SequenceEpisode(BaseModel):
     def observation(self, index: int) -> dict:
         return {column: values[index] for column, values in self.observations.items()}
 
+    def initial_context(self, context_length: int) -> tuple[ContextObservation, ...]:
+        """History that fits alongside the first decision's current observation."""
+        return self.context[1 - context_length :] if context_length > 1 else ()
+
     def remaining_horizon(self, finite_horizon: int | None) -> int | None:
         # A seeded continuation at position zero has no known episode offset.
         if finite_horizon is None:

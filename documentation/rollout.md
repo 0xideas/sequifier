@@ -55,6 +55,9 @@ frozen training metadata. Normalized numbers are inverted at stored precision.
 Forecast reset receives the entire seed history and its attention mask. If a valid row
 contains a discarded observation, seed selection reports the sequence, position and
 field before reset. Left padding has no corresponding observation.
+When the model uses `incomingActionPresent`, each seed row marked present must
+include a recorded action for every forecast target. Sequifier uses those actions
+to reconstruct the flag when reading the rollout.
 
 ## Policy rollout
 

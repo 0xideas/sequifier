@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional, cast
 
@@ -18,6 +18,7 @@ from sequifier.model.decoder_features import (
 )
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.encoder_stack import TransformerEncoderStack
+from sequifier.model.generation import feedback_value
 from sequifier.model.hash_codec import CategoricalHashCodec
 from sequifier.model.tracing import TraceContext
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
@@ -333,10 +334,12 @@ class AutoregressiveTransformerDecoderBranch(_TargetHeads):
         shared_categorical_target_groups: list[list[str]],
         tie_input_output_embeddings: bool,
         hash_codecs: dict[str, CategoricalHashCodec] | None = None,
+        prediction_links: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.target_columns = target_columns
         self.target_column_types = target_column_types
+        self.prediction_links = prediction_links or {}
         self.hash_codecs = hash_codecs or {}
         self.input_dim = input_dim
         self.hidden_dims: list[int] = []
@@ -744,7 +747,9 @@ class AutoregressiveTransformerDecoderBranch(_TargetHeads):
                 generated = (
                     logits.argmax(dim=-1)
                     if self.target_column_types[target] == "categorical"
-                    else logits.squeeze(-1)
+                    else feedback_value(
+                        logits.squeeze(-1), self.prediction_links.get(target)
+                    )
                 )
                 sequence = self.append_prefix(sequence, target, generated)
         return outputs
@@ -1087,6 +1092,7 @@ def build_target_decoding(
                     branch_config.shared_categorical_target_groups
                 ),
                 tie_input_output_embeddings=(branch_config.tie_input_output_embeddings),
+                prediction_links=hparams.prediction_links,
                 hash_codecs={
                     target: hash_codecs[target]
                     for target in branch.target_columns

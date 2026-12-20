@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from sequifier.config.components import BERTSpecModel, NextOccurrenceConfigModel
-from sequifier.config.model_interface import validate_generation_inputs
+from sequifier.config.model_interface import PredictionLink, validate_generation_inputs
 from sequifier.config.naming import ConfigModel
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
@@ -30,6 +30,13 @@ _CRITERION_TARGET_TYPES = {
 }
 
 
+_PREDICTION_LINKS: dict[str, PredictionLink] = {
+    "PoissonNLLLoss": "log",
+    "KLDivLoss": "log",
+    "BCEWithLogitsLoss": "logit",
+}
+
+
 class TargetLoss(ConfigModel):
     criterion: str
     weight: float = Field(default=1.0, ge=0, allow_inf_nan=False)
@@ -43,6 +50,10 @@ class TargetLoss(ConfigModel):
         if value not in _CRITERION_TARGET_TYPES:
             raise ValueError(f"Unsupported supervised loss criterion {value!r}")
         return value
+
+    @property
+    def prediction_link(self) -> PredictionLink | None:
+        return _PREDICTION_LINKS.get(self.criterion)
 
 
 class DatasetLearningConfig(ConfigModel):
@@ -93,6 +104,14 @@ class DatasetLearningConfig(ConfigModel):
             if required != interface.target_column_types[target]:
                 raise ValueError(
                     f"{usage}: {criterion} requires a {required} target for {target!r}"
+                )
+            if loss.weight and loss.prediction_link != interface.prediction_links.get(
+                target
+            ):
+                raise ValueError(
+                    f"{usage}: {criterion} conflicts with the prediction link for "
+                    f"{interface.name}.{target}. All active losses for a target "
+                    "must agree on its output units."
                 )
             if weights is not None and (
                 not categorical

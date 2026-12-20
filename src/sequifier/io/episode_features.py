@@ -47,8 +47,10 @@ class EpisodeFeatures:
         # A prefix of N decisions includes the observation reached by decision N.
         values = episode.observations[column][: length + 1]
         masks = episode.observation_masks[: length + 1]
-        if any(masks):
-            return [
+        context = episode.initial_context(self.config.context_length)
+        if context or any(masks):
+            prefix = [step.observation[column] for step in context if not step.masked]
+            return prefix + [
                 value for value, masked in zip(values, masks, strict=True) if not masked
             ]
         return values

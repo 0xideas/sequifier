@@ -9,11 +9,16 @@ import torch
 from torch import Tensor
 
 from sequifier.config.image_config import image_views, ingestion_leaves
-from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.config.model_interface import PredictionLink, ResolvedModelInterface
 from sequifier.io.preprocessing import denormalize_values, normalize_input_values
 from sequifier.io.tensors import gather_tensor
 from sequifier.model.decoders import resolve_decoding_plan
-from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, held_seed_values
+from sequifier.model.generation import (
+    GROUP_CHOICES,
+    GROUP_DRAWS,
+    feedback_value,
+    held_seed_values,
+)
 from sequifier.model.ingestion_compiler import horizontal_group_columns
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
@@ -34,6 +39,7 @@ class HorizontalLayout:
     all_groups: bool
     temporal_groups: tuple[int, ...]
     decoder_ids: dict[str, list[int]]
+    prediction_links: dict[str, PredictionLink]
     alias_ids: dict[str, tuple[int, ...]]
     statistics: dict
     sampled_prefix: tuple[str, ...]
@@ -183,6 +189,7 @@ def horizontal_layout(
         all_groups=interface.decoder.support_groups == "all",
         temporal_groups=tuple(sorted(temporal_groups)),
         decoder_ids=interface.target_decoder_ids,
+        prediction_links=interface.prediction_links,
         alias_ids=alias_ids,
         statistics=interface.selected_columns_statistics
         if interface.normalize_real_columns
@@ -301,7 +308,9 @@ def _choose(layout, logits, draws, choices):
     values = {}
     for name, output in logits.items():
         if name not in layout.decoder_ids:
-            values[name] = output.squeeze(-1)
+            values[name] = feedback_value(
+                output.squeeze(-1), layout.prediction_links.get(name)
+            )
         elif name in layout.sampled_prefix:
             selection = output.argmax(-1)
             if draws is not None:

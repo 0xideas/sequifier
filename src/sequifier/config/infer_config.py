@@ -27,6 +27,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.model_interface import (
     GenerationInput,
+    PredictionLink,
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
     validate_generation_inputs,
@@ -146,10 +147,9 @@ def _merge_loaded_execution_values(
 def _execution_values(
     settings: Any, interface: Any, *, policy: bool = False
 ) -> dict[str, Any]:
-    return {
+    values = {
         "model_interface": interface.name,
         "input_columns": list(interface.input_columns),
-        **({} if policy else {"generation_inputs": dict(interface.generation_inputs)}),
         "static_columns": (
             list(interface.static_conditioning.columns)
             if interface.static_conditioning
@@ -164,6 +164,10 @@ def _execution_values(
         "prediction_length": interface.decoder.prediction_length,
         "decoder_support_length": interface.decoder.support_length,
     }
+    if not policy:
+        values["generation_inputs"] = dict(interface.generation_inputs)
+        values["prediction_links"] = dict(interface.prediction_links)
+    return values
 
 
 InferenceMetadataLayout = Literal["raw", "indexed", "stored"]
@@ -967,6 +971,7 @@ class _InferenceConfigBase(
     part: Optional[str] = None
 
     generation_inputs: dict[str, GenerationInput] = Field(default_factory=dict)
+    prediction_links: dict[str, PredictionLink] = Field(default_factory=dict)
     input_columns: _InputColumnsT
     static_columns: list[str] = Field(default_factory=list)
     static_features_path: Optional[str] = None

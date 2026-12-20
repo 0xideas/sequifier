@@ -60,6 +60,11 @@ Install `sequifier[csv]` to write materialized CSV windows. This extra
 provides the `csvstack` command used to merge worker outputs. Reading CSV
 inputs and writing CSV predictions do not require the extra.
 
+Sequifier reads CSV `sequenceName` and `groupId` values as text. For example,
+`001` stays distinct from `1` even when every label in a file contains only
+digits. A shared `groupId` keeps sequences in the same `between_sequence`
+split across input files.
+
 An explicit `static_data_path` supplies the static features and takes precedence
 over recorded features in a sequence manifest. Sequence names and groups still
 come from the recording. When either static role list is provided, the two lists
@@ -201,6 +206,10 @@ temporary indexed cache of transformed frames.
 
 Column names cannot contain `module` or `_orig_mod`. Sequifier reserves these
 fragments for model wrappers when saving and loading parameters.
+
+Each `column_data_types` key must name a selected temporal or static feature,
+the configured `time_alignment_column`, or the configured `split_column`.
+When reusing a subset of fitted features, omit overrides for excluded features.
 
 When fitting a new numeric category vocabulary, labels must be whole numbers.
 For example, the labels `1000` and `2000` can use `Int8` storage when their
@@ -796,6 +805,13 @@ within its range. For held-out evaluation in either supervised or policy trainin
 use an indexed split that did not contribute to fitting. Setting
 `normalize_on_all_data: true` includes every split in the fit, so those splits
 cannot serve as held-out evaluation data.
+
+When fitting policy features from seeded episodes, Sequifier includes the
+visible seed history that fits alongside the first observation. These rows
+contribute to vocabularies and normalization statistics without adding training
+targets. Masked observations remain excluded. A new categorical mapping for
+`incomingActionPresent` always includes both reset (`0`) and continuation
+(`1`), even if the demonstrations contain only one of them.
 
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to

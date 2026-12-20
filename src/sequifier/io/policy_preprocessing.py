@@ -132,20 +132,34 @@ class PolicyFit:
         )
         return self.cast_inputs(rows, fitted).schema
 
-    def observe(self, table, audit):
+    def observe(self, table, episode, audit):
         length = audit.usable + 1
         if not self.all_data and audit.assigned is None:
             length = min(
                 length, self.plan.training_length(len(table), bounds=audit.bounds)
             )
-        rows = _action_features(
-            pl.from_arrow(table.slice(0, length)), self.policy, self.layout.actions
-        )
+        rows = pl.from_arrow(table.slice(0, length))
+        static = rows.head(1)
+        context = episode.initial_context(self.policy.context_length)
+        if length > 1 and context:
+            # Seed rows inform the first decision but own no targets or static data.
+            prefix = [
+                self.layout.row(
+                    {},
+                    step.observation if not step.masked else {},
+                    {},
+                    action=step.previous_action,
+                    masked=step.masked,
+                )
+                for step in context
+            ]
+            rows = pl.from_dicts(prefix, schema=rows.schema).vstack(rows)
+        rows = _action_features(rows, self.policy, self.layout.actions)
         features_fit = FeatureStatistics()
         for frame, selected in (
             (rows.filter(~pl.col(self.layout.mask_column)), self.features),
             (rows, [*self.actions, *self.feedback, INCOMING_ACTION_PRESENT]),
-            (rows.head(1), self.static),
+            (static, self.static),
         ):
             if frame.is_empty():
                 continue
@@ -179,7 +193,8 @@ class PolicyFit:
         return features_fit
 
     def __call__(self, source, audit):
-        return self.observe(self.table(source, source.load()), audit)
+        episode = source.load()
+        return self.observe(self.table(source, episode), episode, audit)
 
 
 def _episode_bounds(raw, episode, cutoff):
@@ -226,7 +241,7 @@ class AuditEpisode:
             retained.add(mask_column)
         audit = EpisodeAudit(ordinal, record, usable, bounds, retained)
         summary = (
-            self.fit.observe(table, audit)
+            self.fit.observe(table, episode, audit)
             if self.combined and usable is not None
             else None
         )

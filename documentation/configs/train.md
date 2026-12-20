@@ -644,6 +644,16 @@ values. The model predicts log rates. The persistence baseline uses the
 previous count as its rate and applies a floor of `1e-8` before taking the
 logarithm so that a previous count of zero gives a finite score.
 
+When a prediction becomes an input, Sequifier converts it to the units of
+the training label. It exponentiates log rates from `PoissonNLLLoss` and
+log probabilities from `KLDivLoss`, and applies the sigmoid function to
+`BCEWithLogitsLoss` logits. This applies both across time steps and within
+a prediction when later fields depend on earlier ones. Losses still receive
+the original scores. The model stores this conversion for each target, so
+positive-weight losses on the same head must agree on its output units
+across datasets and phases. A real policy action requires a head that
+directly predicts values in target units.
+
 Every part of a dataset must resolve to the same schema, categorical semantics,
 normalization contract, per-split window widths, alignment settings, and
 file/folder storage form. Training validates the model view against each
@@ -1026,6 +1036,11 @@ initial accumulator in Adagrad can also prevent division by zero. Set
 `optimizer.arguments.eps` to a representable positive value such as `1e-4`
 for each affected optimizer, or keep those parameters in `float32`.
 Using FP16 autocast alone leaves FP32 parameters unaffected.
+
+Supervised training stops before an unscaled update if an active gradient
+is nonfinite. With automatic loss scaling, an overflow skips the update
+and reduces the scale. Sequifier checks the model weights for finite values
+before retaining a best model or writing a checkpoint or final model.
 
 ```yaml
 phases:
