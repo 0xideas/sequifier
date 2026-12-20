@@ -241,8 +241,8 @@ class RealPredictionDistribution:
             )
         safe = torch.where(invert, value, self._transform(torch.zeros_like(value)))
         if lower is not None and upper is not None:
-            fraction = (safe - lower) / (upper - lower)
-            inverse = fraction.log() - torch.log1p(-fraction)
+            # Normalizing first can round a valid interior action to exactly one.
+            inverse = (safe - lower).log() - (upper - safe).log()
         elif lower is not None or upper is not None:
             if lower is None:
                 assert upper is not None

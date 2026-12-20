@@ -211,7 +211,9 @@ def _indexed_policy_frames(view, spec, config):
     if coordinate is not None:
         from sequifier.rollout.seeds import indexed_history
 
-        rows = indexed_history(view, coordinate, spec.context_length, policy=True)
+        rows = indexed_history(
+            view, coordinate, spec.context_length, forecast_layout=None
+        )
         yield _prepared_frame(
             rows,
             coordinate.sequenceId,
@@ -248,8 +250,8 @@ def _indexed_policy_frames(view, spec, config):
         if sequence not in bounds:
             continue
         start, end = bounds[sequence]
-        for first, stop in view.covered_intervals(
-            sequence, start, end, policy_context=spec.context_length
+        for first, stop in view.policy_intervals(
+            sequence, start, end, spec.context_length
         ):
             if config.rollout is None:
                 # A split owns the arriving target. Predict it from its predecessor.

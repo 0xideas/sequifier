@@ -228,8 +228,10 @@ class SplitWindowPlan:
         split, (_, stop) = self.intervals(count, assigned, bounds)[0]
         return stop if split == 0 else 0
 
-    def ranges(self, first, count, *, assigned=None, bounds=None):
+    def ranges(self, first, count, *, assigned=None, bounds=None, target_start=None):
         for split, (low, high) in self.intervals(count, assigned, bounds):
+            if target_start is not None:
+                low = max(low, target_start - first)
             if low < high:
                 yield (
                     split,

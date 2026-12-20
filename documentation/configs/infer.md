@@ -203,8 +203,10 @@ targets. Other numeric columns from the same dataset remain usable normally.
 stored preprocessing row. `null` uses the legacy right-aligned view.
 For stored inputs, `assertions.prediction_alignment_steps` can verify the alignment recorded for the dataset. For aligned splits, it sets the number of consecutive
 prediction groups evaluated per stored window. Aligned inference requires
-`input.window_stride: null` and a stored width of at least `context_length +
+`input.window_stride: null` and a window width of at least `context_length +
 target_offset + (prediction_alignment_steps - 1) × prediction_length`.
+Indexed inputs widen their windows to fit the model. Materialized windows
+must already meet this minimum.
 With `task: embedding`, aligned splits label each embedding by its target
 `itemPosition` and omit positions outside the split. For causal models, the
 embedding represents the context used to predict that row. Other splits label

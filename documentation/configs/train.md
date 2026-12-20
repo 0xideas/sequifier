@@ -1029,7 +1029,7 @@ their groups. Supervised roles default to StepLR (`step_size: 1`, `gamma: 0.99`)
 policy roles default to ConstantLR (`factor: 1`, `total_iters: 1`).
 
 With trainable `float16` parameters, the default epsilon rounds to zero in
-unfused Adam, AdamW and Adagrad, and in Adamax, NAdam, RMSprop and AdEMAMix.
+unfused Adam, AdamW and Adagrad, and in Adamax, AdamP, NAdam, RMSprop and AdEMAMix.
 Even an embedding row with a zero gradient can then become NaN. Sequifier
 checks the epsilon at the precision used for the denominator. A positive
 initial accumulator in Adagrad can also prevent division by zero. Set

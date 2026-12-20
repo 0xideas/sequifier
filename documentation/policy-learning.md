@@ -38,6 +38,8 @@ For causal imitation learning with an end-of-history action binding, `batch_size
 history windows. Each forward scores the recorded joint action at every
 executable decoded position in the window. An indexed split supplies the window
 coordinates. Raw episodes use virtual windows of context length plus one.
+In both cases, saved seed observations and their incoming actions can supply
+history before the first decision. They contribute no scored actions.
 Overlapping windows count separately because the same action can have different
 preceding observations. If placement or decoder support skips a decision,
 one full-history example fills that gap. The optimizer averages over scored

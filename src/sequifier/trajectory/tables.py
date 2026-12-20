@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -226,9 +226,12 @@ class IndexedEpisodeTable:
                 f"{view.path}: policy episodes require recorded split membership"
             )
 
-    def training_coordinates(self, identity, model_view):
+    def training_coordinates(self, identity, model_view, *, history_start=None):
         width = self.view.layout(model_view).window_length
         interval = self.view.window_range(identity, *self.ranges[identity], width)
+        # A saved seed extends the available history without owning any targets.
+        if history_start is not None and history_start < interval.first:
+            interval = replace(interval, first=history_start)
         return ((start, pad, width) for start, pad in interval.placement())
 
     def load(self, identity):

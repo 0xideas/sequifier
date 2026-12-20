@@ -34,7 +34,7 @@ def seed_origin(config, sequence, position):
     }
 
 
-def indexed_history(view, seed, width, *, policy=False):
+def indexed_history(view, seed, context_length, *, forecast_layout):
     sequence, position = seed.sequenceId, seed.itemPosition
     bounds = view.split_bounds()
     if str(sequence) not in view.dataset["sequences"] or (
@@ -45,11 +45,17 @@ def indexed_history(view, seed, width, *, policy=False):
         )
     ):
         raise ValueError("Rollout seed coordinate is outside the selected split")
-    start = position - width + 1
+    start = position - context_length + 1
     if view.view["view"] != "predict":
-        for first, stop in view.covered_intervals(
-            sequence, *bounds[sequence], policy_context=width if policy else None
-        ):
+        low, high = bounds[sequence]
+        if forecast_layout is None:
+            intervals = view.policy_intervals(sequence, low, high, context_length)
+        else:
+            # Use the same widened windows as indexed forecast inference.
+            intervals = view.window_range(
+                sequence, low, high, forecast_layout.window_length
+            ).covered_intervals()
+        for first, stop in intervals:
             if first <= position < stop:
                 start = max(start, first)
                 break

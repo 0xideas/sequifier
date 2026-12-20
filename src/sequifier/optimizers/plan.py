@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 import torch
 from torch import nn
+from torch_optimizer import AdamP
 
 from sequifier.config.optimizer_config import OptimizerPlan
 from sequifier.diagnostics import InputError, field_diff
@@ -132,6 +133,7 @@ _PARAMETER_PRECISION_EPS = (
     torch.optim.NAdam,
     torch.optim.RAdam,
     torch.optim.RMSprop,
+    AdamP,
     AdEMAMix,
 )
 

@@ -1138,7 +1138,12 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             "model_start_position": start,
             "window_start_offset": int(windowed.window_start_offsets[row]),
         }
-    rows = indexed_history(view, coordinate, config.window_view.context_length)
+    rows = indexed_history(
+        view,
+        coordinate,
+        config.window_view.context_length,
+        forecast_layout=config.storage_layout,
+    )
     origin = seed_origin(config, coordinate.sequenceId, coordinate.itemPosition)
     origin.update(window_origin)
     seed = forecast_source_seed(config, coordinate.sequenceId, rows, action_columns)

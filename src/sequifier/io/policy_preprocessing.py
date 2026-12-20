@@ -331,8 +331,14 @@ class EncodeEpisode:
 
         first = int(rows["itemPosition"][0])
         values = {name: rows[name].to_numpy() for name in self.stored_curriculum}
+        # A prepared split can include the observation before its first target.
+        # Keep that row as history without giving the new split its incoming action.
         ranges = fit.plan.ranges(
-            first, len(rows), assigned=audit.assigned, bounds=audit.bounds
+            first,
+            len(rows),
+            assigned=audit.assigned,
+            bounds=audit.bounds,
+            target_start=source.table.ranges[sequence_id][0],
         )
         views = indexed_ranges(ranges, sequence_id, values)
         return EncodedEpisode(

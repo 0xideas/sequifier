@@ -59,6 +59,7 @@ from sequifier.training.runtime import (
     SourceScheduler,
     build_source_runtime,
 )
+from sequifier.training.sharded_images import allow_empty_image_batches
 from sequifier.training.state import RunStateSnapshot
 
 
@@ -301,6 +302,13 @@ class TrainingEngine:
         return PhaseCommit.create(result, checkpoint)
 
     def run(self, run: Any) -> RunResult:
+        # Multi-rank FSDP already connects skipped encoders across ranks.
+        if run.precision.sharded and run.distributed.world_size > 1:
+            return self._run(run)
+        with allow_empty_image_batches(run.network):
+            return self._run(run)
+
+    def _run(self, run: Any) -> RunResult:
         config = run.config
         state = run.state
         phases = run.plan.phases

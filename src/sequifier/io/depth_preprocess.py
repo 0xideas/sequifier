@@ -7,7 +7,7 @@ import tempfile
 from collections import Counter, deque
 from contextlib import closing
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import partial
 from pathlib import Path
 from typing import Generator
 
@@ -57,9 +57,15 @@ class RawItem:
 _MERGE_FAN_IN = 32
 
 
-@lru_cache(maxsize=4)
-def _parquet_file(path: str) -> pq.ParquetFile:
-    return pq.ParquetFile(path)
+def _parquet_batches(path, *, columns, row_groups, batch_size):
+    """Keep the reader local to this stream so a later build can replace the source."""
+    with pq.ParquetFile(path) as source:
+        yield from source.iter_batches(
+            batch_size=batch_size,
+            row_groups=row_groups,
+            columns=columns,
+            use_threads=False,
+        )
 
 
 def _file_items(
@@ -97,12 +103,8 @@ def _file_items(
                 for batch in collect_batches(chunk_size=1024):
                     yield from batch.iter_rows(named=True)
         else:
-            parquet = _parquet_file(filename)
-            for batch in parquet.iter_batches(
-                batch_size=1024,
-                row_groups=row_groups,
-                columns=columns,
-                use_threads=False,
+            for batch in _parquet_batches(
+                filename, columns=columns, row_groups=row_groups, batch_size=1024
             ):
                 yield from batch.to_pylist()
 
@@ -255,17 +257,16 @@ class _RowGroupAudit:
 
 def _audit_parquet_row_group(job):
     path, index, capacity = job
-    parquet = _parquet_file(path)
     counts = Counter()
     first_positions = {}
     first = last = None
     current_rows = 0
     first_item_rows = 0
-    for batch in parquet.iter_batches(
+    for batch in _parquet_batches(
+        path,
         row_groups=[index],
         columns=["sequenceId", "itemPosition"],
         batch_size=8192,
-        use_threads=False,
     ):
         ids, positions = (column.to_pylist() for column in batch.columns)
         for raw_sid, raw_pos in zip(ids, positions):
@@ -308,11 +309,10 @@ def _audit_parquet_row_group(job):
     )
 
 
-def _audit_parquet_groups(path, capacity, num_workers):
+def _audit_parquet_groups(path, capacity, num_workers, group_count):
     """Count complete items in parallel, joining row groups at item boundaries."""
     from sequifier.preprocess import _create_preprocess_pool
 
-    group_count = pq.ParquetFile(path).num_row_groups
     logger.info(
         "Depth audit: {} Parquet row groups across {} workers",
         group_count,
@@ -994,14 +994,16 @@ def preprocess_depth(owner, selected_columns):
         and config.max_rows is None
         and owner.num_workers > 1
         and owner.arrivals is None
-        and pq.ParquetFile(files[0]).num_row_groups > 1
+        and (group_count := pq.read_metadata(files[0]).num_row_groups) > 1
     ):
         (
             sequence_counts,
             first_positions,
             parallel_groups,
             parallel_audits,
-        ) = _audit_parquet_groups(files[0], layout.max_depth_length, owner.num_workers)
+        ) = _audit_parquet_groups(
+            files[0], layout.max_depth_length, owner.num_workers, group_count
+        )
         selected_count = sum(sequence_counts.values())
         previous = parallel_audits[-1].last
     else:

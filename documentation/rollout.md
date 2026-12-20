@@ -88,9 +88,11 @@ Both modes accept a physical seed coordinate in the selected input split. Use ex
 one selector. Ordinal selection uses a zero-based `seed_window_index`
 for forecasts or `seed_row_index` for policies. Coordinate selection stays stable
 when the same items are repacked into different shards. In an indexed split, a
-seed must be covered by a preprocessing window and belong to that split. If a
-sparse stride leaves a gap, history starts again at the first covered item after
-the gap. Aligned windows can retain context from before the split.
+seed must belong to the split and fall within a covered window. Forecasts use
+the same window width as inference, including any widening to fit the model.
+Policies use the coverage recorded during preprocessing. If a sparse stride
+leaves a gap, history starts again at the first covered item after the gap.
+Aligned windows can retain context from before the split.
 
 ```yaml
 rollout:

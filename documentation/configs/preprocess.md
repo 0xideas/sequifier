@@ -801,7 +801,9 @@ episode is stored once. The dataset manifest holds sequence identities, named
 split ranges and fitted feature metadata. Select a split through the dataset
 and split name, or use a selector such as `dataset.json#train`. Reading a
 temporal split can use earlier observations for context while targets stay
-within its range. For held-out evaluation in either supervised or policy training,
+within its range. When you prepare that split again, the observation preceding
+its first target still supplies context. Its incoming action stays outside the
+new target range. For held-out evaluation in either supervised or policy training,
 use an indexed split that did not contribute to fitting. Setting
 `normalize_on_all_data: true` includes every split in the fit, so those splits
 cannot serve as held-out evaluation data.

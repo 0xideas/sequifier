@@ -92,19 +92,21 @@ class ImitationWindows:
             episode = decisions.episodes.metadata(index)
             source = decisions.episodes.source(index)
             origin = episode.first_position
-            prefix = episode.context_size
+            # Leave room for the first decision alongside its visible prefix.
+            prefix = min(episode.context_size, context - 1)
+            earliest = origin - prefix
             if isinstance(source, TableEpisodeReference) and isinstance(
                 source.table, IndexedEpisodeTable
             ):
                 coordinates = source.table.training_coordinates(
-                    source.sequence_id, model_view
+                    source.sequence_id, model_view, history_start=earliest
                 )
                 assert source.metadata is not None
                 offset = max(1, source.metadata.max_target_offset)
             else:
                 width = context + 1
                 placement = WindowRange(
-                    origin - prefix,
+                    earliest,
                     origin,
                     origin + length + 1,
                     width,

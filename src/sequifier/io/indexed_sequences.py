@@ -739,13 +739,13 @@ class IndexedView:
         first = self.dataset["sequences"][str(sequence)]["position"]
         return max(first, low - context_length)
 
-    def covered_intervals(self, sequence, low, high, *, policy_context=None):
+    def policy_intervals(self, sequence, low, high, context_length):
         interval = self.window_range(sequence, low, high)
         for start, stop in interval.covered_intervals():
             # A policy can look back across the split boundary regardless of
             # how the features were prepared. Gaps in sparse coverage reset it.
-            if policy_context is not None and start <= low:
-                start = self.policy_history_start(sequence, low, policy_context)
+            if start <= low:
+                start = self.policy_history_start(sequence, low, context_length)
             yield start, stop
 
     def layout(self, window_view):

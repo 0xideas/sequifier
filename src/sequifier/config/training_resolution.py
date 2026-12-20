@@ -348,11 +348,10 @@ class TrainingSources:
         return metadata
 
     def part_names(self, ref: SourceReference) -> tuple[str, ...]:
-        if ref.source in self.members:
-            return self.members[ref.source]
-        if ref.source in self.parts:
-            return (ref.part,)
-        raise ValueError(f"Unknown dataset view {ref.source!r}")
+        # Selecting an expanded member alongside its parent would reuse its loader.
+        if ref.source not in self.members:
+            raise ValueError(f"Unknown dataset view {ref.source!r}")
+        return self.members[ref.source]
 
     def expand(self, refs):
         for ref in refs:
