@@ -22,13 +22,31 @@ def encode_action(value, config):
         raise InputError(f"action record lacks fields: {brief(sorted(missing))}")
     result = {}
     for name, field in config.actions.items():
-        item = domain_scalar(value[name], name)
-        if field.type == "categorical":
+        categorical = field.type == "categorical"
+        item = (
+            domain_scalar(value[name], name)
+            if categorical
+            else numeric_scalar(value[name], name)
+        )
+        # Conditions use executed labels, before conversion to decoder-local IDs.
+        active = all(
+            value[parent] in allowed for parent, allowed in field.active_when.items()
+        )
+        if not active:
+            if item != field.inactive_value:
+                raise ValueError(
+                    f"{name}: inactive action must equal {field.inactive_value!r}, "
+                    f"got {item!r}"
+                )
+        elif not categorical and not field.within_bounds(item):
+            raise ValueError(
+                f"{name}: recorded action {item!r} is outside the declared bounds "
+                f"(lower={field.lower}, upper={field.upper})"
+            )
+        if categorical:
             if item not in field.values:
                 raise ValueError(f"{name}: action is outside the executable vocabulary")
             item = field.values.index(item)
-        else:
-            item = numeric_scalar(item, name)
         result[name] = item
     layout = action_record_layout(config)
     if value.keys() - layout.keys:
@@ -53,12 +71,21 @@ def encode_action(value, config):
 
 def validate_episode_actions(episode, config):
     """Check all recorded actions, including any history preceding the first row."""
-    for frame in episode.context:
-        if frame.previous_action is not None:
-            encode_action(frame.previous_action, config)
-    for action in episode.incoming_actions:
-        if action is not None:
+
+    def validate(action, source, position):
+        if action is None:
+            return
+        try:
             encode_action(action, config)
+        except ValueError as exc:
+            raise InputError(
+                f"Episode {episode.episode_id!r}, {source}={position}: {exc}"
+            ) from exc
+
+    for index, frame in enumerate(episode.context):
+        validate(frame.previous_action, "context index", index)
+    for position, action in enumerate(episode.incoming_actions, episode.first_position):
+        validate(action, "itemPosition", position)
 
 
 def action_device(device: str | torch.device, *, real: bool) -> torch.device:

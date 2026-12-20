@@ -33,6 +33,7 @@ class RunState:
     phase_offset: int = 0  # Original index of the first phase in the plan.
     phase_epoch: int = 0
     phase_epoch_complete: bool = False
+    phase_has_labels: bool = False
     source_index: int = 0
     source_scheduler_state: dict[str, Any] = field(default_factory=dict)
     iterator_positions: dict[str, int] = field(default_factory=dict)
@@ -73,6 +74,8 @@ class RunState:
 
     @classmethod
     def from_state_dict(cls, state: Mapping[str, Any], phases) -> "RunState":
+        # Older checkpoints have no evidence of labels in the unfinished phase.
+        state = {"phase_has_labels": False, **state}
         fields = cls.__dataclass_fields__
         if state.keys() != fields.keys():
             raise InputError(

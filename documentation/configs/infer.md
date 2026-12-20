@@ -449,7 +449,8 @@ reject generative sampling, decoding, probabilities, autoregression and rollout.
 Policy rollout requires an environment and `max_steps`. Forecast rollout also
 requires bindings for temporal inputs. Both decode seed observations and static features using the indexed view's
 fitted metadata. Fresh input with `input.layout: raw` uses the same projection.
-Numeric precision follows the stored dtype. A forecast reset requires recoverable
+Observation precision follows the stored dtype. Policy feedback uses the recorded
+command before feature normalization and rounding. A forecast reset requires recoverable
 values throughout its valid history. A policy reset requires concrete current and
 static inputs and can retain earlier masked observations in its model context. Both accept `rollout.seed` with
 `sequenceId` and `itemPosition`. As an alternative, policies accept a zero-based

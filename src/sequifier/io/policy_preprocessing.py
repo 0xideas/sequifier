@@ -393,7 +393,9 @@ def _mask_features(rows, features, fitted, layouts, *, masked):
             .otherwise(pl.col(key))
             .alias(key)
         )
-    return rows.with_columns(expressions)
+    rows = rows.with_columns(expressions)
+    fitted.validate_stored_reals(rows)
+    return rows
 
 
 def _encoded_observation(rows, name, layouts, transform):

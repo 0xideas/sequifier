@@ -1,5 +1,6 @@
 """Bounded local policy evaluation with independent seeds, adapters and RNG."""
 
+import math
 import signal
 import statistics
 import threading
@@ -12,6 +13,7 @@ from sequifier.diagnostics import InputError, mapping_diff
 from sequifier.io.actions import action_record, decode_action
 from sequifier.rl.collection import PolicyCursor, PolicyDecision, stream_seed
 from sequifier.rl.environment import adapter_identity, load_online_adapter
+from sequifier.rl.group_collection import grpo_score
 from sequifier.rl.history import history_batch
 from sequifier.rl.simulator_workers import SimulatorWorkers
 from sequifier.rl.window_storage import device_batch
@@ -57,45 +59,71 @@ def _deadline(seconds):
             )
 
 
-def _episode(seed, cursor, completed):
-    result = cursor.last_result
-    return {
-        "seed": seed,
-        "return": cursor.episode_return,
-        "length": cursor.episode_length,
-        "completed": completed,
-        "censored": not completed,
-        "success": result.success if result is not None and completed else None,
-    }
+class _EvaluationCursor(PolicyCursor):
+    """Keep GRPO rewards only for the lifetime of one bounded evaluation episode."""
 
-
-def _serial_episodes(actor, evaluation, adapter, episodes):
-    for index, seed in enumerate(evaluation.seeds):
-        cursor = PolicyCursor(
+    def __init__(self, actor, adapter, evaluation, seed, score_scale):
+        super().__init__(
             actor,
             adapter,
             evaluation.environment.units,
             stream_seed(seed, "evaluation-actions", 0),
+            batch_histories=adapter is None,
         )
-        completed = False
+        self.seed = seed
+        self.max_steps = evaluation.max_episode_steps
+        self.score_scale = score_scale
+        self.rewards = []
+        self.score = None
+
+    @property
+    def finished(self):
+        return self.ended or self.episode_length >= self.max_steps
+
+    def accept_step(self, decision, result):
+        step = super().accept_step(decision, result)
+        if self.score_scale is not None:
+            self.rewards.append(step.reward)
+            # Only score a full horizon or an environment boundary. A deadline
+            # can interrupt any earlier step, leaving just the partial diagnostics.
+            if self.finished:
+                self.episode_return = math.fsum(self.rewards)
+                self.score = grpo_score(r * self.score_scale for r in self.rewards)
+        return step
+
+    def finish(self):
+        result = self.last_result
+        completed = result is not None and result.terminated
+        episode = {
+            "seed": self.seed,
+            "return": self.episode_return,
+            "length": self.episode_length,
+            "completed": completed,
+            "censored": not completed,
+            "success": result.success if result is not None and completed else None,
+        }
+        score = self.episode_return if self.score_scale is None else self.score
+        self.close()
+        return episode, score
+
+
+def _serial_episodes(actor, evaluation, adapter, episodes, score_scale):
+    for index, seed in enumerate(evaluation.seeds):
+        cursor = _EvaluationCursor(actor, adapter, evaluation, seed, score_scale)
         try:
             cursor.reset(
                 adapter.reset(stream_seed(seed, "evaluation-reset", 0)),
                 f"evaluation-{index}",
             )
-            for _ in range(evaluation.max_episode_steps):
-                step = cursor.step(
+            while not cursor.finished:
+                cursor.step(
                     cursor.decide(
                         deterministic=evaluation.action_selection == "deterministic",
                         compute_entropy=False,
                     )
                 )
-                if cursor.ended:
-                    completed = step.terminated
-                    break
         finally:
-            episodes[index] = _episode(seed, cursor, completed)
-            cursor.close()
+            episodes[index] = cursor.finish()
 
 
 @torch.no_grad()
@@ -131,7 +159,7 @@ def _step_slots(actor, active, workers, deterministic, width):
         active[slot][1].accept_step(decision, workers.receive(slot))
 
 
-def _parallel_episodes(actor, evaluation, workers, episodes):
+def _parallel_episodes(actor, evaluation, workers, episodes, score_scale):
     # Slot ownership can change after any step. Seed streams and result ordering
     # belong to the requested episode index, independent of slot assignment.
     active = {}
@@ -140,12 +168,7 @@ def _parallel_episodes(actor, evaluation, workers, episodes):
 
     def finish(slot):
         index, cursor = active.pop(slot)
-        episodes[index] = _episode(
-            evaluation.seeds[index],
-            cursor,
-            cursor.last_result is not None and cursor.last_result.terminated,
-        )
-        cursor.close()
+        episodes[index] = cursor.finish()
 
     try:
         while active or next_index < len(evaluation.seeds):
@@ -155,13 +178,7 @@ def _parallel_episodes(actor, evaluation, workers, episodes):
                     continue
                 index = next_index
                 seed = evaluation.seeds[index]
-                cursor = PolicyCursor(
-                    actor,
-                    None,
-                    evaluation.environment.units,
-                    stream_seed(seed, "evaluation-actions", 0),
-                    batch_histories=True,
-                )
+                cursor = _EvaluationCursor(actor, None, evaluation, seed, score_scale)
                 active[slot] = (index, cursor)
                 next_index += 1
                 reset_seed = stream_seed(seed, "evaluation-reset", 0)
@@ -178,10 +195,7 @@ def _parallel_episodes(actor, evaluation, workers, episodes):
                 evaluation.parallel.inference_batch_size,
             )
             for slot, (_, cursor) in list(active.items()):
-                if (
-                    cursor.ended
-                    or cursor.episode_length >= evaluation.max_episode_steps
-                ):
+                if cursor.finished:
                     finish(slot)
     finally:
         for slot in list(active):
@@ -230,18 +244,19 @@ def evaluate_policy(
                     mode="evaluation",
                 )
                 cleanup.callback(workers.close)
-                _parallel_episodes(actor, evaluation, workers, records)
+                _parallel_episodes(actor, evaluation, workers, records, score_scale)
             else:
                 if expected_identity is not None:
                     adapter_identity(adapter, expected_identity)
-                _serial_episodes(actor, evaluation, adapter, records)
+                _serial_episodes(actor, evaluation, adapter, records, score_scale)
     except EvaluationTimeout:
         timed_out = True
     finally:
         for module, training in training_modes.items():
             module.training = training
         restore_rng_state(actor.device, saved_random)
-    episodes = [records[index] for index in sorted(records)]
+    ordered = [records[index] for index in sorted(records)]
+    episodes = [episode for episode, _ in ordered]
     completed = [episode for episode in episodes if episode["completed"]]
     returns = [episode["return"] for episode in completed]
     lengths = [episode["length"] for episode in completed]
@@ -266,15 +281,12 @@ def evaluate_policy(
     if successes and all(success is not None for success in successes):
         result["success_rate"] = statistics.fmean(successes)
     if evaluation.monitor.metric == "score_mean" or score_scale is not None:
-        if not timed_out and len(episodes) == len(evaluation.seeds):
-            score = statistics.fmean(episode["return"] for episode in episodes)
-            if score_scale is not None:
-                score *= score_scale
-                if not torch.isfinite(torch.tensor(score, dtype=torch.float32)):
-                    raise ValueError("GRPO evaluation score exceeds finite FP32 range")
-            result["score_mean"] = score
-        elif evaluation.monitor.metric == "score_mean":
-            raise ValueError("Evaluation requires every finite-horizon score")
+        # An interrupted seed set has diagnostics but no comparable horizon score.
+        result["score_mean"] = (
+            statistics.fmean(score for _, score in ordered)
+            if not timed_out and len(episodes) == len(evaluation.seeds)
+            else None
+        )
     result["selection_metric"] = evaluation.monitor.metric
     result["selection_value"] = result.get(evaluation.monitor.metric)
     result["selection_available"] = result["selection_value"] is not None

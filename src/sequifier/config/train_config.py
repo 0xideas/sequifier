@@ -418,10 +418,17 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             raise ValueError(
                 f"{phase.name}: the objective requires different prediction geometry from the shared model"
             )
-        if issubclass(stage_objective, BERTObjective) and learning.bert_spec is None:
-            raise ValueError(
-                f"{phase.name}: BERT training requires learning.objective masking settings"
-            )
+        if issubclass(stage_objective, BERTObjective):
+            bert = learning.bert_spec
+            if bert is None:
+                raise ValueError(
+                    f"{phase.name}: BERT training requires learning.objective masking settings"
+                )
+            if bert.masking_probability < 1 / context_length:
+                raise ValueError(
+                    f"{phase.name}: masking_probability={bert.masking_probability} "
+                    f"cannot mask even one position at context_length={context_length}"
+                )
         stage_objective.validate_window_view(context_length, settings.target_offset)
 
     for name, interface in model.interfaces.items():
@@ -1050,6 +1057,15 @@ def resolve_supervised_datasets(
                 if record.indexed is not None
                 else prepared_split_form(Path(path))
             )
+            if form == "indexed" and roles:
+                derived = set(part_metadata.indexed_derived_features).intersection(
+                    interface_spec.feature_selection.columns
+                )
+                if derived:
+                    raise InputError(
+                        f"{ref}: supervised phases require stored features. "
+                        f"Only policy phases derive {brief(sorted(derived))} from episodes."
+                    )
             # Indexed views derive their layout from the selected split below,
             # including when the view was reached through prepared metadata.
             if form != "indexed":
@@ -1127,22 +1143,12 @@ def resolve_supervised_datasets(
                 alignment.validate_decoder(
                     view, interface_spec.decoder.prediction_length, ref
                 )
-        prior_metadata, prior_storage = inputs_by_interface.setdefault(
+        _, prior_storage = inputs_by_interface.setdefault(
             interface_name, (first_metadata, storage)
         )
         if prior_storage.storage_layout != first_layout:
             raise ValueError(
                 f"Datasets sharing interface {interface_name!r} require compatible storage layouts"
-            )
-        if (
-            not first_metadata.normalize_real_columns
-            and prior_metadata is not first_metadata
-        ):
-            # Supervised datasets sharing a decoder also share its stored output statistics.
-            _assert_compatible(
-                _part_features(prior_metadata, interface_spec).signature(),
-                _part_features(first_metadata, interface_spec).signature(),
-                interface_name,
             )
 
         resolved_datasets[dataset_name] = ResolvedDatasetTrainingSpec(

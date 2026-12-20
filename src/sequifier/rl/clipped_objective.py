@@ -14,6 +14,16 @@ class ClippedPolicyObjective:
     clip_fraction: Tensor
 
 
+def matches_collection_scores(
+    log_probability: Tensor, old_log_probability: Tensor
+) -> bool:
+    """The initial ratio must be near one regardless of the joint score's magnitude."""
+    if log_probability.shape != old_log_probability.shape:
+        return False
+    log_ratio = log_probability - old_log_probability
+    return bool((log_ratio.abs() <= 1e-4).all())
+
+
 def clipped_policy_objective(log_probability, old_log_probability, advantages, epsilon):
     log_ratio = log_probability.float() - old_log_probability.float()
     ratio = log_ratio.exp()

@@ -28,8 +28,13 @@ from sequifier.integration.contexts import (
 )
 from sequifier.integration.controls import apply_training_directive
 from sequifier.model.parameter_catalog import ParameterCatalog
+from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.optimizers.optimizers import get_optimizer_class, get_scheduler_class
-from sequifier.optimizers.plan import CompositeOptimizer, route_optimizer_parameters
+from sequifier.optimizers.plan import (
+    CompositeOptimizer,
+    route_optimizer_parameters,
+    validate_optimizer_precision,
+)
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,7 @@ class OptimizationRuntime:
     gradient_policy: GradientPolicy
     optimizer_step: int = 0
     skip_next_scheduler_step: bool = False
+    prediction_scales: tuple[tuple[PredictionScales, str], ...] = ()
 
     @classmethod
     def create(
@@ -114,6 +120,7 @@ class OptimizationRuntime:
         parameters: Iterable[nn.Parameter] | list[dict[str, Any]],
         *,
         parameter_catalog: ParameterCatalog | None = None,
+        trainable_parameters: set[nn.Parameter] | None = None,
         accumulation_batches: int = 1,
         layer_type_dtypes: dict[str, str] | None = None,
         autocast_dtype: dtype | None = None,
@@ -134,7 +141,21 @@ class OptimizationRuntime:
             optimizer = optimizer_class(
                 parameters, lr=training.learning_rate, **spec.arguments
             )
+        validate_optimizer_precision(optimizer, trainable_parameters)
         scheduler = get_scheduler_class(training.scheduler.name)(optimizer, **arguments)
+        prediction_scales = ()
+        if parameter_catalog is not None and trainable_parameters is not None:
+            prediction_scales = tuple(
+                (scales, name)
+                for scales in parameter_catalog.model.modules()
+                if isinstance(scales, PredictionScales)
+                for name, parameter in scales.log_scales.items()
+                if parameter in trainable_parameters
+            )
+            # Supervised initialization and older checkpoints may supply a scale
+            # outside its bounds. Restore its gradient before the first forward.
+            for scales, name in prediction_scales:
+                scales.project_(name)
         # GradScaler cannot unscale FP16 optimizer gradients. Explicitly pre-cast
         # FP16 parameters use ordinary, unscaled backward/optimizer steps.
         has_fp16_parameters = any(
@@ -149,6 +170,7 @@ class OptimizationRuntime:
         return cls(
             optimizer=optimizer,
             scheduler=scheduler,
+            prediction_scales=prediction_scales,
             scaler=GradScaler(device=device.split(":")[0], enabled=use_scaler),
             scheduler_policy=SchedulerPolicy(training.scheduler_step_on),
             gradient_policy=GradientPolicy(
@@ -260,6 +282,9 @@ class OptimizationRuntime:
             self.scaler.update()
         overflow = has_gradients and not skip and not applied
         if applied:
+            for scales, name in self.prediction_scales:
+                if scales.log_scales[name].grad is not None:
+                    scales.project_(name)
             self.record_optimizer_step(
                 skip_scheduler=bool(directive and directive.skip_scheduler_step)
             )

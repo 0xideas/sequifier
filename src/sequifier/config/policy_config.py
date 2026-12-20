@@ -56,9 +56,16 @@ class ActionFieldConfig(PolicyConfigBase):
     inactive_value: DomainValue = 0.0
     atoms: dict[float, float] = Field(default_factory=dict)
 
+    def within_bounds(self, value: float) -> bool:
+        return (self.lower is None or value >= self.lower) and (
+            self.upper is None or value <= self.upper
+        )
+
     @model_validator(mode="after")
     def validate_distribution(self):
         if self.type == "real":
+            if self.active_when:
+                numeric_scalar(self.inactive_value, "inactive_value")
             if (
                 self.location_space == "latent"
                 and self.lower is None
@@ -107,11 +114,7 @@ class ActionFieldConfig(PolicyConfigBase):
             raise ValueError(
                 "atom probabilities must be positive and sum to less than one"
             )
-        if any(
-            (self.lower is not None and value < self.lower)
-            or (self.upper is not None and value > self.upper)
-            for value in self.atoms
-        ):
+        if any(not self.within_bounds(value) for value in self.atoms):
             raise ValueError("point masses must lie within the declared action domain")
         return self
 
@@ -236,6 +239,28 @@ class PolicyBinding(PolicyConfigBase):
     def validate_input_bindings(self):
         if any(not name for name in self.actions):
             raise ValueError("actions require nonempty target names")
+        for name, field in self.actions.items():
+            if (
+                field.active_when
+                and field.values
+                and field.inactive_value not in field.values
+            ):
+                raise ValueError(
+                    f"{name}: inactive categorical value must be executable"
+                )
+            for parent, labels in field.active_when.items():
+                if parent not in self.actions:
+                    raise ValueError(f"{name}: unknown active_when action {parent!r}")
+                source = self.actions[parent]
+                if source.type == "real":
+                    for label in labels:
+                        numeric_scalar(label, f"{name}.active_when.{parent}")
+                elif source.values and any(
+                    label not in source.values for label in labels
+                ):
+                    raise ValueError(
+                        f"{name}: activity condition uses an unknown category of {parent!r}"
+                    )
         for column, feedback in self.feedback.items():
             if feedback.action not in self.actions:
                 raise ValueError("feedback entries must reference declared actions")

@@ -63,6 +63,13 @@ class Readouts:
         ]
         return counts[0] if len(counts) == 1 else torch.stack(counts)
 
+    def has_labels(self, counts: Tensor, weights: dict[str, float]) -> bool:
+        """Only readouts with a positive-weight target contribute to training."""
+        return any(
+            count > 0 and any(weights.get(name, 1.0) > 0 for name in names)
+            for names, count in zip(self.groups, counts.flatten().tolist(), strict=True)
+        )
+
 
 def readouts_for(dataset):
     plan = getattr(dataset, "readouts", None)

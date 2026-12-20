@@ -214,12 +214,23 @@ An existing fitted vocabulary with fractional labels keeps those labels.
 For real features, Sequifier fits statistics and applies normalization in
 `Float64` before casting the result to the configured output dtype. This
 preserves small differences around a large mean, such as seconds between
-timestamps stored as numeric features.
+timestamps stored as numeric features. Preparation rejects non-finite real
+features after masking and conversion to the output dtype. If a value overflows
+in `Float16`, choose a wider dtype such as `Float32`.
+
+The next preprocessing run rebuilds feature datasets whose receipts predate
+this check. This includes prepared inference views. When using a random seed,
+regeneration can change the split assignment.
 
 With `metadata_config_path`, omitting `normalize_real_columns` retains the fitted
 setting. An explicit `true` or `false` overrides it while reusing the fitted
 statistics. This applies to materialized windows, indexed datasets, depth
 features and policy preparation. New fits default to `true`.
+
+Training and inference require the same normalization setting across data
+that shares a model interface. When normalization is enabled, the fitted
+statistics must also agree. When it is disabled, preprocessing still records
+the statistics so you can reuse them in a later preprocessing run.
 
 With `metadata_config_path`, files and folders can use a subset of the fitted
 features. Set `selected_columns` for temporal features and
@@ -352,6 +363,13 @@ Hidden categorical inputs use the mask token. Real inputs use zero in model
 units. Temporal images and depth slots are unavailable. Recorded incoming
 actions, their presence indicators and per-sequence labels remain available.
 BERT draws corruption spans only where a target is available.
+
+When reusing fitted action columns, `incomingActionPresent` takes precedence
+over placeholder values in the raw table. A reset (`0` or `false`) gets zero
+in model units for real actions and the mask token for categorical actions.
+This applies to both materialized windows and indexed data, even when
+`selected_columns` omits the flag. For repeated depth rows, use the same
+flag on every row of an item.
 
 All storage formats preserve the mask. Materialized CSV and Parquet windows
 store it as an `__observation_mask` row, and PT windows store a boolean tensor.
@@ -874,6 +892,10 @@ Use `action_columns` to map logical actions to recorded columns. Preparation
 preserves the mapped columns and saves the mapping for indexed prediction.
 For CSV, declaring the mapping here lets Sequifier read a text action like
 `001` using its original label type. A later mapping cannot restore lost zeros.
+When an incoming real action also serves as a forecast feature, preparation
+stores its executed value separately. Forecasts use the fitted transform and
+policy feedback uses the original command. A sequence manifest supplies its
+own action column mapping.
 
 Select `model_interface` for a multi-interface policy model. If the training
 dataset metadata is already available, you can use that JSON as the source.

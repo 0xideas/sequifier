@@ -10,7 +10,10 @@ from sequifier.rl.batching import (
     batches,
     optimize_groups,
 )
-from sequifier.rl.clipped_objective import clipped_policy_objective
+from sequifier.rl.clipped_objective import (
+    clipped_policy_objective,
+    matches_collection_scores,
+)
 from sequifier.rl.collection import stream_seed
 from sequifier.rl.distributions import action_generator
 
@@ -63,9 +66,9 @@ def validate_collection_scores(actor, value, buffer, batch_size):
         indices = range(start, min(start + batch_size, len(buffer)))
         with buffer.batch_scope(indices, actor.device) as batch:
             history, actions, old_logp, old_v, *_ = batch
-            # The ratio must start near one regardless of the joint score's magnitude.
-            log_ratio = actor.evaluate_actions(history, actions) - old_logp
-            if not (log_ratio.abs() <= 1e-4).all():
+            if not matches_collection_scores(
+                actor.evaluate_actions(history, actions), old_logp
+            ):
                 raise ValueError(
                     "PPO reconstructed action scores differ from collection"
                 )

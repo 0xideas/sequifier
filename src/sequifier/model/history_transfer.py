@@ -25,6 +25,7 @@ def _history_contract(config, interface_name):
     settings = execution.options
     static = interface.static_conditioning
     columns = interface.input_columns + (static.columns if static else [])
+    statistics = interface.active_statistics
     return {
         "backbone.architecture": execution.backbone.architecture,
         "layer_type_dtypes": settings.layer_type_dtypes,
@@ -68,9 +69,7 @@ def _history_contract(config, interface_name):
                 "id_maps": interface.id_maps.get(column),
                 "discretization_config": interface.discretization_config.get(column),
                 "categorical_hashing": interface.categorical_hashing.get(column),
-                "selected_columns_statistics": interface.selected_columns_statistics.get(
-                    column
-                ),
+                "selected_columns_statistics": statistics.get(column),
             }
             for column in columns
         },

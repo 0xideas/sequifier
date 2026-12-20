@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
+from torch.distributed.tensor import DTensor
 from torch.nn import functional as F
 
 from sequifier.io.actions import action_device
@@ -36,6 +37,13 @@ class PredictionScales(nn.Module):
     def log_bounds(self, name):
         spec = self.fields[name].scale
         return math.log(spec.min), math.log(spec.max)
+
+    @torch.no_grad()
+    def project_(self, name: str) -> None:
+        """Keep the parameter where the forward clamp admits inward gradients."""
+        parameter = self.log_scales[name]
+        local = parameter.to_local() if isinstance(parameter, DTensor) else parameter
+        local.clamp_(*self.log_bounds(name))
 
     def scale(self, name):
         if name not in self.fields:

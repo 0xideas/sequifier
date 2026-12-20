@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -11,6 +12,7 @@ from torch import nn
 from sequifier.config.optimizer_config import OptimizerPlan
 from sequifier.diagnostics import InputError, field_diff
 from sequifier.model.parameter_catalog import ParameterCatalog
+from sequifier.optimizers.ademamix import AdEMAMix
 from sequifier.optimizers.optimizers import get_optimizer_class
 
 
@@ -116,3 +118,64 @@ class CompositeOptimizer(torch.optim.Optimizer):
         for child, group in zip(self._children, self.param_groups):
             child.param_groups = [group]
             child.state = self.state
+
+
+# These optimizers add epsilon in parameter precision unless the step is
+# fused. Match implementations, since third-party optimizers can share names
+# with PyTorch optimizers while using FP32 internally.
+_PARAMETER_PRECISION_EPS = (
+    torch.optim.Adadelta,
+    torch.optim.Adagrad,
+    torch.optim.Adam,
+    torch.optim.AdamW,
+    torch.optim.Adamax,
+    torch.optim.NAdam,
+    torch.optim.RAdam,
+    torch.optim.RMSprop,
+    AdEMAMix,
+)
+
+
+def validate_optimizer_precision(
+    optimizer: torch.optim.Optimizer,
+    trainable: set[nn.Parameter] | None = None,
+) -> None:
+    """Prevent zero-gradient FP16 rows from receiving a 0/0 update."""
+    children = (
+        optimizer._children
+        if isinstance(optimizer, CompositeOptimizer)
+        else (optimizer,)
+    )
+    for child in children:
+        if not isinstance(child, _PARAMETER_PRECISION_EPS):
+            continue
+        for group in child.param_groups:
+            if not any(
+                p.dtype == torch.float16
+                and p.requires_grad
+                and (trainable is None or p in trainable)
+                for p in group["params"]
+            ):
+                continue
+            dtype = torch.float32 if group.get("fused") else torch.float16
+            eps = torch.tensor(group["eps"], dtype=dtype, device="cpu").item()
+            if isinstance(child, torch.optim.Adagrad) and eps == 0:
+                # Adagrad's accumulator never decreases. A positive starting
+                # value in parameter precision already prevents a zero divisor.
+                initial = torch.tensor(
+                    group["initial_accumulator_value"],
+                    dtype=torch.float16,
+                    device="cpu",
+                ).item()
+                if math.isfinite(initial) and initial > 0:
+                    continue
+            if not math.isfinite(eps) or eps <= 0:
+                name = type(child).__name__
+                if "group_id" in group:
+                    name += f" group {group['group_id']!r}"
+                raise ValueError(
+                    f"{name} with trainable float16 parameters requires a finite, "
+                    f"positive eps in {dtype}. Got eps={group['eps']!r}. "
+                    "Set optimizer.arguments.eps to a representable value "
+                    "(for example 1e-4) or use higher-precision parameters."
+                )

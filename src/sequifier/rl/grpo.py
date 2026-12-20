@@ -18,6 +18,7 @@ from sequifier.rl.environment import (
     load_online_adapter,
     require_group_start,
 )
+from sequifier.rl.group_collection import GroupCollectionError
 from sequifier.rl.grpo_collector import collect_groups
 from sequifier.rl.grpo_update import update_grpo
 from sequifier.rl.run_state import PhaseContext, PhaseSession, require_equal
@@ -32,6 +33,55 @@ def validate_grpo_adapter(adapter, phase, exact):
         from sequifier.rl.simulator_workers import require_parallel_group_start
 
         require_parallel_group_start(adapter)
+
+
+def _collection_failure(session, error, executed):
+    # A peer can fail while this rank is collecting, idle, or already finished.
+    # Only the interrupted collectors carry their local count on the exception.
+    if isinstance(error, GroupCollectionError):
+        executed = error.executed_actions
+        reason = error.reason
+    else:
+        reason = str(error)
+    if session.rounds.failure_reported:
+        reason = None  # The originating rank reports the underlying error.
+    reports = session.strategy.gather_objects((executed, reason))
+    failures = "; ".join(
+        f"rank {rank}: {message}"
+        for rank, (_, message) in enumerate(reports)
+        if message is not None
+    )
+    return GroupCollectionError(failures, sum(count for count, _ in reports))
+
+
+def _collect_iteration(
+    session, adapter, first_group, count, env_steps, restart_stream, *, workers, storage
+):
+    strategy = session.strategy
+    per_rank, tail = divmod(count, strategy.world_size)
+    owned = per_rank + int(strategy.rank < tail)
+    start = first_group + strategy.rank * per_rank + min(strategy.rank, tail)
+    buffer, executed = None, 0
+    try:
+        with session.rounds.scope():
+            if owned:
+                buffer, executed = collect_groups(
+                    session.context,
+                    adapter,
+                    start,
+                    owned,
+                    session.transaction,
+                    env_steps,
+                    restart_stream,
+                    workers=workers,
+                    storage=storage,
+                )
+    except Exception as error:
+        if strategy.world_size == 1:
+            raise
+        # All ranks must finish the inference failure exchange before counting.
+        raise _collection_failure(session, error, executed) from error
+    return buffer, int(strategy.sum(executed))
 
 
 def _rollout_diagnostics(context, buffer):
@@ -144,26 +194,16 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     > phase.budget.max_env_steps
                 ):
                     raise ValueError("complete GRPO groups exceed max_env_steps")
-                per_rank, tail = divmod(count, strategy.world_size)
-                owned = per_rank + int(strategy.rank < tail)
-                start = groups + strategy.rank * per_rank + min(strategy.rank, tail)
-                with session.rounds.scope():
-                    buffer, executed = (
-                        collect_groups(
-                            context,
-                            adapter,
-                            start,
-                            owned,
-                            session.transaction,
-                            env_steps,
-                            restart_stream,
-                            workers=workers,
-                            storage=storage,
-                        )
-                        if owned
-                        else (None, 0)
-                    )
-                executed = int(strategy.sum(executed))
+                buffer, executed = _collect_iteration(
+                    session,
+                    adapter,
+                    groups,
+                    count,
+                    env_steps,
+                    restart_stream,
+                    workers=workers,
+                    storage=storage,
+                )
                 collection_seconds = perf_counter() - collection_start
                 update_start = perf_counter()
                 if sequences is not None:

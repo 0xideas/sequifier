@@ -123,19 +123,11 @@ class ActionExecutionPlan:
                 support = tuple(
                     decoder_indices[i] for i in actor.action_decoder_ids(name)
                 )
-                if spec.active_when and spec.inactive_value not in spec.values:
-                    raise ValueError(
-                        f"{name}: inactive categorical value must be executable"
-                    )
 
             activity = {}
             for predecessor, labels in spec.active_when.items():
                 parent = actions[predecessor]
                 if parent.type == "categorical":
-                    if any(label not in parent.values for label in labels):
-                        raise ValueError(
-                            f"{name}: activity condition uses an unknown category"
-                        )
                     labels = [parent.values.index(label) for label in labels]
                 activity[predecessor] = tuple(labels)
             self.fields[name] = ActionField(

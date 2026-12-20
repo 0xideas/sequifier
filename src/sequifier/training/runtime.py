@@ -334,6 +334,7 @@ class PhaseTrainabilityPlan:
     """Phase-owned update masks expressed as stable parameter catalog IDs."""
 
     parameter_ids_by_dataset: dict[str, frozenset[str]]
+    trainable_ids: frozenset[str]
 
     @classmethod
     @beartype
@@ -356,6 +357,7 @@ class PhaseTrainabilityPlan:
         eligible = set().union(*(by_dataset[name] for name in active))
         default = phase.trainability.policy("model").frozen_ids(catalog, eligible)
         masks = {}
+        trainable = set()
         for name, candidates in by_dataset.items():
             frozen = frozenset()
             if name in active:
@@ -365,12 +367,16 @@ class PhaseTrainabilityPlan:
                     if override and "model" in override.roles
                     else default & candidates
                 )
-                if not any(
-                    catalog.parameter(key).requires_grad for key in candidates - frozen
-                ):
+                selected = {
+                    key
+                    for key in candidates - frozen
+                    if catalog.parameter(key).requires_grad
+                }
+                if not selected:
                     raise ValueError(f"Dataset {name!r} leaves no trainable parameters")
+                trainable.update(selected)
             masks[name] = frozen
-        return cls(masks)
+        return cls(masks, frozenset(trainable))
 
     @beartype
     def bind(self, catalog: ParameterCatalog) -> dict[str, frozenset[int]]:

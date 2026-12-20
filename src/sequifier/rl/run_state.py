@@ -333,10 +333,7 @@ class PhaseSession:
                 )
         self._frozen_versions = versions
 
-    @torch.no_grad()
     def _project_action_scales(self, *, initial=False):
-        # Beyond a bound the forward clamp has zero gradient, even for an
-        # update that would move the scale back into range.
         actor = self.context.actor
         route = actor.network.resolve_interface(actor.interface_name)
         scales = route.prediction_scales
@@ -348,9 +345,7 @@ class PhaseSession:
                 continue
             if not initial and parameter.grad is None:
                 continue
-            if isinstance(parameter, DTensor):
-                parameter = parameter.to_local()
-            parameter.clamp_(*scales.log_bounds(name))
+            scales.project_(name)
 
     def step(self, *, loss_checks=()):
         # Read all pending device checks together before mutating any network.

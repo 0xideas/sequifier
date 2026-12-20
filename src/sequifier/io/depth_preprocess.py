@@ -43,6 +43,7 @@ from sequifier.io.pt_payload import (
 )
 from sequifier.io.sample_order import curriculum_columns
 from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
+from sequifier.trajectory.row_layout import ACTION_METADATA
 
 
 @dataclass
@@ -557,7 +558,9 @@ class DepthFitPlan:
                     if name in self.layout.columns
                     else [rows[0][1][name]]
                 )
-                if name in self.policy.actions and values[0] is None:
+                if name in self.policy.actions and (
+                    values[0] is None or item.rows[0].get(INCOMING_ACTION_PRESENT) == 0
+                ):
                     continue
                 frame = pl.DataFrame({name: values}, schema={name: self.schema[name]})
                 if name in self.rules.cardinality:
@@ -620,9 +623,14 @@ class DepthItemEncoder:
             data = data.with_columns(pl.lit(hidden).alias(self.policy.mask_column))
         if self.features.action_columns:
             row = item.rows[0]
+            flag = INCOMING_ACTION_PRESENT
+            if flag in row and any(child[flag] != row[flag] for child in item.rows[1:]):
+                raise ValueError(
+                    f"{flag}: values disagree for outer item {(item.sequence_id, item.position)}"
+                )
             data = data.with_columns(
                 pl.lit(row[name]).alias(name)
-                for name in (*self.features.action_columns, INCOMING_ACTION_PRESENT)
+                for name in (*self.features.action_columns, flag)
                 if name in row and name not in data.columns
             )
         data = self.features.transform(
@@ -639,6 +647,8 @@ class DepthItemEncoder:
         values = {}
         if INCOMING_ACTION_PRESENT in data.columns:
             values[INCOMING_ACTION_PRESENT] = data[INCOMING_ACTION_PRESENT][0]
+        if self.features.executed_actions:
+            values[ACTION_METADATA] = data[ACTION_METADATA][0]
         for column in self.features.data_columns:
             if column in self.shallow:
                 values[column] = data[column][0]
@@ -682,10 +692,8 @@ class DepthItemEncoder:
                 )
             sample_position = curriculum
             mask[0, time] = torch.from_numpy(valid)
-            for column, value in values.items():
-                tensors[column][0, time] = torch.as_tensor(
-                    value, dtype=tensors[column].dtype
-                )
+            for column, tensor in tensors.items():
+                tensor[0, time] = torch.as_tensor(values[column], dtype=tensor.dtype)
         batch = StoredTensorBatch(
             tensors,
             torch.tensor([sid]),
@@ -814,6 +822,8 @@ def _encoded_sequence(encoder, passthrough, items):
                 raise ValueError(
                     f"{column}: passthrough values disagree for outer item {(item.sequence_id, item.position)}"
                 )
+            if column == ACTION_METADATA and column in record:
+                value = {**(value or {}), **record[column]}
             record[column] = value
         if curriculum is not None:
             record.update(
@@ -887,7 +897,7 @@ def preprocess_depth(owner, selected_columns):
         layout.position_column,
         config.mask_column,
         *configured_curriculum_columns,
-        *config.indexed_passthrough,
+        *owner.auxiliary_columns,
     }
     columns = [c for c in selected_columns or [] if c not in reserved_columns]
     scratch_root = Path(config.project_root) / "data" / owner.target_dir
@@ -930,7 +940,7 @@ def preprocess_depth(owner, selected_columns):
                     *([config.mask_column] if config.mask_column is not None else []),
                     *configured_curriculum_columns,
                     *columns,
-                    *config.indexed_passthrough,
+                    *owner.auxiliary_columns,
                 ]
             )
         )

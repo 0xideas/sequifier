@@ -122,13 +122,12 @@ class InferenceRounds:
         self.failure_reported = False
         try:
             yield
+            if self.active:
+                self.submit(None, None, (), {})
         except Exception as error:
             if self.active and not self.failure_reported:
                 self.strategy.gather_objects(_RankFailure(str(error)))
             raise
-        else:
-            if self.active:
-                self.submit(None, None, (), {})
         finally:
             self.active = False
 

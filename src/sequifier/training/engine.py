@@ -467,6 +467,7 @@ class TrainingEngine:
                     state.selection = HandoffCandidate()
                 state.stopping_state = {}
                 state.last_validation_metric = None
+                state.phase_has_labels = False
             phase_stopping = StoppingState(**state.stopping_state)
             phase_stop = phase_stopping.triggered
             datasets = (
@@ -628,12 +629,16 @@ class TrainingEngine:
                                     )
                                 )
                         backward_loss = loss.backward_loss
-                        if phase.accumulation_batches > 1 and prepared_update is None:
-                            count = (
-                                loss.global_count
-                                if loss.global_count is not None
-                                else loss.accounting_count
+                        count = (
+                            loss.global_count
+                            if loss.global_count is not None
+                            else loss.accounting_count
+                        )
+                        if not state.phase_has_labels:
+                            state.phase_has_labels = readouts_for(dataset).has_labels(
+                                count, dataset.learning.loss_weights or {}
                             )
+                        if phase.accumulation_batches > 1 and prepared_update is None:
                             backward_loss = backward_loss * weights.weight(
                                 int(count.item()), run.optimization.optimizer
                             )
@@ -831,6 +836,11 @@ class TrainingEngine:
 
         def commit_phase(transition, outcome):
             nonlocal committing, boundary
+            if not state.phase_has_labels:
+                raise RuntimeError(
+                    f"{transition.phase.name}: no valid labels were scored for any "
+                    "positive-weight target during supervised training"
+                )
             committing = True
             commit = self._stage_phase(
                 run,

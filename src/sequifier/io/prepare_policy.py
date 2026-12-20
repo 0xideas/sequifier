@@ -593,6 +593,7 @@ def _depth_projection(resolved, layouts, policy, config):
         *manifest.get("action_columns", {}).values(),
         *resolved.declaration.action_columns.values(),
         manifest.get("mask_column"),
+        INCOMING_ACTION_PRESENT,
         ACTION_METADATA,
         *policy.observation_columns,
         *policy.static_columns,

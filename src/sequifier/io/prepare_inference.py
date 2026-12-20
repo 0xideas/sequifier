@@ -16,14 +16,20 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
+from sequifier.helpers import is_float_dtype_name
 from sequifier.io.action_record import RecordedActions
-from sequifier.io.feature_fitting import action_label_types, csv_label_schema
+from sequifier.io.feature_fitting import (
+    action_label_types,
+    csv_label_schema,
+    preserve_executed_actions,
+)
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
     is_indexed_view,
 )
 from sequifier.io.media_preparation import MediaBinding
+from sequifier.trajectory.row_layout import ACTION_METADATA
 
 
 def is_sequence_input(path, read_format):
@@ -255,6 +261,9 @@ def _prepare_inference(
         optional = set(columns.values())
     else:
         optional = {recorded.get(name, name) for name in actions or ()}
+    # A manifest can put a known action in a different physical column. Keep
+    # commands without a model transform in their original representation.
+    optional.update(set(recorded.values()) - metadata.column_data_types.keys())
     # Bind arrival roles once, even when values use the ordinary feature transform.
     bound = recorded or RecordedActions.fitted_columns(metadata, aliases)
     arrival_columns = set(bound.values()) | (optional - required_columns)
@@ -270,6 +279,8 @@ def _prepare_inference(
             )
     passthrough = set(passthrough_columns) | ((optional & available) - required_columns)
     passthrough.update(aliases.values())
+    if recorded and ACTION_METADATA in available:
+        passthrough.add(ACTION_METADATA)
     if conflicts := passthrough & required_columns:
         raise InputError(
             f"Raw auxiliary columns also used as model inputs: {brief(sorted(conflicts))}"
@@ -288,6 +299,14 @@ def _prepare_inference(
         .lower()
         .startswith(("date", "datetime"))
     ]
+    # Forecasts need transformed features, while policy feedback needs the
+    # exact command. Sidecar keys follow the producer even after a remapping.
+    executed_actions = {
+        name: column
+        for name, column in bound.items()
+        if column in temporal_columns
+        and is_float_dtype_name(metadata.column_data_types[column])
+    }
     if manifest is not None:
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
@@ -342,6 +361,7 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
+            executed_actions=executed_actions,
             recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
             transient=transient,
@@ -410,7 +430,9 @@ def _prepare_inference(
         preprocessor = Preprocessor(options, input_files=files)
         preprocessor.arrivals = arrivals
         preprocessor.arrival_manifest = recorded_manifest
-        preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
+        preprocessor.prepare_prediction(
+            writer, sequence_provenance, metadata, executed_actions=executed_actions
+        )
     return writer.prediction_view()
 
 
@@ -481,6 +503,7 @@ def _prepare_structured_rollout(
     inline_media,
     *,
     static_columns,
+    executed_actions,
     recorded_manifest=None,
     sequence_provenance=None,
     transient=False,
@@ -530,7 +553,8 @@ def _prepare_structured_rollout(
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
         static = source.select("sequenceId", *required_static).collect()
         static = select_static_rows(static, table.ranges)
-        static, _ = _encode_recorded_features(static, static_columns, metadata)
+        static, fitted = _encode_recorded_features(static, static_columns, metadata)
+        fitted.validate_stored_reals(static)
     actions = set((sequence_provenance or {}).get("action_columns", {}).values())
     actions.update(metadata.arrival_action_columns)
     actions.update(metadata.mask_exempt_columns)
@@ -541,6 +565,7 @@ def _prepare_structured_rollout(
             writer.add_static(static)
         for sequence in table.ranges:
             rows = projection.apply(table.load(sequence)).select(selected)
+            rows = preserve_executed_actions(rows, executed_actions)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
             if actions:
                 from sequifier.special_tokens import SPECIAL_TOKEN_IDS

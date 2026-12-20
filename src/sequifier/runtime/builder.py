@@ -34,7 +34,7 @@ from sequifier.model.parameter_catalog import (
     semantic_optimizer_groups,
 )
 from sequifier.runtime.context import ExecutionEnvironment, RunContext
-from sequifier.runtime.plan import RunIdentity
+from sequifier.runtime.plan import RunIdentity, continuation_groups
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.random_state import RandomStateManager
 from sequifier.training.checkpoint_service import CheckpointRestorer, CheckpointService
@@ -422,6 +422,17 @@ class RunBuilder:
 
         datasets = dataset_factory(active_phase)
         parameters: Any = tuple(strategy.prepare_optimizer_parameters(network))
+        # A supervised optimizer can own inactive interfaces. Only parameters
+        # updated during its lifetime need to satisfy its precision requirements.
+        trainable_by_phase = {}
+        for _, group in continuation_groups(plan.phases):
+            trainable = {
+                catalog.parameter(key)
+                for phase in group
+                for key in freezing_plans[phase.index].trainable_ids
+            }
+            for phase in group:
+                trainable_by_phase[phase.index] = trainable
 
         def optimization_factory(
             phase: CompiledSupervisedPhase, *, available=parameters
@@ -439,6 +450,7 @@ class RunBuilder:
                 str(execution.device),
                 selected_parameters,
                 parameter_catalog=catalog,
+                trainable_parameters=trainable_by_phase[phase.index],
                 accumulation_batches=phase.accumulation_batches,
                 layer_type_dtypes=config.execution.options.layer_type_dtypes,
                 autocast_dtype=precision.autocast_dtype,

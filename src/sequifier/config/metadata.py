@@ -146,8 +146,14 @@ class FeatureMetadata(FeatureTransforms):
     def feature_values(self):
         return {key: getattr(self, key) for key in FeatureMetadata.model_fields}
 
+    @property
+    def active_statistics(self):
+        """Return the statistics used by the current feature transform."""
+        return self.selected_columns_statistics if self.normalize_real_columns else {}
+
     def signature(self):
         values = self.feature_values()
+        values["selected_columns_statistics"] = self.active_statistics
         # JSON dataset snapshots spell numeric labels as strings.
         values["id_maps"] = {
             name: {str(label): code for label, code in mapping.items()}

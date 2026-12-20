@@ -534,6 +534,59 @@ class _FolderFit:
     cutoff_counts: list[int] | None
 
 
+@dataclass(frozen=True)
+class _FolderReader:
+    """Apply the same projection and fitted transforms in every folder worker."""
+
+    config: PreprocessorModel
+    features: FittedColumns
+    selected_columns: list[str] | None
+    auxiliary_columns: list[str]
+    recorded_inputs: set[str]
+    csv_schema: dict
+    cutoff: CutoffSplit | None
+    normalize: bool
+    cardinality: dict
+
+    def read(self, paths, *, sort_rows):
+        config = self.config
+        expected = [*self.features.data_columns, *self.auxiliary_columns]
+        remaining = config.max_rows
+        for path in paths:
+            if remaining is not None and remaining <= 0:
+                break
+            data = _load_and_preprocess_data(
+                path,
+                config.read_format,
+                self.selected_columns,
+                remaining,
+                config.mask_column,
+                config.curriculum_column,
+                sort_rows=sort_rows,
+                cutoff=self.cutoff,
+                passthrough=self.auxiliary_columns,
+                nullable_actions=self.recorded_inputs,
+                csv_schema=self.csv_schema,
+            )
+            if remaining is not None:
+                remaining -= data.height
+            columns = _get_data_columns(data, config.mask_column)
+            if set(columns) != set(expected):
+                raise InputError(
+                    f"Schema mismatch in file {path!r}. {field_diff(expected, columns)}"
+                )
+            data = self.features.transform(
+                data,
+                self.normalize,
+                self.cardinality,
+                config.mask_column,
+                input_types=config.column_data_types,
+                incoming_actions=self.recorded_inputs,
+                retain_mask=True,
+            )
+            yield path, data
+
+
 def _spans_files(summaries: dict[int, list[int]]) -> bool:
     return any(summary[3] > 1 for summary in summaries.values())
 
@@ -649,6 +702,7 @@ class Preprocessor:
         self.sequence_manifest_path = None
         self.arrivals: pl.LazyFrame | None = None
         self.arrival_manifest: dict | None = None
+        self.executed_actions: dict[str, str] = {}
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
@@ -665,7 +719,7 @@ class Preprocessor:
         path = Path(self.config.project_root) / self.config.metadata_config_path
         return load_dataset_metadata(str(path))
 
-    def prepare_prediction(self, writer, provenance, metadata):
+    def prepare_prediction(self, writer, provenance, metadata, *, executed_actions):
         from sequifier.io.preprocessing_output import IndexedOutput
 
         frozen = metadata.model_dump()
@@ -684,6 +738,7 @@ class Preprocessor:
             temporal
         ).model_dump()
         self.sequence_table_provenance = provenance
+        self.executed_actions = executed_actions
         self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
@@ -888,7 +943,8 @@ class Preprocessor:
             ),
         }
 
-    def _read_sequence_identities(self):
+    def _read_table_metadata(self):
+        """Read episode identities and locate optional action-presence flags."""
         from sequifier.io.sequence import episode_identity
         from sequifier.io.values import domain_scalar
 
@@ -896,15 +952,17 @@ class Preprocessor:
         files = self.raw_table_files()
         reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
         sources = []
+        presence_flags = []
         for file in files:
             scan = self.arrivals if self.arrivals is not None else reader(file)
             schema = scan.collect_schema()
+            presence_flags.append(INCOMING_ACTION_PRESENT in schema)
             fields = [name for name in ("sequenceName", "groupId") if name in schema]
             if fields and config.read_format == "csv":
                 scan = pl.scan_csv(file, infer_schema_length=None)
             sources.append((scan, fields))
         if not any(fields for _, fields in sources):
-            return
+            return presence_flags
         for scan, fields in sources:
             for row in (
                 scan.select("sequenceId", *fields)
@@ -930,6 +988,25 @@ class Preprocessor:
         for key, (label, group) in self.sequence_identities.items():
             if label is None:
                 self.sequence_identities[key] = (episode_identity(key), group)
+        return presence_flags
+
+    def _auxiliary_columns(self, presence_flags):
+        """Read the reset flag alongside fitted actions even if it is not a feature."""
+        columns = list(self.config.indexed_passthrough)
+        if self._frozen_metadata is None or not any(presence_flags):
+            return columns
+        features = self.config.selected_columns
+        if features is None:
+            features = self._frozen_metadata["column_data_types"]
+        retained = {*features, *columns}
+        actions = self.arrival_actions or self.recorded_inputs
+        if INCOMING_ACTION_PRESENT not in retained and actions & retained:
+            if not all(presence_flags):
+                raise InputError(
+                    f"{INCOMING_ACTION_PRESENT} must occur in every input file or none"
+                )
+            columns.append(INCOMING_ACTION_PRESENT)
+        return columns
 
     def _sequence_assignments(self, lengths):
         groups = {
@@ -991,12 +1068,13 @@ class Preprocessor:
             self.output.bind_media_paths(self.image_manifest)
         self._setup_directories()
 
-        self._read_sequence_identities()
+        presence_flags = self._read_table_metadata()
+        self.auxiliary_columns = self._auxiliary_columns(presence_flags)
         selected_columns = config.selected_columns
         if (
             self.sequence_identities
             or config.time_alignment_column is not None
-            or config.indexed_passthrough
+            or self.auxiliary_columns
         ):
             if selected_columns is None:
                 source_file = self.raw_table_files()[0]
@@ -1015,7 +1093,7 @@ class Preprocessor:
                         "groupId",
                         config.time_alignment_column,
                         config.mask_column,
-                        *config.indexed_passthrough,
+                        *self.auxiliary_columns,
                     }
                 ]
             else:
@@ -1135,11 +1213,11 @@ class Preprocessor:
             cutoff=self.window_plan.cutoff,
             nullable_actions=actions,
             projection=self.arrivals,
-            passthrough=config.indexed_passthrough,
+            passthrough=self.auxiliary_columns,
             csv_schema=self.csv_schema,
         )
-        extra = data.select(config.indexed_passthrough)
-        data = data.drop(config.indexed_passthrough)
+        extra = data.select(self.auxiliary_columns)
+        data = data.drop(self.auxiliary_columns)
         if self._static_source is not None:
             self._select_static_sequences(data["sequenceId"].unique().to_list())
         self.has_sample_positions = bool(curriculum_storage_columns(data.columns))
@@ -1154,18 +1232,14 @@ class Preprocessor:
         if config.split_method == "between_sequence":
             lengths = dict(data.group_by("sequenceId").agg(pl.len()).iter_rows())
             sequence_split_assignments = self._sequence_assignments(lengths)
-        data = cast_input_columns(
-            data,
-            data_columns,
-            configured_col_types,
-            self.discretization,
-            label_types=(self._frozen_metadata or {}).get("categorical_label_types"),
-        )
         if cutoff := self.window_plan.cutoff:
             self.window_plan.validate_training_share(cutoff.counts(data))
         if self._frozen_metadata is not None:
             fitted = self._frozen_temporal_features(data_columns=data_columns)
         else:
+            data = cast_input_columns(
+                data, data_columns, configured_col_types, self.discretization
+            )
             precomputed_id_maps = self.temporal_maps
             validate_cardinality_columns(
                 self.cardinality_config, data_columns, precomputed_id_maps
@@ -1217,6 +1291,9 @@ class Preprocessor:
             self.normalize_real_columns,
             self.cardinality_config,
             config.mask_column,
+            input_types=(
+                configured_col_types if self._frozen_metadata is not None else None
+            ),
             incoming_actions=actions,
             retain_mask=True,
         )
@@ -1303,24 +1380,35 @@ class Preprocessor:
         if self._static_source is not None:
             self._select_static_sequences(fit.sequence_summaries)
         self._export_metadata(fit.features)
+        reader = _FolderReader(
+            config=config,
+            features=fit.features,
+            selected_columns=selected_columns,
+            auxiliary_columns=self.auxiliary_columns,
+            recorded_inputs=self.recorded_inputs,
+            csv_schema=self.csv_schema,
+            cutoff=self.window_plan.cutoff,
+            normalize=self.normalize_real_columns,
+            cardinality=self.cardinality_config,
+        )
         if _spans_files(fit.sequence_summaries):
             logger.warning(
                 "Sequences span multiple input files; processing the folder as "
                 "one logical dataset to preserve sequence boundaries."
             )
             self._process_fragmented_folder(
-                fit, selected_columns, sequence_split_assignments
+                fit.files, reader, sequence_split_assignments
             )
         elif self.output.indexed:
-            for path, data in self._encoded_folder_files(fit, selected_columns):
+            for path, data in reader.read(fit.files, sort_rows=False):
                 self.output.write_sequences(
                     _validate_sequence_coordinates(data, path),
                     sequence_split_assignments,
                 )
         else:
             self._process_batches_multiple_files(
-                fit,
-                selected_columns,
+                fit.files,
+                reader,
                 self.output.worker_plan(sequence_split_assignments),
             )
 
@@ -1496,18 +1584,15 @@ class Preprocessor:
             raise InputError(
                 f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
-        actions = set()
-        if self.output.indexed:
-            retained = data_columns + self.config.indexed_passthrough
-            actions = (self.arrival_actions or self.recorded_inputs).intersection(
-                retained
-            )
+        retained = data_columns + self.config.indexed_passthrough
+        actions = (self.arrival_actions or self.recorded_inputs).intersection(retained)
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
             action_columns=actions,
+            executed_actions=self.executed_actions,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         self.cardinality_config = {
@@ -1704,51 +1789,15 @@ class Preprocessor:
             for i in range(n_splits)
         ]
 
-    def _encoded_folder_files(self, fit, selected_columns):
-        rows_read = 0
-
-        for path in fit.files:
-            remaining_rows = (
-                None
-                if self.config.max_rows is None
-                else self.config.max_rows - rows_read
-            )
-            if remaining_rows is not None and remaining_rows <= 0:
-                break
-            data = _load_and_preprocess_data(
-                path,
-                self.config.read_format,
-                selected_columns,
-                remaining_rows,
-                self.config.mask_column,
-                self.config.curriculum_column,
-                False,
-                self.window_plan.cutoff,
-                passthrough=self.config.indexed_passthrough,
-                nullable_actions=self.recorded_inputs,
-                csv_schema=self.csv_schema,
-            )
-            data = _transform_folder_data(
-                self.config,
-                fit.features,
-                data,
-                self.normalize_real_columns,
-                self.cardinality_config,
-                path,
-                self.recorded_inputs,
-            )
-            rows_read += data.height
-            yield path, data
-
     @beartype
     def _process_fragmented_folder(
         self,
-        fit: _FolderFit,
-        selected_columns: Optional[list[str]],
+        files: list[str],
+        reader: _FolderReader,
         sequence_split_assignments: Optional[dict[int, int]],
     ) -> None:
         """Process cross-file fragments through bounded disk-backed hash buckets."""
-        total_input_bytes = sum(os.path.getsize(path) for path in fit.files)
+        total_input_bytes = sum(os.path.getsize(path) for path in files)
         target_bucket_bytes = 256 * 1024 * 1024
         bucket_count = min(
             4096,
@@ -1762,9 +1811,7 @@ class Preprocessor:
         )
         bucket_files: dict[int, list] = {}
         remaining = MAX_WINDOW_BUFFER_BYTES
-        for file_index, (_, data) in enumerate(
-            self._encoded_folder_files(fit, selected_columns)
-        ):
+        for file_index, (_, data) in enumerate(reader.read(files, sort_rows=False)):
             data = data.with_columns(
                 (
                     pl.col("sequenceId").hash(seed=self.config.seed % (2**64))
@@ -1817,8 +1864,8 @@ class Preprocessor:
     @beartype
     def _process_batches_multiple_files(
         self,
-        fit: _FolderFit,
-        selected_columns: Optional[list[str]],
+        file_paths: list[str],
+        reader: _FolderReader,
         plan: WindowWritePlan,
     ) -> None:
         """Dispatch folder preprocessing by file or by process shard."""
@@ -1834,15 +1881,9 @@ class Preprocessor:
         process_files = partial(
             _process_batches_multiple_files_inner,
             plan,
-            fit.features,
-            selected_columns,
-            self.normalize_real_columns,
-            self.cardinality_config,
+            reader,
             self.num_workers if process_by_file else 1,
-            self.csv_schema,
-            self.recorded_inputs,
         )
-        file_paths = fit.files
         if process_by_file:
             results = [process_files(0, file_paths)]
         else:
@@ -2407,37 +2448,8 @@ def _invalid_value_counts(label, path, counts):
     return f"{label} in {path} (total: {sum(affected.values())}). Counts by column: {examples}"
 
 
-def _transform_folder_data(
-    config, features, data, normalize, cardinality, path, recorded_inputs
-):
-    columns = _get_data_columns(data, config.mask_column)
-    expected = [*features.data_columns, *config.indexed_passthrough]
-    if set(columns) != set(expected):
-        raise InputError(
-            f"Schema mismatch in file {path!r}. {field_diff(expected, columns)}"
-        )
-    return features.transform(
-        data,
-        normalize,
-        cardinality,
-        config.mask_column,
-        input_types=config.column_data_types,
-        incoming_actions=recorded_inputs,
-        retain_mask=True,
-    )
-
-
 def _process_batches_multiple_files_inner(
-    plan,
-    features,
-    selected_columns,
-    normalize,
-    cardinality,
-    num_workers,
-    csv_schema,
-    recorded_inputs,
-    process_id,
-    file_paths,
+    plan, reader, num_workers, process_id, file_paths
 ):
     """Apply the fitted transform and write each file in this worker's shard."""
     config = plan.config
@@ -2445,32 +2457,13 @@ def _process_batches_multiple_files_inner(
     if not file_paths:
         raise ValueError("No files found to process.")
     pad_width = len(str(len(file_paths) - 1))
-    rows_read = 0
     with (
         _create_preprocess_pool(num_workers) if num_workers > 1 else nullcontext()
     ) as pool:
-        for index, path in enumerate(file_paths):
-            remaining = None if config.max_rows is None else config.max_rows - rows_read
-            if remaining is not None and remaining <= 0:
-                break
+        for index, (_, data) in enumerate(reader.read(file_paths, sort_rows=True)):
             file_index = str(index).zfill(pad_width)
             name = f"{plan.name}-{process_id}-{file_index}"
             file_plan = plan.named(name)
-            data = _load_and_preprocess_data(
-                path,
-                config.read_format,
-                selected_columns,
-                remaining,
-                config.mask_column,
-                config.curriculum_column,
-                cutoff=plan.windows.cutoff,
-                nullable_actions=recorded_inputs,
-                csv_schema=csv_schema,
-            )
-            rows_read += data.height
-            data = _transform_folder_data(
-                config, features, data, normalize, cardinality, path, recorded_inputs
-            )
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:
                 paths = file_plan.intermediate_paths

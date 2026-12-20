@@ -3,7 +3,10 @@
 import torch
 
 from sequifier.rl.batching import MetricTotals, RolloutPartition, optimize_groups
-from sequifier.rl.clipped_objective import clipped_policy_objective
+from sequifier.rl.clipped_objective import (
+    clipped_policy_objective,
+    matches_collection_scores,
+)
 from sequifier.rl.grpo_buffer import GRPOTrajectory, SealedGroupBuffer
 
 
@@ -32,11 +35,8 @@ def grpo_objective(
 def validate_old_scores(actor, buffer, chunk_size):
     for trajectory in buffer.trajectories:
         for inputs, actions, old, _ in trajectory.batches(actor, chunk_size):
-            if not torch.allclose(
-                actor.evaluate_actions(inputs, actions).float(),
-                old,
-                atol=1e-5,
-                rtol=1e-4,
+            if not matches_collection_scores(
+                actor.evaluate_actions(inputs, actions), old
             ):
                 raise ValueError(
                     "GRPO reconstructed old-policy scores differ before first update"

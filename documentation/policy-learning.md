@@ -79,8 +79,13 @@ See [continuation rules](configs/train.md#optimization-across-phases) for
 Sequence sources accept CSV or Parquet observation rows, a sequence
 manifest, or a prepared split. Both supervised and policy phases can use the split
 manifests from any `prepare_policy` output layout or from supervised preprocessing
-with `storage: indexed` and `output_path`. Declare the observation and static column names
-under `source.columns` when importing a table without a model. Each sequence
+with `storage: indexed` and `output_path`. Supervised phases require stored
+features. If a split marks `__policy_return` as derived, exclude it from the
+supervised interface. Policy phases compute it from episodes using their
+return settings.
+
+Declare the observation and static column names under `source.columns` when
+importing a table without a model. Each sequence
 starts at zero and ends with the genuine final observation. Every position
 after zero carries the complete action that produced its observation. Optional
 `reward`, `terminated`, and `truncated` columns describe that same transition.
@@ -95,6 +100,16 @@ action columns. An arrival requires a complete action, including any genuine
 zero values. For raw tables without the flag, leave all action fields null
 at a reset. Preparation tracks presence before encoding or filling those
 fields. Hiding an observation leaves its incoming action available.
+
+Offline training can use a prepared split directly when the model shares
+its fitted vocabulary. Visible observation and static inputs can contain
+`[other]`, hash buckets and discretization bins. Importing those records
+into a raw sequence dataset requires the original labels. Recorded actions
+always need to identify concrete values in the policy's action space.
+Active real actions must lie within their declared bounds, including the
+endpoints. When an `active_when` condition fails, the recorded command must
+equal `inactive_value`, even if that value lies outside the active range.
+Likelihood scoring can impose additional restrictions at the endpoints.
 
 Use `source.action_columns` to map logical actions to physical columns.
 Unspecified actions keep the recording's column names. In a plain table,
@@ -151,7 +166,7 @@ An explicit signed `offset` selects which episode positions are valid for
 that horizon. Omit it to use the zero-based slot index. By default the named
 fields already contain the aligned labels. For regression, use `source_fields`
 to gather labels directly from the indicated decision. Each destination
-still needs a declared action field and a finite placeholder in the dataset.
+still needs a declared action field and a valid recorded command in the dataset.
 Gathering leaves recorded feedback unchanged.
 
 ```yaml
@@ -334,6 +349,9 @@ Parquet parts. A later phase using `type: rollout` can also consume the rows
 privately when you omit `collection.output`.
 Set `collection.output.include_scores: true` to include PPO or GRPO scores in the
 `__collection` column.
+If raw observations need a wider numeric type across checkpoints or ranks,
+publication writes compatible copies of the affected parts. Earlier checkpoints
+keep their original parts. Conversions that would lose integer precision fail.
 
 GRPO seals complete same-start groups before updating an actor-only model.
 Scores sum scaled rewards through termination, truncation or `max_steps`.
@@ -348,8 +366,13 @@ Defaults: `collection.group_size: 4`, `collection.groups_per_iteration: 1`, `opt
 `advantage_epsilon: 1e-6`, `clip_epsilon: 0.2`, `reference_kl_coefficient: 0.04`,
 `reward_scale: 1`, `scoring_chunk_size: 64`. Optional `old_policy_target_kl` limits
 old-policy drift separately. The sampled reference penalty is not exact current-policy KL.
-`budget.max_env_steps` uses a conservative complete-group bound. Failed/incomplete groups
-are discarded without retry; errors report issued actions. Both online algorithms
+Before the first update on each rollout, PPO and GRPO check that every replayed
+action's log probability differs from its collected value by at most `1e-4`.
+
+`budget.max_env_steps` uses a conservative complete-group bound. GRPO discards a
+failed collection without retrying it. When ranks coordinate a collection failure,
+the error reports the total actions attempted across all ranks, including those
+that finished their groups. Both online algorithms
 default to `collection.max_buffer_bytes: 536870912` and reject stale/reused buffers.
 
 Image encoders accept `microbatch_size` (default `16`) independently of GRPO's
@@ -386,8 +409,8 @@ training does not calculate entropy or sample unused entropy-estimator actions,
 in either collector. Seeded trajectories therefore differ from older versions
 that consumed those extra draws; PPO entropy computation is unchanged. All samples
 use a single actor version and all complete groups are sealed before optimization.
-Group ordering, trajectory weighting, optimizer boundaries and old-score checks
-are unchanged.
+Both collectors use the same group ordering, trajectory weighting, optimizer
+boundaries and replay checks.
 Floating-point results may vary with inference batch shape; cross-device or
 cross-configuration bitwise equivalence is not promised.
 
@@ -407,8 +430,14 @@ Evaluation uses independent seeds/adapters, restores training modes and RNG, and
 requires `environment`, `seeds`, `max_episode_steps`, `timeout_seconds` and the
 main-thread POSIX timer. `action_selection` defaults to deterministic. PPO's default
 monitor is `mean_completed_return`/`max`; `mean_completed_length` and `success_rate`
-are supported. Censored episodes and unavailable metrics are explicit. GRPO uses
-`score_mean`/`max`, including declared horizons and the fixed reward scale.
+are supported. Censored episodes and unavailable metrics are explicit. GRPO
+defaults to maximizing `score_mean`. Each episode sums individually scaled
+rewards through its evaluation horizon or environment boundary, just as in training.
+The mean requires a score for every seed. If the overall evaluation deadline
+expires, the run retains diagnostics and leaves `score_mean` unavailable.
+When monitoring that score, the run skips model selection and early stopping
+for that evaluation and continues with scheduled checkpoints. A `best` handoff
+still requires at least one finite evaluation.
 Online intervals count completed collection/update iterations.
 
 For parallel seeded PPO or GRPO evaluation, set `evaluation.parallel` to

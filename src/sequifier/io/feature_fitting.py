@@ -462,6 +462,7 @@ class FittedColumns:
     label_types: dict[str, str] = field(default_factory=dict)
     discretization: dict[str, DiscretizationRule] = field(default_factory=dict)
     action_columns: frozenset[str] = frozenset()
+    executed_actions: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def resolve(cls, columns, maps, stats, schema, *, types=None, discretization=None):
@@ -500,7 +501,14 @@ class FittedColumns:
 
     @classmethod
     def from_metadata(
-        cls, columns, metadata, *, categorical=None, real=None, action_columns=()
+        cls,
+        columns,
+        metadata,
+        *,
+        categorical=None,
+        real=None,
+        action_columns=(),
+        executed_actions=None,
     ):
         def selected(values):
             return {name: values[name] for name in columns if name in values}
@@ -529,7 +537,8 @@ class FittedColumns:
                     metadata.get("discretization_config", {})
                 ).items()
             },
-            frozenset(action_columns),
+            action_columns=frozenset(action_columns),
+            executed_actions=executed_actions or {},
         )
 
         for name in categorical or ():
@@ -585,6 +594,21 @@ class FittedColumns:
             }
         return metadata
 
+    def validate_stored_reals(self, data: pl.DataFrame) -> None:
+        """Check model values after masking, normalization and final dtype conversion."""
+        for name, dtype in data.schema.items():
+            if name not in self.col_types:
+                continue
+            nested = isinstance(dtype, (pl.List, pl.Array))
+            precision = dtype.inner if nested else dtype
+            if not precision.is_float():
+                continue
+            values = data[name].explode() if nested else data[name]
+            if not values.is_finite().all(ignore_nulls=False):
+                raise InputError(
+                    f"{name}: stored values must be finite after conversion to {precision}"
+                )
+
     def transform(
         self,
         data,
@@ -597,17 +621,23 @@ class FittedColumns:
         retain_mask=False,
     ):
         flag = INCOMING_ACTION_PRESENT
-        absent = None
         if self.action_columns or flag in data.columns:
             present = RecordedActions.presence(data, self.action_columns)
-            absent = ~present
+            # Discard reset placeholders before checking or encoding labels.
+            # Auxiliary action fields retain their original values for replay.
+            actions = [
+                pl.when(present).then(pl.col(name)).alias(name)
+                for name in self.data_columns
+                if name in self.action_columns
+            ]
             if flag in self.id_maps:
                 # The fitted vocabulary can represent binary flags as numeric labels.
                 dtype = {"bool": pl.Boolean, "float": pl.Float64, "str": pl.String}.get(
                     self.label_types.get(flag, "int"), pl.Int64
                 )
                 present = present.cast(pl.Int64).cast(dtype)
-            data = data.with_columns(present)
+            data = data.with_columns(present, *actions)
+        data = preserve_executed_actions(data, self.executed_actions)
         data = cast_input_columns(
             data,
             self.data_columns,
@@ -629,15 +659,17 @@ class FittedColumns:
             )
             dtype = transform.output_dtype
             value = transform.expression(name).cast(dtype)
-            if name in self.action_columns:
-                hidden = absent
-            else:
-                hidden = pl.col(name).is_null() if name in incoming_actions else mask
+            hidden = (
+                pl.col(name).is_null()
+                if name in self.action_columns or name in incoming_actions
+                else mask
+            )
             if hidden is not None and name != INCOMING_ACTION_PRESENT:
                 fill = SPECIAL_TOKEN_IDS.mask if name in self.n_classes else 0
                 value = pl.when(hidden).then(pl.lit(fill, dtype=dtype)).otherwise(value)
             expressions.append(value.alias(name))
         data = data.with_columns(expressions)
+        self.validate_stored_reals(data)
         if retain_mask and mask_column is not None and mask is not None:
             return data.with_columns(mask.alias(mask_column))
         return data.drop(mask_column) if mask_column is not None else data

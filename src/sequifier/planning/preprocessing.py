@@ -74,6 +74,7 @@ def sequence_inputs(source, project, binding, *, include_static=True):
 
 
 def input_files(config, project, binding):
+    from sequifier.config.metadata import load_dataset_metadata
     from sequifier.io.images import is_timed_video, media_files
     from sequifier.io.prepare_inference import (
         is_sequence_input,
@@ -85,6 +86,30 @@ def input_files(config, project, binding):
     root = Path(config.run.project_root)
     files = []
     uses_static = True
+    # Earlier producers could store non-finite values after casting, even
+    # with inferred dtypes. Rebuilding also restores exact prediction actions.
+    if isinstance(
+        config, (PreprocessorModel, PreparePolicyConfig, PrepareInferenceConfig)
+    ):
+        binding["finite_stored_reals"] = True
+    if isinstance(config, SequenceImportConfig) and any(
+        field.active_when or field.lower is not None or field.upper is not None
+        for field in config.policy_binding.actions.values()
+    ):
+        binding["checked_action_bounds_and_activity"] = True
+    # Rebuild earlier projections that could discard the explicit reset flag.
+    binding.pop("action_presence", None)
+    if isinstance(config, (PreprocessorModel, PreparePolicyConfig)):
+        frozen = (
+            load_dataset_metadata(str(root / config.metadata_config_path))
+            if config.metadata_config_path
+            else None
+        )
+        if isinstance(config, PreparePolicyConfig):
+            if config.depth_layouts or (frozen and frozen.depth_layouts):
+                binding["action_presence"] = INCOMING_ACTION_PRESENT
+        elif frozen and (frozen.arrival_action_columns or frozen.mask_exempt_columns):
+            binding["action_presence"] = INCOMING_ACTION_PRESENT
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
         files.extend(sequence_inputs(config.source, project, binding))
         if config.initialize_from:
@@ -102,7 +127,6 @@ def input_files(config, project, binding):
             if isinstance(config, ExportMetadataConfig):
                 return files
             # Rebuild older views whose encoded reset values lost their nullness.
-            binding.pop("action_presence", None)
             auxiliary = config.action_columns or config.passthrough_columns
             if retained or auxiliary or actions:
                 binding["action_presence"] = INCOMING_ACTION_PRESENT
@@ -497,7 +521,7 @@ def reconcile(
         if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
-                "source membership, shard order, recorded inputs or video alignment changed",
+                "source selection, storage requirements or input validation changed",
                 warnings=decision.warnings,
             )
         if preview and lineage:

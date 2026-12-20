@@ -328,7 +328,16 @@ positions, regardless of `prediction_length`. Forward prediction phases
 require causal attention to keep future inputs out of these predictions.
 
 BERT predicts the item at the same position as its input. It defaults to
-`model.execution.target_offset: 0` and rejects any other value.
+`model.execution.target_offset: 0` and rejects any other value. The masking
+budget is `floor(valid_positions * masking_probability)` per example. A full
+context must allow at least one masked position. Shorter examples can still
+have a zero budget.
+
+Each supervised phase must score at least one valid training label for a
+positive-weight target across all batches and ranks. Sequifier records this
+in checkpoints and refuses to complete a phase with no such labels.
+When resuming an unfinished phase from an older checkpoint without this
+record, the remaining batches must supply at least one such label.
 
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action
@@ -978,8 +987,11 @@ interpret the Gaussian scale in latent units. Observation and feedback
 normalization are independent of this setting.
 
 Categorical actions declare `values` and cannot configure real scales or bounds.
-`GaussianNLLLoss` uses the model's Gaussian distribution and its scale; policy
-bounds, point masses and activity conditions apply only to policy likelihoods.
+`GaussianNLLLoss` uses the model's unbounded Gaussian distribution. Supervised
+and policy training keep learned scales within their configured bounds after
+each update so a later gradient can move them back into the interval. Policy
+action bounds and activity conditions govern recorded and executed commands.
+Policy likelihoods also account for any declared point masses.
 
 When initializing from an artifact, a full `model` declaration may add prediction
 distribution entries. The architecture and existing distribution declarations
@@ -996,6 +1008,15 @@ gradients unclipped by default. Policy roles default to `gradient_clip_norm: 1.0
 Set `gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
 their groups. Supervised roles default to StepLR (`step_size: 1`, `gamma: 0.99`);
 policy roles default to ConstantLR (`factor: 1`, `total_iters: 1`).
+
+With trainable `float16` parameters, the default epsilon rounds to zero in
+unfused Adam, AdamW and Adagrad, and in Adamax, NAdam, RMSprop and AdEMAMix.
+Even an embedding row with a zero gradient can then become NaN. Sequifier
+checks the epsilon at the precision used for the denominator. A positive
+initial accumulator in Adagrad can also prevent division by zero. Set
+`optimizer.arguments.eps` to a representable positive value such as `1e-4`
+for each affected optimizer, or keep those parameters in `float32`.
+Using FP16 autocast alone leaves FP32 parameters unaffected.
 
 ```yaml
 phases:

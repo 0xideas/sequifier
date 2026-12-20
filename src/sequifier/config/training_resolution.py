@@ -297,10 +297,10 @@ class TrainingSources:
 
         def signature(value, spec, require_table):
             features = _part_features(value, spec, require_static_table=require_table)
-            contract = features.signature()
-            if not features.normalize_real_columns:
-                contract["selected_columns_statistics"] = {}
-            return {**contract, **value.raw_input_contract(features.column_data_types)}
+            return {
+                **features.signature(),
+                **value.raw_input_contract(features.column_data_types),
+            }
 
         # Preference spans can also select physical sources outside the named views.
         for ref in dict.fromkeys([*self.parts, *episode_sources]):
