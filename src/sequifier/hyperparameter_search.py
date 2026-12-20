@@ -16,6 +16,7 @@ from itertools import count, groupby
 from pathlib import Path
 from typing import Any, Union
 
+import numpy as np
 import optuna
 import torch._dynamo
 import yaml
@@ -186,10 +187,13 @@ class TrialEvaluations:
 
 
 @beartype
-def create_sampler(config: Any) -> optuna.samplers.BaseSampler:
+def create_sampler(config: Any, *, proposal: int = 0) -> optuna.samplers.BaseSampler:
     strategy = config.method
     sampler_seed = config.sampler_seed
     if strategy == "random":
+        if sampler_seed is not None:
+            stream = np.random.SeedSequence([sampler_seed, proposal])
+            sampler_seed = stream.generate_state(1).item()
         return optuna.samplers.RandomSampler(seed=sampler_seed)
     if strategy == "grid":
         try:
@@ -548,7 +552,14 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
         )
         return
 
+    # Each seeded random proposal has its own stream. Failed attempts and
+    # duplicates must advance it too, even when they consume no run number.
+    seeded_random = config.method == "random" and config.sampler_seed is not None
+    proposal = len(study.get_trials(deepcopy=False)) if seeded_random else 0
     while accepted_trials < trials:
+        if seeded_random:
+            study.sampler = create_sampler(config, proposal=proposal)
+            proposal += 1
         trial = study.ask()
         try:
             run_config = config.sample_trial(trial, run_index)

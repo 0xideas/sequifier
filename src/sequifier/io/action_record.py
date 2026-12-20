@@ -83,11 +83,12 @@ class RecordedActions:
     """Bind policy actions to stored columns and carry their replay fields with them."""
 
     @staticmethod
-    def fitted_columns(metadata, aliases=None):
-        """Use declared action roles independently of observation masking."""
-        return {name: name for name in metadata.arrival_action_columns} | (
-            aliases or {}
-        )
+    def fitted_columns(columns, aliases=None):
+        """Bind each physical command to one name for both storage and replay."""
+        aliases = aliases or {}
+        return {
+            name: name for name in columns if name not in aliases.values()
+        } | aliases
 
     @staticmethod
     def presence(data, columns):

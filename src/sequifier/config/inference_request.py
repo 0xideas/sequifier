@@ -175,21 +175,6 @@ class PredictionRequest(InferenceRequest):
     assertions: ForecastAssertions = Field(default_factory=ForecastAssertions)
     infer_with_dropout: bool = False
 
-    @model_validator(mode="after")
-    def validate_training_view(self):
-        route = self.input.training_route
-        if (
-            self.artifact.interface is not None
-            and route is not None
-            and route.view is not None
-            and route.dataset is None
-        ):
-            raise ValueError(
-                "Set input.training_route.dataset when selecting both "
-                "artifact.interface and input.training_route.view"
-            )
-        return self
-
 
 class ForecastRequest(PredictionRequest):
     task: Literal["forecast"]

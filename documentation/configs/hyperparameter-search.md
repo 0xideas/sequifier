@@ -264,6 +264,10 @@ of the persisted study. If the sampler proposes a completed or pruned parameter
 set again, Sequifier records a failed duplicate. It does not consume a generated
 run number or count toward the target.
 
+With `method: random` and a fixed `sampler_seed`, each proposal has a
+deterministic random stream. Resuming the study continues at the next
+proposal, including failed attempts and duplicates in the count.
+
 If evaluation fails after training, rerun the search with the same study name.
 The failed attempt keeps its run number, model, and generated config. The next
 attempt gets a new number, and the failed attempt does not count toward `trials`.
@@ -274,7 +278,8 @@ A custom evaluation script scores the published model with the metrics and
 directions you specify. Multi-objective studies record a Pareto front.
 Intermediate pruning uses the training monitor for a single objective with
 a matching direction. When that monitor drives pruning, its scoring settings
-must also stay fixed. To tune a training loss that would change the monitored
+must also stay fixed, including the numeric run seed for generated evaluation
+partitions. To tune a training loss that would change the monitored
 score, use a consistent external metric and set `prune_trials: false`.
 
 ```yaml

@@ -14,6 +14,7 @@ from sequifier.io.action_record import action_record_layout
 from sequifier.io.actions import decode_action_value, inactive_action
 from sequifier.io.policy_materialization import feedback_ids
 from sequifier.io.preprocessing import normalize_input_values, normalize_values
+from sequifier.io.tensors import transfer_tensor
 from sequifier.io.values import DomainValue
 from sequifier.model.decoders import AutoregressiveTransformerDecoderBranch
 
@@ -304,7 +305,7 @@ class ActionExecutionPlan:
             # Keep the executed prefix even when the selected history slot is padding.
             return support[value.long()].to(context.device)
         teacher = normalize_values(value, stats) if stats is not None else value
-        return teacher.float().to(context.device).expand(context.shape[0])
+        return transfer_tensor(teacher, context.device).expand(context.shape[0])
 
     def indices(self, device):
         # The shared network can move independently of its policy view.

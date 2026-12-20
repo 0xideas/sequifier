@@ -38,6 +38,10 @@ evaluation view gets its own plot with the corresponding training curve,
 baseline and per-target losses. Evaluation-only datasets appear alongside
 each training dataset in that phase. Policy plots use the pooled monitor.
 
+Training windows without a measured loss appear as gaps. When smoothing,
+these windows count towards the bucket size but contribute no weight to the
+average. A bucket with no measured losses remains a gap.
+
 ## Outputs
 
 The interactive HTML reports are saved in the `outputs/visualization/` directory.
@@ -49,3 +53,5 @@ The interactive HTML reports are saved in the `outputs/visualization/` directory
 If every run in a hyperparameter search is invalid, Sequifier still creates the report with an empty plot and the invalid-run list.
 
 When comparing multiple models, their initial baseline validation loss must match unless `SKIP_BASELINE_CHECK` or `SEQUIFIER_SKIP_BASELINE_CHECK` is set.
+The report plots each model's baseline at its own evaluation steps. Changes
+in masking or learned Gaussian scales can change this loss during training.

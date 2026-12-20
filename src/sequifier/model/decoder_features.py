@@ -142,6 +142,17 @@ class JointTargetsReadout(nn.Module):
         )
 
 
+def _prefix_logsumexp(scores: Tensor) -> Tensor:
+    if not torch.onnx.is_in_onnx_export():
+        return scores.logcumsumexp(dim=-2)
+    # ONNX lowers logcumsumexp using one global maximum. A large later score
+    # can underflow an entire earlier prefix. Reduce each prefix independently.
+    slots = torch.arange(scores.size(-2), device=scores.device)
+    prefix = slots[:, None] >= slots
+    masked = torch.where(prefix, scores.transpose(-1, -2), -torch.inf)
+    return masked.logsumexp(dim=-1, keepdim=True)
+
+
 class DepthReadout(nn.Module):
     """Seed one learned query per physical slot and jointly refine the children."""
 
@@ -187,10 +198,11 @@ class DepthReadout(nn.Module):
         if not self.allow_gaps:
             # Predict a distribution over lengths 0..capacity. The last length
             # is the reference category, so each slot supplies one free logit.
-            lengths = torch.cat((scores, torch.zeros_like(scores[..., :1, :])), dim=-2)
-            mass = lengths.softmax(dim=-2)
-            before = mass[..., :-1, :].cumsum(dim=-2)
-            after = mass[..., 1:, :].flip((-2,)).cumsum(dim=-2).flip((-2,))
-            scores = after.clamp_min(1e-30).log() - before.clamp_min(1e-30).log()
+            reference = torch.zeros_like(scores[..., :1, :])
+            suffix = torch.cat((scores[..., 1:, :], reference), dim=-2)
+            # Slot i is occupied iff length > i. The log normalizer cancels.
+            absent = _prefix_logsumexp(scores)
+            present = _prefix_logsumexp(suffix.flip((-2,))).flip((-2,))
+            scores = present - absent
         result[self.occupancy_key] = scores
         return result

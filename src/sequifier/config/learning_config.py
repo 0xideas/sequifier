@@ -7,6 +7,7 @@ from pydantic import Field, field_validator
 from sequifier.config.components import BERTSpecModel, NextOccurrenceConfigModel
 from sequifier.config.model_interface import validate_generation_inputs
 from sequifier.config.naming import ConfigModel
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
 # The loss service passes either a vector of class logits and an integer label,
 # or one scalar prediction and label, and requires one loss per valid token.
@@ -109,6 +110,16 @@ class PredictionObjective(ConfigModel):
 
 class MaskedObjective(BERTSpecModel):
     type: Literal["bert"]
+
+    def validate_interface(self, interface, usage):
+        if self.replacement_distribution.random == 0:
+            return
+        for column in interface.categorical_columns:
+            if interface.n_classes[column] <= SPECIAL_TOKEN_IDS.user_start:
+                raise ValueError(
+                    f"{usage}: BERT random replacement requires at least one "
+                    f"non-special token for categorical input {column!r}"
+                )
 
 
 class EventObjective(NextOccurrenceConfigModel):

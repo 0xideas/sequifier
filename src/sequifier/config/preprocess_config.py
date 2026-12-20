@@ -175,7 +175,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
-    allow_sequence_splitting: bool = False
     selected_columns: Optional[list[str]] = None
     column_data_types: Optional[dict[str, str]] = None
     normalize_on_all_data: bool = False
@@ -472,8 +471,4 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "Depth position columns are coordinates, not selected features or column_data_types"
                 )
         self.validate_window_placement()
-        if self.prediction_aligned_splits and self.allow_sequence_splitting:
-            raise ValueError(
-                "Aligned placement requires allow_sequence_splitting: false"
-            )
         return self

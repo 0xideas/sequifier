@@ -494,7 +494,7 @@ class IndexedView:
         """Recover feedback roles on plain predictions as well as recorded sequences."""
         provenance = self.dataset.get("provenance", {})
         return provenance.get("action_columns") or RecordedActions.fitted_columns(
-            self._metadata, provenance.get("action_aliases")
+            self._metadata.arrival_action_columns, provenance.get("action_aliases")
         )
 
     @cached_property

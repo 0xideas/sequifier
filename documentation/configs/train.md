@@ -333,7 +333,9 @@ budget is `floor(valid_positions * masking_probability)` per example. Sequifier
 compares each fraction `k / valid_positions` with the configured probability,
 so a probability of `1 / context_length` masks exactly one position in a full
 context. A full context must allow at least one masked position. Shorter
-examples can still have a zero budget.
+examples can still have a zero budget. If `replacement_distribution.random`
+is positive, each categorical input needs at least one non-special token
+after vocabulary fitting.
 
 Each supervised phase must score at least one valid training label for a
 positive-weight target across all batches and ranks. Sequifier records this

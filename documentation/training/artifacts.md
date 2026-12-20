@@ -175,6 +175,16 @@ including an evaluation before the next update. Sparse logging can skip step
 numbers. Phase summaries record the final value in `clocks.global_step`, alongside
 the algorithm's own training counters.
 
+Each supervised training window records the batch and global step of its
+dataset's last batch. Rolling checkpoints, retained checkpoints and epoch ends
+close every open window, even before the logging interval elapses. Windows
+written together can therefore have different steps. On a single-process
+interruption, the session also records observations from any partial update
+that recovery will replay. A target with no valid labels in the
+window has an empty loss cell. The total sums the weighted losses of observed
+targets and stays empty when no positive-weight target has labels. Validation
+requires labels for every positive-weight target.
+
 Run `python tools/extract_validation_losses_to_table.py <model-validation-full.csv>`
 to write a sibling `-wide.csv` with one row per evaluation. It keeps the run,
 phase, algorithm, dataset, progress and timing fields. Each recorded metric and

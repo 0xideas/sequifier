@@ -301,7 +301,9 @@ def _choose(layout, logits, draws, choices):
             selection = output.argmax(-1)
             if draws is not None:
                 draw = draws[:, :, layout.sampled_prefix.index(name)]
-                cdf = output.float().softmax(-1).cumsum(-1)
+                dtype = torch.float32 if output.device.type == "mps" else torch.float64
+                cdf = output.float().softmax(-1).cumsum(-1, dtype=dtype)
+                cdf = cdf / cdf[..., -1:]
                 sample = (
                     (cdf <= draw[:, :, None]).sum(-1).clamp_max(output.size(-1) - 1)
                 )

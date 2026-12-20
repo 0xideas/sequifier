@@ -274,7 +274,12 @@ def _model_input(config, source: InferenceMetadataSource):
         source.storage, raw=layout != "stored"
     )
     if view is not None:
-        source.validate(view.metadata(), layout, prediction=True)
+        stored = view.metadata()
+        if config.task == "policy" and layout == "indexed":
+            stored = stored.for_policy_targets(
+                source.interface.feature_selection, config.action_columns
+            )
+        source.validate(stored, layout, prediction=True)
     return metadata, view, layout
 
 
@@ -408,12 +413,6 @@ def _resolve_policy_inference(
     request: PolicyInferenceConfig,
 ) -> ResolvedPolicyInferenceConfig:
     (model_path,) = request.model_paths
-    parallel = request.run.execution.parallel
-    devices = parallel.devices if parallel else [request.device]
-    if model_path.lower().endswith(".onnx") and any(
-        device.split(":")[0] not in {"cpu", "cuda"} for device in devices
-    ):
-        raise ValueError("ONNX policy inference requires CPU or CUDA")
     model = ResolvedInferenceModel.load(
         normalize_path(model_path, request.project_root),
         interface_name=request.model_interface,
@@ -527,6 +526,21 @@ def load_inferer_config(
     return config
 
 
+def _route_name(field: str, name: str | None, choices: dict) -> str:
+    """Omitted route fields are unambiguous only for a single choice."""
+    if name is None:
+        if len(choices) == 1:
+            return next(iter(choices))
+        raise InputError(
+            f"Select an input.training_route.{field} from {brief(choices)}"
+        )
+    if name not in choices:
+        raise InputError(
+            f"Unknown input.training_route.{field} {name!r}. Available choices: {brief(choices)}"
+        )
+    return name
+
+
 def _policy_training_route(values):
     """Select the same physical prepared part that the training dataset view owns."""
     from sequifier.config.train_config import load_train_config_with_source
@@ -537,13 +551,7 @@ def _policy_training_route(values):
     values["training_config_path"] = str(path)
     loaded = load_train_config_with_source(str(path), {}, False)
     config = loaded.config
-    name = values.pop("dataset", None)
-    if name is None and len(config.datasets) == 1:
-        name = next(iter(config.datasets))
-    if name not in config.datasets:
-        raise ValueError(
-            "Select an input.training_route.dataset from the training config"
-        )
+    name = _route_name("dataset", values.pop("dataset", None), config.datasets)
     sources = TrainingSources(
         config, Path(config.run.project_root).absolute(), loaded.metadata
     )
@@ -562,28 +570,33 @@ def _policy_training_route(values):
             f"training dataset {name!r}",
         )
     view = values.pop("part", None)
-    if view is None and len(dataset.views) == 1:
-        view = next(iter(dataset.views))
-    if view is None and values.get("data_path"):
-        view = next(iter(dataset.views))
-    if view not in dataset.views:
+    if values.get("data_path") is not None:
+        if view is not None:
+            _route_name("view", view, dataset.views)
+        return
+    view = _route_name("view", view, dataset.views)
+    if dataset.partition:
         raise InputError(
-            f"Select an input.training_route.view from {brief(dataset.views)}"
+            f"{name}.{view} is an in-memory partition. Supply the selected rows "
+            "with input.path and input.layout: raw"
         )
     refs = sources.members[f"{name}.{view}"]
-    if len(refs) != 1 and not values.get("data_path"):
+    if len(refs) != 1:
         raise ValueError("A multi-part inference view requires an explicit input.path")
     ref = f"{name}.{refs[0]}"
     part = sources.parts[ref]
-    if not values.get("data_path"):
-        if part.indexed is None and part.spec.type != "prepared":
-            raise ValueError(
-                "A policy training route requires an indexed split or an explicit raw input"
-            )
-        path = sources.split_path(ref)
-        if path is None:
-            raise ValueError(f"{ref}: training view has no prepared data path")
-        values["data_path"] = str(Path(path).absolute())
+    if part.indexed is None and part.spec.type != "prepared":
+        raise ValueError(
+            "A policy training route requires an indexed split or an explicit raw input"
+        )
+    path = sources.split_path(ref)
+    if path is None:
+        raise ValueError(f"{ref}: training view has no prepared data path")
+    values["data_path"] = str(Path(path).absolute())
+    if part.spec.type == "sequence":
+        _merge_loaded_execution_values(
+            values["action_columns"], part.spec.action_columns, f"{ref} action_columns"
+        )
 
 
 def _resolve_inference_request(public_request, config_path):
@@ -614,29 +627,24 @@ def _resolve_inference_request(public_request, config_path):
 
         training = load_train_config(training_config_path, {}, False)
         datasets = training.dataset_training
-        if dataset_name is not None:
-            if dataset_name not in datasets:
-                raise ValueError(f"Unknown inference dataset {dataset_name!r}")
-            interface = training.dataset_interface(dataset_name)
-            storage = training.dataset_storage(dataset_name)
-            source = f"training config dataset {dataset_name!r}"
-        elif authored_values.get("model_interface") is not None:
-            interface_name = authored_values["model_interface"]
+        interface_name = request.model_interface
+        if (
+            request.data_path is not None
+            and interface_name is not None
+            and dataset_name is None
+            and request.part is None
+        ):
+            # With a separate input, the route can assert just the interface.
             if interface_name not in training.interfaces:
                 raise ValueError(f"Unknown model interface {interface_name!r}")
             interface = training.interface(interface_name)
             storage = training.execution.interface_storage[interface_name]
             source = f"training config interface {interface_name!r}"
-        elif len(datasets) == 1:
-            dataset_name = next(iter(datasets))
+        else:
+            dataset_name = _route_name("dataset", dataset_name, datasets)
             interface = training.dataset_interface(dataset_name)
             storage = training.dataset_storage(dataset_name)
             source = f"training config dataset {dataset_name!r}"
-        else:
-            raise ValueError(
-                "A dataset or model_interface selection is required for the "
-                "training config"
-            )
         training_source = InferenceMetadataSource(interface, storage, source)
         _merge_loaded_execution_values(
             authored_values,
@@ -646,19 +654,11 @@ def _resolve_inference_request(public_request, config_path):
 
         if dataset_name is not None:
             dataset = datasets[dataset_name]
-            part_name = authored_values.get("part")
-            if part_name is None and len(dataset.views) == 1:
-                part_name = next(iter(dataset.views))
-            if part_name is None:
-                if request.data_path is None:
-                    raise InputError(
-                        f"Select an input.training_route.view from {brief(dataset.views)}"
-                    )
+            if request.part is None and request.data_path is not None:
                 # Use the route to check the selected interface against the model.
                 part = next(iter(dataset.parts.values()))
             else:
-                if part_name not in dataset.views:
-                    raise ValueError(f"Unknown input view {dataset_name}.{part_name}")
+                part_name = _route_name("view", request.part, dataset.views)
                 members = dataset.views[part_name]
                 if len(members) != 1 and request.data_path is None:
                     raise ValueError(

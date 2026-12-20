@@ -148,6 +148,14 @@ def is_integer_dtype_name(dtype_name: str) -> bool:
     return canonical.startswith("Int") or canonical.startswith("UInt")
 
 
+def validate_categorical_dtype(name: str, dtype: str | None, last_id: int) -> None:
+    if dtype not in INTEGER_TYPE_INFO or last_id > INTEGER_TYPE_INFO[dtype].max:
+        raise ValueError(
+            f"{name} requires an integer output dtype that can hold ID {last_id}, "
+            f"got {dtype}"
+        )
+
+
 @beartype
 def _highest_ranked_type(types: list[str], order: tuple[str, ...]) -> str:
     return max(types, key=lambda type_: order.index(type_))

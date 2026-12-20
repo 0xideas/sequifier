@@ -466,6 +466,10 @@ become zero in model units, hidden scalar categories use the mask ID, and
 depth slots and image frames become unavailable. Static inputs, recorded
 feedback and return budgets remain available.
 
+Supply dense image tensors as `uint8` and frame masks as `bool`. In nested
+table rows and environment observations, pixel values must be integers
+between 0 and 255 inclusive. Frame masks accept booleans or 0 and 1.
+
 When the interface includes `incomingActionPresent`, supply its fitted IDs
 for a categorical flag or zero and one for a real flag. At a reset the
 encoder uses the configured initial feedback. Without a flag, a dense

@@ -330,6 +330,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     mask_exempt_columns: list[str] = Field(default_factory=list)
     # Row zero supplies history only, even when a seed provides an action.
     arrival_action_columns: list[str] = Field(default_factory=list)
+    # Derived from indexed provenance. The episode reader still uses physical names.
+    recorded_action_columns: dict[str, str] = Field(default_factory=dict, exclude=True)
     static_features_path: str | None = None
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
@@ -345,6 +347,45 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     window_length: int = Field(gt=0)
     window_lengths: list[int] | None = None
     max_target_offset: int = Field(default=1, ge=0)
+
+    def for_policy_targets(self, selection: FeatureSelection, overrides=None):
+        """Bind fitted action transforms to the actor's logical target names."""
+        columns = self.recorded_action_columns | (overrides or {})
+        aliases = {
+            name: column
+            for name, column in columns.items()
+            if name != column
+            and name in selection.targets
+            and column in self.column_data_types
+            # A shared input/target already has its own fitted feedback vocabulary.
+            and not (name in selection.inputs and name in self.column_data_types)
+        }
+        if not aliases:
+            return self
+
+        # Read all fields from the original maps so permutations cannot overwrite
+        # another action's codec or leave statistics attached to a categorical ID.
+        def rekey(mapping):
+            return {k: v for k, v in mapping.items() if k not in aliases} | {
+                name: mapping[column]
+                for name, column in aliases.items()
+                if column in mapping
+            }
+
+        return self.model_copy(
+            update={
+                key: rekey(getattr(self, key))
+                for key in (
+                    "column_data_types",
+                    "categorical_label_types",
+                    "n_classes",
+                    "id_maps",
+                    "selected_columns_statistics",
+                    "discretization_config",
+                    "cardinality_config",
+                )
+            }
+        )
 
     def named_split_index(self, name):
         names = self.split_names
@@ -535,6 +576,7 @@ def indexed_metadata(manifest, path):
     values = deepcopy(manifest["metadata"])
     if actions := manifest.get("provenance", {}).get("action_columns"):
         values["arrival_action_columns"] = list(actions.values())
+        values["recorded_action_columns"] = actions
     values.update(indexed_split_fields(manifest["splits"], path))
     return values
 

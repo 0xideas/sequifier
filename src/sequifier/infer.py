@@ -1793,7 +1793,7 @@ def sample_with_cumsum(probabilities: np.ndarray) -> np.ndarray:
     """Draw one class per prediction, retaining its sample and depth axes."""
     if not np.isfinite(probabilities).all():
         raise ValueError("Sampling probabilities must be finite.")
-    cumulative = probabilities.cumsum(axis=-1)
-    cumulative[..., -1] = 1.0
+    cumulative = probabilities.cumsum(axis=-1, dtype=np.float64)
+    cumulative /= cumulative[..., -1:]
     threshold = np.random.random((*probabilities.shape[:-1], 1))
     return (threshold < cumulative).argmax(axis=-1)

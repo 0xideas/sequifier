@@ -404,10 +404,13 @@ class EvaluationService:
                             dataset,
                         )
                     )
+                    # Strict validation requires every positive-weight target.
+                    assert total is not None and baseline_total is not None
                     baseline_total_value = float(baseline_total.item())
                     baseline_target_values = {
                         name: float(value.item())
                         for name, value in baseline_values.items()
+                        if value is not None
                     }
                     distributions: dict[str, list[dict[str, Any]]] = {}
                     index_maps = construct_index_maps(
@@ -434,6 +437,7 @@ class EvaluationService:
                         target_losses={
                             name: float(value.item())
                             for name, value in target_values.items()
+                            if value is not None
                         },
                         accuracies=accuracies,
                         baseline_loss=baseline_total_value,

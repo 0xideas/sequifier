@@ -46,7 +46,7 @@ from sequifier.runtime.stopping import StoppingState
 from sequifier.training.augmentation import augment_supervised
 from sequifier.training.loss import supervised_forward
 from sequifier.training.loss_plan import readouts_for
-from sequifier.training.metrics_service import TrainingMetrics
+from sequifier.training.metrics_service import TrainingWindow
 from sequifier.training.optimization import (
     OptimizationBoundaryState,
     TokenAccumulation,
@@ -317,7 +317,7 @@ class TrainingEngine:
         completion_reason = (
             "integration_requested_stop" if stop_requested else NORMAL_COMPLETION
         )
-        metric_windows: dict[str, dict[str, Any]] = {}
+        metric_windows: dict[str, TrainingWindow] = {}
         access = run.optimization.access(run.network)
         run.integrations.emit(ModelReady(access=access))
         run.optimization.zero_grad()
@@ -357,39 +357,23 @@ class TrainingEngine:
                 update_failed = True
                 raise
 
-        def flush_metrics(
-            dataset_name: str, epoch: int, batch: int, batches_total: int
-        ) -> None:
-            window = metric_windows.pop(dataset_name, None)
-            if window is None:
-                return
+        def flush_metrics(dataset_name: str) -> None:
+            window = metric_windows.pop(dataset_name)
             dataset = run.datasets.resolve(dataset_name)
             total, targets = run.loss.finalize_accounting(
-                window["sums"], window["count"], dataset, allow_empty=True
+                window.sums, window.count, dataset, allow_empty=True
             )
-            if window.get("tokens"):
-                items = int(window["count"].reshape(-1)[0].item())
+            if window.tokens:
+                items = int(window.count.reshape(-1)[0].item())
                 run.context.logger.info(
-                    f"{dataset_name} rank {run.context.rank} processed {window['tokens']} transformer tokens "
-                    f"and scored {items} items in {window['seconds']:.3f}s"
+                    f"{dataset_name} rank {run.context.rank} processed {window.tokens} transformer tokens "
+                    f"and scored {items} items in {window.seconds:.3f}s"
                 )
-            run.metrics.record_training(
-                TrainingMetrics(
-                    dataset=dataset_name,
-                    part=window["part"],
-                    epoch=epoch,
-                    batch=batch,
-                    batches_total=batches_total,
-                    global_step=state.global_step,
-                    window_batches=window["batches"],
-                    total_loss=float(total.item()),
-                    target_losses={
-                        name: float(value.item()) for name, value in targets.items()
-                    },
-                    learning_rate=window["learning_rate"],
-                    seconds_per_batch=window["seconds"] / window["batches"],
-                )
-            )
+            run.metrics.record_training(window, total_loss=total, target_losses=targets)
+
+        def flush_all_metrics() -> None:
+            for name in tuple(metric_windows):
+                flush_metrics(name)
 
         current_epoch = max(
             1,
@@ -414,11 +398,6 @@ class TrainingEngine:
             def checkpoint_batch(position):
                 nonlocal last_checkpoint, batch_due
                 retained = artifacts.snapshot("batch", position, keep.batches)
-                if retained:
-                    for name in tuple(metric_windows):
-                        flush_metrics(
-                            name, current_epoch, current_batch, current_batches_total
-                        )
                 if (
                     retained
                     or batch_due
@@ -429,6 +408,7 @@ class TrainingEngine:
                         latest.minutes,
                     )
                 ):
+                    flush_all_metrics()
                     run.checkpoints.save(run, last_identity, retained=retained)
                     last_checkpoint = time.monotonic()
                     batch_due = False
@@ -647,6 +627,7 @@ class TrainingEngine:
                             identity,
                             run.integrations,
                             run.network,
+                            optimizer_step_due=update.step_after,
                         )
                     pending = update
                     last_identity = identity
@@ -664,47 +645,34 @@ class TrainingEngine:
                     dataset.parts[runtime_batch.part].iterator_positions["training"] = (
                         state.iterator_positions[position_key]
                     )
-                    window = metric_windows.setdefault(
-                        dataset.name,
-                        {
-                            "sums": {
+                    if dataset.name not in metric_windows:
+                        metric_windows[dataset.name] = TrainingWindow(
+                            dataset=dataset.name,
+                            part=runtime_batch.part,
+                            epoch=current_epoch,
+                            batches_total=current_batches_total,
+                            sums={
                                 name: value.new_zeros(())
                                 for name, value in loss.accounting_sums.items()
                             },
-                            "count": torch.zeros_like(
-                                loss.accounting_count,
-                                dtype=next(iter(loss.accounting_sums.values())).dtype,
-                            ),
-                            "batches": 0,
-                            "seconds": 0.0,
-                            "part": runtime_batch.part,
-                        },
-                    )
-                    for name, value in loss.accounting_sums.items():
-                        window["sums"][name] += value
-                    window["count"] += loss.accounting_count.to(window["count"].dtype)
-                    if dataset.horizontal_tokens_per_sample:
-                        size = prepared.metadata["attention_valid_mask"].size(0)
-                        window["tokens"] = (
-                            window.get("tokens", 0)
-                            + size * dataset.horizontal_tokens_per_sample
+                            count=torch.zeros_like(loss.accounting_count),
                         )
-                    window["learning_rate"] = float(
-                        run.optimization.optimizer.param_groups[0]["lr"]
+                    window = metric_windows[dataset.name]
+                    window.add(
+                        loss,
+                        part=runtime_batch.part,
+                        state=state,
+                        tokens=prepared.loss_valid_mask.size(0)
+                        * dataset.horizontal_tokens_per_sample,
+                        seconds=time.perf_counter() - started,
+                        learning_rate=float(
+                            run.optimization.optimizer.param_groups[0]["lr"]
+                        ),
                     )
-                    window["batches"] += 1
-                    window["seconds"] += time.perf_counter() - started
-                    if window["part"] != runtime_batch.part:
-                        window["part"] = None
-                    if window["batches"] >= (
+                    if window.batches >= (
                         config.run.logging.log_interval_batches or 10
                     ):
-                        flush_metrics(
-                            dataset.name,
-                            current_epoch,
-                            current_batch,
-                            current_batches_total,
-                        )
+                        flush_metrics(dataset.name)
                     if update.step_after:
                         flush()
                     batch_due |= cadence_due(position, latest.batches)
@@ -732,13 +700,7 @@ class TrainingEngine:
                         completion_reason = "integration_requested_stop"
                         break
                 flush()
-                for dataset_name in tuple(metric_windows):
-                    flush_metrics(
-                        dataset_name,
-                        current_epoch,
-                        current_batch,
-                        current_batches_total,
-                    )
+                flush_all_metrics()
                 state.phase_epoch_complete = True
                 evaluation = (
                     self._evaluate(
@@ -880,6 +842,9 @@ class TrainingEngine:
             restore_runtime_boundary(run, boundary)
             if run.distributed.world_size == 1:
                 run.checkpoints.save(run, boundary_identity)
+                # Preserve this session's observations even when the next
+                # session will replay part of the window.
+                flush_all_metrics()
             raise
 
         if not run.checkpoints.publication.standalone:

@@ -254,7 +254,9 @@ def _prepare_inference(
     # commands without a model transform in their original representation.
     optional.update(set(recorded.values()) - metadata.column_data_types.keys())
     # Bind arrival roles once, even when values use the ordinary feature transform.
-    bound = recorded or RecordedActions.fitted_columns(metadata, aliases)
+    bound = recorded or RecordedActions.fitted_columns(
+        metadata.arrival_action_columns, aliases
+    )
     arrival_columns = set(bound.values()) | (optional - required_columns)
     flag = INCOMING_ACTION_PRESENT
     if flag not in metadata.column_data_types and (
@@ -266,8 +268,22 @@ def _prepare_inference(
             raise InputError(
                 f"Auxiliary columns must occur in every input file: {brief(sorted(partial))}"
             )
-    passthrough = set(passthrough_columns) | ((optional & available) - required_columns)
-    passthrough.update(aliases.values())
+    passthrough = set(passthrough_columns)
+    fitted_columns = [
+        column
+        for column, dtype in metadata.column_data_types.items()
+        if column in available
+        and column not in passthrough
+        and column not in metadata.static_columns
+        and not dtype.lower().startswith(("date", "datetime"))
+    ]
+    # Keep fitted real features in model units. Their executed values travel
+    # separately under the producer's action names, including explicit aliases.
+    executed_actions = encoded_real_actions(
+        bound, fitted_columns, metadata.column_data_types
+    )
+    auxiliary = ((optional & available) - required_columns) | set(aliases.values())
+    passthrough.update(auxiliary - set(executed_actions.values()))
     if recorded and ACTION_METADATA in available:
         passthrough.add(ACTION_METADATA)
     if conflicts := passthrough & required_columns:
@@ -278,16 +294,7 @@ def _prepare_inference(
         raise InputError(
             f"Fresh data is missing auxiliary columns: {brief(sorted(missing))}"
         )
-    temporal_columns = [
-        column
-        for column in metadata.column_data_types
-        if column in available
-        and column not in passthrough
-        and column not in metadata.static_columns
-        and not metadata.column_data_types[column]
-        .lower()
-        .startswith(("date", "datetime"))
-    ]
+    temporal_columns = [name for name in fitted_columns if name not in passthrough]
     if manifest is not None:
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
@@ -342,9 +349,7 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
-            executed_actions=encoded_real_actions(
-                bound, temporal_columns, metadata.column_data_types
-            ),
+            executed_actions=executed_actions,
             recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
             transient=transient,

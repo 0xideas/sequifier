@@ -204,7 +204,6 @@ def settings_for(config, project, authored=None):
             "write_format",
             "merge_output",
             "batches_per_file",
-            "allow_sequence_splitting",
             "process_by_file",
         ):
             del effective[field]

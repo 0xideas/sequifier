@@ -83,6 +83,11 @@ the same model stem followed by the purpose and interface. For example, when
 and last updates coincide, only the unqualified model and its graphs exist.
 
 Both formats embed the execution contract and fitted preprocessing metadata.
+For direct ONNX Runtime calls, follow the input types in the graph's
+`sequifier.execution_schema` metadata. Temporal and static real features
+fitted as Float64 use Float64 inputs. Other real features use Float32 inputs,
+and categorical features use Int64 IDs.
+
 Select an existing dataset view with an optional training route.
 
 ```yaml
@@ -101,10 +106,11 @@ input:
     view: test
 ```
 
-The training route selects the input data. For forecasts and embeddings, set
-`input.training_route.dataset` when you specify both `artifact.interface` and
-`input.training_route.view`. To use an input file directly, set `input.path`
-and omit the route.
+The training route selects the input data. You can omit `dataset` when the
+training config has a single dataset and `view` when that dataset has a
+single view. Setting `artifact.interface` checks the selected route's
+interface and leaves the data selection unchanged. To use an input file
+directly, set `input.path` and omit the route.
 
 All table routes accept `output.path` for one selected model. Its filename stem names the result directory and each prediction or embedding part. For example, `reports/scores.csv` publishes `reports/scores/scores-part-000.csv`.
 Prediction identity and probability-file layouts are described in
@@ -177,7 +183,7 @@ fragments or define the same field twice.
 | `input.preconditioning_image_paths` | `null` | View-to-folder mapping for all preconditioning views. Required when the model uses preconditioning images. |
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
 | `input.training_route.dataset` / `input.training_route.view` | `null` | Select a dataset and named view from the training config. |
-| `artifact.interface` | Implicit when unique | Select a route from a training config or portable artifact. |
+| `artifact.interface` | Implicit when unique | Select the model interface. It must match any selected training dataset. |
 | `input.read_format` | `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
 | `output.write_format` | `csv` | `csv` or `parquet`. |
 | `run.execution.batch_size` | `1` | Sequences processed per batch. |
@@ -450,7 +456,9 @@ Optional assertions `assertions.input_columns`, `assertions.static_columns`,
 match the selected policy contract. For policy prediction, the action target offset is always 1. Unknown/cross-route options fail even at default values.
 Policy rejects external per-column sampling, dropout, category decoding,
 autoregression and `generation_steps`. Policy accepts `input.training_route` to select an
-indexed dataset view. For an in-memory training partition, select `input.layout: raw` and supply the inference table.
+indexed dataset view. Generated training and validation partitions share
+the same source files. For these views, provide the selected rows explicitly
+with `input.path` and `input.layout: raw`.
 Forecast rejects policy-only output/return/action/history options; embeddings also
 reject generative sampling, decoding, probabilities, autoregression and rollout.
 
@@ -503,6 +511,8 @@ Join predictions to recorded actions on `sequenceId` and `itemPosition`.
 A fresh prediction view can request the next action at every observation,
 including the final one. Its target coordinate can extend beyond the input.
 Use `input.action_columns` to map policy actions to distinct physical columns.
+When a training route supplies the data, inference inherits the sequence
+source's `action_columns`. Explicit entries for those actions must agree.
 Omitted entries keep their recorded aliases, or default to their policy names
 on plain tables. The [same mapping rules](../policy-learning.md) apply during
 training and prediction. Feedback at a decision

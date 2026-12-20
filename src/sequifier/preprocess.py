@@ -55,6 +55,7 @@ from sequifier.helpers import (
     read_data,
     resolve_unified_polars_numeric_dtype,
 )
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
@@ -1593,11 +1594,12 @@ class Preprocessor:
         # A supervised manifest projection already captured the commands before
         # fitting. Frozen tables and raw predictions enter here in input units.
         if self.output.indexed and self.sequence_manifest_path is None:
-            recorded = self.sequence_table_provenance.get("action_columns")
+            provenance = self.sequence_table_provenance
+            bound = provenance.get("action_columns") or RecordedActions.fitted_columns(
+                sorted(actions), provenance.get("action_aliases")
+            )
             executed = encoded_real_actions(
-                recorded or {name: name for name in sorted(actions)},
-                data_columns,
-                metadata["column_data_types"],
+                bound, data_columns, metadata["column_data_types"]
             )
         fitted = FittedColumns.from_metadata(
             data_columns,
@@ -2505,22 +2507,10 @@ def _process_batches_single_file(
             raise ValueError(
                 "split_column values must be non-decreasing within each sequence"
             )
-    num_workers = num_workers or multiprocessing.cpu_count()
-    sequence_count = len(_sequence_run_bounds(data)[0])
-    maximum_batches = data.height if config.allow_sequence_splitting else sequence_count
-    num_workers = min(num_workers, maximum_batches)
-    if config.allow_sequence_splitting and num_workers > sequence_count:
-        raise ValueError(
-            "Splitting sequences across worker batches can produce invalid windows "
-            f"(effective num_workers={num_workers}, sequences={sequence_count}). "
-            "Set allow_sequence_splitting=False or reduce num_workers "
-            f"to at most {sequence_count}."
-        )
-    batch_limits = get_batch_limits(data, num_workers, config.allow_sequence_splitting)
-    valid_batch_limits = [(s, e) for s, e in batch_limits if (e - s) > 0]
+    batch_limits = get_batch_limits(data, num_workers or multiprocessing.cpu_count())
     batches = [
         (plan, process_id, data.slice(start, end - start))
-        for process_id, (start, end) in enumerate(valid_batch_limits)
+        for process_id, (start, end) in enumerate(batch_limits)
     ]
 
     if len(batches) == 1:
@@ -2532,62 +2522,16 @@ def _process_batches_single_file(
 
 
 @beartype
-def get_batch_limits(
-    data: pl.DataFrame, n_batches: int, allow_sequence_splitting: bool
-) -> list[tuple[int, int]]:
-    """Split rows into batches without crossing sequenceId boundaries unless allowed."""
+def get_batch_limits(data: pl.DataFrame, n_batches: int) -> list[tuple[int, int]]:
+    """Divide ordered rows into at most n_batches, keeping each sequence intact."""
     if n_batches <= 0:
         raise ValueError("n_batches must be positive.")
     if data.is_empty():
         raise ValueError("Cannot split an empty dataset into batches.")
 
-    sequence_ids = data.get_column("sequenceId").to_numpy()
-    sequence_start_indices = np.concatenate(
-        [[0], np.where(sequence_ids[1:] != sequence_ids[:-1])[0] + 1]
-    )
-    sequence_boundaries = np.concatenate([sequence_start_indices, [data.shape[0]]])
-    sequence_count = len(sequence_start_indices)
-
-    if n_batches > sequence_count:
-        if not allow_sequence_splitting:
-            raise ValueError(
-                "Cannot create more non-empty batches than there are sequences without "
-                "splitting a sequence."
-            )
-
-        original_lengths = np.diff(sequence_boundaries)
-        pieces = np.ones(len(original_lengths), dtype=int)
-
-        for _ in range(n_batches - sequence_count):
-            largest_piece_idx = int(np.argmax(original_lengths / pieces))
-            pieces[largest_piece_idx] += 1
-
-        if np.any(pieces > original_lengths):
-            raise ValueError(
-                "Cannot split further: sequences are too short to reach the "
-                "requested number of non-empty batches."
-            )
-
-        new_boundaries = []
-        for start, length, num_pieces in zip(
-            sequence_boundaries[:-1], original_lengths, pieces
-        ):
-            # Calculate evenly spaced boundaries within this sequence
-            splits = start + np.round(np.linspace(0, length, num_pieces + 1)).astype(
-                int
-            )
-
-            if not new_boundaries:
-                new_boundaries.extend(splits)
-            else:
-                new_boundaries.extend(
-                    splits[1:]
-                )  # Avoid duplicating the shared boundary
-
-        sequence_boundaries = np.array(new_boundaries)
-
+    _, available = _sequence_run_bounds(data)
+    n_batches = min(n_batches, len(available))
     limits = [0]
-    available = sequence_boundaries[1:]
     ideal_limits = np.linspace(0, data.height, n_batches + 1)[1:-1]
     for batch, target in enumerate(ideal_limits, start=1):
         # Reserve one end boundary for each remaining batch.

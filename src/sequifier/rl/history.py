@@ -15,7 +15,7 @@ from sequifier.io.image_feature_cache import (
     new_image_identity,
 )
 from sequifier.io.policy_window import PolicyWindowView
-from sequifier.io.values import portable_fields
+from sequifier.io.values import media_array, portable_fields
 
 
 @dataclass(frozen=True)
@@ -195,7 +195,6 @@ class PolicyHistory:
         owned = {}
         for key, value in observation.items():
             if key.startswith("__image:") or key.startswith("__image_mask:"):
-                dtype = torch.uint8 if key.startswith("__image:") else torch.bool
                 if masked:
                     # A hidden seed row may omit the pixel payload. Keep the
                     # schema shape for checkpoints and cached frame identities.
@@ -204,11 +203,10 @@ class PolicyHistory:
                         for item in self.spec.input_schema.inputs
                         if item.key == key
                     )
-                    owned[key] = torch.zeros(shape, dtype=dtype).numpy()
+                    dtype = np.uint8 if key.startswith("__image:") else np.bool_
+                    owned[key] = np.zeros(shape, dtype=dtype)
                     continue
-                # Preserve the materializer's dtype conversion and take one
-                # owned compact copy, instead of retaining nested pixel lists.
-                owned[key] = torch.as_tensor(value, dtype=dtype).cpu().numpy().copy()
+                owned[key] = media_array(key, value, copy=True)
             else:
                 owned[key] = deepcopy(value)
         frame = PolicyFrame(

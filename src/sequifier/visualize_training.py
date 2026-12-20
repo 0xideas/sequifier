@@ -57,7 +57,7 @@ class TrainingMetrics:
     evaluations: dict[str, EvaluationMetrics] = field(
         default_factory=lambda: defaultdict(EvaluationMetrics)
     )
-    train_losses: dict[float, dict[int, tuple[int, float]]] = field(
+    train_losses: dict[float, dict[int, tuple[int, float | None]]] = field(
         default_factory=dict
     )
     train_window_batches: dict[float, dict[int, int]] = field(default_factory=dict)
@@ -151,7 +151,7 @@ class StructuredMetricsParser:
             )
             metrics.train_losses.setdefault(epoch, {})[batch] = (
                 batches_total,
-                float(row["value"]),
+                float(row["value"]) if row["value"] != "" else None,
             )
             previous_batches = metrics.train_window_batches.setdefault(epoch, {})
             window_batches = (
@@ -355,18 +355,23 @@ def _training_plot_data(
             previous_batch = batch
 
         if bucket_batches is not None:
-            chunk: list[tuple[int, int, float, int]] = []
+            chunk: list[tuple[int, int, float | None, int]] = []
             chunk_batches = 0
 
             def append_chunk() -> None:
                 nonlocal chunk, chunk_batches
-                avg_loss = (
-                    sum(loss * window_batches for _, _, loss, window_batches in chunk)
-                    / chunk_batches
-                )
+                # Empty windows still occupy their original positions in the bucket.
+                weighted_loss = 0.0
+                scored_batches = 0
+                for _, _, loss, size in chunk:
+                    if loss is not None:
+                        weighted_loss += loss * size
+                        scored_batches += size
                 last_batch, num_batches = chunk[-1][0], chunk[-1][1]
                 train_x.append(position(epoch, last_batch, num_batches))
-                train_y.append(avg_loss)
+                train_y.append(
+                    weighted_loss / scored_batches if scored_batches else None
+                )
                 chunk = []
                 chunk_batches = 0
 
@@ -428,6 +433,13 @@ def _add_invalid_runs(fig: go.Figure, invalid_runs: dict[str, str]) -> None:
     fig.update_layout(margin_b=max(120, 60 + 18 * len(invalid_runs)))
 
 
+def _trace_mode(values):
+    """Keep isolated measurements visible without connecting across gaps."""
+    if len(values) == 1:
+        return "markers"
+    return "lines+markers" if None in values else "lines"
+
+
 @beartype
 def _single_model_figure(
     model: str,
@@ -456,7 +468,7 @@ def _single_model_figure(
         go.Scatter(
             x=data["val_x"],
             y=data["val_y"],
-            mode="lines",
+            mode=_trace_mode(data["val_y"]),
             name=data.get("validation_label", "Validation Loss"),
             hovertemplate=f"<b>{model}</b><br>{data.get('validation_label', 'Validation Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
         ),
@@ -467,7 +479,7 @@ def _single_model_figure(
         go.Scatter(
             x=data["train_x"],
             y=data["train_y"],
-            mode="lines",
+            mode=_trace_mode(data["train_y"]),
             name=data.get("training_label", "Training Loss"),
             hovertemplate=f"<b>{model}</b><br>{data.get('training_label', 'Training Loss')}: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
         ),
@@ -480,7 +492,7 @@ def _single_model_figure(
             go.Scatter(
                 x=data["val_x"],
                 y=data["base_y"],
-                mode="lines",
+                mode=_trace_mode(data["base_y"]),
                 name="Baseline Loss",
                 line=dict(dash="dash"),
                 hovertemplate=f"<b>{model}</b><br>Baseline Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
@@ -510,7 +522,7 @@ def _single_model_figure(
                 go.Scatter(
                     x=epochs,
                     y=y_norm,
-                    mode="lines",
+                    mode=_trace_mode(y_norm),
                     name=var,
                     hovertemplate=f"<b>{var}</b>: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
                 ),
@@ -550,7 +562,11 @@ def _generate_multi_model_plot(
         for data in all_data.values()
     ):
         yaxis_type = "linear"
-    baseline_val = None
+    initial_baseline = None
+    check_baseline = (
+        os.getenv("SKIP_BASELINE_CHECK") is None
+        and os.getenv("SEQUIFIER_SKIP_BASELINE_CHECK") is None
+    )
     colors = pc.qualitative.Plotly
 
     for i, model in enumerate(models):
@@ -562,7 +578,7 @@ def _generate_multi_model_plot(
             go.Scatter(
                 x=data["val_x"],
                 y=data["val_y"],
-                mode="lines",
+                mode=_trace_mode(data["val_y"]),
                 name=model,
                 legendgroup=model,
                 line=dict(color=color),
@@ -577,7 +593,7 @@ def _generate_multi_model_plot(
             go.Scatter(
                 x=data["train_x"],
                 y=data["train_y"],
-                mode="lines",
+                mode=_trace_mode(data["train_y"]),
                 name=model,
                 legendgroup=model,
                 line=dict(color=color),
@@ -589,34 +605,29 @@ def _generate_multi_model_plot(
         )
 
         if data["base_y"]:
-            SKIP_BASELINE_CHECK = os.getenv("SKIP_BASELINE_CHECK")
-            if baseline_val is None:
-                baseline_val = data["base_y"][0]
-            elif (
-                SKIP_BASELINE_CHECK is None
-                and not np.isclose(baseline_val, data["base_y"][0], atol=1e-2)
-                and not (np.isnan(baseline_val) and np.isnan(data["base_y"][0]))
-                and os.getenv("SEQUIFIER_SKIP_BASELINE_CHECK") is None
+            first = data["base_y"][0]
+            if initial_baseline is None:
+                initial_baseline = first
+            elif check_baseline and not np.isclose(
+                initial_baseline, first, atol=1e-2, equal_nan=True
             ):
                 raise DataContinuityError(
-                    f"Baseline validation loss is not constant. Expected {baseline_val}, got {data['base_y'][0]} in '{model}'"
+                    f"Initial baseline validation loss differs for {model!r}. "
+                    f"Expected {initial_baseline}, got {first}."
                 )
-
-    if baseline_val is not None:
-        max_val_x = max(
-            [max(all_data[m]["val_x"]) for m in models if all_data[m]["val_x"]] + [0]
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=[0, max_val_x],
-                y=[baseline_val, baseline_val],
-                mode="lines",
-                name="Baseline Loss",
-                line=dict(dash="dash", color="black"),
-            ),
-            row=1,
-            col=1,
-        )
+            fig.add_trace(
+                go.Scatter(
+                    x=data["val_x"],
+                    y=data["base_y"],
+                    mode=_trace_mode(data["base_y"]),
+                    name=f"{model} Baseline Loss",
+                    legendgroup=model,
+                    line=dict(dash="dash", color=color),
+                    hovertemplate=f"<b>{model}</b><br>Baseline Loss: %{{y}}<br>{progress_label}: %{{x}}<extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
 
     labels = {data.get("progress_label", "Epoch") for data in all_data.values()}
     progress_label = " / ".join(sorted(labels))

@@ -57,6 +57,15 @@ class ExecutionSchema:
         layouts: DepthLayoutRegistryModel | None = interface.depth_layouts
         if layouts is None:
             layouts = DepthLayoutRegistryModel()
+
+        def feature_dtype(column, categorical):
+            if column in categorical:
+                return "int64"
+            # The graph can widen narrower features, but must not round a
+            # double-precision input before it reaches the ingestion layer.
+            dtype = interface.column_data_types[column].lower()
+            return "float64" if dtype == "float64" else "float32"
+
         inputs = []
         for index, column in enumerate(interface.input_columns):
             layout = layouts.layout_for_column(column)
@@ -70,7 +79,7 @@ class ExecutionSchema:
                     f"feature_{index}",
                     column,
                     "feature",
-                    "int64" if column in interface.categorical_columns else "float32",
+                    feature_dtype(column, interface.categorical_columns),
                     shape,
                 )
             )
@@ -85,11 +94,7 @@ class ExecutionSchema:
                     f"static_feature_{index}",
                     column,
                     "static_feature",
-                    (
-                        "int64"
-                        if column in interface.static_categorical_columns
-                        else "float32"
-                    ),
+                    feature_dtype(column, interface.static_categorical_columns),
                     ("batch",),
                 )
             )
@@ -223,14 +228,16 @@ class ExecutionSchema:
             InputDescriptor(**{**value, "shape": tuple(value["shape"])})
             for value in values["inputs"]
         )
+        feature_types = {"float32", "float64", "int64"}
+        input_types = {
+            "feature": feature_types,
+            "static_feature": feature_types,
+            "image": {"uint8"},
+            "metadata": {"bool", "float32"},
+            "policy_control": {"float64"},
+        }
         if any(
-            d.role
-            not in {"feature", "static_feature", "image", "metadata", "policy_control"}
-            or (
-                d.dtype != "float64"
-                if d.role == "policy_control"
-                else d.dtype not in {"float32", "int64", "bool", "uint8"}
-            )
+            d.dtype not in input_types.get(d.role, ())
             or not d.shape
             or d.shape[0] != "batch"
             for d in descriptors
@@ -309,10 +316,17 @@ class ExecutionSchema:
                     device=device,
                 )
             else:
+                dtype = (
+                    torch.float64
+                    if item.dtype == "float64" and torch.device(device).type != "mps"
+                    else torch.float32
+                )
                 value = (
-                    torch.full(shape, 0.5, device=device)
+                    torch.full(shape, 0.5, dtype=dtype, device=device)
                     if len(shape) == 1
-                    else torch.linspace(0.1, 0.9, steps=shape[1], device=device)
+                    else torch.linspace(
+                        0.1, 0.9, steps=shape[1], dtype=dtype, device=device
+                    )
                     .reshape(1, shape[1], *([1] if len(shape) == 3 else []))
                     .expand(shape)
                     .clone()
@@ -362,10 +376,12 @@ class ExecutionSchema:
                     value, self.n_classes[item.key]
                 ):
                     raise ValueError(f"{item.key}: invalid static categorical IDs")
-                if item.dtype == "float32" and not torch.isfinite(value).all().item():
+                if item.dtype != "int64" and not torch.isfinite(value).all().item():
                     raise ValueError(f"{item.key}: static values must be finite")
             if item.role == "image" and value.dtype != torch.uint8:
                 raise ValueError(f"{item.key}: image tensors must have uint8 dtype")
+            if item.key.startswith("__image_mask:") and value.dtype != torch.bool:
+                raise ValueError(f"{item.key}: frame masks must have bool dtype")
         if selected or layouts.root:
             validate_tensor_inputs(
                 selected,

@@ -317,7 +317,7 @@ class LossService:
         dataset: DatasetRuntime,
         *,
         allow_empty: bool = False,
-    ) -> tuple[Tensor, dict[str, Tensor]]:
+    ) -> tuple[Tensor | None, dict[str, Tensor | None]]:
         targets = list(dataset.interface.target_columns)
         reduced_sums, reduced_count = self.reduce_accounting(sums, count, targets)
         return self.finalize_reduced_accounting(
@@ -351,15 +351,15 @@ class LossService:
         dataset: DatasetRuntime,
         *,
         allow_empty: bool = False,
-    ) -> tuple[Tensor, dict[str, Tensor]]:
-        """Apply the dataset's current loss weights to reduced accounting sums."""
+    ) -> tuple[Tensor | None, dict[str, Tensor | None]]:
+        """Report weighted means only for targets with labels across all ranks."""
         logical_targets = list(dataset.interface.target_columns)
         targets = logical_targets + sorted(set(sums) - set(logical_targets))
-        if not count.any().item():
+        counts = count.flatten().tolist()
+        if not any(counts):
             if not allow_empty:
                 raise RuntimeError("No valid loss tokens found.")
-            zero = next(iter(sums.values())).new_zeros(())
-            return zero, {target: zero.clone() for target in targets}
+            return None, {name: None for name in targets}
         configured = dataset.learning.loss_weights or {}
         owners = logical_targets.copy()
         weights = [configured.get(name, 1.0) for name in logical_targets]
@@ -368,22 +368,20 @@ class LossService:
             widths = dataset.interface.categorical_hash_contracts[owner]["widths"]
             owners.append(owner)
             weights.append(configured.get(owner, 1.0) / len(widths))
-        denominators = count.clamp_min(1)
-        if denominators.ndim:
-            indices = readouts_for(dataset).indices
-            if not allow_empty:
-                counts = count.tolist()
-                missing = [
-                    name
-                    for name in logical_targets
-                    if configured.get(name, 1.0) > 0 and not counts[indices[name]]
-                ]
-                if missing:
-                    raise RuntimeError(
-                        f"No valid loss tokens for positive-weight targets: {brief(missing)}."
-                    )
-            denominators = denominators[[indices[name] for name in owners]]
+        indices = readouts_for(dataset).indices
+        missing = {name for name in logical_targets if not counts[indices[name]]}
+        required = {name for name in logical_targets if configured.get(name, 1.0) > 0}
+        if not allow_empty and (absent := sorted(required & missing)):
+            raise RuntimeError(
+                f"No valid loss tokens for positive-weight targets: {brief(absent)}."
+            )
+        denominators = count
+        if count.ndim:
+            denominators = count[[indices[name] for name in owners]]
         values = torch.stack([sums[name] for name in targets])
-        losses = values / denominators * values.new_tensor(weights)
-        total = losses[: len(logical_targets)].sum()
-        return total, dict(zip(targets, losses.unbind(), strict=True))
+        losses = values / denominators.clamp_min(1) * values.new_tensor(weights)
+        total = losses[: len(logical_targets)].sum() if required - missing else None
+        return total, {
+            name: None if owner in missing else loss
+            for name, owner, loss in zip(targets, owners, losses.unbind(), strict=True)
+        }

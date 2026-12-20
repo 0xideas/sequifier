@@ -712,7 +712,7 @@ def _monitor_identity(
         for ref in references:
             dataset = candidate.datasets[ref.dataset]
             view = dataset.views.get(ref.part)
-            if dataset.partition and default_objective:
+            if dataset.partition:
                 seed = candidate.run.reproducibility.seed
                 if seed == "random":
                     raise ValueError(

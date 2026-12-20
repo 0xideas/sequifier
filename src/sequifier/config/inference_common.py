@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -108,7 +109,15 @@ class InferenceExecutionConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_resources(self):
-        if self.run.execution.parallel and self.rollout is not None:
+        parallel = self.run.execution.parallel
+        if self.model_paths[0].lower().endswith(".onnx"):
+            devices = parallel.devices if parallel else [self.device]
+            for device in devices:
+                if not re.fullmatch(r"(?:cpu|cuda)(?::[0-9]+)?", device):
+                    raise ValueError(
+                        f"ONNX inference requires CPU or CUDA, got {device!r}"
+                    )
+        if parallel and self.rollout is not None:
             raise ValueError("parallel inference requires offline inputs")
         rollout = self.rollout
         if rollout is not None:

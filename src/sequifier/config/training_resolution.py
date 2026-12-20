@@ -164,6 +164,7 @@ class TrainingSources:
         self.parts = {}
         self.partitions = {}
         self.physical = {}
+        self.preference_consumers = set()
         self.view_parts = {}
         self.members = {}
         self._views = {}
@@ -294,6 +295,18 @@ class TrainingSources:
             self._metadata[path] = load_dataset_metadata(str(path))
         return self._metadata[path]
 
+    def interface_parts(self, episode_sources):
+        # Preference spans can also select physical sources outside the named views.
+        for ref in dict.fromkeys([*self.parts, *episode_sources]):
+            yield ref, self.parts.get(ref) or self.physical[ref]
+
+        # Encoded observations must agree with the actor scoring the pair.
+        for ref, actor in sorted(self.preference_consumers):
+            source = episode_sources[ref]
+            if source.view is not None or source.declaration.encoding == "model":
+                part = self.parts.get(ref) or self.physical[ref]
+                yield ref, replace(part, interface=actor)
+
     def interface_metadata(self, config, declarations, episode_sources):
         """Check feature semantics once across every source of each model interface."""
         metadata = dict(declarations)
@@ -306,14 +319,20 @@ class TrainingSources:
                 **value.raw_input_contract(features.column_data_types),
             }
 
-        # Preference spans can also select physical sources outside the named views.
-        for ref in dict.fromkeys([*self.parts, *episode_sources]):
-            part = self.parts.get(ref) or self.physical[ref]
+        episode_datasets = {ref.partition(".")[0] for ref in episode_sources}
+        for ref, part in self.interface_parts(episode_sources):
             value = part.metadata
             if value is None:
                 continue
             name = part.interface
             spec = config.model.interfaces[name]
+            if ref.partition(".")[0] in episode_datasets:
+                overrides = (
+                    part.spec.action_columns
+                    if isinstance(part.spec, SequencePartSpecModel)
+                    else None
+                )
+                value = value.for_policy_targets(spec.feature_selection, overrides)
             prepared = isinstance(part.spec, (DatasetPartSpecModel, IndexedSource))
             try:
                 actual = signature(value, spec, prepared)
@@ -380,6 +399,7 @@ class TrainingSources:
             if not isinstance(part, PreferencePartSpecModel):
                 raise ValueError(f"{ref}: DPO requires a preferences source")
             path = str((self.root / part.manifest_path).absolute())
+            actor = records[ref].interface
             preferences[ref] = path
             for pair in prepared_inputs.preference_pairs(path):
                 for span in (pair.chosen, pair.rejected):
@@ -391,6 +411,8 @@ class TrainingSources:
                             f"Preference span must select a physical episode source or recorded split: {span.source}"
                         )
                     episode_names.add(span.source)
+                    if records[span.source].interface != actor:
+                        self.preference_consumers.add((span.source, actor))
 
         for ref in sorted(episode_names):
             record = records[ref]
@@ -416,7 +438,7 @@ class TrainingSources:
                     encoding="model",
                 )
             elif record.split is None:
-                continue
+                raise ValueError(f"{ref}: prepared episodes require a recorded split")
             else:
                 source = SequenceSourceConfig(
                     metadata_config_path=part.metadata_config_path,
@@ -883,9 +905,14 @@ def resolve_training_run(
         for name, spec in config.model.interfaces.items()
         if (path := spec.input_contract.metadata_config_path)
     }
-    declarations = {
-        name: sources.read_metadata(path) for name, path in metadata_paths.items()
-    }
+    declarations = {}
+    for name, path in metadata_paths.items():
+        declared = sources.read_metadata(path)
+        if name in config.policy_bindings:
+            declared = declared.for_policy_targets(
+                config.model.interfaces[name].feature_selection
+            )
+        declarations[name] = declared
     if loaded_metadata is not None:
         loaded_metadata.update(
             {
@@ -960,7 +987,7 @@ def resolve_training_run(
     # As with supervised datasets, select the first active view in declaration
     # order. A separate input contract supplies transforms, not split locations.
     policy_views = {}
-    for ref, part in (sources.parts | sources.physical).items():
+    for ref, part in sources.interface_parts(episode_sources):
         episode = episode_sources.get(ref)
         if episode is not None and episode.view is not None:
             policy_views.setdefault(part.interface, episode.view)

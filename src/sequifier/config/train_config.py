@@ -714,7 +714,10 @@ class ResolvedSequifierConfig(ConfigModel):
                     interface = self.interface(
                         self.dataset_training[name].model_interface
                     )
-                    learning.validate_interface(interface, f"{phase.name}: {name}")
+                    usage = f"{phase.name}: {name}"
+                    learning.validate_interface(interface, usage)
+                    if bert := phase.learning.bert_spec:
+                        bert.validate_interface(interface, usage)
             else:
                 binding = self.policy_binding(phase.model_interface)
                 interface = self.interface(binding.interface_name)

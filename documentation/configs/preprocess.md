@@ -272,7 +272,6 @@ depth feature/position column. Names beginning with
 | `prediction_alignment_steps` | `int` | No | `1` | Number of consecutive prediction groups represented by each aligned stored window. |
 | `prediction_length` | `int` | Conditional | `null` | Required for prediction-aligned splits; number of output positions per window. |
 | `target_offset` | `int` | Conditional | `null` | Required for prediction-aligned splits; must equal `max_target_offset`. |
-| `allow_sequence_splitting` | `bool` | No | `false` | If `false`, a single sequence is kept within one preprocessing batch. |
 
 All windows store their absolute start position and split target bounds,
 including distributed windows and depth-layout PT windows.
@@ -320,9 +319,8 @@ by `prediction_length`. The first group may begin before the split; its earlier
 predictions are masked from loss, metrics, and inference output. Inputs may use
 preceding rows from the same sequence. Missing history at the sequence start is
 left-padded. The stored windows never read beyond the split end. An aligned
-split requires `target_offset == max_target_offset` and
-`allow_sequence_splitting: false`. Training and inference must use matching
-`target_offset` and `prediction_length`. Training can sample additional model
+split requires `target_offset == max_target_offset`. Training and inference must
+use matching `target_offset` and `prediction_length`. Training can sample additional model
 views with `phase learning.window_stride`; aligned inference requires
 `window_stride: null`. Empty splits produce no windows.
 
@@ -345,6 +343,9 @@ PT output.
 | `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Depth preprocessing supports multi-file CSV and Parquet inputs and uncapped single Parquet files with multiple row groups. |
 | `batches_per_file` | `int` | No | `1024` | Buffer flush threshold per split. For flat input, counts sequence-window groups in PT and Parquet output (including merged output); a byte limit can flush earlier. For depth input, counts windows in PT output. |
 | `process_by_file` | `bool` | No | `true` | Memory optimization. If `true`, processes one input file at a time. |
+
+When building materialized windows, Sequifier keeps each sequence in one
+worker batch. A file with fewer sequences than workers uses fewer batches.
 
 -----
 
@@ -891,9 +892,12 @@ preserves the mapped columns and saves the mapping for indexed prediction.
 For CSV, declaring the mapping here lets Sequifier read a text action like
 `001` using its original label type. A later mapping cannot restore lost zeros.
 When an incoming real action also serves as a forecast feature, preparation
-stores its executed value separately. Forecasts use the fitted transform and
-policy feedback uses the original command. A sequence manifest supplies its
-own action column mapping.
+stores its executed value separately. For example, `action_columns: {steer: steer}`
+applies the fitted transform to the `steer` feature and keeps the original
+command for policy feedback. The same applies to a mapping such as
+`{steer: previous_steer}` when `previous_steer` is a fitted real feature.
+Listing the column in `passthrough_columns` explicitly keeps only its raw
+value. A sequence manifest supplies its own action column mapping.
 
 Select `model_interface` for a multi-interface policy model. If the training
 dataset metadata is already available, you can use that JSON as the source.

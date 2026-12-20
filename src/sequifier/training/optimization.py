@@ -184,6 +184,8 @@ class OptimizationRuntime:
         identity: StepIdentity,
         integrations: IntegrationManager,
         network: nn.Module,
+        *,
+        optimizer_step_due: bool,
     ) -> None:
         self.backward(loss)
         if integrations.enabled:
@@ -192,7 +194,7 @@ class OptimizationRuntime:
                     access=self.access(network),
                     identity=identity,
                     gradients_are_scaled=self.scaler.is_enabled(),
-                    optimizer_step_due=False,
+                    optimizer_step_due=optimizer_step_due,
                 )
             )
 

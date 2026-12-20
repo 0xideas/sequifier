@@ -30,7 +30,12 @@ from sequifier.io.sequence import (
     episode_identity,
     ordered_sequence_rows,
 )
-from sequifier.io.values import domain_scalar, numeric_scalar, portable_value
+from sequifier.io.values import (
+    domain_scalar,
+    media_array,
+    numeric_scalar,
+    portable_value,
+)
 from sequifier.trajectory.row_layout import ACTION_METADATA
 
 if TYPE_CHECKING:
@@ -388,7 +393,6 @@ class TableEpisodeReference:
 
 def dense_media_column(series):
     """Expose rectangular Arrow pixel buffers without allocating Python pixel objects."""
-    import numpy as np
     import pyarrow as pa
 
     array = series.to_arrow()
@@ -407,12 +411,10 @@ def dense_media_column(series):
         array = array.flatten()
     if array.null_count:
         raise ValueError(f"{series.name}: null media value")
-    dtype = np.bool_ if series.name.startswith("__image_mask:") else np.uint8
     # Own the compact backing store so a cached slice cannot retain a
     # whole Arrow row group and its resident byte count stays accurate.
-    values = np.empty(shape, dtype=dtype)
-    values.reshape(-1)[:] = array.to_numpy(zero_copy_only=False)
-    return values
+    values = array.to_numpy(zero_copy_only=False)
+    return media_array(series.name, values, copy=True).reshape(shape)
 
 
 def table_episode(

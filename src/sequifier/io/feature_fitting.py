@@ -16,7 +16,11 @@ from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.discretization import DiscretizationRule
 from sequifier.diagnostics import InputError, brief
-from sequifier.helpers import is_float_dtype_name, is_integer_dtype_name
+from sequifier.helpers import (
+    is_float_dtype_name,
+    is_integer_dtype_name,
+    validate_categorical_dtype,
+)
 from sequifier.io.action_record import RecordedActions
 from sequifier.io.categorical import (
     HASH_BUCKET_LABEL_PREFIX,
@@ -466,6 +470,11 @@ class FittedColumns:
     executed_actions: dict[str, str] = field(default_factory=dict)
     feedback_initial_values: dict[str, DomainValue | None] = field(default_factory=dict)
 
+    def __post_init__(self):
+        # Generation and BERT can feed back IDs absent from the source rows.
+        for name, size in self.n_classes.items():
+            validate_categorical_dtype(name, self.col_types[name], size - 1)
+
     @property
     def feedback_columns(self):
         return self.action_columns.union(self.feedback_initial_values)
@@ -730,7 +739,9 @@ class FeatureDecoder:
     def __init__(self, metadata, *, action_columns=None):
         # Preserved values use the producer's logical names, even when the
         # consumer binds those physical columns to different actions.
-        columns = action_columns or RecordedActions.fitted_columns(metadata)
+        columns = action_columns or RecordedActions.fitted_columns(
+            metadata.arrival_action_columns
+        )
         self.recorded_actions = {column: name for name, column in columns.items()}
         self.encoded = set(metadata.column_data_types) - set(
             metadata.indexed_passthrough

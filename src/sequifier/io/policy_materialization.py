@@ -21,7 +21,7 @@ from sequifier.io.categorical import (
 )
 from sequifier.io.preprocessing import normalize_values, working_precision
 from sequifier.io.tensors import transfer_tensor
-from sequifier.io.values import domain_scalar
+from sequifier.io.values import domain_scalar, is_media_key, media_array
 from sequifier.special_tokens import SPECIAL_TOKEN_ID_VALUES, SPECIAL_TOKEN_IDS
 
 DESIRED_RETURN = "__policy_return"
@@ -29,6 +29,7 @@ DESIRED_RETURN = "__policy_return"
 _HISTORY_DTYPES = {
     "bool": torch.bool,
     "float32": torch.float64,
+    "float64": torch.float64,
     "int64": torch.int64,
     "uint8": torch.uint8,
 }
@@ -207,7 +208,7 @@ class PolicyInputEncoder:
                 continue
             column_type = transforms.column_data_types.get(item.key, item.dtype)
             dtype = PANDAS_TO_TORCH_TYPES[column_type]
-            if dtype.is_floating_point != (item.dtype == "float32"):
+            if dtype.is_floating_point != (item.dtype in {"float32", "float64"}):
                 raise ValueError(
                     f"{item.key}: {column_type} conflicts with its model input role"
                 )
@@ -320,6 +321,8 @@ class PolicyInputEncoder:
         return ModelEncodedPolicyInputs(features, metadata)
 
     def _convert(self, key, values, dtype):
+        if is_media_key(key):
+            return torch.from_numpy(media_array(key, values))
         if key in self.config.id_maps and key != INCOMING_ACTION_PRESENT:
             values = [
                 encode_value(
