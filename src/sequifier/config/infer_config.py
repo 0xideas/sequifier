@@ -815,6 +815,14 @@ def _resolve_inference_config(
     split_index = placement_metadata.split_index_for_path(
         data_path, config.project_root
     )
+    if config.static_features_path is not None and (
+        fresh or indexed_view is not None or folder_input or split_index is not None
+    ):
+        raise InputError(
+            "input.static_features_path is only valid for a standalone window file. "
+            "Prepared datasets own their static features. For raw data, use "
+            "input.static_data_path."
+        )
     if split_index is None:
         split_index = placement_metadata.split_index
     if split_index is not None and not fresh and indexed_view is None:

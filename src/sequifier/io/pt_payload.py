@@ -1,6 +1,6 @@
 """Central versioned PT tensor payload and validation at host boundaries."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import torch
 from torch import Tensor
@@ -100,12 +100,16 @@ class StoredTensorBatch:
     curriculum_columns: tuple[str, ...] = ()
     observation_mask: Tensor | None = None
 
-    def require_observation_mask(self, metadata):
+    def with_resolved_mask(self, metadata):
+        """Expose the declared mask and drop storage-only rows for image windows."""
         if metadata.raw_mask_column and self.observation_mask is None:
             raise InputError(
                 "Stored windows are missing the declared observation mask. "
                 "Regenerate them with preprocessing."
             )
+        if not metadata.raw_mask_column and not self.sequences:
+            return replace(self, observation_mask=None)
+        return self
 
     def slice_rows(self, start: int, stop: int) -> "StoredTensorBatch":
         # Own just the selected storage so saving a shard cannot serialize its parent.
@@ -144,9 +148,9 @@ class StoredTensorBatch:
             raise InputError(
                 f"Stored payload is missing layout features: {brief(sorted(missing))}"
             )
-        if not self.sequences:
-            raise ValueError("Stored tensor batch has no features")
-        first = next(iter(self.sequences.values()))
+        first = next(iter(self.sequences.values()), self.observation_mask)
+        if first is None:
+            raise ValueError("Stored windows require features or an observation mask")
         if first.ndim < 2:
             raise ValueError("Stored tensors require batch and temporal axes")
         n, width = first.shape[:2]
@@ -204,6 +208,8 @@ class StoredTensorBatch:
                 )
         if ((self.left_pad_lengths < 0) | (self.left_pad_lengths > width)).any().item():
             raise ValueError("Invalid stored left padding lengths")
+        if not self.sequences and not self.depth_valid_masks:
+            return self
         outer = (
             torch.arange(width, device=self.left_pad_lengths.device)[None, :]
             >= self.left_pad_lengths[:, None]

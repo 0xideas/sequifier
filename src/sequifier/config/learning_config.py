@@ -31,6 +31,7 @@ _CRITERION_TARGET_TYPES = {
 _PREDICTION_LINKS: dict[str, PredictionLink] = {
     "PoissonNLLLoss": "log",
     "BCEWithLogitsLoss": "logit",
+    "SoftMarginLoss": "signed_logit",
 }
 
 

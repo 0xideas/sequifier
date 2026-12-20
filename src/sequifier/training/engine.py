@@ -711,6 +711,7 @@ class TrainingEngine:
                 flush()
                 flush_all_metrics()
                 state.phase_epoch_complete = True
+                final_epoch = stop_requested or phase_epoch == phase.budget.epochs
                 evaluation = (
                     self._evaluate(
                         run,
@@ -730,7 +731,7 @@ class TrainingEngine:
                     and cadence_due(
                         phase_epoch,
                         phase.evaluation_interval_epochs,
-                        final=phase_epoch == phase.budget.epochs,
+                        final=final_epoch,
                     )
                     else EvaluationResult()
                 )
@@ -753,7 +754,8 @@ class TrainingEngine:
                     state.source_scheduler_state = scheduler.state_dict()
                 scheduler.log_epoch(run.context.logger, state.source_scheduler_state)
                 monitored = self._update_monitor(run, evaluation, phase)
-                phase_stop = phase_stopping.observe(
+                # A phase-local stop cannot supersede a request to end the plan.
+                phase_stop = not stop_requested and phase_stopping.observe(
                     phase.stopping,
                     monitored,
                     phase.evaluation_monitor.direction
@@ -773,9 +775,7 @@ class TrainingEngine:
                 retained_epoch = artifacts.snapshot("epoch", phase_epoch, keep.epochs)
                 # A handoff already advances latest at this epoch. Only a
                 # requested pin needs the pre-handoff recovery state as well.
-                phase_ends = (
-                    stop_requested or phase_stop or phase_epoch == phase.budget.epochs
-                )
+                phase_ends = final_epoch or phase_stop
                 handoff_due = phase_ends and (
                     config.run.recovery.save_final_checkpoint
                     or (

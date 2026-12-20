@@ -1443,8 +1443,6 @@ class Preprocessor:
 
     def _load_static_source(self) -> Optional[pl.DataFrame]:
         """Validate the one-to-one source table before writing any windows."""
-        from sequifier.io.preprocessing_output import IndexedOutput
-
         if self.config.static_data_path is None:
             return None
         from sequifier.trajectory.tables import scan_static
@@ -1455,7 +1453,7 @@ class Preprocessor:
             None if self.external_static_source else self.arrival_manifest,
             csv_schema=self.csv_schema,
         )
-        if isinstance(self.output, IndexedOutput) and self.output.prediction:
+        if self.output.prediction:
             assert self._frozen_metadata is not None
             columns = self._frozen_metadata["static_columns"]
             if not columns:
@@ -1613,6 +1611,7 @@ class Preprocessor:
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
             action_columns=actions,
+            require_arrivals=bool(actions) and not self.output.prediction,
             executed_actions=executed,
             raw_columns=self.raw_prediction_columns,
         )
@@ -1646,7 +1645,10 @@ class Preprocessor:
             )
         schema["inputCol"] = pl.String
 
-        if self.config.write_format == "parquet":
+        if not col_types:
+            # Image-only windows have just the observation mask at each step.
+            sequence_position_type = pl.Boolean
+        elif self.config.write_format == "parquet":
             sequence_position_type = _resolve_unified_parquet_type(col_types)
         else:
             sequence_position_type = _resolve_pt_extraction_type(col_types)
@@ -2084,30 +2086,26 @@ class Preprocessor:
                         layouts=self.config.depth_layouts,
                         n_classes=self.output_features.n_classes,
                     )
-                    sequences_dict = payload.sequences
                     left_pad_lengths = payload.left_pad_lengths
                     target_valid_from = torch.maximum(
                         left_pad_lengths,
                         payload.split_start_item_positions
                         - payload.start_item_positions,
                     )
-                    if sequences_dict:
-                        n_samples = sequences_dict[
-                            list(sequences_dict.keys())[0]
-                        ].shape[0]
-                        batch_files_metadata.append(
-                            {
-                                "path": file_path.name,
-                                "samples": n_samples,
-                                "target_valid_from_histogram": {
-                                    str(value): count
-                                    for value, count in Counter(
-                                        target_valid_from.tolist()
-                                    ).items()
-                                },
-                            }
-                        )
-                        total_samples += n_samples
+                    n_samples = len(left_pad_lengths)
+                    batch_files_metadata.append(
+                        {
+                            "path": file_path.name,
+                            "samples": n_samples,
+                            "target_valid_from_histogram": {
+                                str(value): count
+                                for value, count in Counter(
+                                    target_valid_from.tolist()
+                                ).items()
+                            },
+                        }
+                    )
+                    total_samples += n_samples
                 elif write_format == "parquet":
                     # Use Polars lazy scanning to efficiently count rows and features
                     lazy_df = pl.scan_parquet(file_path)
@@ -2883,8 +2881,11 @@ def preprocess_batch(
     # Window the mask with the same placement, padding and sort as every feature.
     # Long tables keep a reserved row per window. PT stores it as boolean metadata.
     columns = plan.columns
-    if config.mask_column:
-        batch = batch.rename({config.mask_column: OBSERVATION_MASK})
+    if config.mask_column or not columns:
+        # With no temporal features, an all-visible mask carries the window
+        # coordinates in long tables and the temporal width in PT.
+        mask = pl.col(config.mask_column) if config.mask_column else pl.lit(False)
+        batch = batch.with_columns(mask.alias(OBSERVATION_MASK))
         columns = [*columns, OBSERVATION_MASK]
     batch_arrays = _batch_to_arrays(batch, columns)
     split_schemas = [

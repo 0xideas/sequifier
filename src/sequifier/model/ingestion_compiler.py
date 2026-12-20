@@ -63,7 +63,7 @@ class BuiltIngestion:
 @dataclass(frozen=True)
 class IngestionBuildContext:
     hparams: Any
-    direct_real_dtype_provider: Callable[[], torch.dtype]
+    direct_real_dtype_provider: Callable[[], torch.dtype] | None
     max_concat_tensors: int
     add_ingestion_position: bool
     load_pretrained: bool
@@ -767,7 +767,7 @@ def compile_feature_ingestion(
     *,
     hparams: ResolvedModelInterface,
     architecture: BackboneArchitectureConfig,
-    direct_real_dtype_provider: Callable[[], torch.dtype],
+    direct_real_dtype_provider: Callable[[], torch.dtype] | None,
     max_concat_tensors: int,
     load_pretrained: bool = True,
     causal_attention: bool | None = None,

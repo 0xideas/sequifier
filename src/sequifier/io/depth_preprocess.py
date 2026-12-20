@@ -630,7 +630,7 @@ class DepthItemEncoder:
                 )
             data = data.with_columns(
                 pl.lit(row[name]).alias(name)
-                for name in (*self.features.feedback_columns, flag)
+                for name in (*self.features.feedback_columns, flag, "itemPosition")
                 if name in row and name not in data.columns
             )
         data = self.features.transform(

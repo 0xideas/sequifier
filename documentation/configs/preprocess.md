@@ -370,8 +370,10 @@ over placeholder values in the raw table. At a reset (`0` or `false`),
 Sequifier applies the fitted feature transform to the configured
 `feedback.<column>.initial` value. Without an initial value, real inputs
 receive zero in model units and categorical inputs receive the mask token.
-The reset never counts as an executed command. A continuation with a present
-action uses that command even at position zero.
+For supervised datasets, a reset is allowed only at `itemPosition: 0`.
+Every later position requires a complete incoming action. A continuation
+can supply an action at position zero as feedback, but that position never
+contributes an action target.
 
 These rules apply to materialized windows and indexed data, even when
 `selected_columns` omits the flag. For repeated depth rows, use the same
@@ -379,6 +381,9 @@ flag on every row of an item.
 
 All storage formats preserve the mask. Materialized CSV and Parquet windows
 store it as an `__observation_mask` row, and PT windows store a boolean tensor.
+For image-only inputs with static targets, the temporal table can contain just
+`sequenceId` and `itemPosition`. Without a `mask_column`, materialized windows
+store an all-false mask to preserve their coordinates and width.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment

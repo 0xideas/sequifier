@@ -470,6 +470,7 @@ class FittedColumns:
     executed_actions: dict[str, str] = field(default_factory=dict)
     feedback_initial_values: dict[str, DomainValue | None] = field(default_factory=dict)
     raw_columns: frozenset[str] = frozenset()
+    require_arrivals: bool = False
 
     def __post_init__(self):
         # Generation and BERT can feed back IDs absent from the source rows.
@@ -539,6 +540,7 @@ class FittedColumns:
         action_columns=(),
         executed_actions=None,
         raw_columns=frozenset(),
+        require_arrivals=False,
     ):
         def selected(values):
             return {name: values[name] for name in columns if name in values}
@@ -573,6 +575,7 @@ class FittedColumns:
                 metadata.get("feedback_initial_values", {})
             ),
             raw_columns=raw_columns.intersection(columns),
+            require_arrivals=require_arrivals,
         )
 
         for name in categorical or ():
@@ -660,6 +663,11 @@ class FittedColumns:
         feedback = self.feedback_columns
         if feedback or flag in data.columns:
             present = RecordedActions.presence(data, feedback)
+            # Supervised windows use position zero as the sole action target mask.
+            if self.require_arrivals and ((data["itemPosition"] != 0) & ~present).any():
+                raise InputError(
+                    f"{flag}: a supervised action can be absent only at itemPosition 0"
+                )
             # Discard reset placeholders before checking or encoding labels.
             # Auxiliary action fields retain their original values for replay.
             actions = [

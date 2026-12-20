@@ -50,7 +50,7 @@ class WindowChunk:
     def from_payload(cls, payload, config, sampling_plan, file_path):
         part = getattr(config, "part", None)
         if part is not None:
-            payload.require_observation_mask(part.metadata)
+            payload = payload.with_resolved_mask(part.metadata)
         for tensor in payload.sequences.values():
             validate_stored_window_width(
                 tensor, sampling_plan.resolved_view.storage.window_length

@@ -53,6 +53,16 @@ def feature_layout_contract(layouts):
     }
 
 
+def interface_architecture_contract(interface):
+    """Preserve tensor ordering when comparing serialized interface settings."""
+    values = dict(interface)
+    for component in ("ingestion", "decoder"):
+        values[component] = component_contract(interface[component])
+    if layouts := interface.get("feature_layout"):
+        values["feature_layout"] = feature_layout_contract(layouts)
+    return values
+
+
 @dataclass
 class ModelExecution:
     backbone: BackboneComponentConfig

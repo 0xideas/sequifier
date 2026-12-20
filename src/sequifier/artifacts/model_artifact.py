@@ -20,11 +20,7 @@ from sequifier.artifacts.state_dict import (
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_save
-from sequifier.model.execution import (
-    ModelExecution,
-    component_contract,
-    feature_layout_contract,
-)
+from sequifier.model.execution import ModelExecution, interface_architecture_contract
 from sequifier.model.factory import build_transformer_network
 
 
@@ -49,11 +45,7 @@ class ModelExecutionConfig:
 
         interfaces = []
         for name, interface in self.values["interfaces"].items():
-            values = dict(interface)
-            for component in ("ingestion", "decoder"):
-                values[component] = component_contract(interface[component])
-            if layouts := interface.get("feature_layout"):
-                values["feature_layout"] = feature_layout_contract(layouts)
+            values = interface_architecture_contract(interface)
             if policy := interface.get("policy"):
                 values["policy"] = {
                     **policy,

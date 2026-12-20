@@ -44,7 +44,7 @@ from sequifier.special_tokens import SPECIAL_TOKEN_NAMES
 from sequifier.typechecking import beartype
 
 GenerationInput = Literal["prediction", "hold_last", "observed_history"]
-PredictionLink = Literal["log", "logit"]
+PredictionLink = Literal["log", "logit", "signed_logit"]
 
 
 def validate_generation_inputs(

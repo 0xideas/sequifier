@@ -219,8 +219,11 @@ width, prediction alignment, static table and media indexes. Labels may be
 omitted when they are not model inputs.
 
 For a standalone file outside the recorded splits, supply any required
-prepared static table through `input.static_features_path`. If the model
-requires time or video indexes, use a recorded split with its own metadata.
+prepared static table through `input.static_features_path`. Recorded splits,
+folders and indexed datasets supply their own static features and reject
+this override. Only `input.layout: raw` accepts `input.static_data_path`.
+If the model requires time or video indexes, use a recorded split with its
+own metadata.
 
 Prepared PT and Parquet folders must carry their own `metadata.json`. Like merged
 splits, each folder supplies its own split number, window width and prediction
@@ -276,10 +279,11 @@ to prediction feedback and requires a matching target. Columns and image
 views can instead hold their last observed value or condition every step on
 the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
 
-Forecast files retain log rates for `PoissonNLLLoss` and logits for
-`BCEWithLogitsLoss`. When feeding predictions back into
-history or passing them to a numeric rollout adapter, Sequifier converts
-these scores to rates or probabilities.
+Forecast files retain log rates for `PoissonNLLLoss`, logits for
+`BCEWithLogitsLoss` and raw scores for `SoftMarginLoss`. When feeding
+predictions back into history or passing them to a numeric rollout adapter,
+Sequifier converts these scores to rates, probabilities and expected signed
+labels, respectively.
 
 For horizontal ONNX graphs, each scalar `hold_last` input used before a later
 prediction has a boolean mask of shape `[batch, context_length]`. Its schema key

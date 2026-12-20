@@ -165,9 +165,14 @@ class EvaluationService:
                 # representable even when the input is half precision.
                 dtype = torch.promote_types(values.dtype, torch.float32)
                 values = values.to(dtype).clamp_min(criterion.eps).log()
-            elif isinstance(criterion, torch.nn.BCEWithLogitsLoss):
+            elif isinstance(
+                criterion, (torch.nn.BCEWithLogitsLoss, torch.nn.SoftMarginLoss)
+            ):
                 dtype = torch.promote_types(values.dtype, torch.float32)
-                values = torch.logit(values.to(dtype), eps=torch.finfo(dtype).eps)
+                values = values.to(dtype)
+                if isinstance(criterion, torch.nn.SoftMarginLoss):
+                    values = (values + 1) * 0.5
+                values = torch.logit(values, eps=torch.finfo(dtype).eps)
             if values.ndim + 1 == output.logits[target].ndim:
                 values = values.unsqueeze(-1)
             logits[target] = values

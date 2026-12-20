@@ -29,6 +29,7 @@ def _add_static_metadata(metadata, path, columns, fields):
 
 class WindowOutput:
     indexed: Literal[False] = False
+    prediction = False
 
     def __init__(self, run):
         self.run = run

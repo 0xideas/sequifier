@@ -22,6 +22,9 @@ def feedback_value(value: Tensor, link: str | None) -> Tensor:
         return value.exp()
     if link == "logit":
         return value.sigmoid()
+    if link == "signed_logit":
+        # E[Y] for Y in {-1, +1} is 2 * sigmoid(score) - 1.
+        return torch.tanh(value * 0.5)
     raise ValueError(f"Unknown prediction link {link!r}")
 
 

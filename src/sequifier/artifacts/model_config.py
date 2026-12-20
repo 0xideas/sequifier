@@ -12,7 +12,7 @@ from sequifier.config.model_interface import (
 )
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import ModelWindowView, StoredWindowLayout
-from sequifier.model.execution import ModelExecution
+from sequifier.model.execution import ModelExecution, interface_architecture_contract
 from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.objectives import target_offset_for_objective
@@ -56,13 +56,11 @@ def validate_execution_attachment(
     for name, interface in source["interfaces"].items():
         if name not in current["interfaces"]:
             raise ValueError(f"initial model interface {name!r} was dropped")
-        for target, distribution in interface.get(
-            "prediction_distributions", {}
-        ).items():
+        saved = interface_architecture_contract(interface)
+        attached = interface_architecture_contract(current["interfaces"][name])
+        for target, distribution in saved["prediction_distributions"].items():
             if to_jsonable_python(distribution) != to_jsonable_python(
-                current["interfaces"][name]
-                .get("prediction_distributions", {})
-                .get(target)
+                attached["prediction_distributions"].get(target)
             ):
                 raise ValueError(
                     f"initial model prediction parameters differ at {name}.{target}"
@@ -85,8 +83,8 @@ def validate_execution_attachment(
             "static_conditioning",
             "feature_layout",
         ):
-            previous = to_jsonable_python(interface[key])
-            requested = to_jsonable_python(current["interfaces"][name][key])
+            previous = to_jsonable_python(saved[key])
+            requested = to_jsonable_python(attached[key])
             if previous != requested:
                 diff = setting_difference(
                     previous, requested, f"interfaces.{name}.{key}"
@@ -96,8 +94,8 @@ def validate_execution_attachment(
         # groups and all parameter shapes are unchanged.
         original = horizontal_layout(source_config.interface(name))
         if original is not None:
-            attached = horizontal_layout(current_execution.interface(name))
-            if attached is None or attached.target_groups != original.target_groups:
+            layout = horizontal_layout(current_execution.interface(name))
+            if layout is None or layout.target_groups != original.target_groups:
                 raise ValueError(
                     f"model attachment cannot change horizontal target groups on {name!r}"
                 )
@@ -217,18 +215,29 @@ def restore_model_execution(
     return config.validate()
 
 
+def _attachment_architecture(model):
+    values = model.model_dump(
+        exclude={
+            "backbone": {"repository"},
+            "interfaces": {"__all__": {"prediction_distributions"}},
+        }
+    )
+    values["interfaces"] = {
+        name: interface_architecture_contract(interface)
+        for name, interface in values["interfaces"].items()
+    }
+    return values
+
+
 def extend_prediction_distributions(execution, declared_model):
     """Allow explicit new scale parameters while preserving an initialized model."""
-    exclude = {
-        "backbone": {"repository"},
-        "interfaces": {"__all__": {"prediction_distributions"}},
-    }
     from sequifier.config.train_config import OwnedModelSpec
 
     if isinstance(declared_model, OwnedModelSpec):
         declared_model = declared_model.architecture_model()
-    declared = declared_model.model_dump(exclude=exclude)
-    existing = execution.model.model_dump(exclude=exclude)
+
+    declared = _attachment_architecture(declared_model)
+    existing = _attachment_architecture(execution.model)
     for name, interface in declared["interfaces"].items():
         if name in existing["interfaces"]:
             tokens = interface["categorical_decoder_special_tokens"]

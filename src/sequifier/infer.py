@@ -354,7 +354,7 @@ def _windowed_inference_batch_from_storage(
         target_valid_from_offsets,
     )
 
-    payload.require_observation_mask(config.dataset_metadata)
+    payload = payload.with_resolved_mask(config.dataset_metadata)
     left_pad_lengths = payload.left_pad_lengths
     plan = resolve_window_sampling_plan(
         config.storage_layout,

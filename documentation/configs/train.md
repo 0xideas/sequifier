@@ -646,7 +646,9 @@ logarithm so that a previous count of zero gives a finite score.
 
 When a prediction becomes an input, Sequifier converts it to the units of
 the training label. It exponentiates log rates from `PoissonNLLLoss` and
-applies the sigmoid function to `BCEWithLogitsLoss` logits. This applies
+applies the sigmoid function to `BCEWithLogitsLoss` logits. For
+`SoftMarginLoss`, use unnormalized real labels of `-1` and `+1`. Feedback
+uses the expected signed label, `tanh(score / 2)`. These conversions apply
 across time steps and within a prediction when later fields depend on
 earlier ones. Losses receive the original scores.
 
@@ -949,6 +951,9 @@ If the completed phase used an epoch-based OneCycleLR schedule, use
 across phases, declare the full continuation chain before starting training.
 Use a new name to repeat a phase's settings. To train independently, choose
 a new model name and set `initialize_from` to a portable PT or checkpoint.
+If you also declare the model, preserve the order of branches, groups and
+feature layout axes and columns. That order determines which inputs the
+saved weights act on.
 
 When the finished model already exists, an ordinary rerun of the same training
 request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to purge

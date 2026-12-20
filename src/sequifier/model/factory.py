@@ -199,12 +199,10 @@ def _build_composable_network(
             hparams=interface,
             architecture=config.backbone.architecture,
             causal_attention=config.options.attention == "causal",
-            direct_real_dtype_provider=lambda: (
-                cast(
-                    SequifierEncoderLayer, backbone.layers[0]
-                ).ff.get_first_layer_dtype()
+            direct_real_dtype_provider=(
+                cast(SequifierEncoderLayer, backbone.layers[0]).ff.get_first_layer_dtype
                 if len(backbone.layers)
-                else torch.float32
+                else None
             ),
             max_concat_tensors=config.options.max_concat_tensors,
             load_pretrained=load_pretrained,
