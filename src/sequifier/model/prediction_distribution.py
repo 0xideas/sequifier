@@ -45,7 +45,11 @@ class PredictionScales(nn.Module):
         spec = self.fields[name].scale
         if not spec.trainable:
             return spec.initial
-        return self.log_scales[name].reshape(()).clamp(*self.log_bounds(name)).exp()
+        log_scale = self.log_scales[name].reshape(())
+        lower, upper = self.log_bounds(name)
+        # Keep the gradient at each bound so a projected scale can move inward.
+        in_bounds = (log_scale >= lower) & (log_scale <= upper)
+        return torch.where(in_bounds, log_scale, log_scale.clamp(lower, upper)).exp()
 
 
 class RealPredictionDistribution:
