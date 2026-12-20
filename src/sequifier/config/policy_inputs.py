@@ -22,6 +22,7 @@ class PolicyFittingSpec:
     binding: PolicyBinding
     context_length: int
     interface_name: str
+    has_action_presence: bool = False
     observation_columns: list[str]
     static_columns: list[str]
     raw_inputs: RawInputMetadata | None = None
@@ -41,6 +42,7 @@ class PolicyFittingSpec:
             binding=binding,
             context_length=context_length,
             interface_name=interface_name,
+            has_action_presence=INCOMING_ACTION_PRESENT in temporal,
             observation_columns=observations,
             static_columns=static,
             raw_inputs=metadata,
@@ -61,6 +63,10 @@ class PolicyFittingSpec:
     @property
     def previous_action_inputs(self):
         return self.binding.previous_action_inputs
+
+    @property
+    def uses_incoming_actions(self):
+        return bool(self.binding.feedback) or self.has_action_presence
 
     @property
     def actions(self):

@@ -22,6 +22,7 @@ from sequifier.io.feature_fitting import (
     csv_label_schema,
     encoded_real_actions,
     preserve_executed_actions,
+    retain_raw_columns,
 )
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
@@ -143,6 +144,7 @@ def _prepare_inference(
     num_workers=1,
     sequence_table=None,
     transient=False,
+    raw_seed=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
     from sequifier.trajectory.tables import scan_static, scan_tables
@@ -173,6 +175,7 @@ def _prepare_inference(
                 num_workers=num_workers,
                 sequence_table=table,
                 transient=transient,
+                raw_seed=raw_seed,
                 metadata=metadata,
             )
     read_format = read_format or raw_path.suffix.lower().lstrip(".")
@@ -228,6 +231,9 @@ def _prepare_inference(
         schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
     required_columns = set(required_columns)
+    raw_columns = (
+        frozenset(required_columns.union(static_columns)) if raw_seed else frozenset()
+    )
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
     if missing:
@@ -349,6 +355,7 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
+            raw_columns=raw_columns,
             executed_actions=executed_actions,
             recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
@@ -418,7 +425,9 @@ def _prepare_inference(
         preprocessor = Preprocessor(options, input_files=files)
         preprocessor.arrivals = arrivals
         preprocessor.arrival_manifest = recorded_manifest
-        preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
+        preprocessor.prepare_prediction(
+            writer, sequence_provenance, metadata, raw_columns=raw_columns
+        )
     return writer.prediction_view()
 
 
@@ -490,6 +499,7 @@ def _prepare_structured_rollout(
     inline_media,
     *,
     static_columns,
+    raw_columns,
     executed_actions,
     recorded_manifest=None,
     sequence_provenance=None,
@@ -540,8 +550,9 @@ def _prepare_structured_rollout(
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
         static = source.select("sequenceId", *required_static).collect()
         static = select_static_rows(static, table.ranges)
-        static, fitted = _encode_recorded_features(static, static_columns, metadata)
-        fitted.validate_stored_reals(static)
+        encoded, fitted = _encode_recorded_features(static, static_columns, metadata)
+        fitted.validate_stored_reals(encoded)
+        static = retain_raw_columns(encoded, static, raw_columns)
     actions = set((sequence_provenance or {}).get("action_columns", {}).values())
     actions.update(metadata.arrival_action_columns)
     actions.update(metadata.feedback_initial_values)
@@ -564,16 +575,14 @@ def _prepare_structured_rollout(
                     )
                     for name in actions.intersection(columns)
                 )
-            writer.add(
-                _mask_features(
-                    encoded,
-                    [name for name in columns if name not in retained],
-                    fitted,
-                    layouts,
-                    masked=pl.col(mask_column) if mask_column else pl.lit(False),
-                ),
-                {},
+            encoded = _mask_features(
+                encoded,
+                [name for name in columns if name not in retained],
+                fitted,
+                layouts,
+                masked=pl.col(mask_column) if mask_column else pl.lit(False),
             )
+            writer.add(retain_raw_columns(encoded, rows, raw_columns), {})
         prefix = metadata.preconditioning_image
         kind = dataset_tensor_kind(layouts)
         writer.publish(
@@ -587,7 +596,7 @@ def _prepare_structured_rollout(
                 "split_column": None,
                 "split_values": None,
                 "indexed_curriculum_columns": [],
-                "indexed_passthrough": sorted(passthrough),
+                "indexed_passthrough": sorted(passthrough | raw_columns),
                 "indexed_derived_features": [],
                 "indexed_column_aliases": {},
                 "depth_layouts": layouts,
@@ -622,7 +631,7 @@ def resolve_inference_view(config):
 
 @contextmanager
 def fresh_view_from_raw(
-    config, *, required_columns=(), passthrough_columns=(), actions=None
+    config, *, required_columns=(), passthrough_columns=(), actions=None, raw_seed=False
 ):
     root = Path(config.project_root).resolve()
     raw_path = root / config.data_path
@@ -640,6 +649,7 @@ def fresh_view_from_raw(
             required_columns=required_columns,
             passthrough_columns=passthrough_columns,
             actions=actions,
+            raw_seed=raw_seed,
         )
 
 

@@ -638,11 +638,9 @@ def table_episode(
                     else None,
                 )
             )
-        context = (
-            (*context, *frames)[-(policy.context_length - 1) :]
-            if policy.context_length > 1
-            else ()
-        )
+        # Keep the seed boundary until action validation. A clipped first
+        # observation with missing feedback could otherwise look like a reset.
+        context = (*context, *frames) if first == 0 else tuple(frames)
         incoming = incoming[offset:]
         first_position += offset
         data = data.slice(offset)

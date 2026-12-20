@@ -194,6 +194,8 @@ class IndexedOutput:
         run = self.run
         self.feature_columns = columns
         passthrough = run.config.indexed_passthrough
+        if run.raw_prediction_columns:
+            passthrough = sorted(run.raw_prediction_columns.union(passthrough))
         flag = INCOMING_ACTION_PRESENT
         if run.output_features.feedback_columns and flag not in columns + passthrough:
             passthrough = [*passthrough, flag]

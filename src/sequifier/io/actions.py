@@ -69,6 +69,20 @@ def encode_action(value, config):
     return result
 
 
+def validate_seed_feedback(context, first_action, *, limit, source):
+    """Only the original seed's first observation can represent a reset."""
+    start = max(1, len(context) - limit)
+    for index in range(start, len(context)):
+        if context[index].previous_action is None:
+            raise InputError(
+                f"{source}, context index={index}: missing recorded action feedback"
+            )
+    if context and first_action is None:
+        raise InputError(
+            f"{source}: the first row after seed context requires recorded action feedback"
+        )
+
+
 def validate_episode_actions(episode, config):
     """Check all recorded actions, including any history preceding the first row."""
 
@@ -82,6 +96,13 @@ def validate_episode_actions(episode, config):
                 f"Episode {episode.episode_id!r}, {source}={position}: {exc}"
             ) from exc
 
+    if episode.context and config.uses_incoming_actions:
+        validate_seed_feedback(
+            episode.context,
+            episode.previous_action,
+            limit=config.context_length - 1,
+            source=f"Episode {episode.episode_id!r}",
+        )
     for index, frame in enumerate(episode.context):
         validate(frame.previous_action, "context index", index)
     for position, action in enumerate(episode.incoming_actions, episode.first_position):

@@ -336,17 +336,12 @@ def _validate_window_features(
 
 
 @beartype
-def _assert_folder_metadata_matches(
+def _folder_window_metadata(
     data_path: str,
     selected_metadata: DatasetMetadata,
     selection: FeatureSelection,
-    *,
-    placement: DatasetMetadata,
-) -> DatasetMetadata | None:
-    """Validate a preprocessed folder's contract against selected metadata."""
-    if not os.path.isdir(data_path):
-        return None
-
+) -> DatasetMetadata:
+    """Keep the split index, width and alignment together in their owning dataset."""
     metadata_path = os.path.join(data_path, "metadata.json")
     if not os.path.isfile(metadata_path):
         raise ValueError(
@@ -355,30 +350,6 @@ def _assert_folder_metadata_matches(
         )
     folder_metadata = load_dataset_metadata(metadata_path)
     _validate_window_features(data_path, folder_metadata, selected_metadata, selection)
-    mismatches = []
-    expected_layout = placement.storage_layout
-    if folder_metadata.split_index is not None:
-        expected_layout = placement.layout_for_split(folder_metadata.split_index)
-    if folder_metadata.window_length < expected_layout.window_length:
-        mismatches.append("storage_layout")
-    if (
-        folder_metadata.prediction_aligned_splits != placement.prediction_aligned_splits
-        or folder_metadata.prediction_length != placement.prediction_length
-        or folder_metadata.target_offset != placement.target_offset
-        or folder_metadata.prediction_alignment_steps
-        != placement.prediction_alignment_steps
-        or (
-            folder_metadata.split_index is not None
-            and placement.split_index is not None
-            and folder_metadata.split_index != placement.split_index
-        )
-    ):
-        mismatches.append("prediction_alignment")
-    if mismatches:
-        raise ValueError(
-            f"Inference data folder {data_path!r} has metadata fields that do not "
-            f"match the selected metadata: {mismatches}."
-        )
     return folder_metadata
 
 
@@ -806,22 +777,25 @@ def _resolve_inference_config(
     )
     data_path = config.data_path
     normalized_data_path = normalize_path(data_path, config.project_root)
-    folder_metadata = None
+    folder_input = os.path.isdir(normalized_data_path)
     merged_metadata_path = None
     if indexed_view is not None:
         placement_metadata = indexed_view.metadata()
     elif fresh:
         normalized_data_path = os.path.abspath(normalized_data_path)
         placement_metadata = metadata
-    else:
-        placement_metadata = route_metadata or metadata
-        folder_metadata = _assert_folder_metadata_matches(
-            normalized_data_path, metadata, selection, placement=placement_metadata
+    elif folder_input:
+        placement_metadata = _folder_window_metadata(
+            normalized_data_path, metadata, selection
         )
-        if folder_metadata is None:
-            placement_metadata, merged_metadata_path = _merged_window_metadata(
-                normalized_data_path, config, placement_metadata, metadata, selection
-            )
+    else:
+        placement_metadata, merged_metadata_path = _merged_window_metadata(
+            normalized_data_path,
+            config,
+            route_metadata or metadata,
+            metadata,
+            selection,
+        )
     if (
         not fresh
         and "prediction_alignment_steps" in config.model_fields_set
@@ -836,22 +810,15 @@ def _resolve_inference_config(
         )
     storage_layout = placement_metadata.storage_layout
     media_metadata = bind_indexed_input_resources(
-        metadata, folder_metadata or placement_metadata, static_inputs=static_columns
+        metadata, placement_metadata, static_inputs=static_columns
     )
     split_index = placement_metadata.split_index_for_path(
         data_path, config.project_root
     )
     if split_index is None:
         split_index = placement_metadata.split_index
-    if split_index is None and folder_metadata is not None:
-        split_index = folder_metadata.split_index
     if split_index is not None and not fresh and indexed_view is None:
         storage_layout = placement_metadata.layout_for_split(split_index)
-    if (
-        folder_metadata is not None
-        and folder_metadata.window_length > storage_layout.window_length
-    ):
-        storage_layout = folder_metadata.storage_layout
     if fresh:
         storage_layout = StoredWindowLayout(
             window_view.context_length + window_view.target_offset,
@@ -867,7 +834,7 @@ def _resolve_inference_config(
         and not placement_metadata.split_paths
     ):
         folder_index = None
-        if os.path.isdir(normalized_data_path):
+        if folder_input:
             match = re.search(r"-split(\d+)$", os.path.basename(normalized_data_path))
             if match is not None:
                 folder_index = int(match.group(1))
@@ -936,7 +903,7 @@ def _resolve_inference_config(
     elif (
         resolved.generation_steps is not None
         and indexed_view is None
-        and folder_metadata is None
+        and not folder_input
         and resolved.read_format in ("csv", "parquet")
     ):
         # A single tabular file supplies only the first subsequence of each sequence.

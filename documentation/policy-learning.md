@@ -103,6 +103,12 @@ zero values. For raw tables without the flag, leave all action fields null
 at a reset. Preparation tracks presence before encoding or filling those
 fields. Hiding an observation leaves its incoming action available.
 
+When replaying a rollout, a policy that uses action feedback or
+`incomingActionPresent` needs the recorded incoming action for each retained
+observation after the reset. This includes the first table row when saved
+seed observations precede it. Observation-only policies can reuse seed
+history without recorded actions.
+
 Offline training can use a prepared split directly when the model shares
 its fitted vocabulary. Visible observation and static inputs can contain
 `[other]`, hash buckets and discretization bins. Importing those records

@@ -2,7 +2,7 @@
 
 from collections import deque
 from contextlib import contextmanager
-from itertools import chain, groupby
+from itertools import chain, groupby, islice
 from pathlib import Path
 
 import polars as pl
@@ -14,7 +14,7 @@ from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
 from sequifier.config.policy_inputs import validate_recorded_units
 from sequifier.diagnostics import InputError, brief
 from sequifier.io.action_record import RecordedActions
-from sequifier.io.actions import decode_action, encode_action
+from sequifier.io.actions import decode_action, encode_action, validate_seed_feedback
 from sequifier.io.inference_workspace import probability_table, publish_inference
 from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.sequence import (
@@ -128,6 +128,7 @@ def _policy_input_frames(spec, config):
             ),
             passthrough_columns=auxiliary - set(spec.observation_columns),
             actions=spec.actions,
+            raw_seed=config.rollout is not None,
         ) as view:
             yield _indexed_policy_frames(view, spec, config)
     else:
@@ -325,7 +326,9 @@ def desired_return(config, spec, row, decoder, masked):
     value = decoder.value(
         row,
         name,
-        masked=masked and name in decoder.encoded and name not in spec.static_columns,
+        masked=masked
+        and (name in decoder.encoded or name in spec.observation_columns)
+        and name not in spec.static_columns,
         concrete=True,
     )
     return numeric_scalar(value, "desired_return")
@@ -489,10 +492,17 @@ def policy_row_key(data, spec):
     return key
 
 
-def _stored_context_frames(payload, row, static, spec, budget, limit):
+def _stored_context_frames(payload, row, static, spec, budget, limit, first_action):
     context = CONTEXT_RECORDS.validate_json(payload)
+    if spec.uses_incoming_actions:
+        validate_seed_feedback(
+            context,
+            first_action,
+            limit=limit,
+            source=f"Sequence {row['sequenceId']}",
+        )
     frames = []
-    for i, step in enumerate(reversed(context[-limit:]), 1):
+    for i, step in enumerate(islice(reversed(context), limit), 1):
         if budget is not None:
             budget = step.return_before(budget, spec.returns.gamma)
         frames.append(
@@ -541,6 +551,8 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
             # Stored history immediately precedes the first physical row, which
             # can be a continuation with a nonzero itemPosition.
             prefix_length = spec.context_length - 1
+            if context is not None:
+                prefix_length = max(0, prefix_length - len(context))
             if seed_index is not None:
                 rollout = config.rollout
                 assert rollout is not None
@@ -596,10 +608,16 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                 else:
                     observation = {name: row[name] for name in spec.observation_columns}
                     static = {name: row[name] for name in spec.static_columns}
-                if not history and seed_context and prefix_length:
+                if not history and seed_context:
                     history.extend(
                         _stored_context_frames(
-                            seed_context, row, static, spec, budget, prefix_length
+                            seed_context,
+                            row,
+                            static,
+                            spec,
+                            budget,
+                            prefix_length,
+                            previous_action,
                         )
                     )
                 history.append(

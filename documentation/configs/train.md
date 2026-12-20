@@ -646,10 +646,11 @@ logarithm so that a previous count of zero gives a finite score.
 
 When a prediction becomes an input, Sequifier converts it to the units of
 the training label. It exponentiates log rates from `PoissonNLLLoss` and
-log probabilities from `KLDivLoss`, and applies the sigmoid function to
-`BCEWithLogitsLoss` logits. This applies both across time steps and within
-a prediction when later fields depend on earlier ones. Losses still receive
-the original scores. The model stores this conversion for each target, so
+applies the sigmoid function to `BCEWithLogitsLoss` logits. This applies
+across time steps and within a prediction when later fields depend on
+earlier ones. Losses receive the original scores.
+
+The model stores this conversion for each target, so
 positive-weight losses on the same head must agree on its output units
 across datasets and phases. A real policy action requires a head that
 directly predicts values in target units.

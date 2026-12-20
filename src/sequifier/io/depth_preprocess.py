@@ -652,6 +652,13 @@ class DepthItemEncoder:
         for column in self.features.data_columns:
             if column in self.shallow:
                 values[column] = data[column][0]
+            elif column in self.features.raw_columns:
+                # Empty slots must also support original string and boolean labels.
+                dense = [None] * capacity
+                if not hidden:
+                    for slot, value in zip(slots, data[column], strict=True):
+                        dense[slot] = value
+                values[column] = dense
             else:
                 observed = data[column].to_numpy()
                 dense = np.zeros(capacity, dtype=observed.dtype)

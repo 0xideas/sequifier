@@ -61,9 +61,12 @@ to reconstruct the flag when reading the rollout.
 
 ## Policy rollout
 
-The adapter receives the selected current observation and static inputs. A masked
-current observation, including an image-only observation, prevents reset. So does
-a categorical token or hash bucket without a concrete label. Earlier masked rows
+The adapter receives the selected current observation and static inputs. With
+`input.layout: raw`, Sequifier preserves their original values before applying
+the policy's frozen transforms. An indexed source must retain enough information
+to recover these inputs. Discretization bins, hash buckets and fallback tokens
+alone cannot supply a concrete value. A masked current observation, including an
+image-only observation, also prevents reset. Earlier masked rows
 retain their history positions and incoming actions. The model sees masked
 feature values, zero pixels and no valid frames for these rows. Static inputs
 remain available. Depth masks restore empty slots, and action presence distinguishes
@@ -76,7 +79,7 @@ a named indexed split. The seed coordinate identifies the last observation avail
 named policy actions. By default `seed_history: available` uses preceding observations from the selected sequence
 up to the artifact’s context length, with recorded action feedback and return budgets.
 This includes saved history preceding the first row of a continuation.
-The adapter receives the original observation and static values. The policy applies its frozen codecs and input mask to the seed history. A feedback policy
+The policy applies its frozen codecs and input mask to the seed history. A feedback policy
 reads the incoming action on each observation. A policy that uses only
 `incomingActionPresent` still needs the actual actions for a replayable rollout
 history after reset. Set `seed_history: current`

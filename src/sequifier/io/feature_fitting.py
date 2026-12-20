@@ -469,6 +469,7 @@ class FittedColumns:
     action_columns: frozenset[str] = frozenset()
     executed_actions: dict[str, str] = field(default_factory=dict)
     feedback_initial_values: dict[str, DomainValue | None] = field(default_factory=dict)
+    raw_columns: frozenset[str] = frozenset()
 
     def __post_init__(self):
         # Generation and BERT can feed back IDs absent from the source rows.
@@ -537,6 +538,7 @@ class FittedColumns:
         real=None,
         action_columns=(),
         executed_actions=None,
+        raw_columns=frozenset(),
     ):
         def selected(values):
             return {name: values[name] for name in columns if name in values}
@@ -570,6 +572,7 @@ class FittedColumns:
             feedback_initial_values=selected(
                 metadata.get("feedback_initial_values", {})
             ),
+            raw_columns=raw_columns.intersection(columns),
         )
 
         for name in categorical or ():
@@ -703,11 +706,20 @@ class FittedColumns:
                 fill = SPECIAL_TOKEN_IDS.mask if name in self.n_classes else 0
                 value = pl.when(hidden).then(pl.lit(fill, dtype=dtype)).otherwise(value)
             expressions.append(value.alias(name))
-        data = data.with_columns(expressions)
-        self.validate_stored_reals(data)
+        encoded = data.with_columns(expressions)
+        self.validate_stored_reals(encoded)
+        # A transient policy rollout needs the original observations after
+        # validating them against the model, including non-invertible codecs.
+        data = retain_raw_columns(encoded, data, self.raw_columns)
         if retain_mask and mask_column is not None and mask is not None:
             return data.with_columns(mask.alias(mask_column))
         return data.drop(mask_column) if mask_column is not None else data
+
+
+def retain_raw_columns(encoded, raw, names):
+    if not names:
+        return encoded
+    return encoded.with_columns(raw[name] for name in names if name in raw.columns)
 
 
 def encoded_real_actions(actions, columns, dtypes):
@@ -743,9 +755,10 @@ class FeatureDecoder:
             metadata.arrival_action_columns
         )
         self.recorded_actions = {column: name for name, column in columns.items()}
-        self.encoded = set(metadata.column_data_types) - set(
-            metadata.indexed_passthrough
-        )
+        # Raw seed features still obey observation and depth masks. Only
+        # encoded features need an inverse transform.
+        self.features = set(metadata.column_data_types)
+        self.encoded = self.features.difference(metadata.indexed_passthrough)
         self.indexed_actions = (
             self.encoded.intersection(self.recorded_actions)
             if metadata.indexed_views
@@ -802,7 +815,7 @@ class FeatureDecoder:
     def value(self, row, name, *, masked=False, concrete=False, fitted_ids=None):
         if concrete and masked:
             raise self.error(row, name, "required observation is masked")
-        if name not in self.encoded:
+        if name not in self.features:
             if concrete and row[name] is None:
                 raise self.error(row, name, "required input is missing")
             return row[name]
@@ -841,7 +854,7 @@ class FeatureDecoder:
                 return label
             if value is None:
                 raise self.error(row, name, "occupied slot has no value")
-            if name in self.statistics:
+            if name in self.encoded and name in self.statistics:
                 return denormalize_values(value, self.statistics[name])
             return value
 

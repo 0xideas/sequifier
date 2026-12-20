@@ -706,6 +706,7 @@ class Preprocessor:
         self.external_static_source = None
         self.static_cardinality = {}
         self.static_discretization = {}
+        self.raw_prediction_columns = frozenset()
 
     def run(self) -> None:
         from sequifier.planning.preprocessing import reconcile
@@ -718,7 +719,9 @@ class Preprocessor:
         path = Path(self.config.project_root) / self.config.metadata_config_path
         return load_dataset_metadata(str(path))
 
-    def prepare_prediction(self, writer, provenance, metadata):
+    def prepare_prediction(
+        self, writer, provenance, metadata, *, raw_columns=frozenset()
+    ):
         from sequifier.io.preprocessing_output import IndexedOutput
 
         frozen = metadata.model_dump()
@@ -737,6 +740,7 @@ class Preprocessor:
             temporal
         ).model_dump()
         self.sequence_table_provenance = provenance
+        self.raw_prediction_columns = raw_columns
         self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
@@ -1549,6 +1553,7 @@ class Preprocessor:
                 existing,
                 categorical=self.config.static_categorical_columns,
                 real=self.config.static_real_columns,
+                raw_columns=self.raw_prediction_columns,
             )
         else:
             fitting = (
@@ -1609,6 +1614,7 @@ class Preprocessor:
             real=self.config.real_columns,
             action_columns=actions,
             executed_actions=executed,
+            raw_columns=self.raw_prediction_columns,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         self.cardinality_config = {

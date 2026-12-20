@@ -773,7 +773,13 @@ class IndexedView:
             if right_edge or latest < first:
                 starts = (latest,)
             else:
-                starts = range(first + (latest - first) % stride, latest + 1, stride)
+                earliest = first + (latest - first) % stride
+                # BERT and embeddings read observed positions. Keep the stride
+                # anchored at the newest item and pad a partial leading window.
+                previous = earliest - stride
+                if not forecast and earliest > first and previous + context > first:
+                    earliest = previous
+                starts = range(earliest, latest + 1, stride)
             for index, start in enumerate(starts):
                 yield {
                     "sequence": int(sequence),

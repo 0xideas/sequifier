@@ -19,9 +19,7 @@ _CRITERION_TARGET_TYPES = {
     "NLLLoss2d": "categorical",
     "BCEWithLogitsLoss": "real",
     "GaussianNLLLoss": "real",
-    "HingeEmbeddingLoss": "real",
     "HuberLoss": "real",
-    "KLDivLoss": "real",
     "L1Loss": "real",
     "MSELoss": "real",
     "PoissonNLLLoss": "real",
@@ -32,7 +30,6 @@ _CRITERION_TARGET_TYPES = {
 
 _PREDICTION_LINKS: dict[str, PredictionLink] = {
     "PoissonNLLLoss": "log",
-    "KLDivLoss": "log",
     "BCEWithLogitsLoss": "logit",
 }
 

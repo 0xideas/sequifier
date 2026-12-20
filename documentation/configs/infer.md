@@ -222,13 +222,15 @@ For a standalone file outside the recorded splits, supply any required
 prepared static table through `input.static_features_path`. If the model
 requires time or video indexes, use a recorded split with its own metadata.
 
-Prepared PT and Parquet folders must carry `metadata.json` with matching storage
-and semantic metadata, including category maps and normalization statistics.
+Prepared PT and Parquet folders must carry their own `metadata.json`. Like merged
+splits, each folder supplies its own split number, window width and prediction
+alignment. A new dataset can have different splits and widths from the training
+dataset. Its windows must fit the model, and the selected feature meanings,
+tensor payload kind and `max_target_offset` must match.
+
 Inference reads the shards listed in `batch_files` in order and ignores unlisted
 files. Each shard must match `input.read_format` and contain the declared number
-of stored windows. When using metadata embedded in a portable artifact alone,
-inference can accept a wider stored folder window if the remaining layout and
-semantics match.
+of stored windows.
 
 ### Output and runtime options
 
@@ -274,9 +276,8 @@ to prediction feedback and requires a matching target. Columns and image
 views can instead hold their last observed value or condition every step on
 the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
 
-Forecast files retain the model's log rates, log probabilities or logits
-for real targets trained with `PoissonNLLLoss`, `KLDivLoss` or
-`BCEWithLogitsLoss`, respectively. When feeding predictions back into
+Forecast files retain log rates for `PoissonNLLLoss` and logits for
+`BCEWithLogitsLoss`. When feeding predictions back into
 history or passing them to a numeric rollout adapter, Sequifier converts
 these scores to rates or probabilities.
 
@@ -471,13 +472,18 @@ with `input.path` and `input.layout: raw`.
 Forecast rejects policy-only output/return/action/history options; embeddings also
 reject generative sampling, decoding, probabilities, autoregression and rollout.
 
-Policy rollout requires an environment and `max_steps`. Forecast rollout also
-requires bindings for temporal inputs. Both decode seed observations and static features using the indexed view's
-fitted metadata. Fresh input with `input.layout: raw` uses the same projection.
-Observation precision follows the stored dtype. Policy feedback uses the recorded
-command before feature normalization and rounding. A forecast reset requires recoverable
-values throughout its valid history. A policy reset requires concrete current and
-static inputs and can retain earlier masked observations in its model context. Both accept `rollout.seed` with
+Policy rollout requires an environment and `max_steps`. With `input.layout: raw`,
+the adapter receives the original observation and static values, including
+labels that the policy hashes and numbers that it discretizes. With indexed
+input, Sequifier decodes these features at stored precision. A reset requires
+concrete current and static inputs. Supply raw data if the index contains only
+a bin, bucket or fallback token for one of them. Earlier masked observations
+can remain in the model context. Policy feedback uses the recorded command
+before feature normalization and rounding.
+
+Forecast rollout also requires bindings for temporal inputs. It decodes the
+entire valid seed history at stored precision for both raw and indexed input.
+Both routes accept `rollout.seed` with
 `sequenceId` and `itemPosition`. As an alternative, policies accept a zero-based
 `seed_row_index` and forecasts accept a zero-based `seed_window_index`.
 Policy rollouts store action log probabilities only when `rollout.output.include_scores` is enabled.
@@ -607,9 +613,15 @@ choose the actor on a multi-interface model.
 For a folder of raw files, set `input.read_format` to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
-data. For fresh embeddings, the last window ends at the newest observation
-even when the model predicts a future target. Supply prior items when a new
-batch contains only a sequence fragment.
+data. Supply prior items when a new batch contains only a sequence fragment.
+
+Fresh BERT predictions and embeddings default to observed positions. The last
+window ends at the newest observation, even for embeddings from a forward-looking
+model. Sequifier left-pads a partial first window and omits the padding from
+the output. With the default stride of one context length and full-length
+predictions, each observation appears once. A shorter prediction length emits
+only the final positions of each window. Set `input.window_stride` to change
+the spacing or select `right_edge` for just the last window.
 
 ## Repeating an inference command
 

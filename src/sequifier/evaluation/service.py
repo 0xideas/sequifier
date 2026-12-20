@@ -168,9 +168,6 @@ class EvaluationService:
             elif isinstance(criterion, torch.nn.BCEWithLogitsLoss):
                 dtype = torch.promote_types(values.dtype, torch.float32)
                 values = torch.logit(values.to(dtype), eps=torch.finfo(dtype).eps)
-            elif isinstance(criterion, torch.nn.KLDivLoss):
-                dtype = torch.promote_types(values.dtype, torch.float32)
-                values = values.to(dtype).clamp_min(torch.finfo(dtype).tiny).log()
             if values.ndim + 1 == output.logits[target].ndim:
                 values = values.unsqueeze(-1)
             logits[target] = values
