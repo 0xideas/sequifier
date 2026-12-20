@@ -489,8 +489,7 @@ class JointActionDistribution:
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor], *, details=None):
         return self.score_actions(actions, details=details)[0]
 
-    def score_actions(self, actions, *, details=None, entropy=False, generator=None):
-        """Replay a recorded decision and reuse its distributions for exact entropy."""
+    def _replay(self, actions):
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
             raise ValueError("joint likelihood requires every action field")
@@ -499,7 +498,16 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
-        batches = self._scoring_distributions(decision, self.plan.order)
+        return decision, self._scoring_distributions(decision, self.plan.order)
+
+    def action_log_probs(self, actions):
+        """Return recorded log likelihoods before joint reduction and float32 output."""
+        decision, batches = self._replay(actions)
+        return self._parts(decision, batches, self.plan.order)
+
+    def score_actions(self, actions, *, details=None, entropy=False, generator=None):
+        """Replay a recorded decision and reuse its distributions for exact entropy."""
+        decision, batches = self._replay(actions)
         return self._score(decision, batches, entropy, generator, details)
 
     def _score(self, decision, batches, entropy, generator, details=None):

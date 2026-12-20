@@ -3,6 +3,8 @@
 from copy import deepcopy
 from pathlib import Path
 
+from sequifier.artifacts.model_artifact import read_execution_artifact
+from sequifier.artifacts.model_config import validate_execution_attachment
 from sequifier.planning.artifacts import ProjectFiles
 from sequifier.rl.checkpoint import load_policy
 from sequifier.rl.run_state import require_equal
@@ -50,8 +52,13 @@ class PolicyReferences:
 
     def _artifact(self, path):
         if path not in self.artifacts:
+            artifact = read_execution_artifact(path)
+            # Validate target groups before load_policy replaces the saved aliases.
+            validate_execution_attachment(
+                artifact.model_config.values, self.config.parent.execution
+            )
             source = load_policy(
-                path,
+                artifact,
                 device="cpu",
                 interface_name=self.config.policy.interface_name,
                 binding=self.config.policy,

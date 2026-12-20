@@ -8,7 +8,6 @@ import torch
 from sequifier.io.episode_corpus import EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
-from sequifier.io.policy_materialization import DESIRED_RETURN
 from sequifier.io.policy_window import PolicyWindowView
 
 
@@ -91,7 +90,7 @@ class PreferenceDataset:
         return len(self.pairs)
 
     def validate_histories(self):
-        """Compare only the model-visible history up to each branch's first decision."""
+        """Require the same model-visible context at the first scored decision."""
         view = PolicyWindowView(self.config)
         for pair in self.pairs:
             batch = view.batch(
@@ -99,8 +98,7 @@ class PreferenceDataset:
                 for span in (pair.chosen, pair.rejected)
             )
             for name, values in (batch.inputs | batch.metadata).items():
-                # Return labels depend on the outcomes after the branches diverge.
-                if name != DESIRED_RETURN and not torch.equal(values[0], values[1]):
+                if not torch.equal(values[0], values[1]):
                     raise ValueError(
                         f"pair {pair.pair_id}: chosen and rejected histories differ "
                         f"at the first decision for {name!r}"

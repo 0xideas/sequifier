@@ -32,7 +32,11 @@ class ActionForward(nn.Module):
         positions=None,
         imitation_loss=None,
         remaining=None,
+        per_field=False,
     ):
+        if per_field:
+            distribution = self.policy.distribution(inputs, positions=positions)
+            return distribution.action_log_probs(actions)
         if imitation_loss is not None:
             distribution = self.policy.distribution(inputs, positions=positions)
             return imitation_loss(distribution, actions, remaining)

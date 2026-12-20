@@ -221,9 +221,11 @@ A preference manifest declares `format: sequifier.preference-pairs` and
 start-inclusive/end-exclusive within loaded episode rows. Each span must resolve to one eligible episode in its source. Rewards do not imply preferences.
 
 The chosen and rejected branches must present the same input history at the
-first scored decision. Sequifier compares the policy's context window, including
-static inputs, masks and configured action feedback. It excludes return-to-go
-labels because the two branches can have different future rewards.
+first scored decision. Sequifier compares the full policy context window,
+including static inputs, masks and configured action feedback. With
+`return_conditioned: true`, the recorded return-to-go must also match at every
+visible position in that window. Sequifier rejects mismatched pairs before
+training. Later decisions use each branch's own history.
 
 Generated preference partitions keep pairs together when they share a
 `context_id`, a declared group, or a sequence on either branch. These links
@@ -232,15 +234,19 @@ because fitting uses the episode and each decision can
 depend on earlier rows. Explicit training and evaluation views must also keep
 these groups separate.
 
-DPO minimizes `-logsigmoid(beta * ((s_actor_chosen-s_actor_rejected) -
-(s_ref_chosen-s_ref_rejected)))`, where each score sums valid decision log likelihoods.
-Pairs have equal weight, regardless of length. Defaults: `beta: 0.1`,
-`scoring_chunk_size: 64`. Two-pass chunked backward preserves the scalar derivative
+DPO minimizes `-logsigmoid(beta * (chosen_log_ratio - rejected_log_ratio))`.
+For each action field at each valid decision, Sequifier subtracts the reference
+log likelihood from the actor log likelihood in float64, then sums these
+differences over the span. Pairs have equal weight regardless of length.
+The defaults are `beta: 0.1` and `scoring_chunk_size: 64`.
+Two-pass chunked backward preserves the scalar derivative
 while bounding activation memory. Optional `evaluation.sources` selects held-out
 preference manifests.
 
 DPO and GRPO default to `reference: {source: phase_start}`; an artifact reference
-uses `{source: artifact, path: ...}`. References are independent frozen snapshots.
+uses `{source: artifact, path: ...}`. Artifact references must pass the same
+model compatibility checks as actor initialization, including horizontal target
+group assignments. References are independent frozen snapshots.
 Embedded checkpoint references survive removal of their original files;
 a still-present changed reference is rejected.
 

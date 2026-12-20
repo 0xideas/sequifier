@@ -290,7 +290,7 @@ class TrainingSources:
             self._metadata[path] = load_dataset_metadata(str(path))
         return self._metadata[path]
 
-    def interface_metadata(self, config, declarations):
+    def interface_metadata(self, config, declarations, episode_sources):
         """Check feature semantics once across every source of each model interface."""
         metadata = dict(declarations)
         signatures = {}
@@ -302,7 +302,9 @@ class TrainingSources:
                 contract["selected_columns_statistics"] = {}
             return {**contract, **value.raw_input_contract(features.column_data_types)}
 
-        for ref, part in self.parts.items():
+        # Preference spans can also select physical sources outside the named views.
+        for ref in dict.fromkeys([*self.parts, *episode_sources]):
+            part = self.parts.get(ref) or self.physical[ref]
             value = part.metadata
             if value is None:
                 continue
@@ -933,7 +935,7 @@ def resolve_training_run(
 
     resolved_phases = resolve_phases(phases, sources, seed=seed)
 
-    metadata = sources.interface_metadata(config, declarations)
+    metadata = sources.interface_metadata(config, declarations, episode_sources)
     window_view = ModelWindowView(
         context_length=training.context_length,
         objective=training.training_objective,
