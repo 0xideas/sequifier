@@ -247,7 +247,11 @@ Generated preference partitions keep pairs together when they share a
 are transitive. Even disjoint spans of the same episode stay together
 because fitting uses the episode and each decision can
 depend on earlier rows. Explicit training and evaluation views must also keep
-these groups separate.
+these groups separate. DPO evaluation also excludes sequences and groups used
+for earlier imitation learning, IQL or DPO training in the same plan, and
+contexts used for earlier DPO training. A common seed alone does not align
+episode and preference partitions. If they overlap, preparation fails.
+Use explicit views drawn from a shared split to keep the holdout disjoint.
 
 DPO minimizes `-logsigmoid(beta * (chosen_log_ratio - rejected_log_ratio))`.
 For each action field at each valid decision, Sequifier subtracts the reference

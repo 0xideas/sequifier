@@ -131,7 +131,9 @@ the settings that define the score after applying each trial's overrides.
   target encoding and declared normalization. Model width, depth and context
   length remain searchable.
 - Policy scoring fixes the policy binding. Imitation learning also fixes the
-  loss and evaluation lookback. DPO fixes `beta` and the reference configuration.
+  loss and evaluation lookback. DPO fixes `beta`, the reference configuration
+  and the episode sources behind both branches of evaluation pairs. For a
+  generated partition, this includes every manifest used to form the split.
 
 Online trials use the same evaluation seeds, step and time limits, and
 action selection. A GRPO score monitor also fixes the reward scale. Generated

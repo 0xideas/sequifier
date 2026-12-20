@@ -486,7 +486,7 @@ def execute_policy(
         if phase_index == 0 and config.actor_initialization == "history_only":
             initialization["actor_initialization"] = recovery.initialization
         actor.eval()
-        reference, reference_identity = references.resolve(
+        reference, reference_identity, evaluation_reference = references.resolve(
             actor, phase_index, incoming_binding
         )
         evaluation = policy_evaluation_identity(
@@ -502,7 +502,7 @@ def execute_policy(
                 else None
             ),
             adapter=adapter_contract.get(f"{phase_index}.evaluation"),
-            reference=reference_identity,
+            reference=evaluation_reference,
         )
         incoming_best = HandoffCandidate()
         if (

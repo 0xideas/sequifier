@@ -37,7 +37,9 @@ class SupervisedPhaseGroup:
     def config(self):
         return self.compiled.config
 
-    def preflight(self, saved, committed_reference_count, *, finished=False):
+    def preflight(
+        self, saved, committed_reference_count, *, finished=False, prior_training=None
+    ):
         return self.dependencies, -1
 
     def release(self):
@@ -92,7 +94,9 @@ class PolicyPhaseGroup:
     def index(self):
         return self.config.phase_offset
 
-    def preflight(self, saved, committed_reference_count, *, finished=False):
+    def preflight(
+        self, saved, committed_reference_count, *, finished=False, prior_training=None
+    ):
         from sequifier.rl.preparation import PolicyGroupPreparation
 
         self.preparation = PolicyGroupPreparation.build(
@@ -102,6 +106,7 @@ class PolicyPhaseGroup:
             known_adapters={} if finished else None,
             saved=saved,
             committed_reference_count=committed_reference_count,
+            prior_training=prior_training,
         )
         last_data_phase = max(
             (

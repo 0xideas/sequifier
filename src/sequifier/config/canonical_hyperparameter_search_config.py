@@ -32,13 +32,16 @@ from sequifier.config.composition import (
 from sequifier.config.naming import ConfigModel, RunSeed, StudyName
 from sequifier.config.train_config import SequifierConfig, load_train_config_with_source
 from sequifier.config.training_resolution import (
+    _view_members,
     dataset_interface_name,
     initialization_model_config,
     phase_interface,
+    preference_manifest_paths,
     resolve_execution_settings,
 )
 from sequifier.diagnostics import InputError, brief, validation_message
 from sequifier.planning.artifacts import ProjectFiles, setting_difference
+from sequifier.trajectory.preferences import load_preferences
 from sequifier.typechecking import beartype
 
 _MISSING = object()
@@ -622,6 +625,56 @@ def _scoring_settings(candidate, phase, monitor, model, execution, source):
     return settings
 
 
+def _preference_episode_sources(candidate, references):
+    """Pin the episode declarations used by both branches of held-out pairs."""
+    root = Path(candidate.run.project_root)
+    manifests = {
+        path
+        for ref in references
+        for path in preference_manifest_paths(candidate.datasets[ref.dataset], ref)
+    }
+    sources = set()
+    for path in sorted(manifests):
+        try:
+            manifest = load_preferences(root / path)
+        except OSError as error:
+            raise InputError(
+                f"Cannot read DPO evaluation manifest {path!r}: {error}"
+            ) from error
+        for pair in manifest.pairs:
+            sources.update((pair.chosen.source, pair.rejected.source))
+
+    episodes = {}
+    for source in sorted(sources):
+        name, _, member = source.partition(".")
+        dataset = candidate.datasets.get(name)
+        if dataset is None:
+            raise ValueError(f"Unknown preference episode source {source!r}")
+        if dataset.uses_metadata_views:
+            # Implicit split names are the intersection across all metadata files.
+            episodes[source] = dataset.model_dump(mode="json")
+            continue
+        # Spans may address a physical source outside the named views.
+        part, split = next(
+            (
+                (key, view.split)
+                for alias, view in dataset.views.items()
+                for expanded, key in _view_members(dataset, alias, view)
+                if expanded == member
+            ),
+            (member, None),
+        )
+        if part not in dataset.sources:
+            raise ValueError(f"Unknown preference episode source {source!r}")
+        episodes[source] = {
+            "model_interface": dataset.model_interface,
+            "part": part,
+            "split": split,
+            "source": dataset.sources[part].model_dump(mode="json"),
+        }
+    return episodes
+
+
 def _monitor_identity(
     candidate, phase, monitor, model, execution, source, *, default_objective
 ):
@@ -682,6 +735,10 @@ def _monitor_identity(
                 },
             }
         identity["sources"] = sources
+        if phase.algorithm == "dpo":
+            identity["episode_sources"] = _preference_episode_sources(
+                candidate, references
+            )
     return identity
 
 

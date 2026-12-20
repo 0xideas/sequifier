@@ -1,13 +1,26 @@
 """Own reference resolution, validation and frozen weight reuse."""
 
+import hashlib
 from copy import deepcopy
 from pathlib import Path
+
+import torch
 
 from sequifier.artifacts.model_artifact import read_execution_artifact
 from sequifier.artifacts.model_config import validate_execution_attachment
 from sequifier.planning.artifacts import ProjectFiles
 from sequifier.rl.checkpoint import load_policy
 from sequifier.rl.run_state import require_equal
+
+
+def _dpo_reference_key(weights):
+    """Compare the frozen CPU snapshots independently of their provenance."""
+    digest = hashlib.sha256()
+    for name, value in sorted(weights.items()):
+        digest.update(repr((name, value.dtype, tuple(value.shape))).encode())
+        flat = value.detach().cpu().contiguous().view(-1)
+        digest.update(flat.view(torch.uint8).numpy())
+    return {"weights": digest.hexdigest()}
 
 
 class PolicyReferences:
@@ -77,9 +90,10 @@ class PolicyReferences:
 
     def resolve(self, actor, index, incoming_binding):
         recovery = self.recovery
-        declaration = self.config.phases[recovery.phase_index].reference_config
+        phase = self.config.phases[recovery.phase_index]
+        declaration = phase.reference_config
         if declaration is None:
-            return None, None
+            return None, None, None
         if declaration.source == "phase_start":
             weights, identity = recovery.incoming_actor, incoming_binding
         elif recovery.phase_state is not None:
@@ -94,7 +108,12 @@ class PolicyReferences:
             )
         reference = deepcopy(actor).eval().requires_grad_(False)
         reference.network.load_state_dict(weights, strict=True)
-        return reference, identity
+        evaluation_key = (
+            _dpo_reference_key(weights)
+            if phase.algorithm == "dpo" and phase.evaluation is not None
+            else None
+        )
+        return reference, identity, evaluation_key
 
 
 def validate_reference_state(phase, recovery, index):

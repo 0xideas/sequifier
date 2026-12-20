@@ -93,6 +93,7 @@ class PolicyGroupPreparation:
         group=False,
         backbone_revision_id=None,
         known_adapters=None,
+        prior_training=None,
     ):
         inputs = prepared.resolve(config.parent.policy_data)
         inputs.dependencies.revalidate()
@@ -119,6 +120,7 @@ class PolicyGroupPreparation:
             config.policy,
             inputs,
             config.parent.execution,
+            prior_training=prior_training,
         )
         interface = config.parent.execution.interface(config.policy.interface_name)
         validate_data(config.phases, data, interface)

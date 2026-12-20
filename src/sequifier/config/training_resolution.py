@@ -112,6 +112,19 @@ def _scheduled_dataset(dataset, views_used, physical_parts):
     )
 
 
+def preference_manifest_paths(dataset, ref):
+    """Include every manifest that can affect the requested pair partition."""
+    view = dataset.views.get(ref.part)
+    if view is None:
+        raise ValueError(f"{ref.source}: expected a preference view")
+    keys = dataset.sources if dataset.partition or not view.parts else view.parts
+    for key in keys:
+        source = dataset.sources[key]
+        if not isinstance(source, PreferencePartSpecModel):
+            raise ValueError(f"{ref.source}: DPO requires a preferences source")
+        yield source.manifest_path
+
+
 def _active_datasets(config, phases, root, prepared_inputs):
     """Include scheduled views and the episode datasets addressed by DPO spans."""
     references = defaultdict(set)
@@ -122,17 +135,8 @@ def _active_datasets(config, phases, root, prepared_inputs):
             if phase.source_kind != "preference":
                 continue
             dataset = config.datasets[ref.dataset]
-            view = dataset.views.get(ref.part)
-            if view is None:
-                raise ValueError(f"{ref.source}: expected a preference view")
-            keys = (
-                dataset.sources if dataset.partition or not view.parts else view.parts
-            )
-            for key in keys:
-                source = dataset.sources[key]
-                if not isinstance(source, PreferencePartSpecModel):
-                    raise ValueError(f"{ref.source}: DPO requires a preferences source")
-                path = str((root / source.manifest_path).absolute())
+            for manifest in preference_manifest_paths(dataset, ref):
+                path = str((root / manifest).absolute())
                 for pair in prepared_inputs.preference_pairs(path):
                     for span in (pair.chosen, pair.rejected):
                         name, _, part = span.source.partition(".")
