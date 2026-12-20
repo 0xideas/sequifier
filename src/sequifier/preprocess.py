@@ -189,13 +189,11 @@ def _frozen_output_types(config, stored, *, indexed):
     types = stored.copy()
     for name, dtype in (config.column_data_types or {}).items():
         original = stored.get(name)
-        if dtype == original:
+        # Auxiliary fields, such as an excluded cutoff column, have no fitted dtype.
+        if original is None or dtype == original:
             continue
         if indexed:
             raise InputError("Indexed output types must match the original metadata")
-        if original is None:
-            # Auxiliary fields, such as a cutoff column, have no fitted feature.
-            continue
         if config.depth_layouts:
             raise InputError(
                 "Configured output types differ from reused metadata. "

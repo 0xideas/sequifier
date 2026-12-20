@@ -98,7 +98,12 @@ def horizontal_layout(
             owners[name] = 0  # An action without feedback can only use history.
         targets[owners[name]].append(name)
     for branch in resolve_decoding_plan(interface).branches:
-        if branch.config.type in {"autoregressive_transformer", "joint_targets"}:
+        # A depth branch emits one occupancy prediction for its entire layout.
+        if branch.config.type in {
+            "autoregressive_transformer",
+            "depth_layout",
+            "joint_targets",
+        }:
             if len({owners[name] for name in branch.target_columns}) != 1:
                 raise ValueError(
                     f"Decoder branch {branch.name!r} must fit in one horizontal group"

@@ -127,6 +127,7 @@ class EvaluationService:
         auxiliary_logits = {}
         for target in interface.target_columns:
             decoded_length = output.logits[target].shape[1]
+            criterion = dataset.criteria[target]
             values = dataset.objective.baseline_prediction_values(
                 target,
                 prepared.features,
@@ -159,6 +160,11 @@ class EvaluationService:
                     mapped.clamp_min(0),
                     dataset.interface.target_n_classes[target],
                 ).to(torch.float32) * (mapped >= 0).unsqueeze(-1)
+            elif isinstance(criterion, torch.nn.PoissonNLLLoss) and criterion.log_input:
+                # Persistence supplies rates. Keep the floor for zero counts
+                # representable even when the input is half precision.
+                dtype = torch.promote_types(values.dtype, torch.float32)
+                values = values.to(dtype).clamp_min(criterion.eps).log()
             if values.ndim + 1 == output.logits[target].ndim:
                 values = values.unsqueeze(-1)
             logits[target] = values

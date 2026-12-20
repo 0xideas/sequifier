@@ -7,7 +7,6 @@ Only the current ownership structure is accepted.
 from __future__ import annotations
 
 import copy
-import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +32,6 @@ from sequifier.config.learning_config import SupervisedLearningConfig
 from sequifier.config.metadata import (
     DatasetMetadata,
     FeatureMetadata,
-    load_dataset_metadata,
     validate_authored_metadata,
 )
 from sequifier.config.model_interface import (
@@ -795,21 +793,6 @@ class LoadedTrainConfig:
 
 
 @beartype
-def _layout_for_part_path(
-    metadata: DatasetMetadata, path: str, project_root: str
-) -> StoredWindowLayout:
-    index = metadata.split_index_for_path(path, project_root)
-    if index is not None:
-        return metadata.layout_for_split(index)
-    folder_metadata_path = os.path.join(path, "metadata.json")
-    if os.path.isfile(folder_metadata_path):
-        return load_dataset_metadata(folder_metadata_path).storage_layout
-    if metadata.split_index is not None:
-        return metadata.layout_for_split(metadata.split_index)
-    return metadata.storage_layout
-
-
-@beartype
 def _part_features(
     metadata: DatasetMetadata,
     interface: ModelInterfaceSpecModel,
@@ -917,7 +900,8 @@ def _resolve_interface(
                 column, [] if column in features.discretization_config else ["other"]
             )
         )
-        for column in categorical_targets
+        for column in spec.target_columns
+        if column in categorical_targets
     }
     target_decoder_ids = resolve_categorical_decoder_ids(
         spec.target_columns,
@@ -1055,8 +1039,6 @@ def resolve_supervised_datasets(
                 if roles:
                     raise ValueError(f"{ref}: missing selected split")
                 continue
-            if first_metadata is None:
-                first_metadata = part_metadata
             form = (
                 "indexed"
                 if record.indexed is not None
@@ -1081,7 +1063,7 @@ def resolve_supervised_datasets(
                     _assert_compatible(expected_signature, signature, ref)
 
             paths = dict.fromkeys(sorted(roles), path)
-            if path is None or record.metadata_path is None:
+            if record.metadata_path is None:
                 raise ValueError(f"{ref}: expected metadata and a split path")
             if expected_form is None:
                 expected_form = form
@@ -1089,19 +1071,33 @@ def resolve_supervised_datasets(
                 raise ValueError(
                     f"Dataset {dataset_name!r} parts must share file/folder storage form"
                 )
-            layout = (
-                sources.indexed_view(Path(path).resolve()).layout(view)
-                if form == "indexed"
-                else _layout_for_part_path(part_metadata, path, config.run.project_root)
-            )
-            try:
-                resolve_window_sampling_plan(
-                    layout, view, None, horizons_by_part.get((dataset_name, part_name))
-                )
-            except ValueError as error:
-                raise ValueError(f"{ref}: {error}") from error
-            if first_layout is None:
-                first_layout = layout
+            # Keep unused views for later phases, but only scheduled splits
+            # need to accommodate this model's context and prediction horizon.
+            if roles:
+                if form == "indexed":
+                    indexed = record.indexed or sources.indexed_view(
+                        Path(path).resolve()
+                    )
+                    index = int(indexed.view["view"])
+                    layout = indexed.layout(view)
+                else:
+                    index = part_metadata.named_split_index(record.split)
+                    layout = part_metadata.layout_for_split(index)
+                horizon = horizons_by_part.get((dataset_name, part_name))
+                try:
+                    resolve_window_sampling_plan(layout, view, None, horizon)
+                except ValueError as error:
+                    raise ValueError(f"{ref}: {error}") from error
+                if alignment := PredictionAlignment.for_split(part_metadata, index):
+                    alignment.validate_width(
+                        layout.window_length, view, f"{ref} split {index}"
+                    )
+                    alignment.validate_decoder(
+                        view, interface_spec.decoder.prediction_length, ref
+                    )
+                if first_layout is None:
+                    first_metadata = part_metadata
+                    first_layout = layout
             resolved_parts[part_name] = ResolvedDatasetPart(
                 name=part_name,
                 read_format=part_spec.read_format
@@ -1125,29 +1121,6 @@ def resolve_supervised_datasets(
         assert first_metadata is not None
         assert first_layout is not None
         storage = ResolvedInterfaceStorage.from_metadata(first_metadata, first_layout)
-        for part_name, resolved_part in resolved_parts.items():
-            ref = f"{dataset_name}.{part_name}"
-            aligned_metadata = resolved_part.metadata
-            alignment = PredictionAlignment.from_settings(aligned_metadata)
-            if alignment is None:
-                continue
-            for index in alignment.splits:
-                if resolved_part.storage_form != "indexed":
-                    alignment.validate_width(
-                        aligned_metadata.width_for_split(index),
-                        view,
-                        f"{ref} split {index}",
-                    )
-            if (
-                resolved_part.split_paths
-                and aligned_metadata.split_index_for_path(
-                    resolved_part.view_path, config.run.project_root
-                )
-                in alignment.splits
-            ):
-                alignment.validate_decoder(
-                    view, interface_spec.decoder.prediction_length, ref
-                )
         _, prior_storage = inputs_by_interface.setdefault(
             interface_name, (first_metadata, storage)
         )

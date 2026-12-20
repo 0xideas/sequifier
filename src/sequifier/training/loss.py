@@ -379,7 +379,10 @@ class LossService:
         if count.ndim:
             denominators = count[[indices[name] for name in owners]]
         values = torch.stack([sums[name] for name in targets])
-        losses = values / denominators.clamp_min(1) * values.new_tensor(weights)
+        scales = values.new_tensor(weights)
+        # A disabled target's raw sum may be nonfinite, even for a valid batch.
+        values = values.masked_fill(scales == 0, 0)
+        losses = values / denominators.clamp_min(1) * scales
         total = losses[: len(logical_targets)].sum() if required - missing else None
         return total, {
             name: None if owner in missing else loss

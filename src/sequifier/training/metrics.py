@@ -163,6 +163,8 @@ def _format_number(number: float | None) -> str:
         return "unavailable"
     if np.isnan(number):
         return "NaN"
+    if np.isinf(number):
+        return str(number)
     order_of_magnitude = 0 if number == 0 else int(np.floor(np.log10(abs(number))))
     adjusted = number * (10 ** (-order_of_magnitude))
     return f"{adjusted:5.2f}e{order_of_magnitude}"

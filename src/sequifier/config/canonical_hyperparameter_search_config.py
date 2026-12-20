@@ -608,13 +608,12 @@ def _scoring_settings(candidate, phase, monitor, model, execution, source):
     if name not in model.interfaces:
         raise ValueError(f"Unknown scoring interface {name!r}")
     interface = model.interfaces[name]
-    settings["targets"] = interface.model_dump(
+    targets = interface.model_dump(
         mode="json",
         include={
             "target_columns": True,
             "categorical_decoder_special_tokens": True,
             "categorical_hashing": set(interface.target_columns),
-            "decoder": {"prediction_length"},
             "input_contract": {
                 "normalization": True,
                 "metadata_config_path": True,
@@ -622,6 +621,8 @@ def _scoring_settings(candidate, phase, monitor, model, execution, source):
             },
         },
     )
+    targets["decoder"] = {"prediction_length": interface.decoder.prediction_length}
+    settings["targets"] = targets
     return settings
 
 

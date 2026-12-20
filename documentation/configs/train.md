@@ -401,8 +401,9 @@ target values to condition later groups at every prediction position.
 Generation feeds back the model's earlier predictions in the same order and
 advances the window after the full item. Each temporal target uses its input
 group. An input without a prediction before a later target group needs a
-`generation_inputs` behavior. Keep the targets of each `joint_targets` or
-`autoregressive_transformer` decoder branch together in one group.
+`generation_inputs` behavior. Keep the targets of each `joint_targets`,
+`autoregressive_transformer` or `depth_layout` decoder branch together in one
+group. A depth branch predicts one shared occupancy mask for all its targets.
 
 Preprocessing, `context_length`, `target_offset`, decoder `support_length`,
 `prediction_length`, and generation steps all count items. Loss weights
@@ -638,6 +639,11 @@ sum divided by the number of valid positions. The criterion also works with
 hashed target heads, which divide the target loss weight among their heads;
 class weights remain unsupported for hashed targets.
 
+For `PoissonNLLLoss`, use nonnegative counts stored as unnormalized real
+values. The model predicts log rates. The persistence baseline uses the
+previous count as its rate and applies a floor of `1e-8` before taking the
+logarithm so that a previous count of zero gives a finite score.
+
 Every part of a dataset must resolve to the same schema, categorical semantics,
 normalization contract, per-split window widths, alignment settings, and
 file/folder storage form. Training validates the model view against each
@@ -800,9 +806,10 @@ plan:
 - train
 ```
 
-Each target’s `losses.<target>.weight` scales each target's contribution to the training and reported
-aggregate loss. A weight of `0.0` disables that target's backward-loss
-component while retaining its output and per-target accounting. At least one
+Each target's `losses.<target>.weight` scales its contribution to training and
+reported loss. A weight of `0.0` excludes a target from backpropagation and
+aggregate metrics even if its raw loss is nonfinite. Sequifier retains the
+target's output and unweighted loss sums for per-target accounting. At least one
 target in each dataset must have a positive weight. Each evaluation source
 must supply at least one valid label for every positive-weight target across
 all batches and ranks. Individual batches and ranks may lack labels.
