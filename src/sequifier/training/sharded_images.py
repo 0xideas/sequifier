@@ -1,5 +1,6 @@
-"""Gradient participation for sparsely evaluated FSDP image encoders."""
+"""Gradient participation for sparsely evaluated image encoders."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 import torch
@@ -14,6 +15,11 @@ class _FrameUse:
     # Local during this forward, global by the time backward reads it.
     encoded: bool = False
     skipped: bool = False
+
+    def connect_empty(self, encoder, features):
+        self.skipped = True
+        trainable = (p for p in encoder.parameters() if p.requires_grad)
+        return _EmptyFrames.apply(features, self, *trainable)
 
 
 class _EmptyFrames(torch.autograd.Function):
@@ -37,16 +43,36 @@ class _EmptyFrames(torch.autograd.Function):
         return None, None, *zeros
 
 
-def align_image_gradients(
-    network: nn.Module, group: dist.ProcessGroup, device: torch.device
-) -> None:
-    """Match image gradients across ranks while preserving globally absent grads."""
-    encoders = [
+def _trainable_encoders(network: nn.Module) -> list[ImageEncoder]:
+    return [
         module
         for module in network.modules()
         if isinstance(module, ImageEncoder)
         and any(p.requires_grad for p in module.parameters())
     ]
+
+
+@contextmanager
+def allow_empty_image_batches(network: nn.Module):
+    """Keep backward reachable when only a masked image encoder is trainable."""
+
+    def observe_frames(encoder, args, features):
+        if torch.is_grad_enabled() and not features.requires_grad:
+            # DDP handles unused parameters. Keep absent gradients as None
+            # so optimizers skip weights for globally missing frames.
+            return _FrameUse().connect_empty(encoder, features)
+
+    with ExitStack() as stack:
+        for encoder in _trainable_encoders(network):
+            stack.enter_context(encoder.register_forward_hook(observe_frames))
+        yield
+
+
+def align_image_gradients(
+    network: nn.Module, group: dist.ProcessGroup, device: torch.device
+) -> None:
+    """Match image gradients across ranks while preserving globally absent grads."""
+    encoders = _trainable_encoders(network)
     if not encoders:
         return
 
@@ -71,9 +97,7 @@ def align_image_gradients(
             # including the projection when the frozen backbone is cached.
             use.encoded = True
             return
-        use.skipped = True
-        trainable = (p for p in encoder.parameters() if p.requires_grad)
-        return _EmptyFrames.apply(features, use, *trainable)
+        return use.connect_empty(encoder, features)
 
     @torch.compiler.disable
     def finish_forward(module, args, output):

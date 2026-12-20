@@ -341,10 +341,13 @@ class EvaluationEpisodesConfig(ConfigModel):
         return values
 
 
+OnlineEvaluationMetric = Literal[
+    "mean_completed_return", "success_rate", "mean_completed_length", "score_mean"
+]
+
+
 class OnlineEvaluationMonitor(ConfigModel):
-    metric: Literal[
-        "mean_completed_return", "success_rate", "mean_completed_length", "score_mean"
-    ] = "mean_completed_return"
+    metric: OnlineEvaluationMetric = "mean_completed_return"
     direction: Literal["min", "max"] = "max"
 
 
@@ -467,10 +470,19 @@ class DPOPhaseConfig(BatchedPhaseConfig):
         return self.budget.iterations
 
 
+class GRPOEvaluationMonitor(OnlineEvaluationMonitor):
+    metric: OnlineEvaluationMetric = "score_mean"
+
+
 class GRPOEvaluationConfig(OnlineEvaluationConfig):
-    monitor: OnlineEvaluationMonitor = Field(
-        default_factory=lambda: OnlineEvaluationMonitor(metric="score_mean")
-    )
+    monitor: OnlineEvaluationMonitor = Field(default_factory=GRPOEvaluationMonitor)
+
+    @field_validator("monitor", mode="before")
+    @classmethod
+    def parse_monitor(cls, value):
+        if isinstance(value, dict):
+            return GRPOEvaluationMonitor.model_validate(value)
+        return value
 
 
 class GRPOPhaseConfig(

@@ -23,6 +23,7 @@ from sequifier.rl.grpo_update import update_grpo
 from sequifier.rl.run_state import PhaseContext, PhaseSession, require_equal
 from sequifier.rl.sequence_output import CollectedSequences
 from sequifier.runtime.resource_accounting import allocation
+from sequifier.training.sharded_images import allow_empty_image_batches
 
 
 def validate_grpo_adapter(adapter, phase, exact):
@@ -31,6 +32,23 @@ def validate_grpo_adapter(adapter, phase, exact):
         from sequifier.rl.simulator_workers import require_parallel_group_start
 
         require_parallel_group_start(adapter)
+
+
+def _rollout_diagnostics(context, buffer):
+    # Only the writer has a metrics object. All ranks must agree to gather.
+    if not context.run.parent.run.logging.rollout_diagnostics:
+        return None
+    trajectories = buffer.trajectories if buffer else ()
+    groups = buffer.groups if buffer else ()
+    local = {
+        "lengths": [len(t.actions) for t in trajectories],
+        "cutoffs": [t.cutoff_reason for t in trajectories],
+        "start_tokens": [group[0].start_token for group in groups],
+    }
+    gathered = context.strategy.gather_for_writer(local)
+    if not gathered:
+        return None
+    return {key: [item for part in gathered for item in part[key]] for key in local}
 
 
 def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
@@ -78,6 +96,9 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 )
 
         session.restore_random()
+        # Multi-rank FSDP already connects empty frames across ranks.
+        if not session.rounds.sharded or strategy.world_size == 1:
+            resources.enter_context(allow_empty_image_batches(actor))
         # Register cleanup before collection or evaluation can fail. Both
         # optimizations are disabled for configurations that omit their opt-ins.
         resources.enter_context(
@@ -155,20 +176,13 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 session.update_seconds += update_seconds
                 env_steps += executed
                 groups += count
-                trajectories = buffer.trajectories if buffer else ()
-                details = strategy.gather_objects(
-                    (
-                        [t.score for t in trajectories],
-                        [len(t.actions) for t in trajectories],
-                        [t.cutoff_reason for t in trajectories],
-                        [group[0].start_token for group in buffer.groups]
-                        if buffer
-                        else [],
-                    )
-                )
-                scores, lengths, cutoffs, tokens = (
-                    [x for part in details for x in part[i]] for i in range(4)
-                )
+                local_scores = [t.score for t in buffer.trajectories] if buffer else []
+                scores = [
+                    score
+                    for part in strategy.gather_objects(local_scores)
+                    for score in part
+                ]
+                diagnostics = _rollout_diagnostics(context, buffer)
                 record.update(
                     {
                         "groups": groups,
@@ -195,7 +209,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                         "update_seconds": update_seconds,
                     }
                 )
-                del buffer, trajectories, details, scores
+                del buffer, local_scores, scores
 
             def training_metrics():
                 record.update(image_cache_statistics(actor, context.reference))
@@ -205,11 +219,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             session.complete_update(
                 online=True,
                 final=groups == phase.budget.groups,
-                rollout_diagnostics={
-                    "lengths": lengths,
-                    "cutoffs": cutoffs,
-                    "start_tokens": tokens,
-                },
+                rollout_diagnostics=diagnostics,
                 training=training_metrics,
                 evaluate=lambda: session.evaluate_online(adapter),
                 checkpoint=lambda: dict(
@@ -220,7 +230,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     **(sequences.checkpoint() if sequences is not None else {}),
                 ),
             )
-            del lengths, cutoffs, tokens
+            del diagnostics
             logger.debug(
                 "GRPO iteration {}: {} steps, collection {:.2f}s ({:.1f} steps/s), "
                 "update {:.2f}s",
