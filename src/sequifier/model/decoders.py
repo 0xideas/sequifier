@@ -51,7 +51,27 @@ class HashTargetHead(nn.Module):
         )
 
 
-class TargetDecoderBranch(nn.Module):
+class _TargetHeads(nn.Module):
+    """Project a decoder's hidden state into categorical scores or real values."""
+
+    output_layers: ModuleDict
+    target_column_types: dict[str, str]
+
+    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
+        layer = self.output_layers[target]
+        if isinstance(layer, HashTargetHead):
+            return layer(hidden)
+        value = layer(cast_floating_to_module_dtype(hidden, layer))
+        if self.target_column_types[target] == "real" and value.dtype == torch.float64:
+            return value
+        return value.float()
+
+    @conditional_beartype
+    def target_dtype(self, target_column: str) -> torch.dtype:
+        return next(self.output_layers[target_column].parameters()).dtype
+
+
+class TargetDecoderBranch(_TargetHeads):
     @beartype
     def __init__(
         self,
@@ -162,16 +182,6 @@ class TargetDecoderBranch(nn.Module):
     def decode_targets(self, x: Tensor, targets: tuple[str, ...]) -> dict[str, Tensor]:
         hidden = self._project_hidden(x)
         return {target: self._project_target(target, hidden) for target in targets}
-
-    def _project_target(self, target_column: str, hidden: Tensor) -> Tensor:
-        output_layer = self.output_layers[target_column]
-        if isinstance(output_layer, HashTargetHead):
-            return output_layer(hidden)
-        return output_layer(cast_floating_to_module_dtype(hidden, output_layer)).float()
-
-    @conditional_beartype
-    def target_dtype(self, target_column: str) -> torch.dtype:
-        return next(self.output_layers[target_column].parameters()).dtype
 
     @conditional_beartype
     def hidden_weight_parameters(self) -> Iterator[nn.Parameter]:
@@ -307,7 +317,7 @@ class FeatureDecoderBranch(TargetDecoderBranch):
         return outputs
 
 
-class AutoregressiveTransformerDecoderBranch(nn.Module):
+class AutoregressiveTransformerDecoderBranch(_TargetHeads):
     """An ordered, causal decoder over targets at one temporal position."""
 
     @beartype
@@ -499,12 +509,6 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             )
         decoder_ids = decoder_ids.masked_fill(~effective_valid_mask, 0).clamp_min(0)
         return cast(nn.Embedding, module)(decoder_ids)
-
-    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
-        layer = self.output_layers[target]
-        if isinstance(layer, HashTargetHead):
-            return layer(hidden)
-        return layer(cast_floating_to_module_dtype(hidden, layer)).float()
 
     def _initial_slots(self, context: Tensor) -> tuple[Tensor, Tensor]:
         projected = self.context_projection(
@@ -809,7 +813,7 @@ class TargetDecoding(nn.Module):
     @conditional_beartype
     def target_dtype(self, target_column: str) -> torch.dtype:
         branch = cast(
-            TargetDecoderBranch,
+            _TargetHeads,
             self.branches[self.target_to_branch[target_column]],
         )
         return branch.target_dtype(target_column)

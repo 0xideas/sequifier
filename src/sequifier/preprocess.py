@@ -62,6 +62,7 @@ from sequifier.io.feature_fitting import (
     cast_input_columns,
     configured_column_types,
     csv_label_schema,
+    encoded_real_actions,
     load_precomputed_id_maps,
     mask_expression,
     normalize_cardinality_config,
@@ -702,7 +703,6 @@ class Preprocessor:
         self.sequence_manifest_path = None
         self.arrivals: pl.LazyFrame | None = None
         self.arrival_manifest: dict | None = None
-        self.executed_actions: dict[str, str] = {}
         self.sequence_table_provenance: dict[str, Any] = {}
         self.external_static_source = None
         self.static_cardinality = {}
@@ -719,7 +719,7 @@ class Preprocessor:
         path = Path(self.config.project_root) / self.config.metadata_config_path
         return load_dataset_metadata(str(path))
 
-    def prepare_prediction(self, writer, provenance, metadata, *, executed_actions):
+    def prepare_prediction(self, writer, provenance, metadata):
         from sequifier.io.preprocessing_output import IndexedOutput
 
         frozen = metadata.model_dump()
@@ -738,7 +738,6 @@ class Preprocessor:
             temporal
         ).model_dump()
         self.sequence_table_provenance = provenance
-        self.executed_actions = executed_actions
         self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
@@ -933,6 +932,9 @@ class Preprocessor:
                     self.sequence_dependencies.add(path)
         from sequifier.planning.settings import portable_settings
 
+        recorded_source = self.sequence_table_provenance.get("source", {})
+        if recorded_source.get("units") is not None:
+            source["units"] = recorded_source["units"]
         project = self.sequence_dependencies.project
         self.sequence_dependencies.revalidate()
         return {
@@ -999,7 +1001,7 @@ class Preprocessor:
         if features is None:
             features = self._frozen_metadata["column_data_types"]
         retained = {*features, *columns}
-        if INCOMING_ACTION_PRESENT not in retained and self.arrival_actions & retained:
+        if INCOMING_ACTION_PRESENT not in retained and self.feedback_columns & retained:
             if not all(presence_flags):
                 raise InputError(
                     f"{INCOMING_ACTION_PRESENT} must occur in every input file or none"
@@ -1028,15 +1030,17 @@ class Preprocessor:
                 frozen["normalize_real_columns"]
             )
         self._frozen_metadata = frozen
-        # A plain prediction table has no manifest to declare which inputs
-        # are recorded feedback. Keep those roles from the fitted dataset.
+        # A plain table inherits action and feedback roles from the fitted data.
         recorded = self.sequence_table_provenance.get("action_columns", {})
         fitted = frozen or {}
         self.arrival_actions = {
             *recorded.values(),
             *fitted.get("arrival_action_columns", ()),
         }
-        self.recorded_inputs = self.arrival_actions.union(
+        self.feedback_columns = self.arrival_actions.union(
+            fitted.get("feedback_initial_values", {})
+        )
+        self.recorded_inputs = self.feedback_columns.union(
             fitted.get("mask_exempt_columns", ())
         ) - {INCOMING_ACTION_PRESENT}
         self.csv_schema = csv_label_schema(
@@ -1585,13 +1589,23 @@ class Preprocessor:
             )
         retained = data_columns + self.config.indexed_passthrough
         actions = self.arrival_actions.intersection(retained)
+        executed = {}
+        # A supervised manifest projection already captured the commands before
+        # fitting. Frozen tables and raw predictions enter here in input units.
+        if self.output.indexed and self.sequence_manifest_path is None:
+            recorded = self.sequence_table_provenance.get("action_columns")
+            executed = encoded_real_actions(
+                recorded or {name: name for name in sorted(actions)},
+                data_columns,
+                metadata["column_data_types"],
+            )
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
             action_columns=actions,
-            executed_actions=self.executed_actions,
+            executed_actions=executed,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         self.cardinality_config = {

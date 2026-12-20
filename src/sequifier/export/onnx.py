@@ -20,8 +20,10 @@ from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions
 from sequifier.diagnostics import InputError, brief
+from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import (
     DROPOUT_MODE_KEY,
+    EMBEDDING_OUTPUT_NAME,
     EXECUTION_SCHEMA_KEY,
     ExecutionSchema,
 )
@@ -70,7 +72,7 @@ class _OnnxWrapper(nn.Module):
                 if route.target_column_types.get(item["key"]) == "categorical"
                 else logits[GROUP_CHOICES]
                 if item["key"] == GROUP_CHOICES
-                else logits[item["key"]][:, prediction_positions].float()
+                else logits[item["key"]][:, prediction_positions]
             ).transpose(0, 1)
             for item in self.schema.outputs
         )
@@ -150,10 +152,15 @@ def validate_graph_contract(graph, schema):
                     "Horizontal choices must be sequence-major categorical IDs"
                 )
         elif not policy_graph and (
-            descriptor["dtype"] != "float32" or len(descriptor["shape"]) not in (3, 4)
+            descriptor["dtype"] not in {"float32", "float64"}
+            or len(descriptor["shape"]) not in (3, 4)
+            or (
+                descriptor["name"] == EMBEDDING_OUTPUT_NAME
+                and descriptor["dtype"] != "float32"
+            )
         ):
             raise ValueError(
-                "Forecast and embedding outputs must be sequence-major FP32 tensors"
+                "Expected sequence-major FP32 or FP64 forecasts and FP32 embeddings"
             )
         expected_type = {
             "float32": onnx.TensorProto.FLOAT,
@@ -342,16 +349,19 @@ class OnnxModelExporter:
         *,
         interface_name: str | None,
         batch_size: int,
-        context_length: int,
+        options: ModelExecutionOptions,
         training: bool,
         metadata: dict[str, str] | None = None,
     ) -> Path:
         schema = ExecutionSchema.from_interface(
-            interface, context_length, embedding=interface_name is None
+            interface,
+            options.context_length,
+            embedding=interface_name is None,
+            decoder_dtype=options.decoder_dtype,
         )
         layout = horizontal_layout(interface)
         if layout and layout.held_prefix:
-            schema = schema.with_held_masks(context_length, layout.held_prefix)
+            schema = schema.with_held_masks(options.context_length, layout.held_prefix)
         if interface_name is not None and layout and layout.sampled_prefix:
             schema = schema.with_group_sampling(
                 interface.decoder.prediction_length, layout.sampled_prefix

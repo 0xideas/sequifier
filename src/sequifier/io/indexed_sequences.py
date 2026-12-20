@@ -296,6 +296,7 @@ class IndexedSequenceWriter:
             "categorical_label_types",
             "n_classes",
             "cardinality_config",
+            "feedback_initial_values",
             "discretization_config",
             "selected_columns_statistics",
         ):
@@ -733,19 +734,18 @@ class IndexedView:
             self.has_arrival_rows,
         )
 
-    def history_start(self, sequence, low, high, requested):
-        interval = self.window_range(sequence, low, high)
-        start, pad = next(iter(interval.placement(end=1)))
-        return max(requested, start + pad)
+    def policy_history_start(self, sequence, low, context_length):
+        """The first target at low uses the history ending at low - 1."""
+        first = self.dataset["sequences"][str(sequence)]["position"]
+        return max(first, low - context_length)
 
-    def covered_intervals(self, sequence, low, high):
-        """Contiguous physical rows represented by the preprocessing windows."""
+    def covered_intervals(self, sequence, low, high, *, policy_context=None):
         interval = self.window_range(sequence, low, high)
-        width = interval.width
-        if interval.alignment is not None or interval.stride <= width:
-            yield self.history_start(sequence, low, high, low - width), high
-            return
-        for _, start, stop in interval.placement().coverage():
+        for start, stop in interval.covered_intervals():
+            # A policy can look back across the split boundary regardless of
+            # how the features were prepared. Gaps in sparse coverage reset it.
+            if policy_context is not None and start <= low:
+                start = self.policy_history_start(sequence, low, policy_context)
             yield start, stop
 
     def layout(self, window_view):

@@ -184,12 +184,8 @@ class PolicyBinding(PolicyConfigBase):
         return {column: feedback.action for column, feedback in self.feedback.items()}
 
     @property
-    def initial_inputs(self):
-        return {
-            column: feedback.initial
-            for column, feedback in self.feedback.items()
-            if feedback.initial is not None
-        }
+    def feedback_initial_values(self):
+        return {name: feedback.initial for name, feedback in self.feedback.items()}
 
     @property
     def episode_horizon(self) -> int | None:
@@ -217,10 +213,11 @@ class PolicyBinding(PolicyConfigBase):
                 maps[name] = mapping
 
         feedback = {}
-        for column, action_name in self.previous_action_inputs.items():
+        for column, binding in self.feedback.items():
+            action_name = binding.action
             if action_name in maps:
                 mapping = maps[action_name].copy()
-                initial = self.initial_inputs.get(column)
+                initial = binding.initial
                 if (
                     initial is not None
                     and initial not in self.actions[action_name].values

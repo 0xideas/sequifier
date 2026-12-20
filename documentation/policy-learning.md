@@ -433,10 +433,10 @@ are supported. Censored episodes and unavailable metrics are explicit. GRPO
 defaults to maximizing `score_mean`. Each episode sums individually scaled
 rewards through its evaluation horizon or environment boundary, just as in training.
 The mean requires a score for every seed. If the overall evaluation deadline
-expires, the run retains diagnostics and leaves `score_mean` unavailable.
-When monitoring that score, the run skips model selection and early stopping
-for that evaluation and continues with scheduled checkpoints. A `best` handoff
-still requires at least one finite evaluation.
+expires, PPO and GRPO retain episode diagnostics and continue with scheduled
+checkpoints. The evaluation cannot update the best weights or advance early
+stopping, regardless of the monitor. A `best` handoff still requires at least
+one finite evaluation.
 Online intervals count completed collection/update iterations.
 
 For parallel seeded PPO or GRPO evaluation, set `evaluation.parallel` to

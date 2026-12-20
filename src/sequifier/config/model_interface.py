@@ -459,6 +459,13 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
             values.update(storage.raw_input_contract(columns))
             for role in ("mask_exempt_columns", "arrival_action_columns"):
                 values[role] = [c for c in getattr(storage, role) if c in columns]
+            if self.policy is not None and not values["arrival_action_columns"]:
+                # A policy may be attached after fitting. A same-named observation
+                # still requires a separate column for the recorded action.
+                observations = set(self.input_columns) - self.policy.feedback.keys()
+                values["arrival_action_columns"] = sorted(
+                    (self.policy.actions.keys() & set(columns)) - observations
+                )
             values["image_sources"] = {
                 name: source.compatibility_signature()
                 for name, source in self.image_sources.items()

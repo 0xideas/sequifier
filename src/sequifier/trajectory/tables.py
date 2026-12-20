@@ -11,7 +11,7 @@ import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.metadata import DatasetMetadata, FeatureTransforms
-from sequifier.config.policy_inputs import PolicyEpisodeSpec
+from sequifier.config.policy_inputs import PolicyEpisodeSpec, validate_recorded_units
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.diagnostics import InputError, brief
 from sequifier.io.action_record import RecordedActions
@@ -224,16 +224,9 @@ class IndexedEpisodeTable:
 
     def load(self, identity):
         start, end = self.ranges[identity]
-        history = self.view.history_start(
-            identity, start, end, start - self.context_length
-        )
+        history = self.view.policy_history_start(identity, start, self.context_length)
         record = self.view.dataset["sequences"][str(identity)]
-        rows = self.view.read(
-            identity,
-            max(record["position"], min(history, start - 1)),
-            end,
-            exclude=self.exclude,
-        )
+        rows = self.view.read(identity, history, end, exclude=self.exclude)
         for field, column in (
             ("episode_id", SEQUENCE_NAME_COLUMN),
             ("group_id", GROUP_COLUMN),
@@ -485,6 +478,10 @@ def table_episode(
     ):
         raise ValueError("Initial observation cannot carry a transition outcome")
 
+    # incoming() already bound preserved commands to the consumer's names.
+    # Only auxiliary fields such as latents and components still need remapping.
+    commands = set(decoder.recorded_actions.values()) if decoder else set()
+
     def action_at(row):
         if decoder is not None:
             action = decoder.incoming(row, action_fields, policy.actions)
@@ -499,8 +496,12 @@ def table_episode(
                 f"Every arrival requires a complete action and a preceding observation: "
                 f"sequenceId={sequence_id}, itemPosition={row['itemPosition']}, fields={brief(sorted(action_columns))}"
             )
-        metadata = action_mapping.remap(row.get(ACTION_METADATA)) or {}
-        return {**{k: v for k, v in metadata.items() if v is not None}, **action}
+        auxiliary = {
+            key: value
+            for key, value in (row.get(ACTION_METADATA) or {}).items()
+            if value is not None and key not in commands
+        }
+        return {**action_mapping.remap(auxiliary), **action}
 
     if (
         decoder is not None
@@ -697,8 +698,7 @@ def table_episodes(
     provenance = resolved.source_provenance
     action_mapping = resolved.action_mapping(policy)
     sequence_seeds = provenance.get("sequence_seeds", {})
-    policy.validate_source_units(provenance.get("policy_binding", {}).get("units"))
-    policy.validate_source_units(provenance.get("source", {}).get("units"))
+    validate_recorded_units(policy, provenance)
     if (
         provenance.get("task") == "forecast"
         and source.action_semantics != "executed_predictions"

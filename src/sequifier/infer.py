@@ -1093,7 +1093,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             column: torch.empty((), dtype=column_data_types[column]).numpy().dtype
             for column in columns
         },
-        incoming_columns=action_columns.values(),
+        incoming_columns={*action_columns.values(), *metadata.feedback_initial_values},
     )
 
     coordinate = rollout.seed

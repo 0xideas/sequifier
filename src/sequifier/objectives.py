@@ -1,5 +1,6 @@
 import math
 from abc import ABC
+from functools import lru_cache
 from typing import Any, ClassVar, Optional
 
 import numpy as np
@@ -249,6 +250,11 @@ class BERTObjective(Objective):
     forward_looking = False
     uses_causal_attention = False
 
+    @staticmethod
+    def can_mask(count: int, length: int, probability: float) -> bool:
+        """A probability of k / length must permit exactly k masked positions."""
+        return count / length <= probability
+
     @classmethod
     @beartype
     def default_target_offset(cls) -> int:
@@ -399,6 +405,21 @@ def forward_objective_names() -> frozenset[str]:
     )
 
 
+@lru_cache(maxsize=8)
+def _bert_mask_budgets(
+    seq_len: int, probability: float, device: torch.device
+) -> Tensor:
+    # Each extra valid position can grow the budget by at most one. Compare
+    # shares as in preflight, then use only integer indexing on the device.
+    budgets = [0]
+    for length in range(1, seq_len + 1):
+        count = budgets[-1]
+        if BERTObjective.can_mask(count + 1, length, probability):
+            count += 1
+        budgets.append(count)
+    return torch.tensor(budgets, device=device, dtype=torch.long)
+
+
 @beartype
 def _build_bert_span_mask(
     valid_mask: Tensor,
@@ -413,7 +434,7 @@ def _build_bert_span_mask(
     device = valid_mask.device
 
     valid_lengths = valid_mask.sum(dim=1, dtype=torch.long)
-    budgets = (valid_lengths.to(torch.float32) * masking_probability).to(torch.long)
+    budgets = _bert_mask_budgets(seq_len, masking_probability, device)[valid_lengths]
 
     max_spans = max(1, math.ceil(seq_len * masking_probability))
     sampled_lengths = span_distribution.sample(

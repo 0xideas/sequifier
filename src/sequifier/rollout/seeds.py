@@ -34,7 +34,7 @@ def seed_origin(config, sequence, position):
     }
 
 
-def indexed_history(view, seed, width):
+def indexed_history(view, seed, width, *, policy=False):
     sequence, position = seed.sequenceId, seed.itemPosition
     bounds = view.split_bounds()
     if str(sequence) not in view.dataset["sequences"] or (
@@ -47,7 +47,9 @@ def indexed_history(view, seed, width):
         raise ValueError("Rollout seed coordinate is outside the selected split")
     start = position - width + 1
     if view.view["view"] != "predict":
-        for first, stop in view.covered_intervals(sequence, *bounds[sequence]):
+        for first, stop in view.covered_intervals(
+            sequence, *bounds[sequence], policy_context=width if policy else None
+        ):
             if first <= position < stop:
                 start = max(start, first)
                 break
@@ -95,7 +97,7 @@ def forecast_source_seed(config, sequence, rows, action_columns):
     )
     fields = {name: mapping[name] for name in targets} if has_actions else {}
     actions = [] if fields else None
-    feedback = set(action_columns.values())
+    feedback = {*action_columns.values(), *metadata.feedback_initial_values}
     observations = []
     columns = {"sequenceId", "itemPosition", *config.input_columns, *fields.values()}
     columns.update(
@@ -112,8 +114,10 @@ def forecast_source_seed(config, sequence, rows, action_columns):
         observation = {}
         for name in config.input_columns:
             if name in feedback and not present:
-                # Reset placeholders must encode as zero in the model's units.
-                value = decoder.statistics.get(name, {}).get("mean", 0.0)
+                value = metadata.feedback_initial_values.get(name)
+                if value is None:
+                    # The default reset encodes as zero in model units.
+                    value = decoder.statistics.get(name, {}).get("mean", 0.0)
             elif name == INCOMING_ACTION_PRESENT:
                 value = float(present)
             else:

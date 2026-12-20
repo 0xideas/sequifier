@@ -214,7 +214,9 @@ class PolicyInputEncoder:
             self.dtypes[item.key] = dtype
         # A reset is filled in model units, after scaling the recorded actions.
         self.fills = {}
-        for key, value in config.initial_inputs.items():
+        for key, value in config.feedback_initial_values.items():
+            if value is None:
+                continue
             if key in self.statistics:
                 value = normalize_values(value, self.statistics[key])
             else:

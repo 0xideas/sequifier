@@ -621,7 +621,7 @@ class DepthItemEncoder:
         data = pl.DataFrame([raw for _, raw in rows], schema=self.schema)
         if self.policy.mask_column is not None:
             data = data.with_columns(pl.lit(hidden).alias(self.policy.mask_column))
-        if self.features.action_columns:
+        if self.features.feedback_columns:
             row = item.rows[0]
             flag = INCOMING_ACTION_PRESENT
             if flag in row and any(child[flag] != row[flag] for child in item.rows[1:]):
@@ -630,7 +630,7 @@ class DepthItemEncoder:
                 )
             data = data.with_columns(
                 pl.lit(row[name]).alias(name)
-                for name in (*self.features.action_columns, flag)
+                for name in (*self.features.feedback_columns, flag)
                 if name in row and name not in data.columns
             )
         data = self.features.transform(

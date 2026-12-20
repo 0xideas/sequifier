@@ -40,10 +40,7 @@ def source_episodes(
     resolved: ResolvedSequenceSource = (
         resolve_source(source) if isinstance(source, SequenceSourceConfig) else source
     )
-    source_config = resolved.declaration
-    policy.validate_source_units(source_config.units)
-    provenance = (resolved.manifest or {}).get("provenance", {})
-    policy.validate_source_units(provenance.get("policy_binding", {}).get("units"))
+    policy.validate_source_units(resolved.declaration.units)
     return table_episodes(
         resolved,
         policy,

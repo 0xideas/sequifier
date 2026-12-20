@@ -281,9 +281,8 @@ class LossService:
                 measured = raw.detach().to(accounting_dtype)
                 sums.update(zip(group.names, measured.unbind(), strict=True))
                 if group.enabled:
-                    scaled = (
-                        raw * group.weights * world_size / denominator.to(raw.dtype)
-                    )
+                    weights = group.weights.to(raw.dtype)
+                    scaled = raw * weights * world_size / denominator.to(raw.dtype)
                     subtotal = scaled.sum()
                     total = subtotal if total is None else total + subtotal
                 else:

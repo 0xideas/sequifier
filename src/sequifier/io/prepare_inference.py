@@ -16,11 +16,11 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
-from sequifier.helpers import is_float_dtype_name
 from sequifier.io.action_record import RecordedActions
 from sequifier.io.feature_fitting import (
     action_label_types,
     csv_label_schema,
+    encoded_real_actions,
     preserve_executed_actions,
 )
 from sequifier.io.indexed_sequences import (
@@ -99,18 +99,7 @@ def preparation_metadata(config):
                 ],
             }
         )
-    policy = interface.policy
-    actions = policy.actions if policy is not None else None
-    if policy is not None and actions and not metadata.arrival_action_columns:
-        # A policy can be attached to a model trained without arrival metadata.
-        # A same-named observation still needs a separate recorded action column.
-        observations = set(getattr(interface, "input_columns", ())) - set(
-            policy.feedback
-        )
-        recorded = (actions.keys() & metadata.column_data_types.keys()) - observations
-        metadata = metadata.model_copy(
-            update={"arrival_action_columns": sorted(recorded)}
-        )
+    actions = interface.policy.actions if interface.policy is not None else None
     return metadata, (path, *model.external_files), actions
 
 
@@ -269,7 +258,7 @@ def _prepare_inference(
     arrival_columns = set(bound.values()) | (optional - required_columns)
     flag = INCOMING_ACTION_PRESENT
     if flag not in metadata.column_data_types and (
-        arrival_columns or passthrough_columns
+        arrival_columns or metadata.feedback_initial_values or passthrough_columns
     ):
         optional.add(flag)
     for schema in schemas:
@@ -299,14 +288,6 @@ def _prepare_inference(
         .lower()
         .startswith(("date", "datetime"))
     ]
-    # Forecasts need transformed features, while policy feedback needs the
-    # exact command. Sidecar keys follow the producer even after a remapping.
-    executed_actions = {
-        name: column
-        for name, column in bound.items()
-        if column in temporal_columns
-        and is_float_dtype_name(metadata.column_data_types[column])
-    }
     if manifest is not None:
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
@@ -361,7 +342,9 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
-            executed_actions=executed_actions,
+            executed_actions=encoded_real_actions(
+                bound, temporal_columns, metadata.column_data_types
+            ),
             recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
             transient=transient,
@@ -430,9 +413,7 @@ def _prepare_inference(
         preprocessor = Preprocessor(options, input_files=files)
         preprocessor.arrivals = arrivals
         preprocessor.arrival_manifest = recorded_manifest
-        preprocessor.prepare_prediction(
-            writer, sequence_provenance, metadata, executed_actions=executed_actions
-        )
+        preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
     return writer.prediction_view()
 
 
@@ -473,6 +454,7 @@ def _encode_recorded_features(rows, columns, metadata):
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
+    rows = fitted.fill_initial_feedback(rows)
 
     def encode(name):
         dtype = rows.schema[name]
@@ -557,6 +539,7 @@ def _prepare_structured_rollout(
         fitted.validate_stored_reals(static)
     actions = set((sequence_provenance or {}).get("action_columns", {}).values())
     actions.update(metadata.arrival_action_columns)
+    actions.update(metadata.feedback_initial_values)
     actions.update(metadata.mask_exempt_columns)
     actions.discard(INCOMING_ACTION_PRESENT)
     retained = {INCOMING_ACTION_PRESENT, *actions}.intersection(columns)

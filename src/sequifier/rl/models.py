@@ -1,4 +1,4 @@
-"""Independent history value and state-action critics for offline IQL."""
+"""History value critics for PPO and IQL, and state-action critics for IQL."""
 
 from contextlib import nullcontext
 from copy import deepcopy
@@ -113,7 +113,7 @@ class HistoryCritic(nn.Module):
             )
             width = self.network.model_dim
             self.state_tokens = 1
-            if iql and not self.network.backbone.layers:
+            if not self.network.backbone.layers:
                 # Without attention each token is independent. Include every group
                 # from the start of the actor's support through the current item.
                 route = self.network.resolve_interface(interface_name)

@@ -65,8 +65,10 @@ Resume comparisons use the current layout and payload fields.
 
 ## Model export
 
-Publication rebuilds a disposable network, preserves the parent's RNG, converts
-parameters and buffers to FP32, and exports with opset 18 and the dynamo exporter.
+Publication rebuilds a disposable network, preserves the parent's RNG and
+exports with opset 18 and the dynamo exporter. Real-valued ONNX forecast
+outputs retain FP64 for a double-precision decoder, matching PT forecasts.
+Real-valued forecast inputs, categorical scores and embeddings use FP32 in ONNX.
 An explicit attention lowering retains attention-weight dropout without altering
 ordinary eager SDPA. Stochastic publication checks retained ONNX Dropout nodes
 against the individually executed module scopes and call counts, including
@@ -75,7 +77,8 @@ separate from statistical acceptance of each dropout site's effect.
 
 Every artifact passes graph-contract checking, ONNX checking, CPU session
 creation, and finite-output validation before publication. Evaluation export
-also compares its FP32 reference with `rtol=2e-4`, `atol=2e-5`. External tensor
+also compares outputs with the PyTorch reference using `rtol=2e-4` and
+`atol=2e-5`. External tensor
 files receive unique names and publish before an atomic graph replacement, so
 an existing graph stays usable if publication fails. Preserve its external
 tensor files when moving an ONNX artifact. Old external files from replaced

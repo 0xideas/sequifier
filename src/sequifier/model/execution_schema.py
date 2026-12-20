@@ -46,7 +46,13 @@ class ExecutionSchema:
 
     @classmethod
     def from_interface(
-        cls, interface, context_length, *, embedding=False, embedding_width=None
+        cls,
+        interface,
+        context_length,
+        *,
+        embedding=False,
+        embedding_width=None,
+        decoder_dtype="float32",
     ):
         layouts: DepthLayoutRegistryModel | None = interface.depth_layouts
         if layouts is None:
@@ -166,11 +172,15 @@ class ExecutionSchema:
                 layout = layouts.layout_for_column(column)
                 depth_axis = (layout.max_depth_length,) if layout else ()
                 width = interface.target_n_classes.get(column, 1)
+                double = (
+                    decoder_dtype == "float64"
+                    and interface.target_column_types[column] == "real"
+                )
                 outputs.append(
                     {
                         "name": f"output_{len(outputs)}",
                         "key": column,
-                        "dtype": "float32",
+                        "dtype": "float64" if double else "float32",
                         "shape": (length, "batch", *depth_axis, width),
                     }
                 )

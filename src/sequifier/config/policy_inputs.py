@@ -84,3 +84,9 @@ class PolicyFittingSpec:
 
 
 PolicyEpisodeSpec = ResolvedPolicyBinding | PolicyFittingSpec
+
+
+def validate_recorded_units(policy: PolicyEpisodeSpec, provenance):
+    """Check both declarations when a dataset records its producer and source."""
+    for key in ("policy_binding", "source"):
+        policy.validate_source_units(provenance.get(key, {}).get("units"))

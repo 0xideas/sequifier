@@ -292,11 +292,7 @@ class EncodeEpisode:
             )
         }
         rows = preserve_executed_actions(rows, executed)
-        rows = rows.with_columns(
-            pl.col(name).fill_null(value)
-            for name, value in fit.policy.initial_inputs.items()
-            if name in fit.actions + fit.feedback
-        )
+        rows = self.fitted.fill_initial_feedback(rows)
         rows = fit.cast_inputs(rows, self.fitted)
         rows = rows.with_columns(
             _encoded_observation(rows, name, fit.layouts, transform)
@@ -350,7 +346,8 @@ def matching_action_aliases(fit, fitted, transforms, cardinality):
     """Equal transforms share all incoming actions. The writer records reset differences."""
     aliases = {}
     for alias in fit.feedback:
-        action = fit.layout.actions[fit.policy.previous_action_inputs[alias]]
+        binding = fit.policy.feedback[alias]
+        action = fit.layout.actions[binding.action]
         # A feedback-only reset token is stored in the sequence's initial_values.
         source = fitted.id_maps.get(action, {})
         feedback = fitted.id_maps.get(alias, {})
@@ -360,9 +357,8 @@ def matching_action_aliases(fit, fitted, transforms, cardinality):
             and (
                 feedback.keys() == source.keys()
                 or (
-                    alias in fit.policy.initial_inputs
-                    and feedback.keys() - source.keys()
-                    == {str(fit.policy.initial_inputs[alias])}
+                    binding.initial is not None
+                    and feedback.keys() - source.keys() == {str(binding.initial)}
                 )
             )
             and transforms[alias].statistics == transforms[action].statistics

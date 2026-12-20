@@ -34,6 +34,7 @@ from sequifier.io.preprocessing import (
     get_combined_statistics,
     normalize_input_values,
 )
+from sequifier.io.values import DomainValue
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, SPECIAL_TOKEN_LABELS
 from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.typechecking import beartype
@@ -463,6 +464,24 @@ class FittedColumns:
     discretization: dict[str, DiscretizationRule] = field(default_factory=dict)
     action_columns: frozenset[str] = frozenset()
     executed_actions: dict[str, str] = field(default_factory=dict)
+    feedback_initial_values: dict[str, DomainValue | None] = field(default_factory=dict)
+
+    @property
+    def feedback_columns(self):
+        return self.action_columns.union(self.feedback_initial_values)
+
+    def fill_initial_feedback(self, rows):
+        """Fill absent commands in input units, before applying the fitted transform."""
+        fills = []
+        for name, value in self.feedback_initial_values.items():
+            if value is None:
+                continue
+            column = pl.col(name)
+            if is_float_dtype_name(self.col_types[name]):
+                # The raw table may be narrower than the configured initial value.
+                column = column.cast(pl.Float64)
+            fills.append(column.fill_null(value))
+        return rows.with_columns(fills) if fills else rows
 
     @classmethod
     def resolve(cls, columns, maps, stats, schema, *, types=None, discretization=None):
@@ -539,6 +558,9 @@ class FittedColumns:
             },
             action_columns=frozenset(action_columns),
             executed_actions=executed_actions or {},
+            feedback_initial_values=selected(
+                metadata.get("feedback_initial_values", {})
+            ),
         )
 
         for name in categorical or ():
@@ -592,6 +614,8 @@ class FittedColumns:
             metadata["discretization_config"] = {
                 name: rule.model_dump() for name, rule in self.discretization.items()
             }
+        if self.feedback_initial_values:
+            metadata["feedback_initial_values"] = self.feedback_initial_values
         return metadata
 
     def validate_stored_reals(self, data: pl.DataFrame) -> None:
@@ -621,14 +645,15 @@ class FittedColumns:
         retain_mask=False,
     ):
         flag = INCOMING_ACTION_PRESENT
-        if self.action_columns or flag in data.columns:
-            present = RecordedActions.presence(data, self.action_columns)
+        feedback = self.feedback_columns
+        if feedback or flag in data.columns:
+            present = RecordedActions.presence(data, feedback)
             # Discard reset placeholders before checking or encoding labels.
             # Auxiliary action fields retain their original values for replay.
             actions = [
                 pl.when(present).then(pl.col(name)).alias(name)
                 for name in self.data_columns
-                if name in self.action_columns
+                if name in feedback
             ]
             if flag in self.id_maps:
                 # The fitted vocabulary can represent binary flags as numeric labels.
@@ -638,6 +663,7 @@ class FittedColumns:
                 present = present.cast(pl.Int64).cast(dtype)
             data = data.with_columns(present, *actions)
         data = preserve_executed_actions(data, self.executed_actions)
+        data = self.fill_initial_feedback(data)
         data = cast_input_columns(
             data,
             self.data_columns,
@@ -661,7 +687,7 @@ class FittedColumns:
             value = transform.expression(name).cast(dtype)
             hidden = (
                 pl.col(name).is_null()
-                if name in self.action_columns or name in incoming_actions
+                if name in feedback or name in incoming_actions
                 else mask
             )
             if hidden is not None and name != INCOMING_ACTION_PRESENT:
@@ -675,11 +701,24 @@ class FittedColumns:
         return data.drop(mask_column) if mask_column is not None else data
 
 
+def encoded_real_actions(actions, columns, dtypes):
+    """Select real commands that will also be stored as model features."""
+    return {
+        name: column
+        for name, column in actions.items()
+        if column in columns and is_float_dtype_name(dtypes[column])
+    }
+
+
 def preserve_executed_actions(rows, actions):
     """Keep replay values in action units before feature casting or normalization."""
     if not actions:
         return rows
-    fields = [pl.col(column).alias(name) for name, column in actions.items()]
+    # Use the real action schema even when one CSV fragment contains only
+    # whole numbers or nulls. The feature dtype applies only to model inputs.
+    fields = [
+        pl.col(column).cast(pl.Float64).alias(name) for name, column in actions.items()
+    ]
     if ACTION_METADATA in rows.collect_schema():
         fields.insert(0, pl.col(ACTION_METADATA).struct.field("*"))
     return rows.with_columns(pl.struct(*fields).alias(ACTION_METADATA))

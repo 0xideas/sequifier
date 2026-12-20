@@ -195,7 +195,7 @@ class IndexedOutput:
         self.feature_columns = columns
         passthrough = run.config.indexed_passthrough
         flag = INCOMING_ACTION_PRESENT
-        if run.output_features.action_columns and flag not in columns + passthrough:
+        if run.output_features.feedback_columns and flag not in columns + passthrough:
             passthrough = [*passthrough, flag]
         metadata.update(
             indexed_passthrough=passthrough,

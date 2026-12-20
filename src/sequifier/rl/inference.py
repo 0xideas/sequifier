@@ -11,6 +11,7 @@ import torch
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
 from sequifier.config.inference_common import inference_image_store
 from sequifier.config.policy_infer_config import ResolvedPolicyInferenceConfig
+from sequifier.config.policy_inputs import validate_recorded_units
 from sequifier.diagnostics import InputError, brief
 from sequifier.io.action_record import RecordedActions
 from sequifier.io.actions import decode_action, encode_action
@@ -136,6 +137,7 @@ def _policy_input_frames(spec, config):
 def _indexed_policy_frames(view, spec, config):
     metadata = view.metadata()
     provenance = view.dataset.get("provenance", {})
+    validate_recorded_units(spec, provenance)
     aliases = provenance.get("action_aliases", {}) | config.action_columns
     recorded = provenance.get("action_columns")
     if (
@@ -209,7 +211,7 @@ def _indexed_policy_frames(view, spec, config):
     if coordinate is not None:
         from sequifier.rollout.seeds import indexed_history
 
-        rows = indexed_history(view, coordinate, spec.context_length)
+        rows = indexed_history(view, coordinate, spec.context_length, policy=True)
         yield _prepared_frame(
             rows,
             coordinate.sequenceId,
@@ -246,7 +248,9 @@ def _indexed_policy_frames(view, spec, config):
         if sequence not in bounds:
             continue
         start, end = bounds[sequence]
-        for first, stop in view.covered_intervals(sequence, start, end):
+        for first, stop in view.covered_intervals(
+            sequence, start, end, policy_context=spec.context_length
+        ):
             if config.rollout is None:
                 # A split owns the arriving target. Predict it from its predecessor.
                 owned = max(first, start - 1)
@@ -255,7 +259,7 @@ def _indexed_policy_frames(view, spec, config):
                     continue
             else:
                 owned = max(start, first)
-            read_start = max(first, owned - spec.context_length)
+            read_start = max(first, owned + 1 - spec.context_length)
             rows = view.read(sequence, read_start, stop)
             yield _prepared_frame(
                 rows,

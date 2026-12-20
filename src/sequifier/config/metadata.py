@@ -31,6 +31,7 @@ from sequifier.helpers import (
     normalize_path,
 )
 from sequifier.io.categorical import category_maps
+from sequifier.io.values import DomainValue
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
 
@@ -263,6 +264,8 @@ class FeatureSelection:
 
 class RawInputMetadata(ConfigModel):
     cardinality_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # Feedback is in action units. None selects the model's zero or mask token.
+    feedback_initial_values: dict[str, DomainValue | None] = Field(default_factory=dict)
     raw_mask_column: str | None = None
     time_alignment_column: str | None = None
 
@@ -279,6 +282,11 @@ class RawInputMetadata(ConfigModel):
                 name: self.cardinality_config[name]
                 for name in columns
                 if name in self.cardinality_config
+            },
+            "feedback_initial_values": {
+                name: self.feedback_initial_values[name]
+                for name in columns
+                if name in self.feedback_initial_values
             },
             "raw_mask_column": self.raw_mask_column,
             "time_alignment_column": self.time_alignment_column,

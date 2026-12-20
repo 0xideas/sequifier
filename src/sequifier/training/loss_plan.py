@@ -92,7 +92,7 @@ class LossRows:
     """One mask and optional depth accounting shared by all heads in a readout."""
 
     valid: Tensor
-    slot_weights: Tensor | None = None
+    slot_counts: Tensor | None = None
     occupancy: Tensor | None = None
 
     @classmethod
@@ -103,10 +103,10 @@ class LossRows:
             presence.masked_fill(padding, 0), slots.float(), reduction="none"
         )
         occupancy = occupancy.masked_fill(padding, 0).sum() / slots.shape[-1]
-        weights = slots.sum(-1, keepdim=True).clamp_min(1).reciprocal()
+        counts = slots.sum(-1, keepdim=True).clamp_min(1)
         return cls(
             (slots & ~padding).flatten(),
-            weights.expand_as(slots).flatten(),
+            counts.expand_as(slots).flatten(),
             occupancy,
         )
 
@@ -116,10 +116,10 @@ class LossRows:
         return self.valid.nonzero().flatten()
 
     @cached_property
-    def selected_weights(self):
-        if self.slot_weights is None:
+    def selected_counts(self):
+        if self.slot_counts is None:
             return None
-        return self.slot_weights.index_select(0, self.selected)
+        return self.slot_counts.index_select(0, self.selected)
 
 
 class _Gaussian:
@@ -146,7 +146,7 @@ class _Gaussian:
                 if stats is not None and interface.normalize_real_columns
                 else 1.0
             )
-        self.scales = torch.tensor(scales, device=device)
+        self.scales = torch.tensor(scales, device=device, dtype=self.dtype)
         self.factors = torch.tensor(factors, device=device, dtype=self.dtype)[:, None]
 
     def _scales(self, output, network):
@@ -167,7 +167,7 @@ class _Gaussian:
 
     def __call__(self, predictions, labels, output, network):
         # Translation cancels in a density. Subtract first to retain small differences.
-        residual = (labels - predictions.to(self.dtype)) * self.factors
+        residual = (labels - predictions) * self.factors
         scales = self._scales(output, network)
         distribution = RealPredictionDistribution(
             torch.zeros_like(residual), scales[:, None]
@@ -209,7 +209,9 @@ class _LossGroup:
         self.weights = torch.tensor(
             [head.weight for head in heads],
             device=device,
-            dtype=self.gaussian.dtype if self.gaussian else torch.float32,
+            dtype=torch.float64
+            if width is None and device.type != "mps"
+            else torch.float32,
         )
 
     def _categorical(self, predictions, labels, rows):
@@ -219,8 +221,8 @@ class _LossGroup:
         raw = self.criterion(predictions, labels.flatten()).reshape_as(labels)
         if self.class_weights is not None:
             raw = raw * self.class_weights.gather(1, labels)
-        if rows.selected_weights is not None:
-            raw = raw * rows.selected_weights
+        if rows.selected_counts is not None:
+            raw = raw / rows.selected_counts
         return raw
 
     def sums(self, logits, targets, rows: LossRows, output, network):
@@ -240,18 +242,27 @@ class _LossGroup:
             # Keep regression dense. Neither padded NaNs nor out-of-domain values
             # may reach the criterion, even if their eventual weight is zero.
             padding = ~rows.valid
-            predictions = predictions.masked_fill(padding, 0)
-            dtype = self.gaussian.dtype if self.gaussian else torch.float32
+            # Match both operands before subtraction so a small residual at a
+            # large offset survives whenever either operand has double precision.
+            if self.gaussian:
+                dtype = self.gaussian.dtype
+            elif predictions.dtype == torch.float64 or any(
+                value.dtype == torch.float64 for value in values
+            ):
+                dtype = torch.float64
+            else:
+                dtype = torch.float32
+            predictions = predictions.to(dtype).masked_fill(padding, 0)
             labels = _stack(values, dtype).masked_fill(padding, 0)
             if self.gaussian:
                 raw = self.gaussian(predictions, labels, output, network)
             else:
-                raw = self.criterion(predictions.float(), labels)
+                raw = self.criterion(predictions, labels)
             if raw.shape != labels.shape:
                 raise RuntimeError(f"Loss/mask size mismatch for {self.names!r}")
             raw = raw.masked_fill(padding, 0)
-            if rows.slot_weights is not None:
-                raw = raw * rows.slot_weights
+            if rows.slot_counts is not None:
+                raw = raw / rows.slot_counts
         sums = raw.sum(1)
         if rows.occupancy is not None:
             sums = sums + rows.occupancy

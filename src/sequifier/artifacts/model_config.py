@@ -198,7 +198,9 @@ def restore_model_execution(
         resolved = ResolvedModelInterface.model_validate(
             {**fields, "name": name, "window_view": window_view}
         )
-        expected_schema = ExecutionSchema.from_interface(resolved, context_length)
+        expected_schema = ExecutionSchema.from_interface(
+            resolved, context_length, decoder_dtype=options.decoder_dtype
+        )
         if json.dumps(actual_schema.to_dict(), sort_keys=True) != json.dumps(
             expected_schema.to_dict(), sort_keys=True
         ):

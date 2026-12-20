@@ -356,9 +356,14 @@ actions, their presence indicators and per-sequence labels remain available.
 BERT draws corruption spans only where a target is available.
 
 When reusing fitted action columns, `incomingActionPresent` takes precedence
-over placeholder values in the raw table. A reset (`0` or `false`) gets zero
-in model units for real actions and the mask token for categorical actions.
-This applies to both materialized windows and indexed data, even when
+over placeholder values in the raw table. At a reset (`0` or `false`),
+Sequifier applies the fitted feature transform to the configured
+`feedback.<column>.initial` value. Without an initial value, real inputs
+receive zero in model units and categorical inputs receive the mask token.
+The reset never counts as an executed command. A continuation with a present
+action uses that command even at position zero.
+
+These rules apply to materialized windows and indexed data, even when
 `selected_columns` omits the flag. For repeated depth rows, use the same
 flag on every row of an item.
 
@@ -374,7 +379,10 @@ settings. They use the fitted metadata to recover input units at the precision o
 dtype. Categorical IDs recover their fitted label and type, or the reserved token or
 hash bucket they represent. The observation mask marks discarded measurements, and
 depth masks identify occupied slots. Incoming actions retain their presence on masked
-rows. Declared passthrough fields keep their input values.
+rows. When reusing fitted action columns from CSV or Parquet, the indexed
+store also saves real commands before normalization or conversion to the
+feature dtype. Policy replay reads those commands in their original units.
+Declared passthrough fields keep their input values.
 
 ## Key Trade-offs and Decisions
 

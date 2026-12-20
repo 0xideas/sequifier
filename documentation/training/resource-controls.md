@@ -76,6 +76,11 @@ defaults to `linear`. The `norm` dtype must match the projections, except that
 FP16 and BF16 projections can also use FP32 normalization. Both `linear` and
 `norm` default to `float32`.
 
+Real-valued decoder outputs retain `float64` when the decoder uses that
+precision. Other real outputs use `float32`. Regression losses use at least
+`float32` and preserve double precision when either predictions or labels
+use it. MPS uses `float32` for double-precision data.
+
 FP16 autocast with FP32 optimizer parameters enables gradient scaling. Explicit
 FP16 parameters retain the existing unscaled update protocol. The scaler is
 persisted/restored with native recovery. FSDP uses its sharded mixed-precision

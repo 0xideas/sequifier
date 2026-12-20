@@ -501,6 +501,7 @@ def _inferred_metadata(config, name, binding, settings):
             window_length=settings.context_length + max(1, settings.target_offset),
             column_data_types=types,
             cardinality_config=cardinality,
+            feedback_initial_values=binding.feedback_initial_values,
             static_columns=static,
             n_classes=counts,
             id_maps=maps,

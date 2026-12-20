@@ -280,14 +280,17 @@ def evaluate_policy(
     }
     if successes and all(success is not None for success in successes):
         result["success_rate"] = statistics.fmean(successes)
+    # Keep partial results for diagnostics, but only compare full seed sets.
+    all_seeds_evaluated = not timed_out and len(episodes) == len(evaluation.seeds)
     if evaluation.monitor.metric == "score_mean" or score_scale is not None:
-        # An interrupted seed set has diagnostics but no comparable horizon score.
         result["score_mean"] = (
             statistics.fmean(score for _, score in ordered)
-            if not timed_out and len(episodes) == len(evaluation.seeds)
+            if all_seeds_evaluated
             else None
         )
     result["selection_metric"] = evaluation.monitor.metric
-    result["selection_value"] = result.get(evaluation.monitor.metric)
+    result["selection_value"] = (
+        result.get(evaluation.monitor.metric) if all_seeds_evaluated else None
+    )
     result["selection_available"] = result["selection_value"] is not None
     return result

@@ -287,6 +287,15 @@ class WindowRange:
             return (span + spacing - 1) // spacing
         return 1 + (max(0, span - self.width) + self.stride - 1) // self.stride
 
+    def covered_intervals(self):
+        """Contiguous physical rows represented by the preprocessing windows."""
+        if self.alignment is not None or self.stride <= self.width:
+            start, pad = next(iter(self.placement(end=1)))
+            yield start + pad, self.high
+            return
+        for _, start, stop in self.placement().coverage():
+            yield start, stop
+
     def placement(self, begin=0, end=None):
         """Place all or a slice of the windows in this target interval."""
         first, high, width = self.first, self.high, self.width

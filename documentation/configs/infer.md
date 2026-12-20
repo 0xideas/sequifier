@@ -432,9 +432,17 @@ Policy prediction and rollout group rows by `sequenceId` and order them by
 `itemPosition`, using the same coordinates as preprocessing. Sequence IDs must
 be non-null integers. If your source uses `episode` and `step` for these roles,
 map them to `sequenceId` and `itemPosition` before preprocessing.
-Policy predictions and rollouts read available preceding context at split boundaries.
-The split owns a prediction by its target row and a rollout seed by its observation row. Use
-`rollout.seed_history: current` for a fresh one-observation reset.
+For both supervised and policy indexed datasets, predictions and rollouts
+use available history across temporal split boundaries up to the model's
+context length. A split owns a prediction by its target row and a rollout seed
+by its observation row. For example, if the split starts at position 80,
+the prediction for 80 uses history ending at 79. A gap between sparse windows
+starts a new history. Use `rollout.seed_history: current` for a fresh
+one-observation reset.
+
+When the source or producing policy declares `units`, each recorded mapping
+must match the selected policy's units. An explicit empty mapping also counts
+as a declaration.
 
 Optional assertions `assertions.input_columns`, `assertions.static_columns`,
 `assertions.target_columns`, `assertions.column_data_types`, `assertions.target_column_types`, `assertions.training_objective`,
@@ -548,6 +556,8 @@ the mask. The `auto` and `indexed` layouts reject an `input.mask_column` overrid
 On a hidden row, Sequifier masks the observations and keeps recorded action
 inputs and their presence flag. Plain CSV and Parquet tables inherit these
 roles from the fitted metadata.
+For forecasts and embeddings, a reset uses the same initial feedback value
+and feature transform as the prepared training data.
 
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset

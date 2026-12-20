@@ -265,8 +265,6 @@ def infer_with_generative_model(
                 }
             batch = {}
             for name, value in logits.items():
-                if name != GROUP_CHOICES:
-                    value = value.float()
                 if route.target_column_types.get(name) == "categorical":
                     value = torch.log_softmax(value, dim=-1)
                 batch[name] = value.cpu()

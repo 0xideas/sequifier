@@ -393,6 +393,7 @@ def _prepare_policy(config, writer, resolved, original):
         )
         audits, schema, fitted_values = _audit_and_fit(config, sources, fit)
         metadata = dict(frozen) if frozen is not None else {}
+        metadata["feedback_initial_values"] = policy.feedback_initial_values
         for field, values in fitted_values.items():
             metadata[field] = {**metadata.get(field, {}), **values}
         # Transition scalars already have domain values in the canonical table.

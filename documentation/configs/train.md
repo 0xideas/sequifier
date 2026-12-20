@@ -329,9 +329,11 @@ require causal attention to keep future inputs out of these predictions.
 
 BERT predicts the item at the same position as its input. It defaults to
 `model.execution.target_offset: 0` and rejects any other value. The masking
-budget is `floor(valid_positions * masking_probability)` per example. A full
-context must allow at least one masked position. Shorter examples can still
-have a zero budget.
+budget is `floor(valid_positions * masking_probability)` per example. Sequifier
+compares each fraction `k / valid_positions` with the configured probability,
+so a probability of `1 / context_length` masks exactly one position in a full
+context. A full context must allow at least one masked position. Shorter
+examples can still have a zero budget.
 
 Each supervised phase must score at least one valid training label for a
 positive-weight target across all batches and ranks. Sequifier records this
@@ -478,7 +480,7 @@ at least one backbone layer. A `joint_targets` decoder can prepend its own
 learned vectors to the cross-attention memory with `memory_prefix_tokens`
 (default zero). They do not occupy history positions.
 
-With backbone attention, IQL critics read the last token of the complete
+With backbone attention, PPO and IQL critics read the last token of the complete
 history. With zero backbone layers, they read every group from the start of
 the actor's support window through the current observation. In this example
 that includes three camera frames and three pairs of coordinates.

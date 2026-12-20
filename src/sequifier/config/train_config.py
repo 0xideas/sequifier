@@ -424,7 +424,9 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
                 raise ValueError(
                     f"{phase.name}: BERT training requires learning.objective masking settings"
                 )
-            if bert.masking_probability < 1 / context_length:
+            if not stage_objective.can_mask(
+                1, context_length, bert.masking_probability
+            ):
                 raise ValueError(
                     f"{phase.name}: masking_probability={bert.masking_probability} "
                     f"cannot mask even one position at context_length={context_length}"
