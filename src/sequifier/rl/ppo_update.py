@@ -63,9 +63,9 @@ def validate_collection_scores(actor, value, buffer, batch_size):
         indices = range(start, min(start + batch_size, len(buffer)))
         with buffer.batch_scope(indices, actor.device) as batch:
             history, actions, old_logp, old_v, *_ = batch
-            if not torch.allclose(
-                actor.evaluate_actions(history, actions), old_logp, atol=1e-5, rtol=1e-4
-            ):
+            # The ratio must start near one regardless of the joint score's magnitude.
+            log_ratio = actor.evaluate_actions(history, actions) - old_logp
+            if not (log_ratio.abs() <= 1e-4).all():
                 raise ValueError(
                     "PPO reconstructed action scores differ from collection"
                 )

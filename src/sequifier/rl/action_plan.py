@@ -205,6 +205,11 @@ class ActionExecutionPlan:
                         f"Horizontal policy group {index} needs action feedback for "
                         f"{column!r} before later actions can be selected"
                     )
+                if actor.interface.generation_inputs.get(column) == "observed_history":
+                    raise ValueError(
+                        f"Horizontal policy group {index} needs {column!r} for action "
+                        "feedback. Remove its observed_history setting."
+                    )
                 action = actions[name]
                 if action.type == "categorical":
                     self.feedback_ids[column] = feedback_ids(

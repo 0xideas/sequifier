@@ -210,6 +210,8 @@ class PhaseSession:
             self._restore_optimizers(saved, field)
         self._frozen_versions: dict[torch.nn.Parameter, int] = {}
         self._check_parameters(initial=True)
+        # Older checkpoints can already have scales outside the learnable range.
+        self._project_action_scales(initial=True)
         self._pending_fields: DeviceMetrics | None = None
         self.sampler = torch.Generator().manual_seed(context.identity.sampling_seed)
         self.state = context.resume_state or {}
@@ -331,6 +333,25 @@ class PhaseSession:
                 )
         self._frozen_versions = versions
 
+    @torch.no_grad()
+    def _project_action_scales(self, *, initial=False):
+        # Beyond a bound the forward clamp has zero gradient, even for an
+        # update that would move the scale back into range.
+        actor = self.context.actor
+        route = actor.network.resolve_interface(actor.interface_name)
+        scales = route.prediction_scales
+        if scales is None:
+            return
+        for name, parameter in scales.log_scales.items():
+            action = actor.config.actions.get(name)
+            if action is None or action.scale != "model" or not parameter.requires_grad:
+                continue
+            if not initial and parameter.grad is None:
+                continue
+            if isinstance(parameter, DTensor):
+                parameter = parameter.to_local()
+            parameter.clamp_(*scales.log_bounds(name))
+
     def step(self, *, loss_checks=()):
         # Read all pending device checks together before mutating any network.
         gradients = [
@@ -358,6 +379,7 @@ class PhaseSession:
         for update in self.optimization.values():
             update.apply_optimizer()
         self._check_parameters()
+        self._project_action_scales()
         for update in self.optimization.values():
             update.record_optimizer_step()
         self.zero_grad()

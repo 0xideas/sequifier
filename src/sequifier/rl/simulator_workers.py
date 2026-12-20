@@ -132,6 +132,9 @@ class SimulatorWorkers:
             storage = self.requests[index] = allocation("worker_payloads")
             storage.resize(len(payload))
             self.connections[index].send_bytes(payload)
+        except TimeoutError:
+            # The evaluation deadline can interrupt any pipe operation.
+            raise
         except (OSError, EOFError) as exc:
             raise RuntimeError(
                 f"simulator {index} failed while sending {method}"
@@ -154,6 +157,8 @@ class SimulatorWorkers:
                 payload = connection.recv_bytes()
                 storage.resize(len(payload))
                 received, ok, result = pickle.loads(payload)
+            except TimeoutError:
+                raise
             except (OSError, EOFError) as exc:
                 raise RuntimeError(f"simulator {index} exited during {method}") from exc
             if received != request:

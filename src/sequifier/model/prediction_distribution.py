@@ -33,6 +33,10 @@ class PredictionScales(nn.Module):
                 )
         self.fields.update(fields)
 
+    def log_bounds(self, name):
+        spec = self.fields[name].scale
+        return math.log(spec.min), math.log(spec.max)
+
     def scale(self, name):
         if name not in self.fields:
             raise ValueError(
@@ -41,12 +45,7 @@ class PredictionScales(nn.Module):
         spec = self.fields[name].scale
         if not spec.trainable:
             return spec.initial
-        return (
-            self.log_scales[name]
-            .reshape(())
-            .clamp(math.log(spec.min), math.log(spec.max))
-            .exp()
-        )
+        return self.log_scales[name].reshape(()).clamp(*self.log_bounds(name)).exp()
 
 
 class RealPredictionDistribution:
@@ -91,7 +90,9 @@ class RealPredictionDistribution:
     def _transform(self, latent):
         lower, upper = self.field.lower, self.field.upper
         if lower is not None and upper is not None:
-            return lower + (upper - lower) * torch.sigmoid(latent)
+            # Rounding the interval width can put a saturated sample past upper.
+            value = lower + (upper - lower) * torch.sigmoid(latent)
+            return value.clamp(lower, upper)
         if lower is not None:
             return lower + F.softplus(latent)
         if upper is not None:

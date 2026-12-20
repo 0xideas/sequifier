@@ -25,6 +25,7 @@ _OPAQUE = OPAQUE_FIELDS | {
     "incoming_actor",
     "frozen_reference_weights",
     "adapter_config",
+    "environment_state",
     "id_maps",
     "config",
     "adapter_kwargs",
