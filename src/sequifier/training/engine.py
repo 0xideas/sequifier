@@ -878,7 +878,7 @@ class TrainingEngine:
                 run.checkpoints.publication_path,
                 state.backbone_parent_revision_id,
                 state.run_id,
-                state.phase_commits[-1].result,
+                state.phase_commits,
                 selections=run.checkpoints.final_models,
             )
             self._manifest(run, completion_reason, outputs)

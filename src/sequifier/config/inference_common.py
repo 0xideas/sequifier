@@ -32,7 +32,7 @@ class InferenceExecutionConfig(ConfigModel):
     model_paths: list[str] = Field(min_length=1, max_length=1)
     shard_size: int | None = Field(default=None, gt=0)
     model_interface: str | None = None
-    read_format: str = "parquet"
+    read_format: Literal["csv", "parquet", "pt", "sequence"] = "parquet"
     write_format: str = "csv"
     output_path: str | None = None
     split: str | None = None
@@ -47,15 +47,18 @@ class InferenceExecutionConfig(ConfigModel):
         task: Any
         rollout: Any
 
-    @field_validator("read_format")
-    @classmethod
-    def validate_read_format(cls, v: str) -> str:
-        if v not in ["csv", "parquet", "pt", "sequence"]:
-            raise ValueError(
-                "Currently only 'csv', 'parquet', 'pt' and 'sequence' are supported for "
-                "inference input"
-            )
-        return v
+    def model_post_init(self, context: Any) -> None:
+        if (
+            self.input_layout == "raw"
+            and self.data_path
+            and "read_format" not in self.model_fields_set
+        ):
+            from sequifier.config.metadata import indexed_reference
+            from sequifier.io.prepare_inference import raw_file_format
+
+            path, _ = indexed_reference(Path(self.project_root) / self.data_path)
+            if not path.is_dir():
+                self.read_format = raw_file_format(path)
 
     @field_validator("mask_column")
     @classmethod

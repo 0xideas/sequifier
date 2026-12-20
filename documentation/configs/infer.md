@@ -184,7 +184,7 @@ fragments or define the same field twice.
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
 | `input.training_route.dataset` / `input.training_route.view` | `null` | Select a dataset and named view from the training config. |
 | `artifact.interface` | Implicit when unique | Select the model interface. It must match any selected training dataset. |
-| `input.read_format` | `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
+| `input.read_format` | File suffix for a single raw file, otherwise `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
 | `output.write_format` | `csv` | `csv` or `parquet`. |
 | `run.execution.batch_size` | `1` | Sequences processed per batch. |
 
@@ -610,7 +610,10 @@ For repeated inference, [prepare the inputs](preprocess.md) with
 `operation: prepare_inference` and `model_path`. Add `model_interface` to
 choose the actor on a multi-interface model.
 
-For a folder of raw files, set `input.read_format` to their source format.
+For a single raw file, `input.read_format` takes precedence over the suffix.
+When omitted, `.csv`, `.parquet` and `.json` select CSV, Parquet and a sequence
+manifest respectively. For a folder of raw files, set `input.read_format`
+to their source format.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
 data. Supply prior items when a new batch contains only a sequence fragment.

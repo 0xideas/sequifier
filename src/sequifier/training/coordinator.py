@@ -709,7 +709,7 @@ def _run_learning_plan(
                 publication_checkpoint,
                 state["backbone_revision"],
                 identity.run_id,
-                completed[-1].result,
+                completed,
                 selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),

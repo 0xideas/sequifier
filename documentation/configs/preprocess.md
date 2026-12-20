@@ -38,11 +38,11 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 | :--- | :--- | :--- | :--- | :--- |
 | `run.project_root` | `str` | **Yes** | - | The root directory of your Sequifier project. Usually `.` |
 | `additional_config_paths` | `list[str]` or `null` | No | `null` | Direct complementary YAML fragments. Relative paths resolve against `project_root`; recursive composition and duplicate fields are rejected. |
-| `preprocessing_data_path` | `str` | **Yes** | - | Path to the raw input file or folder. |
+| `preprocessing_data_path` | `str` | **Yes** | - | Path to the raw input file or folder. Files in a folder can list the same columns in different orders, including when a sequence spans files. |
 | `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing selects the rows for the source sequences and writes one processed row for each of those IDs. |
 | `static_categorical_columns` | `list[str]` | No | `[]` | Static columns to treat as categorical when their source dtype would not make that intent clear. |
 | `static_real_columns` | `list[str]` | No | `[]` | Static numeric columns to treat as real valued, including integer measurements. |
-| `read_format` | `str` | No | `csv` | Format of input data (`csv`, `parquet`). |
+| `read_format` | `str` | No | `sequence` for a `.json` manifest, otherwise `csv` | Input format (`csv`, `parquet` or `sequence`). An explicit format takes precedence over the filename. |
 | `write_format` | `str` | No | `parquet` | Format of output data (`csv`, `parquet`, `pt`). |
 | `storage` | `str` | No | `windows` | Select materialized `windows` or an `indexed` sequence store. |
 | `output_path` | `str` | For indexed storage | `data/[NAME]` for windows | Directory for the dataset, metadata and any static or media indexes. |

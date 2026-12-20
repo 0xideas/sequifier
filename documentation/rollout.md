@@ -79,8 +79,10 @@ a named indexed split. The seed coordinate identifies the last observation avail
 named policy actions. By default `seed_history: available` uses preceding observations from the selected sequence
 up to the artifact’s context length, with recorded action feedback and return budgets.
 This includes saved history preceding the first row of a continuation.
-The policy applies its frozen codecs and input mask to the seed history. A feedback policy
-reads the incoming action on each observation. A policy that uses only
+The policy applies its frozen codecs and input mask to the seed history.
+Earlier indexed observations can retain fitted hash buckets and fallback
+tokens in the rollout manifest. Replay these with the same fitted vocabulary.
+A feedback policy reads the incoming action on each observation. A policy that uses only
 `incomingActionPresent` still needs the actual actions for a replayable rollout
 history after reset. Set `seed_history: current`
 to start with the selected observation and its incoming action. See

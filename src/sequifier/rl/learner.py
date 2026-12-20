@@ -688,7 +688,7 @@ def execute_policy(
                 publication_checkpoint,
                 parent_revision_id,
                 identity.run_id,
-                recovery.completed[-1].result,
+                recovery.completed,
                 selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),

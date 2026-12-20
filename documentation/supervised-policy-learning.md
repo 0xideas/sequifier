@@ -65,9 +65,12 @@ Policy and mixed plans pin the starting revision. Later phases receive the
 selected model from the preceding phase, and recovery uses the checkpoint even
 if the repository advances. On completion, `publish: true` publishes the
 backbone of the final executed phase’s selected model, including a best or
-early-stopped handoff. The run report records `backbone_parent_revision_id` and
-`backbone_publication`. A competing publication leaves the newer revision in
-place and records a compare-and-swap conflict. Use `publish: false` for a
+early-stopped handoff. When you append phases, the next publication builds
+on the revision published by the completed phases. The run report keeps the
+original starting revision in `backbone_parent_revision_id` and records the
+new revision's parent in `backbone_publication.parent_revision_id`.
+If another writer has advanced the repository, Sequifier leaves that revision
+in place and records a compare-and-swap conflict. Use `publish: false` for a
 read-only consumer.
 
 ### Initialize a fresh action decoder

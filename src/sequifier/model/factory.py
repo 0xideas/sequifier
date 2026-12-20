@@ -225,10 +225,9 @@ def _build_composable_network(
                 "categorical_hashing input columns require an embedding ingestion "
                 f"branch: {brief(sorted(missing_hash_inputs))}"
             )
+        ingestion_seed = interface.ingestion.initialization_seed
         with isolated_initialization(
-            derived_seed(
-                interface.ingestion.initialization_seed, ("adapter",), "constructor"
-            )
+            derived_seed(ingestion_seed, ("adapter",), "constructor")
         ):
             adapter: nn.Module = (
                 nn.Identity()
@@ -253,9 +252,8 @@ def _build_composable_network(
                     )
         static_encoder = None
         if interface.static_conditioning is not None:
-            static_seed = interface.ingestion.initialization_seed
             with isolated_initialization(
-                derived_seed(static_seed, ("static_conditioning",), "constructor")
+                derived_seed(ingestion_seed, ("static_conditioning",), "constructor")
             ):
                 static_encoder = StaticConditionEncoder(
                     interface.static_conditioning.columns,
@@ -275,17 +273,25 @@ def _build_composable_network(
                 raise ValueError(
                     "Metadata lacks the configured preconditioning image source"
                 )
-            image_prefix_encoder = ImagePrefixEncoder(
-                interface.preconditioning_image_encoder,
-                backbone.model_dim,
-                len(image_source.views),
-                load_pretrained,
-            )
-        prefix_projection = (
-            nn.Linear(2 * backbone.model_dim, backbone.model_dim)
-            if static_encoder is not None and image_prefix_encoder is not None
-            else None
-        )
+            with isolated_initialization(
+                derived_seed(
+                    ingestion_seed, ("preconditioning_image_encoder",), "constructor"
+                )
+            ):
+                image_prefix_encoder = ImagePrefixEncoder(
+                    interface.preconditioning_image_encoder,
+                    backbone.model_dim,
+                    len(image_source.views),
+                    load_pretrained,
+                )
+        prefix_projection = None
+        if static_encoder is not None and image_prefix_encoder is not None:
+            with isolated_initialization(
+                derived_seed(ingestion_seed, ("prefix_projection",), "constructor")
+            ):
+                prefix_projection = nn.Linear(
+                    2 * backbone.model_dim, backbone.model_dim
+                )
         routes[name] = ModelInterfaceModule(
             horizontal=horizontal_layout(interface, config.interface_storage[name]),
             ingestion=built_ingestion.module,
@@ -323,11 +329,7 @@ def _build_composable_network(
                 f"interfaces.{name}.ingestion_adapter": _ComponentInitialization(
                     adapter,
                     interface.ingestion.initialization,
-                    derived_seed(
-                        interface.ingestion.initialization_seed,
-                        ("adapter",),
-                        "initializer",
-                    ),
+                    derived_seed(ingestion_seed, ("adapter",), "initializer"),
                 ),
             }
         )
@@ -344,25 +346,20 @@ def _build_composable_network(
             ] = _ComponentInitialization(
                 static_encoder,
                 interface.ingestion.initialization,
-                derived_seed(
-                    interface.ingestion.initialization_seed,
-                    ("static_conditioning",),
-                    "initializer",
-                ),
+                derived_seed(ingestion_seed, ("static_conditioning",), "initializer"),
             )
-        if image_prefix_encoder is not None:
-            route_initialization_components[
-                f"interfaces.{name}.preconditioning_image_encoder"
-            ] = _ComponentInitialization(
-                image_prefix_encoder, interface.ingestion.initialization
-            )
-        if prefix_projection is not None:
-            route_initialization_components[f"interfaces.{name}.prefix_projection"] = (
-                _ComponentInitialization(
-                    prefix_projection,
-                    interface.ingestion.initialization,
+        for component, module in (
+            ("preconditioning_image_encoder", image_prefix_encoder),
+            ("prefix_projection", prefix_projection),
+        ):
+            if module is not None:
+                route_initialization_components[f"interfaces.{name}.{component}"] = (
+                    _ComponentInitialization(
+                        module,
+                        interface.ingestion.initialization,
+                        derived_seed(ingestion_seed, (component,), "initializer"),
+                    )
                 )
-            )
 
     attention_objective = (
         CausalObjective if config.options.attention == "causal" else BERTObjective

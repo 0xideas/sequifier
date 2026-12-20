@@ -762,8 +762,8 @@ class Preprocessor:
                 )
         if (
             self.config.read_format == "sequence"
-            or Path(self.config.preprocessing_data_path).suffix.lower() == ".json"
-        ) and Path(self.config.preprocessing_data_path).is_file():
+            and Path(self.config.preprocessing_data_path).is_file()
+        ):
             from sequifier.trajectory.sequence_output import supervised_manifest_input
 
             with supervised_manifest_input(
@@ -1833,7 +1833,13 @@ class Preprocessor:
         )
         bucket_files: dict[int, list] = {}
         remaining = MAX_WINDOW_BUFFER_BYTES
+        columns = None
         for file_index, (_, data) in enumerate(reader.read(files, sort_rows=False)):
+            # Vertical concatenation requires the same column order across fragments.
+            if columns is None:
+                columns = data.columns
+            else:
+                data = data.select(columns)
             data = data.with_columns(
                 (
                     pl.col("sequenceId").hash(seed=self.config.seed % (2**64))

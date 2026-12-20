@@ -66,12 +66,9 @@ def encode_value(value, column, config, *, force_raw=False, codecs=None, storage
     if value is None:
         dtype = pl.Null
     elif isinstance(value, str):
-        if (
-            rule
-            and rule.get("hashing")
-            and is_hash_bucket_label(value)
-            and value in mapping
-        ):
+        if rule and rule.get("hashing") and is_hash_bucket_label(value):
+            if value not in mapping:
+                raise ValueError(f"{column}: {value!r} is not a fitted hash bucket")
             return mapping[value]
         dtype = pl.String
     elif bins := getattr(transforms, "discretization_config", {}).get(column):

@@ -1747,9 +1747,11 @@ now take effect; exact resume of those older runs is rejected.
 `initialization_seed` accepts integers from zero through `2**63-1`, excluding
 booleans. An explicit seed isolates constructor and custom-initializer randomness
 from the run stream. Descendants derive seeds from the namespace seed, relative
-branch path, and phase. Explicit child seeds start a new namespace. Omitted seeds preserve the existing RNG stream and initialization
-traversal. Initialization seeds do not control runtime dropout. Dropout continues
-using the run RNG and checkpointed per-rank state.
+branch path, and phase. The ingestion seed also covers the adapter, static
+conditioning encoder, preconditioning image encoder and combined prefix projection.
+Explicit child seeds start a new namespace. Omitted seeds preserve the existing
+RNG stream and initialization traversal. Runtime dropout continues using the
+run RNG and checkpointed per-rank state.
 
 Trainability belongs to the phase for every algorithm. Both supervised and policy
 roles use catalog selectors; supervised source-dependent updates use

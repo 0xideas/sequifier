@@ -205,6 +205,12 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_resources(self):
         from sequifier.config.splits import validate_preprocessing_columns
 
+        if (
+            "read_format" not in self.model_fields_set
+            and self.preprocessing_data_path.lower().endswith(".json")
+            and not Path(self.preprocessing_data_path).is_dir()
+        ):
+            self.read_format = "sequence"
         validate_preprocessing_columns(self, mask_column=self.mask_column)
         if self.storage == "indexed" and not self.output_path:
             raise ValueError("Indexed preprocessing requires output_path")
@@ -231,10 +237,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @model_validator(mode="after")
     def validate_static_source(self):
         if self.static_data_path is None:
-            if (self.static_categorical_columns or self.static_real_columns) and not (
-                self.read_format == "sequence"
-                or self.preprocessing_data_path.lower().endswith(".json")
-            ):
+            if (
+                self.static_categorical_columns or self.static_real_columns
+            ) and self.read_format != "sequence":
                 raise ValueError("Static column roles require static_data_path")
             return self
         path = self.static_data_path

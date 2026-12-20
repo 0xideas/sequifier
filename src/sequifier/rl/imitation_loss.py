@@ -5,6 +5,7 @@ import torch
 from sequifier.config.policy_plan import ActionHorizon
 from sequifier.io.actions import stack_action_fields
 from sequifier.io.preprocessing import NORMALIZATION_EPSILON
+from sequifier.io.tensors import transfer_tensor
 from sequifier.training.criteria import unreduced_criterion
 from sequifier.training.metrics import TOTAL_TARGET
 
@@ -33,7 +34,9 @@ class _HorizonLayout:
         )
         self.slots = torch.tensor(list(objective.slots.values()), device=device)
         self.weights = torch.tensor(
-            [h.weight for h in horizons], device=device, dtype=torch.float32
+            [h.weight for h in horizons],
+            device=device,
+            dtype=torch.float32 if device.type == "mps" else torch.float64,
         )
         offsets = list(objective.offsets(lookback=0))
         self.offsets = torch.tensor(offsets, device=device)
@@ -59,12 +62,14 @@ class _HorizonLayout:
 
     def reduce(self, losses, valid):
         # Average coordinates within each horizon before weighting the horizons.
+        if losses.dtype in (torch.float16, torch.bfloat16):
+            losses = losses.float()
         if self.widths is None:
             means = losses.unflatten(-1, (self.weights.numel(), -1)).mean(-1)
         else:
             sums = losses.new_zeros(valid.shape).index_add(1, self.slots, losses)
             means = sums / self.widths
-        total = torch.where(valid, means.float() * self.weights, 0).sum(-1)
+        total = torch.where(valid, means * self.weights.to(means), 0).sum(-1)
         if self.fixed_mean:
             return total / self.weights.numel()
         return total / valid.sum(-1).clamp_min(1)
@@ -215,7 +220,7 @@ class ImitationLoss:
 
         if accounting is not None:
             self._report(accounting, distribution, expert, joint, losses, mask, modes)
-        return joint.to(model_device)
+        return transfer_tensor(joint, model_device)
 
     @torch.no_grad()
     def _baseline(self, accounting, previous, target, transform, layout, valid, mask):

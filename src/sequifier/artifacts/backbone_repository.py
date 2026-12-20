@@ -261,13 +261,16 @@ def publish_revision(
     )
 
 
-def publish_selected_backbone(config, model_state, parent_revision_id, run_id, phase):
+def publish_selected_backbone(config, model_state, parent_revision_id, run_id, commits):
     """Publish the backbone of the committed handoff, including on recovery replay."""
     state = {
         name.removeprefix("backbone."): tensor
         for name, tensor in model_state.items()
         if name.startswith("backbone.")
     }
+    # A phase can select an earlier phase's best weights. Identify the actual
+    # handoff by its committing session and phase, even when weights coincide.
+    phase = commits[-1].result
     return _publish_state(
         state,
         config.execution.backbone,
@@ -275,27 +278,40 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
         parent_revision_id,
         run_id,
         {
+            "completed_phase_index": phase["index"],
+            "source_session_id": phase["provenance"]["session_id"],
             "source_phase_index": phase["selected_phase_index"],
             "selected_transaction": phase["selected_transaction"],
+        },
+        prefix={
+            (commit.result["index"], commit.result["provenance"]["session_id"])
+            for commit in commits[:-1]
         },
     )
 
 
-def _committed_ancestors(revisions_path, revision_id, stop):
-    """A replay may follow newer writers. Only revisions reached from latest count."""
-    visited = set()
+def _committed_history(revisions_path, revision_id, stop):
+    """Return committed revisions since initialization, oldest first."""
+    history = {}
     while revision_id is not None and revision_id != stop:
-        if not _valid_revision_id(revision_id) or revision_id in visited:
+        if not _valid_revision_id(revision_id) or revision_id in history:
             raise ValueError("Invalid backbone repository revision ancestry")
-        visited.add(revision_id)
         directory = revisions_path / revision_id
         manifest = _read_manifest(directory / "manifest.json")
-        yield directory, manifest
+        history[revision_id] = manifest
         revision_id = manifest["parent_revision_id"]
+    return reversed(history.items())
 
 
 def _publish_state(
-    state, backbone_config, directory, parent_revision_id, source_run_id, selection
+    state,
+    backbone_config,
+    directory,
+    parent_revision_id,
+    source_run_id,
+    selection,
+    *,
+    prefix=(),
 ):
     repository = backbone_config.repository
     if repository is None:
@@ -311,20 +327,29 @@ def _publish_state(
     with _publication_lock(repository_path):
         pointer = latest_pointer(repository_path)
         current_revision_id = pointer["revision_id"] if pointer else None
-        if current_revision_id != parent_revision_id:
-            for directory, previous in _committed_ancestors(
-                revisions_path, current_revision_id, parent_revision_id
+        # Only the checkpoint's own earlier handoffs can advance its parent.
+        # On replay the published selection may precede a newer writer.
+        for revision_id, previous in _committed_history(
+            revisions_path, current_revision_id, parent_revision_id
+        ):
+            if (
+                previous["parent_revision_id"] != parent_revision_id
+                or previous["source_run_id"] != source_run_id
+                or previous["backbone_id"] != repository.backbone_id
             ):
-                if (
-                    previous["parent_revision_id"] == parent_revision_id
-                    and previous["source_run_id"] == source_run_id
-                    and previous["backbone_id"] == repository.backbone_id
-                    and all(
-                        key in previous and previous[key] == value
-                        for key, value in selection.items()
-                    )
-                ):
-                    return _publication_result(directory, parent_revision_id)
+                break
+            if selection.items() <= previous.items():
+                return _publication_result(
+                    revisions_path / revision_id, parent_revision_id
+                )
+            handoff = (
+                previous.get("completed_phase_index"),
+                previous.get("source_session_id"),
+            )
+            if handoff not in prefix:
+                break
+            parent_revision_id = revision_id
+        if current_revision_id != parent_revision_id:
             return {
                 "success": False,
                 "reason": "compare_and_swap_conflict",

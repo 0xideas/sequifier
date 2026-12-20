@@ -4,6 +4,7 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 import polars as pl
 
@@ -33,10 +34,19 @@ from sequifier.io.media_preparation import MediaBinding
 from sequifier.trajectory.row_layout import ACTION_METADATA
 
 
+def raw_file_format(path: Path) -> Literal["csv", "parquet", "sequence"]:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return "sequence"
+    if suffix == ".csv":
+        return "csv"
+    if suffix == ".parquet":
+        return "parquet"
+    raise ValueError(f"Cannot infer the format of {path}. Specify read_format.")
+
+
 def is_sequence_input(path, read_format):
-    return path.is_file() and (
-        read_format == "sequence" or path.suffix.lower() == ".json"
-    )
+    return path.is_file() and (read_format or raw_file_format(path)) == "sequence"
 
 
 def prediction_static_fields(config, metadata, *, recorded=False):
@@ -150,6 +160,8 @@ def _prepare_inference(
     from sequifier.trajectory.tables import scan_static, scan_tables
 
     mask_column = metadata.resolve_mask_column(config.mask_column)
+    if read_format is None and raw_path.is_file():
+        read_format = raw_file_format(raw_path)
     if sequence_table is None and is_sequence_input(raw_path, read_format):
         from sequifier.trajectory.sequence_output import supervised_manifest_input
 
@@ -178,9 +190,8 @@ def _prepare_inference(
                 raw_seed=raw_seed,
                 metadata=metadata,
             )
-    read_format = read_format or raw_path.suffix.lower().lstrip(".")
     if read_format not in {"csv", "parquet"}:
-        raise ValueError("Fresh raw folders require read_format: csv or parquet")
+        raise ValueError("Fresh raw tables require read_format: csv or parquet")
     configured_static = (
         root / config.static_data_path if config.static_data_path else None
     )
@@ -431,6 +442,29 @@ def _prepare_inference(
     return writer.prediction_view()
 
 
+def _seed_observations(context, metadata, categories):
+    """Encode fitted tokens before Polars can coerce mixed strings and numeric labels."""
+    from sequifier.io.policy_materialization import encode_value
+
+    codecs = {}
+    records = []
+    for step in context:
+        row = step.observation.copy()
+        for name in categories & row.keys():
+            value = row[name]
+            if step.masked or value is None:
+                row[name] = None
+                continue
+            labels = value if isinstance(value, list) else [value]
+            if name in metadata.cardinality_config and "[mask]" in labels:
+                raise ValueError(f"{name}: reserved categorical value '[mask]'")
+            row[name] = encode_value(
+                value, name, metadata, force_raw=True, codecs=codecs, storage=metadata
+            )
+        records.append(row)
+    return pl.DataFrame(records)
+
+
 def encode_seed_context(payload, metadata, observations):
     from sequifier.io.policy_preprocessing import _mask_features
     from sequifier.io.sequence import CONTEXT_RECORDS
@@ -438,7 +472,8 @@ def encode_seed_context(payload, metadata, observations):
     context = CONTEXT_RECORDS.validate_json(payload)
     if not context:
         return payload
-    rows = pl.DataFrame([step.observation for step in context])
+    categories = metadata.id_maps.keys() & observations
+    rows = _seed_observations(context, metadata, categories)
     active = [
         name
         for name in observations
@@ -446,7 +481,9 @@ def encode_seed_context(payload, metadata, observations):
     ]
     if not active:
         return payload
-    encoded, fitted = _encode_recorded_features(rows, active, metadata)
+    encoded, fitted = _encode_recorded_features(
+        rows, active, metadata, encoded_categories=categories
+    )
     encoded = _mask_features(
         encoded,
         active,
@@ -462,9 +499,10 @@ def encode_seed_context(payload, metadata, observations):
     ).decode()
 
 
-def _encode_recorded_features(rows, columns, metadata):
+def _encode_recorded_features(rows, columns, metadata, *, encoded_categories=()):
     from sequifier.io.feature_fitting import FittedColumns
     from sequifier.io.policy_preprocessing import _encoded_observation
+    from sequifier.io.preprocessing import FittedFeatureTransform
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
@@ -472,12 +510,15 @@ def _encode_recorded_features(rows, columns, metadata):
 
     def encode(name):
         dtype = rows.schema[name]
-        transform = fitted.column_transform(
-            name,
-            dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
-            metadata.normalize_real_columns,
-            metadata.cardinality_config,
-        )
+        if name in encoded_categories:
+            transform = FittedFeatureTransform(fitted.col_types[name], None, None)
+        else:
+            transform = fitted.column_transform(
+                name,
+                dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
+                metadata.normalize_real_columns,
+                metadata.cardinality_config,
+            )
         if dtype == pl.Null:
             output = transform.output_dtype
             return pl.lit(
@@ -619,9 +660,16 @@ def _prepare_structured_rollout(
 
 def resolve_inference_view(config):
     path = Path(config.project_root) / config.data_path if config.data_path else None
+    if config.input_layout == "raw":
+        table = (
+            path is not None
+            and path.is_file()
+            and config.read_format in ("csv", "parquet")
+        )
+        if path is None or (not table and is_indexed_view(path)):
+            raise ValueError("Raw inference requires a fresh input.path")
+        return None
     view = IndexedView.load(path) if is_indexed_view(path) else None
-    if config.input_layout == "raw" and (view is not None or path is None):
-        raise ValueError("Raw inference requires a fresh input.path")
     if config.input_layout == "indexed" and path is not None and view is None:
         raise ValueError("Indexed inference requires an indexed split manifest")
     if view is not None:
@@ -643,9 +691,7 @@ def fresh_view_from_raw(
             destination=Path(temporary) / "dataset",
             transient=True,
             metadata=config.dataset_metadata,
-            read_format=config.read_format
-            if raw_path.is_dir() or config.read_format == "sequence"
-            else None,
+            read_format=config.read_format,
             required_columns=required_columns,
             passthrough_columns=passthrough_columns,
             actions=actions,
