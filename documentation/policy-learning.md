@@ -404,11 +404,10 @@ falling back or retrying issued actions. Pending groups are never checkpointed.
 Pools close on all exit paths; unresponsive processes are terminated after a
 bounded cleanup period.
 
-Every sample retains its independent action and environment seed streams. GRPO
-training does not calculate entropy or sample unused entropy-estimator actions,
-in either collector. Seeded trajectories therefore differ from older versions
-that consumed those extra draws; PPO entropy computation is unchanged. All samples
-use a single actor version and all complete groups are sealed before optimization.
+Each sample has independent seed streams for actions and the environment.
+Neither GRPO collector computes entropy or draws entropy samples. All samples
+in an iteration use the same actor weights. Collection seals every complete
+group before optimization.
 Both collectors use the same group ordering, trajectory weighting, optimizer
 boundaries and replay checks.
 Floating-point results may vary with inference batch shape; cross-device or

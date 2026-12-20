@@ -74,8 +74,6 @@ class RunState:
 
     @classmethod
     def from_state_dict(cls, state: Mapping[str, Any], phases) -> "RunState":
-        # Older checkpoints have no evidence of labels in the unfinished phase.
-        state = {"phase_has_labels": False, **state}
         fields = cls.__dataclass_fields__
         if state.keys() != fields.keys():
             raise InputError(

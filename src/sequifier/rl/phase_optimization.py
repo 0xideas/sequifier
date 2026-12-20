@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from torch import nn
 
 from sequifier.artifacts.state_dict import canonicalize_state_dict
-from sequifier.config.optimizer_config import OptimizerPlan
 from sequifier.config.policy_optimization import OptimizationConfig
 from sequifier.model.parameter_catalog import ParameterCatalog
 from sequifier.training.optimization import OptimizationRuntime
@@ -84,8 +83,6 @@ class PhaseOptimization:
                 config,
                 str(parameters[0].device),
                 parameters,
-                parameter_catalog=ParameterCatalog(module)
-                if isinstance(config.optimizer, OptimizerPlan)
-                else None,
+                parameter_catalog=ParameterCatalog(module),
             )
         return updates

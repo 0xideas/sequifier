@@ -34,16 +34,17 @@ class PredictionScales(nn.Module):
                 )
         self.fields.update(fields)
 
-    def log_bounds(self, name):
-        spec = self.fields[name].scale
-        return math.log(spec.min), math.log(spec.max)
-
     @torch.no_grad()
-    def project_(self, name: str) -> None:
-        """Keep the parameter where the forward clamp admits inward gradients."""
-        parameter = self.log_scales[name]
-        local = parameter.to_local() if isinstance(parameter, DTensor) else parameter
-        local.clamp_(*self.log_bounds(name))
+    def project_updated_(self) -> None:
+        """Bound learned log scales after a step without clipping forward gradients."""
+        for name, parameter in self.log_scales.items():
+            if not parameter.requires_grad or parameter.grad is None:
+                continue
+            spec = self.fields[name].scale
+            local = (
+                parameter.to_local() if isinstance(parameter, DTensor) else parameter
+            )
+            local.clamp_(math.log(spec.min), math.log(spec.max))
 
     def scale(self, name):
         if name not in self.fields:
@@ -53,11 +54,7 @@ class PredictionScales(nn.Module):
         spec = self.fields[name].scale
         if not spec.trainable:
             return spec.initial
-        log_scale = self.log_scales[name].reshape(())
-        lower, upper = self.log_bounds(name)
-        # Keep the gradient at each bound so a projected scale can move inward.
-        in_bounds = (log_scale >= lower) & (log_scale <= upper)
-        return torch.where(in_bounds, log_scale, log_scale.clamp(lower, upper)).exp()
+        return self.log_scales[name].reshape(()).exp()
 
 
 class RealPredictionDistribution:

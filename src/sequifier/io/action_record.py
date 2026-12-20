@@ -84,9 +84,8 @@ class RecordedActions:
 
     @staticmethod
     def fitted_columns(metadata, aliases=None):
-        """Older masked datasets recorded actions only as mask exemptions."""
-        names = metadata.arrival_action_columns or metadata.mask_exempt_columns
-        return {name: name for name in names if name != INCOMING_ACTION_PRESENT} | (
+        """Use declared action roles independently of observation masking."""
+        return {name: name for name in metadata.arrival_action_columns} | (
             aliases or {}
         )
 

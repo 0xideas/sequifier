@@ -696,17 +696,12 @@ class FeatureDecoder:
         self.encoded = set(metadata.column_data_types) - set(
             metadata.indexed_passthrough
         )
-        self.arrival_fills = {}
-        if metadata.indexed_views:
-            self.arrival_fills = {
-                name: SPECIAL_TOKEN_IDS.mask if name in metadata.id_maps else 0
-                for name in self.encoded.intersection(self.recorded_actions)
-            }
-        self.statistics = (
-            metadata.selected_columns_statistics
-            if metadata.normalize_real_columns
-            else {}
+        self.indexed_actions = (
+            self.encoded.intersection(self.recorded_actions)
+            if metadata.indexed_views
+            else set()
         )
+        self.statistics = metadata.active_statistics
         self.depth_masks = {
             name: depth_mask_metadata_key(layout)
             for name, layout in metadata.depth_layouts.column_to_layout.items()
@@ -819,25 +814,11 @@ class FeatureDecoder:
                     row, INCOMING_ACTION_PRESENT, f"invalid presence {stored!r}"
                 )
             return self.presence[stored]
-        # Older indexed predictions could store identical values for a reset
-        # and a continuation. A nullable source or an exact command is decisive.
-        if (
-            row["itemPosition"] == 0
-            and columns
-            and all(
-                name in self.arrival_fills and row.get(name) == self.arrival_fills[name]
-                for name in columns
-            )
-        ):
-            executed = row.get(ACTION_METADATA) or {}
-            for name in columns:
-                original = self.recorded_actions.get(name, name)
-                if original in executed:
-                    return executed[original] is not None
+        if not self.indexed_actions.isdisjoint(columns):
             raise self.error(
                 row,
                 INCOMING_ACTION_PRESENT,
-                "ambiguous encoded action at position zero. Reprepare the raw table.",
+                "missing presence flag for indexed actions",
             )
         return any(row.get(name) is not None for name in columns)
 

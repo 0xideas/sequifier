@@ -329,9 +329,7 @@ class TableEpisodeReference:
                 )
         return EpisodeRows(rows, static)
 
-    def load(
-        self, rows=None, *, compact_media=False, allow_fitted_tokens=False
-    ) -> SequenceEpisode:
+    def load(self, rows=None, *, for_training=False) -> SequenceEpisode:
         rows = self.read_rows() if rows is None else rows
         data = ordered_sequence_rows(rows.rows)
         owned_start = None
@@ -379,7 +377,6 @@ class TableEpisodeReference:
             episode_end=self.source.episode_end,
             episode_namespace=self.source.episode_namespace,
             decoder=self.decoder,
-            allow_fitted_tokens=allow_fitted_tokens,
             action_mapping=self.action_mapping,
             mask_column=self.mask_column
             or (self.metadata.raw_mask_column if self.metadata else None),
@@ -391,7 +388,7 @@ class TableEpisodeReference:
             seed_context=context,
             ordered=True,
             allow_fragment=self.prepared,
-            compact_media=compact_media,
+            for_training=for_training,
             projected=self.projected,
         )
 
@@ -436,14 +433,13 @@ def table_episode(
     episode_end="unknown",
     episode_namespace="",
     decoder=None,
-    allow_fitted_tokens=False,
     action_mapping=None,
     mask_column=None,
     recorded_mask_column=None,
     seed_context=(),
     ordered=False,
     allow_fragment=False,
-    compact_media=False,
+    for_training=False,
     projected=False,
 ) -> SequenceEpisode:
     """Read an episode using the policy's canonical feature names."""
@@ -560,7 +556,7 @@ def table_episode(
         static_data = data
 
     input_decoder = decoder if policy.input_encoding == "raw" else None
-    fitted_inputs = policy.id_maps if allow_fitted_tokens else {}
+    fitted_inputs = policy.id_maps if for_training else {}
     static = {
         name: constant(static_data[name].to_list(), f"static input {name}")
         for name in static_inputs
@@ -596,7 +592,7 @@ def table_episode(
                 )
                 for row, masked in zip(rows, masks, strict=True)
             )
-        elif compact_media and name.startswith(("__image:", "__image_mask:")):
+        elif for_training and name.startswith(("__image:", "__image_mask:")):
             observation_values[name] = dense_media_column(data[name])
         else:
             observation_values[name] = tuple(data[name].to_list())

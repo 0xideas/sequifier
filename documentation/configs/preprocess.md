@@ -178,10 +178,7 @@ the processed data and records its path in metadata. The index contains each seq
 timestamps, keyframe seek positions, and frame times for timed alignment.
 Workers load an index when they first need its video and reject it if the media
 signature or stream time base changed. Videos without reliable seeking use a
-temporary indexed cache of transformed frames. Older metadata without video
-indexes remains readable through a worker-local scan. Rerun preprocessing
-for timed videos prepared with millisecond indexes to regenerate the frame
-times or embedded frames.
+temporary indexed cache of transformed frames.
 
 ### 2\. Column Selection & Filtering
 
@@ -217,10 +214,6 @@ preserves small differences around a large mean, such as seconds between
 timestamps stored as numeric features. Preparation rejects non-finite real
 features after masking and conversion to the output dtype. If a value overflows
 in `Float16`, choose a wider dtype such as `Float32`.
-
-The next preprocessing run rebuilds feature datasets whose receipts predate
-this check. This includes prepared inference views. When using a random seed,
-regeneration can change the split assignment.
 
 With `metadata_config_path`, omitting `normalize_real_columns` retains the fitted
 setting. An explicit `true` or `false` overrides it while reusing the fitted
@@ -281,10 +274,8 @@ depth feature/position column. Names beginning with
 | `target_offset` | `int` | Conditional | `null` | Required for prediction-aligned splits; must equal `max_target_offset`. |
 | `allow_sequence_splitting` | `bool` | No | `false` | If `false`, a single sequence is kept within one preprocessing batch. |
 
-All newly preprocessed windows store their absolute start position and split
-target bounds, including distributed windows and depth-layout PT windows. Dataset
-loaders require these fields and reject outputs created with an older payload
-schema; re-run preprocessing to migrate such data.
+All windows store their absolute start position and split target bounds,
+including distributed windows and depth-layout PT windows.
 
 `within_sequence` multiplies each cumulative decimal fraction by the sequence
 length and rounds down to the nearest whole item. The last split gets the
@@ -373,7 +364,6 @@ flag on every row of an item.
 
 All storage formats preserve the mask. Materialized CSV and Parquet windows
 store it as an `__observation_mask` row, and PT windows store a boolean tensor.
-Regenerate older masked windows that lack this information before use.
 
 Materialized windows contain model inputs for supervised training, evaluation and
 prediction. To share a prepared dataset with policy workflows or environment

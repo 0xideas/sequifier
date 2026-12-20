@@ -107,13 +107,6 @@ def _time_us(value: Any, *, absolute: bool) -> int:
     return ((hours * 60 + minutes) * 60 + seconds) * 1_000_000 + millis * 1000
 
 
-def is_timed_video(path: Path) -> bool:
-    if path.suffix.lower() not in VIDEO_EXTENSIONS:
-        return False
-    match = _VIDEO_NAME.fullmatch(path.stem)
-    return match is not None and match[2] is not None
-
-
 def media_files(path: str, project_root: str) -> list[Path]:
     directory = Path(normalize_path(path, project_root))
     if not directory.is_dir():

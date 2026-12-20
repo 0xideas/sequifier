@@ -505,11 +505,9 @@ is a reset and all later positions are arrivals. Supply the flag or incoming
 actions for a continuation that starts at position zero.
 
 An explicit `incomingActionPresent` flag takes precedence over placeholders in
-the recorded columns. Preparation keeps the flag separate from the encoded
-action. This matters when a real action equals the training mean. Both that
-action and a filled reset slot can hold a normalized zero. If an older indexed
-view lacks the flag and the original action, Sequifier reports the ambiguous
-reset. Run `prepare_inference` again from the raw table to restore presence.
+the recorded columns. Indexed views with encoded actions must store this flag
+separately. A real action equal to the training mean and a reset slot can
+both encode to zero.
 
 Return-conditioned predictions interpret `input.desired_return_column` in the
 same units as `desired_return`. Sequifier decodes a normalized input column

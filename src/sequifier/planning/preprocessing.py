@@ -4,7 +4,6 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 
-from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.naming import resolve_run_seed
 from sequifier.config.preprocess_config import (
     ExportMetadataConfig,
@@ -16,7 +15,6 @@ from sequifier.config.sequence_import_config import (
     PreparePolicyConfig,
     SequenceImportConfig,
 )
-from sequifier.config.splits import SequencePreprocessingSettings
 from sequifier.helpers import normalize_path
 from sequifier.io.atomic import publish_directory
 from sequifier.io.output_paths import require_public_destination
@@ -74,8 +72,7 @@ def sequence_inputs(source, project, binding, *, include_static=True):
 
 
 def input_files(config, project, binding):
-    from sequifier.config.metadata import load_dataset_metadata
-    from sequifier.io.images import is_timed_video, media_files
+    from sequifier.io.images import media_files
     from sequifier.io.prepare_inference import (
         is_sequence_input,
         prediction_static_fields,
@@ -86,50 +83,16 @@ def input_files(config, project, binding):
     root = Path(config.run.project_root)
     files = []
     uses_static = True
-    # Earlier producers could store non-finite values after casting, even
-    # with inferred dtypes. Rebuilding also restores exact prediction actions.
-    if isinstance(
-        config, (PreprocessorModel, PreparePolicyConfig, PrepareInferenceConfig)
-    ):
-        binding["finite_stored_reals"] = True
-    if isinstance(config, SequenceImportConfig) and any(
-        field.active_when or field.lower is not None or field.upper is not None
-        for field in config.policy_binding.actions.values()
-    ):
-        binding["checked_action_bounds_and_activity"] = True
-    # Rebuild earlier projections that could discard the explicit reset flag.
-    binding.pop("action_presence", None)
-    if isinstance(config, (PreprocessorModel, PreparePolicyConfig)):
-        frozen = (
-            load_dataset_metadata(str(root / config.metadata_config_path))
-            if config.metadata_config_path
-            else None
-        )
-        if isinstance(config, PreparePolicyConfig):
-            if config.depth_layouts or (frozen and frozen.depth_layouts):
-                binding["action_presence"] = INCOMING_ACTION_PRESENT
-        elif frozen and (frozen.arrival_action_columns or frozen.mask_exempt_columns):
-            binding["action_presence"] = INCOMING_ACTION_PRESENT
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
         files.extend(sequence_inputs(config.source, project, binding))
         if config.initialize_from:
             files.append(root / config.initialize_from)
     else:
         if isinstance(config, (PrepareInferenceConfig, ExportMetadataConfig)):
-            metadata, model_files, actions = preparation_metadata(config)
+            metadata, model_files, _ = preparation_metadata(config)
             files.extend(model_files)
-            # Rebuild earlier predictions that treated feedback as an observation.
-            retained = {*metadata.mask_exempt_columns, *metadata.arrival_action_columns}
-            if retained:
-                binding["recorded_inputs"] = sorted(retained)
-            else:
-                binding.pop("recorded_inputs", None)
             if isinstance(config, ExportMetadataConfig):
                 return files
-            # Rebuild older views whose encoded reset values lost their nullness.
-            auxiliary = config.action_columns or config.passthrough_columns
-            if retained or auxiliary or actions:
-                binding["action_presence"] = INCOMING_ACTION_PRESENT
             source = root / config.preprocessing_data_path
             sequence = is_sequence_input(source, config.read_format)
             uses_static = bool(
@@ -186,13 +149,8 @@ def input_files(config, project, binding):
         locations = [source.path for source in config.image_sources.values()]
         if prefix := config.preconditioning_image:
             locations.extend((prefix.paths or {}).values())
-    # Rebuild earlier timed video selections, including already embedded frames.
-    binding.pop("timed_video_alignment", None)
     for location in filter(None, locations):
-        media = media_files(location, str(root))
-        files.extend(media)
-        if any(is_timed_video(path) for path in media):
-            binding["timed_video_alignment"] = "us"
+        files.extend(media_files(location, str(root)))
     return files
 
 
@@ -237,17 +195,10 @@ def settings_for(config, project, authored=None):
     effective = config.model_dump(mode="json")
     runtime = []
     if (
-        isinstance(config, SequencePreprocessingSettings)
-        and config.metadata_config_path
+        isinstance(config, (PreprocessorModel, PreparePolicyConfig))
+        and config.inherits_normalization
     ):
-        # Older receipts recorded the configured flag even when the encoder
-        # always used the fitted setting. Record which source controls it.
-        effective["normalization_source"] = (
-            "metadata" if config.inherits_normalization else "config"
-        )
-        if config.inherits_normalization:
-            del effective["normalize_real_columns"]
-        runtime.append("settings.normalization_source")
+        del effective["normalize_real_columns"]
     if indexed:
         for field in (
             "write_format",
@@ -291,11 +242,6 @@ def preprocessing_decision(config, dest, saved, settings, inputs, windows, proje
     warnings = ()
     if not saved:
         reason = "no preprocessing receipt"
-    elif "mask_column" in (previous := saved["settings"]["authored"]) and previous.get(
-        "operation"
-    ) in {"prepare_policy", "import_sequences"}:
-        # The old request cannot be replayed under the source-only mask contract.
-        reason = "policy mask settings moved to source.mask_column"
     else:
 
         def replay(authored):
@@ -521,7 +467,7 @@ def reconcile(
         if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
-                "source selection, storage requirements or input validation changed",
+                "source selection changed",
                 warnings=decision.warnings,
             )
         if preview and lineage:

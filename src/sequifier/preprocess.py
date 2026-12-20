@@ -999,8 +999,7 @@ class Preprocessor:
         if features is None:
             features = self._frozen_metadata["column_data_types"]
         retained = {*features, *columns}
-        actions = self.arrival_actions or self.recorded_inputs
-        if INCOMING_ACTION_PRESENT not in retained and actions & retained:
+        if INCOMING_ACTION_PRESENT not in retained and self.arrival_actions & retained:
             if not all(presence_flags):
                 raise InputError(
                     f"{INCOMING_ACTION_PRESENT} must occur in every input file or none"
@@ -1585,7 +1584,7 @@ class Preprocessor:
                 f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
         retained = data_columns + self.config.indexed_passthrough
-        actions = (self.arrival_actions or self.recorded_inputs).intersection(retained)
+        actions = self.arrival_actions.intersection(retained)
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,

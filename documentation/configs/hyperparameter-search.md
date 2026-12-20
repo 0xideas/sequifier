@@ -139,10 +139,9 @@ evaluation partitions require the same numeric run seed across trials because
 that seed determines the held-out episodes or preference pairs.
 
 Search drivers for the same study run serially and share its total trial budget.
-Resuming a study checks its recorded objective identity. Use a new study
-name for a different objective or if the stored identity lacks the scoring
-settings recorded by this version. Policy trials have ten minutes to checkpoint
-after a pruning request before the search terminates the worker.
+Resuming a study requires the same objective and scoring settings. Use a new
+study name to change them. Policy trials have ten minutes to checkpoint after
+a pruning request before the search terminates the worker.
 
 Collection output manifests and their part directories are scoped to each trial.
 Later phases can consume those outputs through the base plan’s `type: rollout`

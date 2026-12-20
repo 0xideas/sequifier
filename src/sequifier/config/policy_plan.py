@@ -8,7 +8,6 @@ from pydantic import (
     PrivateAttr,
     StrictInt,
     field_validator,
-    model_serializer,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -101,16 +100,6 @@ class PhaseConfig(PhaseControls):
         for config in self.optimization_configs().values():
             config.validate_budget(self.optimizer_step_budget())
         return self
-
-    @model_serializer(mode="wrap")
-    def serialize_phase_settings(self, handler):
-        values = handler(self)
-        if values.get("history_initialization") == "random":
-            values.pop("history_initialization")
-        # Older checkpoint contracts use episode-grouped sampling implicitly.
-        if values.get("sampling_order") == "episode_grouped":
-            values.pop("sampling_order")
-        return values
 
     @field_validator("name")
     @classmethod
@@ -325,7 +314,7 @@ class GroupCollection(OnlineCollection):
     image_feature_cache_bytes: int = Field(default=0, ge=0)
 
 
-class EvaluationEpisodesConfig(ConfigModel):
+class EvaluationEpisodesConfig(PolicyEvaluationTriggers):
     parallel: ParallelCollection | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     seeds: list[int] = Field(min_length=1)
@@ -340,6 +329,14 @@ class EvaluationEpisodesConfig(ConfigModel):
             raise ValueError("evaluation seeds must be in [0, 2**63)")
         return values
 
+    @model_validator(mode="after")
+    def validate_batch_size(self):
+        if self.batch_size != 1:
+            raise ValueError(
+                "evaluation.batch_size must be 1; configure evaluation.parallel.inference_batch_size for batched online evaluation"
+            )
+        return self
+
 
 OnlineEvaluationMetric = Literal[
     "mean_completed_return", "success_rate", "mean_completed_length", "score_mean"
@@ -351,20 +348,20 @@ class OnlineEvaluationMonitor(ConfigModel):
     direction: Literal["min", "max"] = "max"
 
 
-class OnlineEvaluationConfig(EvaluationEpisodesConfig, PolicyEvaluationTriggers):
-    @model_validator(mode="after")
-    def validate_batch_size(self):
-        if self.batch_size != 1:
-            raise ValueError(
-                "evaluation.batch_size must be 1; configure evaluation.parallel.inference_batch_size for batched online evaluation"
-            )
-        return self
+class GRPOEvaluationMonitor(OnlineEvaluationMonitor):
+    metric: OnlineEvaluationMetric = "score_mean"
 
+
+class OnlineEvaluationConfig(EvaluationEpisodesConfig):
     monitor: OnlineEvaluationMonitor = Field(default_factory=OnlineEvaluationMonitor)
 
 
+class GRPOEvaluationConfig(EvaluationEpisodesConfig):
+    monitor: GRPOEvaluationMonitor = Field(default_factory=GRPOEvaluationMonitor)
+
+
 CollectionT = TypeVar("CollectionT", bound=OnlineCollection)
-EvaluationT = TypeVar("EvaluationT", bound=OnlineEvaluationConfig)
+EvaluationT = TypeVar("EvaluationT", bound=EvaluationEpisodesConfig)
 
 
 class OnlinePhaseConfig(PhaseConfig, Generic[CollectionT, EvaluationT]):
@@ -468,21 +465,6 @@ class DPOPhaseConfig(BatchedPhaseConfig):
 
     def optimizer_step_budget(self, training_size=None):
         return self.budget.iterations
-
-
-class GRPOEvaluationMonitor(OnlineEvaluationMonitor):
-    metric: OnlineEvaluationMetric = "score_mean"
-
-
-class GRPOEvaluationConfig(OnlineEvaluationConfig):
-    monitor: OnlineEvaluationMonitor = Field(default_factory=GRPOEvaluationMonitor)
-
-    @field_validator("monitor", mode="before")
-    @classmethod
-    def parse_monitor(cls, value):
-        if isinstance(value, dict):
-            return GRPOEvaluationMonitor.model_validate(value)
-        return value
 
 
 class GRPOPhaseConfig(

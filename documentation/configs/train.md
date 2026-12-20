@@ -335,9 +335,7 @@ have a zero budget.
 
 Each supervised phase must score at least one valid training label for a
 positive-weight target across all batches and ranks. Sequifier records this
-in checkpoints and refuses to complete a phase with no such labels.
-When resuming an unfinished phase from an older checkpoint without this
-record, the remaining batches must supply at least one such label.
+in checkpoints so the requirement applies across interruptions and resumes.
 
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action

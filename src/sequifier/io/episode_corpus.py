@@ -16,7 +16,7 @@ def _load(source) -> SequenceEpisode:
     if isinstance(source, SequenceEpisode):
         return type(source).model_validate(source.model_dump())
     if isinstance(source, TableEpisodeReference):
-        return source.load(compact_media=True, allow_fitted_tokens=True)
+        return source.load(for_training=True)
     return source.load()
 
 
