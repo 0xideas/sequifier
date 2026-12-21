@@ -4,7 +4,6 @@ import math
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from typing import Optional
 
 import torch
 from torch import Tensor, nn
@@ -13,18 +12,21 @@ from sequifier.config.initialization_config import (
     IdentityPlusNormalInitialization,
     InitializationMethodConfig,
     InitializationTarget,
-    LayerGroup,
     ModelInitializationConfig,
     NormalInitialization,
     OnesInitialization,
-    ParameterKind,
     XavierUniformInitialization,
     ZerosInitialization,
 )
 from sequifier.diagnostics import InputError, brief
 from sequifier.model.images import ImageEncoder
 from sequifier.model.ingestions import BaseFeatureIngestion
-from sequifier.model.parameter_groups import semantic_batches
+from sequifier.model.initialization_seed import isolated_initialization
+from sequifier.model.parameter_groups import (
+    ParameterAssignments,
+    ParameterBatch,
+    semantic_batches,
+)
 from sequifier.typechecking import beartype
 
 _DEFAULT_METHODS: dict[str, InitializationMethodConfig] = {
@@ -60,79 +62,99 @@ class _ModelWeightInitializer:
     """Apply current defaults with optional semantic layer-group overrides."""
 
     @beartype
-    def __init__(
-        self,
-        model: nn.Module,
-        initialization: Optional[ModelInitializationConfig],
-    ):
-        self.model = model
-        self.initialization = initialization or ModelInitializationConfig()
+    def __init__(self, model: nn.Module):
+        self.methods = ParameterAssignments[InitializationMethodConfig](
+            model, "initialization"
+        )
+        self.seeds = ParameterAssignments[int](model, "initialization seed")
+        self.scopes: list[
+            tuple[int | None, list[tuple[ParameterBatch, list[Tensor]]]]
+        ] = []
+        self.padding_rows: set[tuple[Tensor, int]] = set()
         # A fine-tuned image backbone has trainable but already initialized weights.
-        self.initialized_parameter_ids = {
-            id(parameter)
-            for parameter in model.parameters()
-            if not parameter.requires_grad
-        }
+        self.initialized = {p for p in model.parameters() if not p.requires_grad}
         for module in model.modules():
             if isinstance(module, ImageEncoder) and module.pretrained:
-                self.initialized_parameter_ids.update(
-                    map(id, module.backbone.parameters())
-                )
+                self.initialized.update(module.backbone.parameters())
         self.matched_override_targets: set[InitializationTarget] = set()
 
-    def initialize(self) -> None:
-        for batch in semantic_batches(self.model):
-            pending = [
-                p
-                for p in dict.fromkeys(batch.parameters)
-                if p is not None and id(p) not in self.initialized_parameter_ids
-            ]
-            if pending:
-                override = self.initialization.override_for(batch.group)
-                method = getattr(override, batch.kind, None)
-                if method is not None:
-                    self._apply_method(batch.group, batch.kind, pending, method)
-                    self.matched_override_targets.add((batch.group, batch.kind))
-                else:
-                    self._apply_default(batch, pending)
-                self.initialized_parameter_ids.update(map(id, pending))
+    def collect(self, model, initialization, *, seed=None, excluded=()):
+        """Gather requests before a default or an earlier branch can claim a weight."""
+        batches = []
+        targets = set()
+        owned = set(model.parameters()).difference(self.initialized, excluded)
+        for batch in semantic_batches(model):
+            target = batch.group, batch.kind
+            if any(p is not None for p in batch.parameters):
+                targets.add(target)
+            pending = [p for p in batch.parameters if p in owned]
+            if not pending:
+                continue
+            batches.append((batch, pending))
             if batch.padding_idx is not None:
-                weight = batch.parameters[0]
-                assert weight is not None
-                with torch.no_grad():
-                    weight[batch.padding_idx].zero_()
+                self.padding_rows.add((pending[0], batch.padding_idx))
+            method = getattr(initialization.override_for(batch.group), batch.kind, None)
+            source = f"{batch.group}.{batch.kind}"
+            self.seeds.assign(pending, source, seed)
+            self.methods.assign(pending, source, method)
+            if method is not None:
+                self.matched_override_targets.add(target)
+        self.scopes.append((seed, batches))
+        return targets
 
-    def _apply_default(self, batch, pending):
-        if batch.default == "joint_xavier":
-            fan_out = sum(_fan_out(p) for p in batch.parameters if p is not None)
-            self._joint_xavier_uniform_raw(pending, fan_out=fan_out)
-            return
-        if batch.default == "attention_bias":
-            for parameter in pending:
-                if parameter is batch.parameters[0]:
-                    nn.init.zeros_(parameter)
-                else:
-                    nn.init.xavier_normal_(parameter)
-            return
-        self._apply_method(
-            batch.group, batch.kind, pending, _DEFAULT_METHODS[batch.default]
-        )
+    def _pending_groups(self, parameters, seed):
+        # Compare methods directly. A joint batch has at most three projections.
+        groups = []
+        for parameter in parameters:
+            if parameter in self.initialized or self.seeds.get(parameter) != seed:
+                continue
+            self.initialized.add(parameter)
+            method = self.methods.get(parameter)
+            for existing, group in groups:
+                if method == existing:
+                    group.append(parameter)
+                    break
+            else:
+                groups.append((method, [parameter]))
+        return groups
+
+    @torch.no_grad()
+    def initialize(self) -> None:
+        for seed, batches in self.scopes:
+            with isolated_initialization(seed):
+                for batch, parameters in batches:
+                    for method, pending in self._pending_groups(parameters, seed):
+                        self._apply_method(batch, pending, method)
+        for parameter, index in self.padding_rows:
+            parameter[index].zero_()
 
     @beartype
     def _apply_method(
         self,
-        group: LayerGroup,
-        parameter_kind: ParameterKind,
+        batch: ParameterBatch,
         tensors: Sequence[Tensor],
-        config: InitializationMethodConfig,
+        config: InitializationMethodConfig | None,
     ) -> None:
+        if config is None:
+            if batch.default == "joint_xavier":
+                fan_out = sum(_fan_out(p) for p in batch.parameters if p is not None)
+                self._joint_xavier_uniform_raw(tensors, fan_out=fan_out)
+                return
+            if batch.default == "attention_bias":
+                for parameter in tensors:
+                    if parameter is batch.parameters[0]:
+                        nn.init.zeros_(parameter)
+                    else:
+                        nn.init.xavier_normal_(parameter)
+                return
+            config = _DEFAULT_METHODS[batch.default]
         if config.method == "preserve":
             return
 
         for parameter in tensors:
             if not parameter.is_floating_point():
                 raise TypeError(
-                    f"Initialization for {group}.{parameter_kind} requires a "
+                    f"Initialization for {batch.group}.{batch.kind} requires a "
                     f"floating-point tensor, got {parameter.dtype}."
                 )
 
@@ -193,7 +215,7 @@ class _ModelWeightInitializer:
             shapes = Counter(tuple(parameter.shape) for parameter in tensors)
             summary = brief(f"{shape} x{count}" for shape, count in shapes.items())
             raise InputError(
-                f"Cannot apply {config.method!r} to {group}.{parameter_kind} "
+                f"Cannot apply {config.method!r} to {batch.group}.{batch.kind} "
                 f"with tensor shapes {summary}: {error}"
             ) from error
 
@@ -254,15 +276,17 @@ class _ModelWeightInitializer:
 @beartype
 def initialize_model_weights(
     model: nn.Module,
-    initialization: Optional[ModelInitializationConfig] = None,
+    initialization: ModelInitializationConfig | None = None,
     *,
     warn_unmatched: bool = True,
 ) -> set[InitializationTarget]:
     """Initialize parameters and return the configured targets that matched."""
 
-    initializer = _ModelWeightInitializer(model, initialization)
+    initialization = initialization or ModelInitializationConfig()
+    initializer = _ModelWeightInitializer(model)
+    initializer.collect(model, initialization)
     initializer.initialize()
-    unmatched = initializer.initialization.configured_targets().difference(
+    unmatched = initialization.configured_targets().difference(
         initializer.matched_override_targets
     )
     if warn_unmatched and unmatched:
@@ -277,8 +301,6 @@ def initialize_model_weights(
 def initialize_owned_ingestion(
     model: BaseFeatureIngestion, initialization, *, warn_unmatched=True
 ):
-    from sequifier.model.initialization_seed import isolated_initialization
-
     def active(node):
         if node.initialization_seed is not None:
             return True
@@ -296,9 +318,7 @@ def initialize_owned_ingestion(
         return initialize_model_weights(
             model, initialization, warn_unmatched=warn_unmatched
         )
-    all_matched = set()
-    visited = set()
-    requests = {}
+    initializer = _ModelWeightInitializer(model)
 
     def visit(node, inherited):
         config = node.initialization_config
@@ -309,39 +329,21 @@ def initialize_owned_ingestion(
             ).items():
                 values[group] = {**values.get(group, {}), **targets}
         effective = ModelInitializationConfig.model_validate(values)
-        branches = node.initialization_children()
-        excluded = {id(p) for child in branches for p in child.parameters()}
-        owned = {id(p) for p in node.parameters()} - excluded
-        request = (
-            effective.model_dump(mode="python"),
-            node.initialization_seed,
+        branches = tuple(node.initialization_children())
+        excluded = {p for child in branches for p in child.parameters()}
+        targets = initializer.collect(
+            node, effective, seed=node.initialization_seed, excluded=excluded
         )
-        for identity in owned:
-            if identity in requests and requests[identity] != request:
-                raise ValueError(
-                    "Conflicting initialization policy or seed for a shared parameter alias"
-                )
-            requests[identity] = request
         if config is not None:
-            targets = {
-                (batch.group, batch.kind)
-                for batch in semantic_batches(node)
-                if any(p is not None for p in batch.parameters)
-            }
             unmatched = config.initialization.configured_targets() - targets
             if unmatched:
                 warnings.warn(
                     f"Initialization overrides matched no parameters in ingestion scope {config.type!r}: {sorted(unmatched)}",
                     stacklevel=2,
                 )
-        initializer = _ModelWeightInitializer(node, effective)
-        initializer.initialized_parameter_ids.update(visited, excluded)
-        with isolated_initialization(node.initialization_seed):
-            initializer.initialize()
-        visited.update(id(p) for p in node.parameters() if id(p) not in excluded)
-        all_matched.update(initializer.matched_override_targets)
         for child in branches:
             visit(child, effective)
 
     visit(model, initialization)
-    return all_matched
+    initializer.initialize()
+    return initializer.matched_override_targets

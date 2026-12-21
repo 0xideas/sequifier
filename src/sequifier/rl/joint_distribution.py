@@ -6,8 +6,9 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from sequifier.io.actions import real_action_dtype, stack_action_fields
+from sequifier.io.actions import action_device, stack_action_fields
 from sequifier.io.preprocessing import denormalize_values
+from sequifier.io.tensors import transfer_tensor
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
 from sequifier.rl.distributions import CategoricalActionDistribution
@@ -57,9 +58,9 @@ class JointActionDistribution:
         self.decoder = self.route.decoder
         self.positions = positions
         self.group_state = None
-        mask = self.metadata["attention_valid_mask"]
         if self.route.horizontal is not None:
             if positions is None:
+                mask = self.metadata["attention_valid_mask"]
                 rows = torch.arange(mask.shape[0], device=mask.device)
                 steps = torch.full_like(rows, mask.shape[1] + self.plan.position)
             else:
@@ -71,18 +72,20 @@ class JointActionDistribution:
                 rows=rows,
                 steps=steps,
             )
-            self.valid = mask[rows, steps]
         else:
             if self.representation is None:
                 self.representation = actor.network.encode(
                     self.features, self.metadata, interface_name=actor.interface_name
                 )
-            self.context, self.valid = self._decision_context(mask, positions)
+            self.context = self._decision_context(positions)
         self.batch = self.context.shape[0]
+        self.action_device = action_device(
+            self.context.device, real=bool(self.plan.record_layout.latents)
+        )
         self.support, self.activity = (
-            self.plan.build_indices(self.context.device)
+            self.plan.build_indices(self.action_device)
             if exporting
-            else self.plan.indices(self.context.device)
+            else self.plan.indices(self.action_device)
         )
         interface = actor.interface
         self.statistics = (
@@ -91,7 +94,7 @@ class JointActionDistribution:
             else {}
         )
 
-    def _decision_context(self, mask, positions):
+    def _decision_context(self, positions):
         assert self.representation is not None
         if positions is None:
             end = self.representation.shape[1] + self.plan.position + 1
@@ -100,13 +103,10 @@ class JointActionDistribution:
                 raise ValueError(
                     "decision_position lies outside the source decoder output"
                 )
-            context = self.route.decoder_input(self.representation[:, start:end])[:, 0]
-            return context, mask[:, self.plan.position]
+            return self.route.decoder_input(self.representation[:, start:end])[:, 0]
         rows, steps = positions
         contexts = self.route.decoder_input(self.representation)
-        return contexts[rows, steps - self.route.decoding_support + 1], mask[
-            rows, steps
-        ]
+        return contexts[rows, steps - self.route.decoding_support + 1]
 
     def row(self, index):
         """Select one decision independently of other rows' action RNG."""
@@ -135,7 +135,6 @@ class JointActionDistribution:
         return self.plan.outputs(
             self.decoder,
             context,
-            self.valid,
             self.statistics,
             decision,
             self.support,
@@ -154,11 +153,19 @@ class JointActionDistribution:
                 values = self.plan.group_inputs(
                     group, decision, self.actor.interface, self.statistics
                 )
+                if self.action_device != context.device:
+                    values = {
+                        name: transfer_tensor(value, context.device)
+                        for name, value in values.items()
+                    }
                 state, context = self.actor.network.advance_group(state, group, values)
+
+    def _resolved_target(self, name, output):
+        return self.decoder.resolve_target(name, output).to(self.action_device)
 
     def _field(self, name, output):
         field = self.plan.fields[name].spec
-        output = self.decoder.resolve_target(name, output)
+        output = self._resolved_target(name, output)
         if field.type == "categorical":
             return CategoricalActionDistribution(
                 output.index_select(-1, self.support[name]), validate=self.validate
@@ -283,7 +290,7 @@ class JointActionDistribution:
             # validated by the policy config and never enters the objective.
             if field.lower is None and field.upper is None and field.scale != "model":
                 locations = self._shared_real_locations(ActionDecision(), field, names)
-                locations = locations.to(real_action_dtype(locations.device))
+                locations = locations.double()
                 if self.validate:
                     finite = torch.isfinite(locations).all()
                     if checks is not None:
@@ -336,18 +343,20 @@ class JointActionDistribution:
             decision.latents.get(name),
             decision.components.get(name),
             active,
-            valid is not None,
         )
 
     @staticmethod
-    def _masked_log_prob(distribution, value, latent, component, active, padded):
+    def _masked_log_prob(distribution, value, latent, component, active):
         if isinstance(distribution, RealPredictionDistribution):
             if active is not None:
+                # The transformed location can round to an endpoint. Keep its
+                # latent for inactive or padded rows so it never needs inversion.
                 value = torch.where(active, value, distribution.mode().detach())
-                if padded and latent is None:
-                    latent = torch.full_like(value, torch.nan)
-                if latent is not None:
-                    latent = torch.where(active, latent, distribution.location.detach())
+                latent = torch.where(
+                    active,
+                    latent if latent is not None else torch.nan,
+                    distribution.location.detach(),
+                )
                 if component is not None:
                     component = torch.where(active, component, -1)
             log_prob = distribution.log_prob(value, latent=latent, component=component)
@@ -369,7 +378,7 @@ class JointActionDistribution:
     def _shared_real_locations(self, decision, field, names):
         locations = {}
         for name, output in self._outputs(decision, self.context):
-            output = self.decoder.resolve_target(name, output)
+            output = self._resolved_target(name, output)
             locations[name] = self._real_location(name, output, field)
         return stack_action_fields(locations, names)
 
@@ -378,7 +387,7 @@ class JointActionDistribution:
         if field.scale == "model":
             scales = [
                 torch.as_tensor(
-                    self.route.prediction_scale(name), device=self.context.device
+                    self.route.prediction_scale(name), device=self.action_device
                 ).reshape(())
                 for name in names
             ]
@@ -404,9 +413,7 @@ class JointActionDistribution:
             # Stacking mixed integer types would silently promote malformed IDs.
             if any(decision.values[name].dtype != torch.int64 for name in names):
                 raise ValueError("categorical action IDs must be int64")
-            return self._masked_log_prob(
-                distribution, values, None, None, valid, valid is not None
-            )
+            return self._masked_log_prob(distribution, values, None, None, valid)
         latents = (
             stack_action_fields(decision.latents, names) if decision.latents else None
         )
@@ -415,9 +422,7 @@ class JointActionDistribution:
             if decision.components
             else None
         )
-        return self._masked_log_prob(
-            distribution, values, latents, components, valid, valid is not None
-        )
+        return self._masked_log_prob(distribution, values, latents, components, valid)
 
     def _shared_field(self, decision):
         for auxiliary in (decision.latents, decision.components):
@@ -439,7 +444,7 @@ class JointActionDistribution:
         outputs = dict(self._outputs(decision, self.context))
         for group in self.plan.categorical_groups:
             logits = [
-                self.decoder.resolve_target(name, outputs.pop(name)).index_select(
+                self._resolved_target(name, outputs.pop(name)).index_select(
                     -1, self.support[name]
                 )
                 for name in group
@@ -484,8 +489,7 @@ class JointActionDistribution:
     def log_prob(self, actions: ActionDecision | Mapping[str, Tensor], *, details=None):
         return self.score_actions(actions, details=details)[0]
 
-    def score_actions(self, actions, *, details=None, entropy=False, generator=None):
-        """Replay a recorded decision and reuse its distributions for exact entropy."""
+    def _replay(self, actions):
         decision = self._decision(actions)
         if self.plan.fields.keys() - decision.values.keys():
             raise ValueError("joint likelihood requires every action field")
@@ -494,7 +498,16 @@ class JointActionDistribution:
         for name in self.plan.order:
             if decision.values[name].shape != (self.batch,):
                 raise ValueError(f"{name}: expected one action per decision")
-        batches = self._scoring_distributions(decision, self.plan.order)
+        return decision, self._scoring_distributions(decision, self.plan.order)
+
+    def action_log_probs(self, actions):
+        """Return recorded log likelihoods before joint reduction and float32 output."""
+        decision, batches = self._replay(actions)
+        return self._parts(decision, batches, self.plan.order)
+
+    def score_actions(self, actions, *, details=None, entropy=False, generator=None):
+        """Replay a recorded decision and reuse its distributions for exact entropy."""
+        decision, batches = self._replay(actions)
         return self._score(decision, batches, entropy, generator, details)
 
     def _score(self, decision, batches, entropy, generator, details=None):
@@ -515,8 +528,9 @@ class JointActionDistribution:
                 if self.entropy_is_exact
                 else self.entropy(generator)
             )
-        score = parts.sum(-1, dtype=real_action_dtype(self.context.device)).float()
-        return score, estimate
+        dtype = torch.float32 if self.action_device.type == "mps" else torch.float64
+        score = parts.sum(-1, dtype=dtype).float()
+        return score.to(self.context.device), estimate
 
     def field_probabilities(self, decision, batches):
         result = {}
@@ -556,7 +570,7 @@ class JointActionDistribution:
             distribution.entropy().reshape(self.batch, len(names))
             for names, distribution in batches
         ]
-        return torch.cat(terms, -1).sum(-1).float()
+        return torch.cat(terms, -1).sum(-1).float().to(self.context.device)
 
     def entropy(self, generator=None):
         if self.entropy_is_exact:
@@ -601,7 +615,7 @@ class JointActionDistribution:
                         (1 - sum(field.atoms.values()))
                         * torch.distributions.kl_divergence(p.normal, q.normal)
                     )
-            return torch.stack(values).sum(dim=0).float()
+            return torch.stack(values).sum(dim=0).float().to(self.context.device)
         selected = self.select_and_score(False, generator)
         delta = selected.log_prob - reference.log_prob(selected.decision)
         surrogate = (delta.detach() + 1) * selected.log_prob

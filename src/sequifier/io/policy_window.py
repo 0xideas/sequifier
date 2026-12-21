@@ -2,74 +2,24 @@
 
 from collections.abc import Mapping, Sequence
 
-from sequifier.config.column_names import INCOMING_ACTION_PRESENT, NEXT_ACTION_OFFSET
+from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
-from sequifier.io.batch import ModelEncodedPolicyInputs, SequifierInputs
+from sequifier.io.batch import SequifierInputs
 from sequifier.io.policy_materialization import (
     DESIRED_RETURN,
     HistoryRows,
-    materialize_histories,
+    PolicyInputEncoder,
 )
-from sequifier.io.preprocessing import normalize_values
-from sequifier.io.tensors import TensorChecks
 
 PREVIOUS_ACTION = "__policy_previous_action"
-
-
-def normalize_policy_features(inputs, interface, *, input_encoding=None):
-    """Apply transforms to policy histories that still contain raw real values."""
-    features = dict(inputs.inputs)
-    if input_encoding == "model" or isinstance(inputs, ModelEncodedPolicyInputs):
-        return features
-    mask = inputs.attention_valid_mask
-    if interface.policy.return_conditioned:
-        features[DESIRED_RETURN] = (
-            features[DESIRED_RETURN] / interface.policy.returns.scale
-        )
-    for column, statistics in interface.selected_columns_statistics.items():
-        if column not in features or not interface.normalize_real_columns:
-            continue
-        value = normalize_values(features[column], statistics)
-        if value.ndim >= 2 and value.shape[:2] == mask.shape:
-            valid = mask.reshape(*mask.shape, *([1] * (value.ndim - 2)))
-            value = value.masked_fill(~valid, 0.0)
-        features[column] = value
-    return features
-
-
-def checked_policy_features(
-    inputs, interface, *, input_encoding=None, input_checks=None
-):
-    features = normalize_policy_features(
-        inputs, interface, input_encoding=input_encoding
-    )
-    checks = input_checks or TensorChecks()
-    for name, value in features.items():
-        # Schema validation already covers raw values, including masked slots.
-        if input_checks is not None and value is inputs.inputs[name]:
-            continue
-        if value.is_floating_point():
-            checks.require(
-                value.isfinite().all(),
-                "frozen input transforms produced non-finite values",
-            )
-    if input_checks is None:
-        checks.validate()
-    return features
 
 
 def action_index(value, config: PolicyEpisodeSpec) -> int | dict[str, int | float]:
     from sequifier.io.actions import encode_action
 
     return encode_action(value, config)
-
-
-def encode_feature(value, column: str, config: PolicyEpisodeSpec):
-    from sequifier.io.policy_materialization import encode_value
-
-    return encode_value(value, column, config)
 
 
 class PolicyWindowView:
@@ -81,14 +31,8 @@ class PolicyWindowView:
 
     def __init__(self, config: ResolvedPolicyBinding):
         self.config = config
-        self._categorical_codecs = {}
-        self.uses_previous = bool(config.previous_action_inputs) or (
-            config.input_schema is not None
-            and any(
-                item.key == INCOMING_ACTION_PRESENT
-                for item in config.input_schema.inputs
-            )
-        )
+        self.encoder = PolicyInputEncoder(config)
+        self.uses_previous = config.uses_incoming_actions
         self.view = ModelWindowView(config.context_length, "policy", NEXT_ACTION_OFFSET)
         self.resolved = resolve_window_view(
             StoredWindowLayout(
@@ -211,7 +155,7 @@ class PolicyWindowView:
         )
 
     def batch(self, histories):
-        return materialize_histories(self.config, histories, self._categorical_codecs)
+        return self.encoder.materialize(histories)
 
     def rows(
         self,

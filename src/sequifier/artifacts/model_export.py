@@ -27,7 +27,7 @@ def model_execution_config(config: Any) -> dict[str, Any]:
         if prefix := interface.preconditioning_image:
             values["preconditioning_image"]["view_names"] = sorted(prefix.views)
         values["execution_schema"] = ExecutionSchema.from_interface(
-            interface, spec.context_length
+            interface, spec.context_length, decoder_dtype=spec.decoder_dtype
         ).to_dict()
         values["depth_layouts"] = interface.depth_layouts.model_dump(mode="json")
         values.update(execution.interface_storage[name].model_dump(mode="python"))

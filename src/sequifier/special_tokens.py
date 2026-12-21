@@ -39,6 +39,14 @@ ONNX_CATEGORICAL_TARGET_CODECS_KEY = "sequifier.categorical_target_codecs"
 
 
 @beartype
+def bert_mask_index(objective: str, decoder_ids: Sequence[int]) -> int | None:
+    """Return the decoder index excluded from BERT predictions, if present."""
+    if objective != "bert" or SPECIAL_TOKEN_IDS.mask not in decoder_ids:
+        return None
+    return decoder_ids.index(SPECIAL_TOKEN_IDS.mask)
+
+
+@beartype
 def validate_special_token_ids(
     special_token_ids: Mapping[str, Any],
     source: str = "metadata",

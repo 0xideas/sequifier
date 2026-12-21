@@ -47,7 +47,7 @@ policy_bindings:
     feedback:
       __policy_previous_action:
         action: action
-        initial: start
+        initial: -1.0
 run:
   project_root: .
   model_name: supervised-to-policy

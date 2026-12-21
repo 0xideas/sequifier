@@ -254,13 +254,22 @@ class PreparedTrainingInputs:
             self._memberships.setdefault(partition_key, {}),
         )
 
-    def prepare(self, config, phases, policy, inputs, execution):
+    def prepare(
+        self, config, phases, policy, inputs, execution, *, prior_training=None
+    ):
+        from sequifier.io.preference_dataset import check_preference_holdout
         from sequifier.rl.offline_data import OfflineData
 
+        if prior_training is None and any(
+            p.algorithm == "dpo" and p.evaluation for p in phases[1:]
+        ):
+            prior_training = set()
         data = []
         for phase in phases:
             try:
                 part = self._prepare_phase(config, phase, policy, inputs)
+                if part is not None and prior_training is not None:
+                    check_preference_holdout(part, prior_training)
                 if phase.algorithm == "policy_imitation":
                     if not isinstance(part, OfflineData):
                         raise ValueError(

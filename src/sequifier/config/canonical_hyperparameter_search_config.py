@@ -32,21 +32,17 @@ from sequifier.config.composition import (
 from sequifier.config.naming import ConfigModel, RunSeed, StudyName
 from sequifier.config.train_config import SequifierConfig, load_train_config_with_source
 from sequifier.config.training_resolution import (
+    _view_members,
+    dataset_interface_name,
     initialization_model_config,
+    phase_interface,
+    preference_manifest_paths,
     resolve_execution_settings,
 )
 from sequifier.diagnostics import InputError, brief, validation_message
-from sequifier.planning.artifacts import ProjectFiles
+from sequifier.planning.artifacts import ProjectFiles, setting_difference
+from sequifier.trajectory.preferences import load_preferences
 from sequifier.typechecking import beartype
-
-
-def _validate_training_candidate(
-    values: dict[str, Any], load_model_config=initialization_model_config
-) -> SequifierConfig:
-    candidate = SequifierConfig.model_validate(values)
-    resolve_execution_settings(candidate.model_copy(deep=True), load_model_config)
-    return candidate
-
 
 _MISSING = object()
 _DISTRIBUTION_KEYS = frozenset({"low", "high", "step", "log", "type"})
@@ -551,11 +547,147 @@ class SearchRunSettings(ConfigModel):
     study_name: StudyName
 
 
-def _monitor_identity(candidate, phase, monitor):
+def _validate_run_overrides(expression, path=()):
+    """Inspect patches and literal replacements before study-owned values are set."""
+    if not isinstance(expression, dict):
+        return
+    reserved = {
+        ("run",): {"project_root", "model_name", "study_name"},
+        ("run", "outputs"): {"model_path"},
+    }
+    for key, value in expression.items():
+        if key in reserved.get(path, ()):
+            field = _path_name((*path, key))
+            raise InputError(
+                f"Search parameters cannot set run-controlled field {field}"
+            )
+        if key in {"$choices", "$variants"} and isinstance(value, list):
+            for option in value:
+                _validate_run_overrides(option, path)
+        elif key == "$fixed":
+            _validate_run_overrides(value, path)
+        elif (*path, key) in reserved:
+            _validate_run_overrides(value, (*path, key))
+
+
+def _scoring_settings(candidate, phase, monitor, model, execution, source):
+    """Identify what is scored, independently of training-only losses and model size."""
+    if phase.algorithm == "supervised":
+        dataset = candidate.datasets[monitor.dataset]
+        name = dataset_interface_name(dataset, model.interfaces)
+        learning = phase.learning
+        settings = learning.model_dump(mode="json", exclude={"datasets"})
+        settings.update(learning.datasets[monitor.dataset].model_dump(mode="json"))
+        settings["prediction_view"] = execution.training_objective
+        settings["target_offset"] = execution.target_offset
+    else:
+        name = phase_interface(candidate, phase, interfaces=model.interfaces)
+        binding = candidate.policy_bindings.get(name)
+        if (
+            binding is None
+            and source is not None
+            and candidate.actor_initialization == "attach"
+        ):
+            binding = source.interface(name).policy
+        settings = {"policy": binding.model_dump(mode="json") if binding else None}
+        if phase.algorithm == "policy_imitation":
+            settings["loss"] = phase.loss.model_dump(mode="json")
+            if evaluation_lookback := phase.evaluation_lookback:
+                lookback, lag = evaluation_lookback
+                settings["lookback"] = {
+                    "lag": lag,
+                    "columns": lookback.columns,
+                    "views": lookback.views,
+                }
+        elif phase.algorithm == "dpo":
+            settings["beta"] = phase.beta
+            settings["reference"] = phase.reference.model_dump(mode="json")
+        if hasattr(phase.evaluation, "environment"):
+            return settings
+
+    if name not in model.interfaces:
+        raise ValueError(f"Unknown scoring interface {name!r}")
+    interface = model.interfaces[name]
+    targets = interface.model_dump(
+        mode="json",
+        include={
+            "target_columns": True,
+            "categorical_decoder_special_tokens": True,
+            "categorical_hashing": set(interface.target_columns),
+            "input_contract": {
+                "normalization": True,
+                "metadata_config_path": True,
+                "cardinality_config": set(interface.target_columns),
+            },
+        },
+    )
+    targets["decoder"] = {"prediction_length": interface.decoder.prediction_length}
+    settings["targets"] = targets
+    return settings
+
+
+def _preference_episode_sources(candidate, references):
+    """Pin the episode declarations used by both branches of held-out pairs."""
+    root = Path(candidate.run.project_root)
+    manifests = {
+        path
+        for ref in references
+        for path in preference_manifest_paths(candidate.datasets[ref.dataset], ref)
+    }
+    sources = set()
+    for path in sorted(manifests):
+        try:
+            manifest = load_preferences(root / path)
+        except OSError as error:
+            raise InputError(
+                f"Cannot read DPO evaluation manifest {path!r}: {error}"
+            ) from error
+        for pair in manifest.pairs:
+            sources.update((pair.chosen.source, pair.rejected.source))
+
+    episodes = {}
+    for source in sorted(sources):
+        name, _, member = source.partition(".")
+        dataset = candidate.datasets.get(name)
+        if dataset is None:
+            raise ValueError(f"Unknown preference episode source {source!r}")
+        if dataset.uses_metadata_views:
+            # Implicit split names are the intersection across all metadata files.
+            episodes[source] = dataset.model_dump(mode="json")
+            continue
+        # Spans may address a physical source outside the named views.
+        part, split = next(
+            (
+                (key, view.split)
+                for alias, view in dataset.views.items()
+                for expanded, key in _view_members(dataset, alias, view)
+                if expanded == member
+            ),
+            (member, None),
+        )
+        if part not in dataset.sources:
+            raise ValueError(f"Unknown preference episode source {source!r}")
+        episodes[source] = {
+            "model_interface": dataset.model_interface,
+            "part": part,
+            "split": split,
+            "source": dataset.sources[part].model_dump(mode="json"),
+        }
+    return episodes
+
+
+def _monitor_identity(
+    candidate, phase, monitor, model, execution, source, *, default_objective
+):
     identity = {
         "algorithm": phase.algorithm,
-        "monitor": monitor.model_dump(mode="json") if monitor else None,
+        "monitor": monitor.model_dump(mode="json"),
+        "scoring": _scoring_settings(
+            candidate, phase, monitor, model, execution, source
+        ),
     }
+    if default_objective:
+        identity["model_selection"] = phase.model_selection.model_dump(mode="json")
     if hasattr(phase.evaluation, "environment"):
         environment = phase.evaluation.environment
         if isinstance(environment, str):
@@ -572,7 +704,7 @@ def _monitor_identity(candidate, phase, monitor):
         )
         if phase.algorithm == "grpo" and monitor.metric == "score_mean":
             identity["reward_scale"] = phase.reward_scale
-    elif monitor:
+    else:
         if phase.algorithm == "supervised":
             references = [monitor]
         else:
@@ -604,6 +736,10 @@ def _monitor_identity(candidate, phase, monitor):
                 },
             }
         identity["sources"] = sources
+        if phase.algorithm == "dpo":
+            identity["episode_sources"] = _preference_episode_sources(
+                candidate, references
+            )
     return identity
 
 
@@ -635,6 +771,13 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
     _objective_identity: dict | None = PrivateAttr(default=None)
 
     @property
+    def evaluation_inference_path(self) -> Path | None:
+        if self.evaluation_inference_config_path is None:
+            return None
+        root = Path(self.run.project_root)
+        return (root / self.evaluation_inference_config_path).resolve()
+
+    @property
     def objective_identity(self):
         if self.evaluation_script_path:
             root = Path(self.run.project_root)
@@ -644,24 +787,17 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 "script_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
                 "metrics": self.evaluation_metrics,
             }
-            if self.evaluation_inference_config_path:
-                path = Path(self.evaluation_inference_config_path)
-                path = (path if path.exists() else root / path).resolve()
+            if path := self.evaluation_inference_path:
                 identity["inference_config"] = load_composed_yaml_config(str(path))
+            if self._objective_identity is not None:
+                identity["pruning_monitor"] = self._objective_identity
             return identity
         return self._objective_identity
 
     @model_validator(mode="after")
     @beartype
     def validate_search_controls(self):
-        reserved_parameters = {"model_name", "study_name", "project_root"} & set(
-            self.parameters.get("run", {})
-        )
-        if reserved_parameters:
-            raise InputError(
-                "Search parameters cannot set run-controlled "
-                f"fields: {brief(sorted(reserved_parameters))}"
-            )
+        _validate_run_overrides(self.parameters)
         warmups = (
             self.pruning_warmup_epochs,
             self.pruning_warmup_batches,
@@ -712,15 +848,11 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                 f"evaluation_script_path {self.evaluation_script_path!r} does not exist "
                 f"under run.project_root {self.run.project_root!r}"
             )
-        if self.evaluation_inference_config_path is not None:
-            inference_path = self.evaluation_inference_config_path
-            if not os.path.isabs(inference_path):
-                inference_path = os.path.join(self.run.project_root, inference_path)
-            if not os.path.exists(inference_path):
-                raise ValueError(
-                    f"evaluation_inference_config_path {self.evaluation_inference_config_path!r} "
-                    "does not exist"
-                )
+        inference_path = self.evaluation_inference_path
+        if inference_path is not None and not inference_path.is_file():
+            raise ValueError(
+                f"evaluation_inference_config_path {str(inference_path)!r} does not exist"
+            )
         return self
 
     @property
@@ -732,7 +864,17 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
     def grid_size(self) -> int:
         return math.prod(space.grid_size() for space in self.search_spaces)
 
-    def _validate_trial_objective(self, candidate):
+    def _validate_training_candidate(
+        self, values, load_model_config=initialization_model_config
+    ) -> SequifierConfig:
+        candidate = SequifierConfig.model_validate(values)
+        model, execution, source = resolve_execution_settings(
+            candidate.model_copy(deep=True), load_model_config
+        )
+        self._validate_trial_objective(candidate, model, execution, source)
+        return candidate
+
+    def _validate_trial_objective(self, candidate, model, execution, source):
         phase = candidate.ordered_phases[-1]
         if (
             self.prune_trials or self.evaluation_script_path is None
@@ -766,9 +908,14 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             raise ValueError(
                 "Epoch warmup requires a supervised or imitation learning objective phase"
             )
+        monitor = phase.evaluation.monitor if phase.evaluation else None
+        direction = monitor.direction if monitor else "min"
         if self.evaluation_script_path is None:
-            monitor = phase.evaluation.monitor if phase.evaluation else None
-            direction = monitor.direction if monitor else "min"
+            if monitor is None:
+                raise ValueError(
+                    "Search requires a final phase evaluation monitor "
+                    "or a custom evaluation script"
+                )
             if self.evaluation_metric_directions is None:
                 self.evaluation_metric_directions = [direction]
             elif self.evaluation_metric_directions != [direction]:
@@ -776,50 +923,88 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
                     "search direction must match the final phase evaluation monitor"
                 )
 
-            identity = _monitor_identity(candidate, phase, monitor)
-            if self._objective_identity is None:
-                self._objective_identity = identity
-            elif self._objective_identity != identity:
-                raise ValueError(
-                    "Search candidates must use the same objective metric and evaluation source"
-                )
+        elif not self.prune_trials or len(self.evaluation_metrics or ()) != 1:
+            return
+
+        # A custom single score can still use the training metric for pruning.
+        identity = (
+            _monitor_identity(
+                candidate,
+                phase,
+                monitor,
+                model,
+                execution,
+                source,
+                default_objective=self.evaluation_script_path is None,
+            )
+            if monitor and self.evaluation_metric_directions == [direction]
+            else {"enabled": False}
+        )
+        if self._objective_identity is None:
+            self._objective_identity = identity
+        elif diff := setting_difference(
+            self._objective_identity, identity, ordered=True
+        ):
+            raise ValueError(
+                "Search candidates must use the same objective metric, evaluation "
+                f"source and scoring settings: {diff}"
+            )
 
     @beartype
     def validate_compiled_search(self) -> None:
-        """Validate the representative candidate and finite-grid controls."""
+        """Check scoring and effective overrides one search dimension at a time."""
 
         spaces = self.search_spaces
-        baseline_params = {
-            name: value
-            for space in spaces
-            for name, value in space.validation_parameters()[:1]
-        }
-        candidates: list[tuple[str, _ValidationTrial | None]] = [
-            ("the baseline candidate", None)
-        ]
-        for space in spaces:
-            for parameter_name, value in space.validation_parameters():
-                parameters = dict(baseline_params)
-                parameters[parameter_name] = value
-                candidates.append(
-                    (
-                        f"{space.name}={value!r}",
-                        _ValidationTrial(parameters),
-                    )
-                )
-
         load_model_config = lru_cache(maxsize=1)(initialization_model_config)
-        for description, trial in candidates:
+
+        def validate(description, trial):
             try:
-                candidate = _validate_training_candidate(
+                return self._validate_training_candidate(
                     self._materialized_values(trial, 0), load_model_config
                 )
-                self._validate_trial_objective(candidate)
             except (ValidationError, ValueError) as error:
                 raise ValueError(
                     "Search parameters produce an invalid "
                     f"training config for {description}:\n{validation_message(error)}"
                 ) from error
+
+        def trial_signature(candidate):
+            values = candidate.model_dump_json(exclude_unset=True)
+            return hashlib.sha256(values.encode()).digest()
+
+        baseline = validate("the baseline candidate", None)
+        active_phases = set(baseline.plan)
+        baseline_signature = trial_signature(baseline)
+        for space in spaces:
+            # Unspecified suggestions on a validation trial use the baseline.
+            alternatives = space.validation_parameters()[1:]
+            if not alternatives:
+                raise ValueError(
+                    f"{space.name} has only one possible value. Use a fixed override."
+                )
+            signatures = {baseline_signature}
+            for parameter_name, value in alternatives:
+                candidate = validate(
+                    f"{space.name}={value!r}",
+                    _ValidationTrial({parameter_name: value}),
+                )
+                active_phases.update(candidate.plan)
+                signature = trial_signature(candidate)
+                if signature in signatures:
+                    raise ValueError(
+                        f"{space.name}={value!r} produces the same training "
+                        "configuration as another choice. Check for overlapping overrides."
+                    )
+                signatures.add(signature)
+
+        for space in spaces:
+            if (
+                len(space.path) >= 2
+                and space.path[0] == "phases"
+                and space.path[1] not in active_phases
+                and space.path[1] != "__variant"
+            ):
+                raise ValueError(f"{space.name} targets a phase never selected by plan")
 
         if self.method == "grid":
             combinations = self.grid_size()
@@ -860,25 +1045,8 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
             f"{self.run.study_name}-run-{run_index:0{len(str(trial_count))}d}"
         )
         values["run"]["study_name"] = self.run.study_name
-        outputs = values["run"].get("outputs", {})
-        run_name = values["run"]["model_name"]
-
-        def scope_file(settings, key):
-            if settings.get(key):
-                path = Path(settings[key])
-                settings[key] = str(
-                    path.with_name(f"{path.stem}-{run_name}{path.suffix}")
-                )
-
-        # Trial models always use the study layout, including replays of the sampled YAML.
-        outputs.pop("model_path", None)
-        recovery = values["run"].get("recovery", {}).get("resume") or {}
-        if location := recovery.get("checkpoint_path"):
-            path = Path(location)
-            recovery["checkpoint_path"] = str(
-                Path("checkpoints", self.run.study_name, run_name)
-                / f"{run_name}-{path.name}"
-            )
+        # Trial outputs use the study layout. An explicit resume checkpoint is an input.
+        values["run"].get("outputs", {}).pop("model_path", None)
         return values
 
     @beartype
@@ -887,9 +1055,7 @@ class CanonicalHyperparameterSearchConfig(ConfigModel):
 
         values = self._materialized_values(trial, run_index)
         try:
-            candidate = _validate_training_candidate(values)
-            self._validate_trial_objective(candidate)
-            return candidate
+            return self._validate_training_candidate(values)
         except (ValidationError, ValueError) as error:
             try:
                 parameters = trial.params

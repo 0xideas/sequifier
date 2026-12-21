@@ -5,6 +5,7 @@ from typing import Any, TypeVar, cast
 
 import torch
 
+from sequifier.io.actions import transfer_actions
 from sequifier.io.tensors import TensorRecord
 
 
@@ -97,7 +98,7 @@ def _move_rollout_batch(batch: RolloutBatch, device) -> RolloutBatch:
     moved = []
     for item in batch:
         if isinstance(item, dict):
-            item = {name: tensor.to(device) for name, tensor in item.items()}
+            item = transfer_actions(item, device)
         elif isinstance(item, (TensorRecord, torch.Tensor)):
             item = item.to(device)
         moved.append(item)

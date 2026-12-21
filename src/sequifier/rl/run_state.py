@@ -2,6 +2,7 @@
 
 import math
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Callable, Generic, TypedDict, TypeVar
 
@@ -35,6 +36,7 @@ from sequifier.training.distributed_strategy import (
     LocalStrategy,
     on_writer,
 )
+from sequifier.training.sharded_images import allow_empty_image_batches
 
 if TYPE_CHECKING:
     from sequifier.rl.run_config import ResolvedPolicyRun
@@ -144,6 +146,7 @@ class PhaseContext(Generic[PhaseType, DataType]):
     strategy: DistributedStrategy = field(default_factory=LocalStrategy)
     incoming_best: HandoffCandidate = field(default_factory=HandoffCandidate)
     final_phase: bool = False
+    resources: ExitStack = field(default_factory=ExitStack)
 
     @property
     def index(self):
@@ -174,6 +177,10 @@ class PhaseSession:
         self.networks = {**self.modules, **roles.frozen}
         self.mask_ids = context.optimization.masks
         context.optimization.apply_masks(roles)
+        # Multi-rank FSDP already connects skipped encoders across ranks.
+        if not self.rounds.sharded or self.strategy.world_size == 1:
+            for module in self.modules.values():
+                context.resources.enter_context(allow_empty_image_batches(module))
         saved = context.resume_state
         field = "phase"
         if saved is None and context.phase.optimizer_state == "continue":

@@ -11,7 +11,9 @@ All paths are relative to `run.project_root` unless absolute.
 | Setting | Default |
 | --- | --- |
 | `run.outputs.model_path` | `models/<model_name>.pt` |
-| `run.recovery.resume.checkpoint_path` | `checkpoints/<model_name>/<model_name>-latest.pt` |
+| Rolling checkpoint for automatic resume | `checkpoints/<model_name>/<model_name>-latest.pt` |
+| `run.recovery.resume.checkpoint_path` | Unset. Select a specific recovery input with `policy: required`. |
+| Run manifest | `checkpoints/<model_name>.json` |
 
 The final model and recovery checkpoint paths use the `.pt` extension. Each runner
 publishes the canonical model selected by the final executed phase’s
@@ -24,6 +26,12 @@ only one file. Every configured graph uses the same rule, for example
 `weather.exports/weather-prediction-main.onnx` and
 `weather.exports/weather-last-prediction-main.onnx`. The manifest maps
 equivalent roles to the same files.
+
+When `model.backbone.repository` is configured, the project stores the
+latest pointer and immutable revisions in `backbones/<backbone_id>/`.
+All runs using that ID share the repository, including runs in different
+studies. Both `train --replace` and `purge` preserve it, so a new run can
+still load a revision published by a replaced or purged producer.
 
 When replacing or retiring a graph directory, Sequifier checks that the previous
 run report for the same configuration and model path lists every graph and
@@ -175,6 +183,16 @@ including an evaluation before the next update. Sparse logging can skip step
 numbers. Phase summaries record the final value in `clocks.global_step`, alongside
 the algorithm's own training counters.
 
+Each supervised training window records the batch and global step of its
+dataset's last batch. Rolling checkpoints, retained checkpoints and epoch ends
+close every open window, even before the logging interval elapses. Windows
+written together can therefore have different steps. On a single-process
+interruption, the session also records observations from any partial update
+that recovery will replay. A target with no valid labels in the
+window has an empty loss cell. The total sums the weighted losses of observed
+targets and stays empty when no positive-weight target has labels. Validation
+requires labels for every positive-weight target.
+
 Run `python tools/extract_validation_losses_to_table.py <model-validation-full.csv>`
 to write a sibling `-wide.csv` with one row per evaluation. It keeps the run,
 phase, algorithm, dataset, progress and timing fields. Each recorded metric and
@@ -287,7 +305,7 @@ the selected actions' conditional probabilities to recover the joint log
 probability. Policies with any real action also write `action_log_probability`
 in the prediction table to include the continuous density terms.
 
-All inference routes accept `output.path` for one model. A relative path resolves
+All table inference routes accept `output.path` for one model. A relative path resolves
 under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
 `-part-NNN` to the stem inside the result directory. For example, `actions.csv` produces
 `actions/actions-part-000.csv` and subsequent parts as needed. Its probability

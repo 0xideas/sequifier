@@ -5,7 +5,7 @@ import sys
 import pyarrow as pa
 
 from sequifier.io.action_record import action_record_layout
-from sequifier.io.values import is_integer
+from sequifier.io.values import is_integer, is_media_key, media_array
 from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.trajectory.tables import (
     GROUP_COLUMN,
@@ -40,6 +40,14 @@ def _float64_value(value, dtype, column):
 
 
 def _checked_array(entries, dtype, column):
+    if is_media_key(column):
+        return pa.array(
+            [
+                media_array(column, value).tolist() if value is not None else None
+                for value in entries
+            ],
+            type=dtype,
+        )
     dtype = dtype if dtype is not None else pa.infer_type(entries)
     return pa.array(
         [_float64_value(value, dtype, column) for value in entries], type=dtype
@@ -92,9 +100,12 @@ def _policy_feature_types(policy):
         if field.dtype == "int64":
             # The model accepts token IDs, but sequence files store domain labels.
             continue
-        dtype = {"float32": pa.float64(), "bool": pa.bool_(), "uint8": pa.uint8()}[
-            field.dtype
-        ]
+        dtype = {
+            "float32": pa.float64(),
+            "float64": pa.float64(),
+            "bool": pa.bool_(),
+            "uint8": pa.uint8(),
+        }[field.dtype]
         axes = 1 if field.key in policy.static_columns else 2
         for _ in field.shape[axes:]:
             dtype = pa.list_(dtype)

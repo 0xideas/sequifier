@@ -7,11 +7,7 @@ import torch
 from torch.utils.data import Dataset, Sampler
 
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
-from sequifier.io.batch import (
-    ModelEncodedPolicyBatch,
-    ModelEncodedPolicyInputs,
-    SequifierBatch,
-)
+from sequifier.io.batch import ModelEncodedPolicyBatch, SequifierBatch
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.episode_corpus import EpisodeCorpus, EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
@@ -87,13 +83,6 @@ class EpisodeDecisions(EpisodeFeatures):
             cache_owner=self.cache_owner,
         )
 
-    def content_signatures(self):
-        from sequifier.trajectory.tables import episode_signatures
-
-        return episode_signatures(
-            self.episodes.source(i) for i in range(len(self.episodes))
-        )
-
     def _episode_labels(self, index: int):
         return self._labels.get(index, self._load_labels)
 
@@ -144,10 +133,10 @@ class EpisodeWindowSampler(Sampler):
                 yield offset + step
 
 
-def assign_policy_splits(sequences, groups, fractions, seed, content=None):
+def assign_policy_splits(sequences, groups, fractions, seed):
     groups_by_id = dict(zip(sequences, groups, strict=True))
     assignments = sequence_assignments(
-        groups_by_id.keys(), groups_by_id, fractions, seed, content
+        groups_by_id.keys(), groups_by_id, fractions, seed
     )
     return [assignments[seq] for seq in sequences]
 
@@ -161,7 +150,6 @@ def episode_partition_indices(dataset, validation_fraction=0.2, seed=1010):
         dataset.group_ids,
         [1 - validation_fraction, validation_fraction],
         seed,
-        dataset.content_signatures(),
     )
     return tuple(
         tuple(i for i, part in enumerate(assignments) if part == split)
@@ -246,12 +234,7 @@ def imitation_example(dataset, index) -> SequifierBatch:
     metadata = dict(inputs.metadata)
     metadata["target_valid_mask"] = torch.zeros_like(inputs.attention_valid_mask)
     metadata["target_valid_mask"][0, -1] = True
-    batch_type = (
-        ModelEncodedPolicyBatch
-        if isinstance(inputs, ModelEncodedPolicyInputs)
-        else SequifierBatch
-    )
-    return batch_type(
+    return ModelEncodedPolicyBatch(
         inputs.inputs,
         {name: value[:, None] for name, value in actions.items()},
         metadata,

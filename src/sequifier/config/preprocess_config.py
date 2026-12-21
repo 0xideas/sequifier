@@ -9,7 +9,7 @@ from sequifier.config.cardinality import (
     CardinalityHashingModel as CardinalityHashingModel,
 )
 from sequifier.config.cardinality import CardinalityLimitModel
-from sequifier.config.column_names import validate_column_names
+from sequifier.config.column_names import validate_action_columns, validate_column_names
 from sequifier.config.command_ownership import (
     CommandRunSettings,
     PreprocessingRunSettings,
@@ -124,6 +124,7 @@ class PrepareInferenceConfig(ConfigModel):
     output_path: str
     read_format: Literal["csv", "parquet", "sequence"] | None = None
     static_data_path: str | None = None
+    action_columns: dict[str, str] = Field(default_factory=dict)
     passthrough_columns: list[str] = Field(default_factory=list)
     image_paths: dict[str, str] = Field(default_factory=dict)
     preconditioning_image_paths: dict[str, str] | None = None
@@ -137,6 +138,7 @@ class PrepareInferenceConfig(ConfigModel):
             )
         if self.model_interface and not self.model_path:
             raise ValueError("model_interface requires model_path")
+        validate_action_columns(self.action_columns)
         validate_column_names(
             self.passthrough_columns,
             "passthrough_columns",
@@ -173,10 +175,8 @@ class PreprocessorModel(SequencePreprocessingSettings):
     embed_media: bool = False
     indexed_passthrough: list[str] = Field(default_factory=list)
     merge_output: bool = True
-    allow_sequence_splitting: bool = False
     selected_columns: Optional[list[str]] = None
     column_data_types: Optional[dict[str, str]] = None
-    normalize_real_columns: bool = True
     normalize_on_all_data: bool = False
 
     max_rows: Optional[int] = None
@@ -186,7 +186,6 @@ class PreprocessorModel(SequencePreprocessingSettings):
     use_precomputed_maps: Optional[list[str]] = None
     discretization_config: dict[str, DiscretizationRule] = Field(default_factory=dict)
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
-    metadata_config_path: Optional[str] = None
     mask_column: Optional[str] = None
     curriculum_column: Optional[Union[str, list[str]]] = None
 
@@ -206,7 +205,13 @@ class PreprocessorModel(SequencePreprocessingSettings):
     def validate_resources(self):
         from sequifier.config.splits import validate_preprocessing_columns
 
-        validate_preprocessing_columns(self)
+        if (
+            "read_format" not in self.model_fields_set
+            and self.preprocessing_data_path.lower().endswith(".json")
+            and not Path(self.preprocessing_data_path).is_dir()
+        ):
+            self.read_format = "sequence"
+        validate_preprocessing_columns(self, mask_column=self.mask_column)
         if self.storage == "indexed" and not self.output_path:
             raise ValueError("Indexed preprocessing requires output_path")
         if self.storage == "windows" and (self.embed_media or self.indexed_passthrough):
@@ -232,10 +237,9 @@ class PreprocessorModel(SequencePreprocessingSettings):
     @model_validator(mode="after")
     def validate_static_source(self):
         if self.static_data_path is None:
-            if (self.static_categorical_columns or self.static_real_columns) and not (
-                self.read_format == "sequence"
-                or self.preprocessing_data_path.lower().endswith(".json")
-            ):
+            if (
+                self.static_categorical_columns or self.static_real_columns
+            ) and self.read_format != "sequence":
                 raise ValueError("Static column roles require static_data_path")
             return self
         path = self.static_data_path
@@ -430,35 +434,27 @@ class PreprocessorModel(SequencePreprocessingSettings):
                 )
 
         self.validate_split_method()
-        if self.split_method == "value_cutoff":
-            temporal_columns = {
-                column
-                for column, dtype in (self.column_data_types or {}).items()
-                if dtype.startswith(("Date", "Datetime"))
-            }
-            if temporal_columns - {self.split_column, self.time_alignment_column}:
-                raise ValueError(
-                    "Only split_column or time_alignment_column may have a timestamp column_data_type"
-                )
-        elif any(
-            column != self.time_alignment_column
-            and dtype.startswith(("Date", "Datetime"))
-            for column, dtype in (self.column_data_types or {}).items()
+        cutoff = self.split_column
+        if (
+            cutoff
+            and cutoff != self.time_alignment_column
+            and (self.selected_columns is None or cutoff in self.selected_columns)
+            and (self.column_data_types or {}).get(cutoff, "").startswith("Date")
         ):
             raise ValueError(
-                "Timestamp columns require time_alignment_column or value_cutoff split_column"
+                f"Remove column_data_types.{cutoff}. The timestamp dtype "
+                "of a retained value_cutoff column is inferred from the source."
             )
         if self.depth_layouts:
             if self.split_method == "value_cutoff":
                 raise ValueError(
                     "value_cutoff splitting is not supported with depth_layouts"
                 )
-            if self.mask_column is not None or (
-                self.storage != "indexed"
-                and (self.write_format != "pt" or self.merge_output)
+            if self.storage != "indexed" and (
+                self.write_format != "pt" or self.merge_output
             ):
                 raise ValueError(
-                    "Depth preprocessing requires write_format: pt, merge_output: false, and no mask_column"
+                    "Depth preprocessing requires write_format: pt and merge_output: false"
                 )
             if len(self.depth_layouts.root) != 1:
                 raise ValueError("Raw preprocessing currently accepts one depth layout")
@@ -469,6 +465,10 @@ class PreprocessorModel(SequencePreprocessingSettings):
             positions = {
                 layout.position_column for _, layout in self.depth_layouts.items()
             }
+            if self.mask_column in {*positions, *self.depth_layouts.deep_columns}:
+                raise ValueError(
+                    "mask_column cannot be a depth position or depth feature"
+                )
             if positions.intersection(
                 self.selected_columns or []
             ) or positions.intersection(self.column_data_types or {}):
@@ -476,8 +476,4 @@ class PreprocessorModel(SequencePreprocessingSettings):
                     "Depth position columns are coordinates, not selected features or column_data_types"
                 )
         self.validate_window_placement()
-        if self.prediction_aligned_splits and self.allow_sequence_splitting:
-            raise ValueError(
-                "Aligned placement requires allow_sequence_splitting: false"
-            )
         return self

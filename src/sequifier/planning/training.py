@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from sequifier.artifacts.dependencies import dependency_path
 from sequifier.artifacts.reports import publish_run_report, report_paths
 from sequifier.artifacts.run_checkpoint import checkpoint_path, load_checkpoint_for_plan
 from sequifier.diagnostics import InputError
@@ -244,7 +245,8 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
             config_path = str(Path(run.project_root) / identity["config_path"])
             if preview:
                 print(
-                    f"Would replace outputs owned by {config_path} and train '{run.model_name}', preserving checkpoint history."
+                    f"Would replace outputs owned by {config_path} and train '{run.model_name}', "
+                    "preserving checkpoint history and shared backbone repositories."
                 )
                 return True
             purge(config_path, project_root=run.project_root, replacement=True)
@@ -303,12 +305,10 @@ def embedded_references(config, committed):
     for index, phase in enumerate(config.training_plan):
         reference = getattr(phase, "reference_config", None)
         if reference and reference.path:
-            path = str((Path(config.project_root) / reference.path).absolute())
+            path = dependency_path(Path(config.project_root) / reference.path)
             (ready if index < committed else pending).add(path)
     if config.initialize_from:
-        pending.add(
-            str((Path(config.project_root) / config.initialize_from).absolute())
-        )
+        pending.add(dependency_path(Path(config.project_root) / config.initialize_from))
     return sorted(ready - pending)
 
 
@@ -456,11 +456,26 @@ def phase_budget(config, completed=0, progress=None):
     lines = []
     for index, phase in enumerate(phases[completed:], completed):
         limits = phase.budget.model_dump(exclude_none=True)
+        batches = limits.pop("batches_per_epoch", None)
+        completed_units = (progress or {}) if index == completed else {}
         budgets = []
         for unit, value in limits.items():
-            done = (progress or {}).get(unit, 0) if index == completed else 0
-            budgets.append(f"{max(value - done, 0)} {unit.replace('_', ' ')}")
-        lines.append(f"{phase.name} ({phase.algorithm}, up to {' / '.join(budgets)})")
+            remaining = max(value - completed_units.get(unit, 0), 0)
+            budgets.append(f"{remaining} {unit.replace('_', ' ')}")
+        budget = " / ".join(budgets)
+        if batches is not None:
+            budget += f" of {batches} batches"
+        lines.append(f"{phase.name} ({phase.algorithm}, up to {budget})")
+        epoch = completed_units.get("epochs", 0) + 1
+        if batches is not None and epoch <= limits["epochs"]:
+            from sequifier.training.mixing import ProportionalMix
+
+            quotas, totals = ProportionalMix(phase).summary(epoch)
+            for source, quota, total in zip(phase.sources, quotas, totals):
+                lines.append(
+                    f"{source.source} ({quota} batches in epoch {epoch}, "
+                    f"{total} in the full phase)"
+                )
         collection = getattr(phase, "collection", None)
         if collection is not None and collection.capture is not None:
             from sequifier.io.output_paths import collection_directory
@@ -505,7 +520,13 @@ def checkpoint_details(envelope):
     dependencies = dict(recovery["dependencies"])
     for items in recovery["deferred_dependencies"].values():
         dependencies.update(items)
-    return recovery["completed"], dependencies, {}
+    # A coordinated run embeds the active group's supervised epoch cursor.
+    # Rounding can give the next epoch different quotas from the first one.
+    native = recovery["native_checkpoint"]
+    progress = {}
+    if native is not None and native["recovery_type"] == "supervised":
+        _, _, progress = checkpoint_details(native)
+    return recovery["completed"], dependencies, progress
 
 
 def requested_exports(config, report):
@@ -518,12 +539,7 @@ def requested_exports(config, report):
 
 def checkpoint_mismatch(config, envelope, *, extension=0):
     kind = envelope["recovery_type"]
-    if extension and config.run_mode == "coordinated" and kind != "learning":
-        from sequifier.artifacts.extension import coordinated_prefix
-
-        coordinated_prefix(config, envelope)
-        return None
-    if kind == "supervised":
+    if kind == "supervised" and config.run_mode == "supervised":
         from sequifier.artifacts.dependencies import (
             add_backbone_revision,
             supervised_dependencies,
@@ -532,8 +548,6 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
         from sequifier.training.checkpoint_service import CheckpointCompatibility
         from sequifier.training.runtime import PreparedSupervisedGroup
 
-        if config.run_mode != "supervised":
-            return "checkpoint settings differ"
         saved = RunCheckpoint.from_state_dict(envelope)
         current = PreparedSupervisedGroup.compile(config).config
         dependencies = supervised_dependencies(config)
@@ -559,7 +573,8 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
         except ValueError as error:
             return str(error)
         return None
-    if kind == "learning" and config.run_mode == "coordinated":
+    if config.run_mode == "coordinated" and (kind == "learning" or extension):
+        from sequifier.artifacts.extension import coordinated_prefix
         from sequifier.rl.prepared_inputs import PreparedTrainingInputs
         from sequifier.training.coordinator import (
             compile_learning_plan,
@@ -569,7 +584,12 @@ def checkpoint_mismatch(config, envelope, *, extension=0):
 
         prepared = PreparedTrainingInputs(config.project_root)
         with prepared.run_scope():
-            compiled, _, _, budgets = compile_learning_plan(config, prepared)
+            compiled, _, _, budgets = compile_learning_plan(
+                config, prepared, envelope=envelope
+            )
+            if kind != "learning":
+                coordinated_prefix(compiled, envelope)
+                return None
             try:
                 validate_learning_resume(
                     compiled,
@@ -722,7 +742,14 @@ def preview_new_training(authored):
 
 
 def fresh_plan(config, reason, warnings=()):
-    start = config.initialize_from or "initial weights"
+    if config.initialize_from:
+        start = config.initialize_from
+    elif repository := config.model.backbone.repository:
+        start = f"the latest revision of backbone {repository.backbone_id!r}"
+        if repository.load_policy == "if_exists":
+            start += " or initial weights if the repository is empty"
+    else:
+        start = "initial weights"
     return TrainingPlan(
         Decision(
             "train", reason, (f"Start from {start}", *phase_budget(config)), warnings

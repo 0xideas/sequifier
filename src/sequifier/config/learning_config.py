@@ -5,8 +5,9 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator
 
 from sequifier.config.components import BERTSpecModel, NextOccurrenceConfigModel
-from sequifier.config.model_interface import validate_generation_inputs
+from sequifier.config.model_interface import PredictionLink, validate_generation_inputs
 from sequifier.config.naming import ConfigModel
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
 # The loss service passes either a vector of class logits and an integer label,
 # or one scalar prediction and label, and requires one loss per valid token.
@@ -16,17 +17,21 @@ _CRITERION_TARGET_TYPES = {
     "MultiMarginLoss": "categorical",
     "NLLLoss": "categorical",
     "NLLLoss2d": "categorical",
-    "BCELoss": "real",
     "BCEWithLogitsLoss": "real",
     "GaussianNLLLoss": "real",
-    "HingeEmbeddingLoss": "real",
     "HuberLoss": "real",
-    "KLDivLoss": "real",
     "L1Loss": "real",
     "MSELoss": "real",
     "PoissonNLLLoss": "real",
     "SmoothL1Loss": "real",
     "SoftMarginLoss": "real",
+}
+
+
+_PREDICTION_LINKS: dict[str, PredictionLink] = {
+    "PoissonNLLLoss": "log",
+    "BCEWithLogitsLoss": "logit",
+    "SoftMarginLoss": "signed_logit",
 }
 
 
@@ -43,6 +48,10 @@ class TargetLoss(ConfigModel):
         if value not in _CRITERION_TARGET_TYPES:
             raise ValueError(f"Unsupported supervised loss criterion {value!r}")
         return value
+
+    @property
+    def prediction_link(self) -> PredictionLink | None:
+        return _PREDICTION_LINKS.get(self.criterion)
 
 
 class DatasetLearningConfig(ConfigModel):
@@ -94,6 +103,14 @@ class DatasetLearningConfig(ConfigModel):
                 raise ValueError(
                     f"{usage}: {criterion} requires a {required} target for {target!r}"
                 )
+            if loss.weight and loss.prediction_link != interface.prediction_links.get(
+                target
+            ):
+                raise ValueError(
+                    f"{usage}: {criterion} conflicts with the prediction link for "
+                    f"{interface.name}.{target}. All active losses for a target "
+                    "must agree on its output units."
+                )
             if weights is not None and (
                 not categorical
                 or len(weights)
@@ -111,9 +128,31 @@ class PredictionObjective(ConfigModel):
 class MaskedObjective(BERTSpecModel):
     type: Literal["bert"]
 
+    def validate_interface(self, interface, usage):
+        if self.replacement_distribution.random == 0:
+            return
+        for column in interface.categorical_columns:
+            if interface.n_classes[column] <= SPECIAL_TOKEN_IDS.user_start:
+                raise ValueError(
+                    f"{usage}: BERT random replacement requires at least one "
+                    f"non-special token for categorical input {column!r}"
+                )
+
 
 class EventObjective(NextOccurrenceConfigModel):
     type: Literal["next_occurrence"]
+
+    def target_ids(self, interface) -> list[int]:
+        column = self.column_name
+        ids = []
+        for value, token in interface.resolve_labels(column, self.target_values):
+            if token is None:
+                raise ValueError(
+                    "learning.objective.target_values must match keys in "
+                    f"id_maps[{column!r}], missing {value!r}"
+                )
+            ids.append(token)
+        return ids
 
 
 class AutoregressiveGeneration(ConfigModel):

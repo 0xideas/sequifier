@@ -20,13 +20,15 @@ from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions
 from sequifier.diagnostics import InputError, brief
+from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import (
     DROPOUT_MODE_KEY,
+    EMBEDDING_OUTPUT_NAME,
     EXECUTION_SCHEMA_KEY,
     ExecutionSchema,
 )
 from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, HISTORY_MEMORY
-from sequifier.model.horizontal import forecast_groups
+from sequifier.model.horizontal import forecast_groups, horizontal_layout
 from sequifier.model.layers import SelfAttention
 from sequifier.runtime.random_state import RandomStateManager
 
@@ -70,7 +72,7 @@ class _OnnxWrapper(nn.Module):
                 if route.target_column_types.get(item["key"]) == "categorical"
                 else logits[GROUP_CHOICES]
                 if item["key"] == GROUP_CHOICES
-                else logits[item["key"]][:, prediction_positions].float()
+                else logits[item["key"]][:, prediction_positions]
             ).transpose(0, 1)
             for item in self.schema.outputs
         )
@@ -150,10 +152,15 @@ def validate_graph_contract(graph, schema):
                     "Horizontal choices must be sequence-major categorical IDs"
                 )
         elif not policy_graph and (
-            descriptor["dtype"] != "float32" or len(descriptor["shape"]) not in (3, 4)
+            descriptor["dtype"] not in {"float32", "float64"}
+            or len(descriptor["shape"]) not in (3, 4)
+            or (
+                descriptor["name"] == EMBEDDING_OUTPUT_NAME
+                and descriptor["dtype"] != "float32"
+            )
         ):
             raise ValueError(
-                "Forecast and embedding outputs must be sequence-major FP32 tensors"
+                "Expected sequence-major FP32 or FP64 forecasts and FP32 embeddings"
             )
         expected_type = {
             "float32": onnx.TensorProto.FLOAT,
@@ -342,19 +349,23 @@ class OnnxModelExporter:
         *,
         interface_name: str | None,
         batch_size: int,
-        context_length: int,
+        options: ModelExecutionOptions,
         training: bool,
         metadata: dict[str, str] | None = None,
     ) -> Path:
         schema = ExecutionSchema.from_interface(
-            interface, context_length, embedding=interface_name is None
+            interface,
+            options.context_length,
+            embedding=interface_name is None,
+            decoder_dtype=options.decoder_dtype,
         )
-        if interface_name is not None:
-            route = model.resolve_interface(interface_name)
-            if route.horizontal and route.horizontal.sampled_prefix:
-                schema = schema.with_group_sampling(
-                    route.prediction_length, route.horizontal.sampled_prefix
-                )
+        layout = horizontal_layout(interface)
+        if layout and layout.held_prefix:
+            schema = schema.with_held_masks(options.context_length, layout.held_prefix)
+        if interface_name is not None and layout and layout.sampled_prefix:
+            schema = schema.with_group_sampling(
+                interface.decoder.prediction_length, layout.sampled_prefix
+            )
         return self.export_graph(
             _OnnxWrapper(model, schema, interface_name),
             schema,
@@ -388,7 +399,10 @@ class OnnxModelExporter:
             "onnxruntime": (1, 20),
         }
         for package, minimum in minimums.items():
-            installed_version = version(package)
+            # Both onnxruntime and onnxruntime-gpu provide the same module.
+            installed_version = (
+                ort.__version__ if package == "onnxruntime" else version(package)
+            )
             match = re.match(r"[0-9.]+", installed_version)
             if match is None:
                 raise RuntimeError(

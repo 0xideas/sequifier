@@ -1,9 +1,7 @@
 """Prepare external media and bind its resources to a published dataset."""
 
-import hashlib
 import json
 import os
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +19,7 @@ from sequifier.io.images import (
     _index,
     _scan_video,
     _source_frame_times,
-    _time_ms,
+    _time_us,
     item_time_mode,
 )
 from sequifier.io.indexed_sequences import PREFIX_IMAGE, ROW_GROUP_SIZE
@@ -161,31 +159,6 @@ def _media_batch_size(row_bytes):
     return min(ROW_GROUP_SIZE, max(1, (32 * 1024**2) // row_bytes))
 
 
-def add_media_hashes(config, content):
-    """Compare external files only for sequences with matching table content."""
-    views = [(s.path, s.type, False) for s in config.image_sources.values() if s.path]
-    if prefix := config.preconditioning_image:
-        views.extend((p, "images", True) for p in (prefix.paths or {}).values())
-    for path, kind, static in views:
-        counts = Counter(content.values())
-        if len(counts) == len(content):
-            break
-        files, timing, _ = _index(
-            path, config.project_root, kind=kind, preconditioning=static
-        )
-        for sid, frames in files.items():
-            if sid not in content or counts[content[sid]] == 1:
-                continue
-            digest = hashlib.sha256()
-            for frame, file in sorted(frames.items()):
-                header = (frame, timing[sid][frame], file.stat().st_size)
-                digest.update(str(header).encode())
-                with file.open("rb") as stream:
-                    while block := stream.read(1024 * 1024):
-                        digest.update(block)
-            content[sid] = content[sid], digest.digest()
-
-
 def _coordinates(paths, time_column, max_rows, repeated, read_format):
     coordinates = ["sequenceId", "itemPosition"]
     fields = [*coordinates, time_column] if time_column else coordinates
@@ -231,8 +204,8 @@ def _coordinates(paths, time_column, max_rows, repeated, read_format):
                         "time_alignment_column must use one time representation"
                     )
                 mode = current
-                times.append(_time_ms(value, absolute=mode == "absolute"))
-            frame = frame.select(coordinates).with_columns(pl.Series("timeMs", times))
+                times.append(_time_us(value, absolute=mode == "absolute"))
+            frame = frame.select(coordinates).with_columns(pl.Series("timeUs", times))
         parts.append(frame)
     if not parts:
         raise ValueError("Image sources require at least one sequence")
@@ -254,7 +227,7 @@ def _coordinates(paths, time_column, max_rows, repeated, read_format):
     starts = {}
     if time_column:
         rows = rows.sort(coordinates)
-        stamps = pl.col("timeMs")
+        stamps = pl.col("timeUs")
         times = rows.group_by("sequenceId").agg(
             start=stamps.first(),
             increasing=(stamps.diff() > 0).all(),
@@ -279,6 +252,7 @@ def prepare_media(
     max_rows=None,
     repeated=False,
     read_format=None,
+    fitted_timing: dict[str, str | None] | None = None,
 ):
     """Discover timing from filenames before selecting the table columns to scan."""
     from PIL import Image
@@ -288,10 +262,20 @@ def prepare_media(
         if source.path is None:
             raise ValueError(f"Image view {name!r} needs a source path")
         indexes[name] = _index(source.path, project_root, kind=source.type)
-    timed_views = [name for name, (_, _, mode) in indexes.items() if mode != "none"]
+    timed_views = {
+        name: mode.rsplit(":", 1)[-1]
+        for name, (_, _, mode) in indexes.items()
+        if mode != "none"
+    }
+    for name, expected in (fitted_timing or {}).items():
+        if name in indexes and timed_views.get(name) != expected:
+            raise InputError(
+                f"Image view {name!r} timing differs from fitted metadata. "
+                f"Expected {expected or 'untimed'}, found {timed_views.get(name, 'untimed')}"
+            )
     if timed_views and not time_column:
         raise ValueError(
-            f"Image view {timed_views[0]!r} requires time_alignment_column"
+            f"Image view {next(iter(timed_views))!r} requires time_alignment_column"
         )
     sequence_lengths, starts, time_mode, time_index = _coordinates(
         tables, time_column if timed_views else None, max_rows, repeated, read_format
@@ -302,8 +286,8 @@ def prepare_media(
         index, timing, filename_mode = indexes.pop(name)
         video_paths = {}
         records = {}
-        timed = filename_mode != "none"
-        representation = filename_mode.rsplit(":", 1)[-1] if timed else None
+        representation = timed_views.get(name)
+        timed = representation is not None
         if timed and representation != time_mode:
             raise ValueError(
                 f"Image view {name!r} uses {representation} time but "
@@ -352,7 +336,7 @@ def prepare_media(
                     files,
                     timing[sequence_id],
                     filename_mode,
-                    record["frame_times_ms"] if record is not None else None,
+                    record["frame_times_us"] if record is not None else None,
                 )
                 if not times:
                     raise ValueError(

@@ -12,7 +12,7 @@ from sequifier.config.model_interface import (
 )
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import ModelWindowView, StoredWindowLayout
-from sequifier.model.execution import ModelExecution
+from sequifier.model.execution import ModelExecution, interface_architecture_contract
 from sequifier.model.execution_options import ModelExecutionOptions
 from sequifier.model.execution_schema import ExecutionSchema
 from sequifier.objectives import target_offset_for_objective
@@ -29,7 +29,7 @@ def validate_execution_attachment(
     from sequifier.artifacts.model_export import model_execution_config
     from sequifier.model.horizontal import horizontal_layout
 
-    source_config, _ = model_execution_from_model_config(source)
+    source_config = restore_model_execution(source)
     source = model_execution_config(source_config)
     current = model_execution_config(current_execution)
     if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
@@ -56,13 +56,11 @@ def validate_execution_attachment(
     for name, interface in source["interfaces"].items():
         if name not in current["interfaces"]:
             raise ValueError(f"initial model interface {name!r} was dropped")
-        for target, distribution in interface.get(
-            "prediction_distributions", {}
-        ).items():
+        saved = interface_architecture_contract(interface)
+        attached = interface_architecture_contract(current["interfaces"][name])
+        for target, distribution in saved["prediction_distributions"].items():
             if to_jsonable_python(distribution) != to_jsonable_python(
-                current["interfaces"][name]
-                .get("prediction_distributions", {})
-                .get(target)
+                attached["prediction_distributions"].get(target)
             ):
                 raise ValueError(
                     f"initial model prediction parameters differ at {name}.{target}"
@@ -70,6 +68,9 @@ def validate_execution_attachment(
         for key in (
             "input_columns",
             "target_columns",
+            "prediction_links",
+            "column_data_types",
+            "categorical_label_types",
             "ingestion",
             "decoder",
             "id_maps",
@@ -82,8 +83,8 @@ def validate_execution_attachment(
             "static_conditioning",
             "feature_layout",
         ):
-            previous = to_jsonable_python(interface[key])
-            requested = to_jsonable_python(current["interfaces"][name][key])
+            previous = to_jsonable_python(saved[key])
+            requested = to_jsonable_python(attached[key])
             if previous != requested:
                 diff = setting_difference(
                     previous, requested, f"interfaces.{name}.{key}"
@@ -93,8 +94,8 @@ def validate_execution_attachment(
         # groups and all parameter shapes are unchanged.
         original = horizontal_layout(source_config.interface(name))
         if original is not None:
-            attached = horizontal_layout(current_execution.interface(name))
-            if attached is None or attached.target_groups != original.target_groups:
+            layout = horizontal_layout(current_execution.interface(name))
+            if layout is None or layout.target_groups != original.target_groups:
                 raise ValueError(
                     f"model attachment cannot change horizontal target groups on {name!r}"
                 )
@@ -140,16 +141,27 @@ def model_execution_from_model_config(
     *,
     interface_name: str | None = None,
 ) -> tuple[ModelExecution, str]:
-    """Resolve portable model execution without inventing datasets or losses."""
+    """Resolve a single interface for a prediction or data preparation request."""
+    execution = restore_model_execution(values, interface_name=interface_name)
+    if interface_name is None and len(execution.interfaces) > 1:
+        raise ValueError(
+            "Select model_interface (artifact.interface for inference) for a "
+            f"multi-interface artifact: {brief(execution.interface_names)}"
+        )
+    return execution, execution.interface(interface_name).name
+
+
+@beartype
+def restore_model_execution(
+    values: dict, *, interface_name: str | None = None
+) -> ModelExecution:
+    """Restore the whole bundle without implicitly choosing a prediction route."""
 
     interface_values = values.get("interfaces")
     if not isinstance(interface_values, dict) or not interface_values:
         raise ValueError("model_config.interfaces must be a non-empty mapping")
-    if interface_name is None:
-        interface_name = next(iter(interface_values))
-    if interface_name not in interface_values:
+    if interface_name is not None and interface_name not in interface_values:
         raise ValueError(f"Unknown PT model interface {interface_name!r}")
-    assert isinstance(interface_name, str)
 
     backbone = BackboneComponentConfig.model_validate(values["backbone"])
     context_length = int(values["context_length"])
@@ -170,9 +182,10 @@ def model_execution_from_model_config(
         objective=objective,
         target_offset=target_offset_for_objective(objective, target_offset),
     )
-    interface_order = [interface_name] + [
-        name for name in interface_values if name != interface_name
-    ]
+    interface_order = list(interface_values)
+    if interface_name is not None:
+        interface_order.remove(interface_name)
+        interface_order.insert(0, interface_name)
     for name in interface_order:
         interface = interface_values[name]
         validate_interface_versions(interface)
@@ -184,7 +197,9 @@ def model_execution_from_model_config(
         resolved = ResolvedModelInterface.model_validate(
             {**fields, "name": name, "window_view": window_view}
         )
-        expected_schema = ExecutionSchema.from_interface(resolved, context_length)
+        expected_schema = ExecutionSchema.from_interface(
+            resolved, context_length, decoder_dtype=options.decoder_dtype
+        )
         if json.dumps(actual_schema.to_dict(), sort_keys=True) != json.dumps(
             expected_schema.to_dict(), sort_keys=True
         ):
@@ -197,21 +212,32 @@ def model_execution_from_model_config(
         interface_storage=interface_storage,
         embedding_layer_names=values["embedding_layer_names"],
     )
-    return config.validate(), interface_name
+    return config.validate()
+
+
+def _attachment_architecture(model):
+    values = model.model_dump(
+        exclude={
+            "backbone": {"repository"},
+            "interfaces": {"__all__": {"prediction_distributions"}},
+        }
+    )
+    values["interfaces"] = {
+        name: interface_architecture_contract(interface)
+        for name, interface in values["interfaces"].items()
+    }
+    return values
 
 
 def extend_prediction_distributions(execution, declared_model):
     """Allow explicit new scale parameters while preserving an initialized model."""
-    exclude = {
-        "backbone": {"repository"},
-        "interfaces": {"__all__": {"prediction_distributions"}},
-    }
     from sequifier.config.train_config import OwnedModelSpec
 
     if isinstance(declared_model, OwnedModelSpec):
         declared_model = declared_model.architecture_model()
-    declared = declared_model.model_dump(exclude=exclude)
-    existing = execution.model.model_dump(exclude=exclude)
+
+    declared = _attachment_architecture(declared_model)
+    existing = _attachment_architecture(execution.model)
     for name, interface in declared["interfaces"].items():
         if name in existing["interfaces"]:
             tokens = interface["categorical_decoder_special_tokens"]

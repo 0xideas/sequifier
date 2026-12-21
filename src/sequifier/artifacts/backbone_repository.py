@@ -1,8 +1,6 @@
-import contextlib
 import json
 import uuid
 from collections import Counter
-from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -13,9 +11,8 @@ from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief, field_diff
-from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.io.atomic import atomic_save, file_lock, write_json_atomic
 from sequifier.planning.artifacts import setting_difference
-from sequifier.planning.ownership import output_directory, published
 from sequifier.typechecking import beartype
 
 ARTIFACT_TYPE = "sequifier_backbone"
@@ -217,20 +214,6 @@ def _new_revision_id() -> str:
     return f"{timestamp}-{uuid.uuid4().hex[:12]}"
 
 
-@contextlib.contextmanager
-def _publication_lock(repository_path: Path) -> Iterator[None]:
-    """Serialize the parent check and publication across processes on POSIX."""
-    import fcntl
-
-    # Keep the lock file: unlinking it can let writers lock different inodes.
-    with (repository_path / ".publish.lock").open("a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-
 def _publication_result(directory, parent_revision_id):
     return {
         "success": True,
@@ -261,13 +244,16 @@ def publish_revision(
     )
 
 
-def publish_selected_backbone(config, model_state, parent_revision_id, run_id, phase):
+def publish_selected_backbone(config, model_state, parent_revision_id, run_id, commits):
     """Publish the backbone of the committed handoff, including on recovery replay."""
     state = {
         name.removeprefix("backbone."): tensor
         for name, tensor in model_state.items()
         if name.startswith("backbone.")
     }
+    # A phase can select an earlier phase's best weights. Identify the actual
+    # handoff by its committing session and phase, even when weights coincide.
+    phase = commits[-1].result
     return _publish_state(
         state,
         config.execution.backbone,
@@ -275,27 +261,40 @@ def publish_selected_backbone(config, model_state, parent_revision_id, run_id, p
         parent_revision_id,
         run_id,
         {
+            "completed_phase_index": phase["index"],
+            "source_session_id": phase["provenance"]["session_id"],
             "source_phase_index": phase["selected_phase_index"],
             "selected_transaction": phase["selected_transaction"],
+        },
+        prefix={
+            (commit.result["index"], commit.result["provenance"]["session_id"])
+            for commit in commits[:-1]
         },
     )
 
 
-def _committed_ancestors(revisions_path, revision_id, stop):
-    """A replay may follow newer writers. Only revisions reached from latest count."""
-    visited = set()
+def _committed_history(revisions_path, revision_id, stop):
+    """Return committed revisions since initialization, oldest first."""
+    history = {}
     while revision_id is not None and revision_id != stop:
-        if not _valid_revision_id(revision_id) or revision_id in visited:
+        if not _valid_revision_id(revision_id) or revision_id in history:
             raise ValueError("Invalid backbone repository revision ancestry")
-        visited.add(revision_id)
         directory = revisions_path / revision_id
         manifest = _read_manifest(directory / "manifest.json")
-        yield directory, manifest
+        history[revision_id] = manifest
         revision_id = manifest["parent_revision_id"]
+    return reversed(history.items())
 
 
 def _publish_state(
-    state, backbone_config, directory, parent_revision_id, source_run_id, selection
+    state,
+    backbone_config,
+    directory,
+    parent_revision_id,
+    source_run_id,
+    selection,
+    *,
+    prefix=(),
 ):
     repository = backbone_config.repository
     if repository is None:
@@ -306,25 +305,35 @@ def _publish_state(
 
     repository_path = Path(directory)
     revisions_path = repository_path / "revisions"
-    output_directory(revisions_path)
 
-    with _publication_lock(repository_path):
+    # The project owns the revision chain. Replacing or purging a producer
+    # must leave its revisions available to other runs.
+    with file_lock(repository_path / ".publish.lock"):
         pointer = latest_pointer(repository_path)
         current_revision_id = pointer["revision_id"] if pointer else None
-        if current_revision_id != parent_revision_id:
-            for directory, previous in _committed_ancestors(
-                revisions_path, current_revision_id, parent_revision_id
+        # Only the checkpoint's own earlier handoffs can advance its parent.
+        # On replay the published selection may precede a newer writer.
+        for revision_id, previous in _committed_history(
+            revisions_path, current_revision_id, parent_revision_id
+        ):
+            if (
+                previous["parent_revision_id"] != parent_revision_id
+                or previous["source_run_id"] != source_run_id
+                or previous["backbone_id"] != repository.backbone_id
             ):
-                if (
-                    previous["parent_revision_id"] == parent_revision_id
-                    and previous["source_run_id"] == source_run_id
-                    and previous["backbone_id"] == repository.backbone_id
-                    and all(
-                        key in previous and previous[key] == value
-                        for key, value in selection.items()
-                    )
-                ):
-                    return _publication_result(directory, parent_revision_id)
+                break
+            if selection.items() <= previous.items():
+                return _publication_result(
+                    revisions_path / revision_id, parent_revision_id
+                )
+            handoff = (
+                previous.get("completed_phase_index"),
+                previous.get("source_session_id"),
+            )
+            if handoff not in prefix:
+                break
+            parent_revision_id = revision_id
+        if current_revision_id != parent_revision_id:
             return {
                 "success": False,
                 "reason": "compare_and_swap_conflict",
@@ -337,11 +346,10 @@ def _publish_state(
         _validate_dtypes(state)
         revision_id = _new_revision_id()
         revision_path = revisions_path / revision_id
-        revision_path.mkdir(exist_ok=False)
-        published([revision_path])
+        revision_path.mkdir(parents=True)
         weights_path = revision_path / "weights.pt"
         state_dict = {key: value.detach().cpu().clone() for key, value in state.items()}
-        atomic_save(weights_path, state_dict)
+        atomic_save(weights_path, state_dict, track=False)
 
         architecture = canonical_architecture(backbone_config.architecture)
         manifest = {
@@ -354,12 +362,13 @@ def _publish_state(
             "source_run_id": source_run_id,
             **selection,
         }
-        write_json_atomic(revision_path / "manifest.json", manifest)
+        write_json_atomic(revision_path / "manifest.json", manifest, track=False)
         write_json_atomic(
             repository_path / "latest.json",
             {
                 "revision_id": revision_id,
                 "parent_revision_id": parent_revision_id,
             },
+            track=False,
         )
         return _publication_result(revision_path, parent_revision_id)

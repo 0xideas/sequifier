@@ -12,6 +12,81 @@ from sequifier.io.preprocessing import NORMALIZATION_EPSILON
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.training.criteria import unreduced_criterion
 
+# These objectives determine label availability during batch preparation.
+PREPARED_MASK_OBJECTIVES = {"bert", "next_occurrence", "final_value"}
+
+
+@dataclass(frozen=True)
+class Readouts:
+    """Targets share a denominator when they have the same validity in every part."""
+
+    groups: tuple[tuple[str, ...], ...]
+    static: frozenset[str]
+
+    @classmethod
+    def for_dataset(cls, dataset):
+        parts = getattr(getattr(dataset, "config", None), "parts", {})
+        return cls.for_parts(dataset.interface, parts)
+
+    @classmethod
+    def for_parts(cls, interface, parts):
+        static = frozenset(getattr(interface, "static_target_columns", ()))
+        # A recorded action has a separate reset mask even without a sensor mask.
+        retained = []
+        for part in parts.values():
+            metadata = part.metadata
+            if metadata.raw_mask_column:
+                retained.append(set(metadata.mask_exempt_columns))
+            if actions := getattr(metadata, "arrival_action_columns", ()):
+                retained.append(set(interface.target_columns) - set(actions))
+        temporal = defaultdict(list)
+        for name in interface.target_columns:
+            if name not in static:
+                temporal[tuple(name in columns for columns in retained)].append(name)
+        # Report total positions from the least restricted temporal readout.
+        order = sorted(temporal, key=sum, reverse=True)
+        groups = [tuple(temporal[key]) for key in order]
+        if static:
+            groups.append(tuple(n for n in interface.target_columns if n in static))
+        return cls(tuple(groups), static)
+
+    @property
+    def mixed(self) -> bool:
+        return len(self.groups) > 1
+
+    @cached_property
+    def indices(self):
+        return {name: i for i, group in enumerate(self.groups) for name in group}
+
+    def mask(self, name, valid, metadata, length):
+        if name in self.static:
+            return valid.any(dim=1, keepdim=True)
+        hidden = metadata.get(f"target_observation_mask:{name}")
+        if hidden is not None:
+            valid = valid & ~hidden
+        return valid[:, -length:].bool()
+
+    def counts(self, valid, metadata, length):
+        counts = [
+            self.mask(names[0], valid, metadata, length).sum(dtype=torch.int64)
+            for names in self.groups
+        ]
+        return counts[0] if len(counts) == 1 else torch.stack(counts)
+
+    def has_labels(self, counts: Tensor, weights: dict[str, float]) -> bool:
+        """Only readouts with a positive-weight target contribute to training."""
+        return any(
+            count > 0 and any(weights.get(name, 1.0) > 0 for name in names)
+            for names, count in zip(self.groups, counts.flatten().tolist(), strict=True)
+        )
+
+
+def readouts_for(dataset):
+    plan = getattr(dataset, "readouts", None)
+    if plan is None:
+        plan = dataset.readouts = Readouts.for_dataset(dataset)
+    return plan
+
 
 def _stack(tensors: list[Tensor], dtype: torch.dtype | None = None) -> Tensor:
     # Mixed signed/unsigned columns cannot be promoted by torch.stack. For
@@ -27,7 +102,7 @@ class LossRows:
     """One mask and optional depth accounting shared by all heads in a readout."""
 
     valid: Tensor
-    slot_weights: Tensor | None = None
+    slot_counts: Tensor | None = None
     occupancy: Tensor | None = None
 
     @classmethod
@@ -38,10 +113,10 @@ class LossRows:
             presence.masked_fill(padding, 0), slots.float(), reduction="none"
         )
         occupancy = occupancy.masked_fill(padding, 0).sum() / slots.shape[-1]
-        weights = slots.sum(-1, keepdim=True).clamp_min(1).reciprocal()
+        counts = slots.sum(-1, keepdim=True).clamp_min(1)
         return cls(
             (slots & ~padding).flatten(),
-            weights.expand_as(slots).flatten(),
+            counts.expand_as(slots).flatten(),
             occupancy,
         )
 
@@ -51,10 +126,10 @@ class LossRows:
         return self.valid.nonzero().flatten()
 
     @cached_property
-    def selected_weights(self):
-        if self.slot_weights is None:
+    def selected_counts(self):
+        if self.slot_counts is None:
             return None
-        return self.slot_weights.index_select(0, self.selected)
+        return self.slot_counts.index_select(0, self.selected)
 
 
 class _Gaussian:
@@ -81,7 +156,7 @@ class _Gaussian:
                 if stats is not None and interface.normalize_real_columns
                 else 1.0
             )
-        self.scales = torch.tensor(scales, device=device)
+        self.scales = torch.tensor(scales, device=device, dtype=self.dtype)
         self.factors = torch.tensor(factors, device=device, dtype=self.dtype)[:, None]
 
     def _scales(self, output, network):
@@ -102,7 +177,7 @@ class _Gaussian:
 
     def __call__(self, predictions, labels, output, network):
         # Translation cancels in a density. Subtract first to retain small differences.
-        residual = (labels - predictions.to(self.dtype)) * self.factors
+        residual = (labels - predictions) * self.factors
         scales = self._scales(output, network)
         distribution = RealPredictionDistribution(
             torch.zeros_like(residual), scales[:, None]
@@ -144,7 +219,9 @@ class _LossGroup:
         self.weights = torch.tensor(
             [head.weight for head in heads],
             device=device,
-            dtype=self.gaussian.dtype if self.gaussian else torch.float32,
+            dtype=torch.float64
+            if width is None and device.type != "mps"
+            else torch.float32,
         )
 
     def _categorical(self, predictions, labels, rows):
@@ -154,8 +231,8 @@ class _LossGroup:
         raw = self.criterion(predictions, labels.flatten()).reshape_as(labels)
         if self.class_weights is not None:
             raw = raw * self.class_weights.gather(1, labels)
-        if rows.selected_weights is not None:
-            raw = raw * rows.selected_weights
+        if rows.selected_counts is not None:
+            raw = raw / rows.selected_counts
         return raw
 
     def sums(self, logits, targets, rows: LossRows, output, network):
@@ -175,18 +252,27 @@ class _LossGroup:
             # Keep regression dense. Neither padded NaNs nor out-of-domain values
             # may reach the criterion, even if their eventual weight is zero.
             padding = ~rows.valid
-            predictions = predictions.masked_fill(padding, 0)
-            dtype = self.gaussian.dtype if self.gaussian else torch.float32
+            # Match both operands before subtraction so a small residual at a
+            # large offset survives whenever either operand has double precision.
+            if self.gaussian:
+                dtype = self.gaussian.dtype
+            elif predictions.dtype == torch.float64 or any(
+                value.dtype == torch.float64 for value in values
+            ):
+                dtype = torch.float64
+            else:
+                dtype = torch.float32
+            predictions = predictions.to(dtype).masked_fill(padding, 0)
             labels = _stack(values, dtype).masked_fill(padding, 0)
             if self.gaussian:
                 raw = self.gaussian(predictions, labels, output, network)
             else:
-                raw = self.criterion(predictions.float(), labels)
+                raw = self.criterion(predictions, labels)
             if raw.shape != labels.shape:
                 raise RuntimeError(f"Loss/mask size mismatch for {self.names!r}")
             raw = raw.masked_fill(padding, 0)
-            if rows.slot_weights is not None:
-                raw = raw * rows.slot_weights
+            if rows.slot_counts is not None:
+                raw = raw / rows.slot_counts
         sums = raw.sum(1)
         if rows.occupancy is not None:
             sums = sums + rows.occupancy
@@ -295,13 +381,13 @@ class LossPlan:
     def __init__(self, dataset, device):
         self.device = device
         interface = dataset.interface
-        static = set(getattr(interface, "static_target_columns", ()))
+        groups = readouts_for(dataset)
         depth = getattr(interface, "depth_layouts", None)
         layouts = depth.column_to_layout if depth else {}
         weights = dataset.learning.loss_weights or {}
         readouts = defaultdict(list)
         for name in interface.target_columns:
-            readouts[name in static, layouts.get(name)].append(name)
+            readouts[groups.indices[name], layouts.get(name)].append(name)
         self.readouts = {
             key: _ReadoutLoss(names, dataset, weights, device)
             for key, names in readouts.items()

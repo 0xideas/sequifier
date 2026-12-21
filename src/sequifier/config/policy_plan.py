@@ -8,12 +8,11 @@ from pydantic import (
     PrivateAttr,
     StrictInt,
     field_validator,
-    model_serializer,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from sequifier.config.augmentation import InputAugmentation
+from sequifier.config.augmentation import InputAugmentation, Lookback
 from sequifier.config.identifiers import identifier
 from sequifier.config.naming import ConfigModel
 from sequifier.config.normalization_config import (  # noqa: F401
@@ -102,16 +101,6 @@ class PhaseConfig(PhaseControls):
             config.validate_budget(self.optimizer_step_budget())
         return self
 
-    @model_serializer(mode="wrap")
-    def serialize_phase_settings(self, handler):
-        values = handler(self)
-        if values.get("history_initialization") == "random":
-            values.pop("history_initialization")
-        # Older checkpoint contracts use episode-grouped sampling implicitly.
-        if values.get("sampling_order") == "episode_grouped":
-            values.pop("sampling_order")
-        return values
-
     @field_validator("name")
     @classmethod
     def phase_name(cls, value):
@@ -196,6 +185,15 @@ class PolicyImitationPhaseConfig(BatchedPhaseConfig, OfflinePhaseConfig):
     @property
     def uses_lookback_targets(self) -> bool:
         return any(h.offset == "lookback" for h in self.loss.horizons or [])
+
+    @property
+    def evaluation_lookback(self) -> tuple[Lookback, int] | None:
+        """Pair validation observations and targets at a deterministic lag."""
+        if not self.uses_lookback_targets:
+            return None
+        assert self.augmentation is not None and self.augmentation.lookback is not None
+        spec = self.augmentation.lookback
+        return spec, (spec.min_steps + spec.max_steps) // 2
 
     @model_validator(mode="after")
     def validate_imitation(self):
@@ -316,7 +314,7 @@ class GroupCollection(OnlineCollection):
     image_feature_cache_bytes: int = Field(default=0, ge=0)
 
 
-class EvaluationEpisodesConfig(ConfigModel):
+class EvaluationEpisodesConfig(PolicyEvaluationTriggers):
     parallel: ParallelCollection | None = None
     environment: str | SkipJsonSchema[OnlineEnvironmentConfig]
     seeds: list[int] = Field(min_length=1)
@@ -331,15 +329,6 @@ class EvaluationEpisodesConfig(ConfigModel):
             raise ValueError("evaluation seeds must be in [0, 2**63)")
         return values
 
-
-class OnlineEvaluationMonitor(ConfigModel):
-    metric: Literal[
-        "mean_completed_return", "success_rate", "mean_completed_length", "score_mean"
-    ] = "mean_completed_return"
-    direction: Literal["min", "max"] = "max"
-
-
-class OnlineEvaluationConfig(EvaluationEpisodesConfig, PolicyEvaluationTriggers):
     @model_validator(mode="after")
     def validate_batch_size(self):
         if self.batch_size != 1:
@@ -348,11 +337,31 @@ class OnlineEvaluationConfig(EvaluationEpisodesConfig, PolicyEvaluationTriggers)
             )
         return self
 
+
+OnlineEvaluationMetric = Literal[
+    "mean_completed_return", "success_rate", "mean_completed_length", "score_mean"
+]
+
+
+class OnlineEvaluationMonitor(ConfigModel):
+    metric: OnlineEvaluationMetric = "mean_completed_return"
+    direction: Literal["min", "max"] = "max"
+
+
+class GRPOEvaluationMonitor(OnlineEvaluationMonitor):
+    metric: OnlineEvaluationMetric = "score_mean"
+
+
+class OnlineEvaluationConfig(EvaluationEpisodesConfig):
     monitor: OnlineEvaluationMonitor = Field(default_factory=OnlineEvaluationMonitor)
 
 
+class GRPOEvaluationConfig(EvaluationEpisodesConfig):
+    monitor: GRPOEvaluationMonitor = Field(default_factory=GRPOEvaluationMonitor)
+
+
 CollectionT = TypeVar("CollectionT", bound=OnlineCollection)
-EvaluationT = TypeVar("EvaluationT", bound=OnlineEvaluationConfig)
+EvaluationT = TypeVar("EvaluationT", bound=EvaluationEpisodesConfig)
 
 
 class OnlinePhaseConfig(PhaseConfig, Generic[CollectionT, EvaluationT]):
@@ -456,12 +465,6 @@ class DPOPhaseConfig(BatchedPhaseConfig):
 
     def optimizer_step_budget(self, training_size=None):
         return self.budget.iterations
-
-
-class GRPOEvaluationConfig(OnlineEvaluationConfig):
-    monitor: OnlineEvaluationMonitor = Field(
-        default_factory=lambda: OnlineEvaluationMonitor(metric="score_mean")
-    )
 
 
 class GRPOPhaseConfig(

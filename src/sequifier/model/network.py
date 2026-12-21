@@ -18,7 +18,7 @@ from sequifier.model.decoders import (
     TargetDecoding,
 )
 from sequifier.model.dtypes import cast_floating_to_module_dtype
-from sequifier.model.generation import HISTORY_MEMORY, held_seed_values
+from sequifier.model.generation import HISTORY_MEMORY, feedback_value, held_seed_values
 from sequifier.model.horizontal import HorizontalLayout, group_state, predict_groups
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.model.tracing import (
@@ -98,6 +98,7 @@ class ModelInterfaceModule(nn.Module):
         input_columns: tuple[str, ...] = (),
         input_n_classes: dict[str, int] | None = None,
         generation_inputs: Mapping[str, str] | None = None,
+        prediction_links: Mapping[str, str] | None = None,
         image_views: tuple[str, ...] = (),
         horizontal: HorizontalLayout | None = None,
     ) -> None:
@@ -112,6 +113,7 @@ class ModelInterfaceModule(nn.Module):
         self.decoder = decoder
         self.prediction_scales: PredictionScales | None = None
         self.depth_layouts = depth_layouts
+        self.prediction_links = prediction_links or {}
         behaviors = generation_inputs or {}
         self.held_inputs = tuple(
             name for name, mode in behaviors.items() if mode == "hold_last"
@@ -620,11 +622,15 @@ class ComposableTransformerNetwork(nn.Module):
         *,
         interface_name: str | None = None,
         trace: TraceContext | None = None,
+        preserve_groups: bool = False,
     ) -> Tensor:
         route = self.resolve_interface(interface_name)
         hidden, valid, prefix = self._history_inputs(route, features, metadata, trace)
         hidden = self._encode_tokens(route, hidden, valid, prefix, trace)
         if route.horizontal:
+            if preserve_groups:
+                # Exclude the placeholder tokens for the next action prefix.
+                return hidden[:, : hidden.size(1) - route.tail]
             return hidden[:, route.group_count - 1 :: route.group_count]
         return hidden
 
@@ -712,7 +718,9 @@ class ComposableTransformerNetwork(nn.Module):
                 generated = (
                     generation.decoder_ids[name][value.argmax(dim=-1)]
                     if name in generation.decoder_ids
-                    else value.squeeze(-1)
+                    else feedback_value(
+                        value.squeeze(-1), route.prediction_links.get(name)
+                    )
                 )
                 next_values[name] = generated
             for name, generated in next_values.items():

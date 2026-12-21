@@ -6,16 +6,24 @@ from collections.abc import Collection, Mapping
 from functools import cached_property
 from typing import Any, Literal, Optional
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from sequifier.config.column_names import validate_column_names
 from sequifier.config.components import (
     BackboneComponentConfig,
+    BranchDecodingConfig,
     CategoricalHashingConfig,
     DecoderComponentConfig,
     FeatureLayoutRegistryModel,
     ImageEncoderConfig,
     IngestionComponentConfig,
+    JointTargetsConfig,
     horizontal_length,
 )
 from sequifier.config.identifiers import identifier as _identifier
@@ -36,6 +44,7 @@ from sequifier.special_tokens import SPECIAL_TOKEN_NAMES
 from sequifier.typechecking import beartype
 
 GenerationInput = Literal["prediction", "hold_last", "observed_history"]
+PredictionLink = Literal["log", "logit", "signed_logit"]
 
 
 def validate_generation_inputs(
@@ -148,15 +157,18 @@ class ModelInterfaceSpecModel(ConfigModel):
             )
 
     @property
+    def decoder_branches(
+        self,
+    ) -> Mapping[str, BranchDecodingConfig | JointTargetsConfig]:
+        if self.decoder.type == "composite":
+            return self.decoder.branches
+        return {"default": self.decoder}
+
+    @property
     def static_target_columns(self) -> list[str]:
-        branches = (
-            self.decoder.branches.values()
-            if self.decoder.type == "composite"
-            else (self.decoder,)
-        )
         return [
             name
-            for branch in branches
+            for branch in self.decoder_branches.values()
             if branch.type == "static_readout"
             for name in (branch.target_columns or self.target_columns)
         ]
@@ -266,12 +278,7 @@ class ModelInterfaceSpecModel(ConfigModel):
                         f"feature_layout {layout_name!r} references unknown "
                         f"columns outside input_columns: {brief(sorted(missing))}"
                     )
-        branches = (
-            self.decoder.branches.items()
-            if self.decoder.type == "composite"
-            else (("default", self.decoder),)
-        )
-        for branch_name, branch in branches:
+        for branch_name, branch in self.decoder_branches.items():
             if branch.type != "autoregressive_transformer":
                 continue
             nonfinal_hashed_targets = [
@@ -312,6 +319,8 @@ class ResolvedInterfaceStorage(RawInputMetadata):
     tensor_payload_version: int = Field(strict=True)
     split_names: list[str] = Field(default_factory=list)
     split_paths: list[str] = Field(default_factory=list)
+    mask_exempt_columns: list[str] = Field(default_factory=list)
+    arrival_action_columns: list[str] = Field(default_factory=list)
     prediction_aligned_splits: list[int] = Field(default_factory=list)
     prediction_alignment_steps: int = 1
     window_lengths: Optional[list[int]] = None
@@ -319,6 +328,16 @@ class ResolvedInterfaceStorage(RawInputMetadata):
     target_offset: Optional[int] = None
     static_features_path: str | None = None
     storage_layout: StoredWindowLayout
+
+    @model_serializer(mode="wrap")
+    def serialize_storage(self, handler):
+        # Keep resume settings unchanged for datasets without recorded feedback.
+        values = handler(self)
+        if not self.mask_exempt_columns:
+            values.pop("mask_exempt_columns", None)
+        if not self.arrival_action_columns:
+            values.pop("arrival_action_columns", None)
+        return values
 
     def validate_view(self, view: ModelWindowView) -> None:
         layout = self.storage_layout
@@ -330,6 +349,12 @@ class ResolvedInterfaceStorage(RawInputMetadata):
         else:
             resolve_window_view(layout, view)
 
+    def portable(self, project):
+        from sequifier.planning.settings import portable_settings
+
+        paths = self.model_dump(include={"split_paths", "static_features_path"})
+        return self.model_copy(update=portable_settings(paths, project))
+
     @classmethod
     def from_metadata(
         cls, metadata: DatasetMetadata, layout: StoredWindowLayout | None = None
@@ -340,6 +365,7 @@ class ResolvedInterfaceStorage(RawInputMetadata):
 
 
 class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
+    prediction_links: dict[str, PredictionLink] = Field(default_factory=dict)
     column_data_types: dict[str, str] = Field(...)
     n_classes: dict[str, int] = Field(...)
     id_maps: dict[str, dict[str | int, int]] = Field(...)
@@ -437,7 +463,17 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
             "max_target_offset": layout.max_target_offset,
         }
         if raw:
-            values.update(storage.raw_input_contract(self.feature_selection.columns))
+            columns = self.feature_selection.columns
+            values.update(storage.raw_input_contract(columns))
+            for role in ("mask_exempt_columns", "arrival_action_columns"):
+                values[role] = [c for c in getattr(storage, role) if c in columns]
+            if self.policy is not None and not values["arrival_action_columns"]:
+                # A policy may be attached after fitting. A same-named observation
+                # still requires a separate column for the recorded action.
+                observations = set(self.input_columns) - self.policy.feedback.keys()
+                values["arrival_action_columns"] = sorted(
+                    (self.policy.actions.keys() & set(columns)) - observations
+                )
             values["image_sources"] = {
                 name: source.compatibility_signature()
                 for name, source in self.image_sources.items()
@@ -457,6 +493,11 @@ class ResolvedModelInterface(ModelInterfaceSpecModel, FeatureMetadata):
 
     @model_validator(mode="after")
     def validate_prediction_targets(self):
+        for name in self.prediction_links:
+            if self.target_column_types.get(name) != "real":
+                raise ValueError(
+                    f"{name}: prediction links require a real model target"
+                )
         for name in self.prediction_distributions:
             if (
                 name not in self.target_columns

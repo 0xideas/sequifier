@@ -2,9 +2,7 @@
 
 Training publishes the selected PT at `run.outputs.model_path`. If best and last come from different updates, the other PT sits beside it with a `-best` or `-last` suffix. Configured ONNX graphs follow the same selection rule in the sibling `<model-stem>.exports` directory. Changing only `run.export` and running the original training config again refreshes the graphs without further training.
 
-
-For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
-IQL and online PPO through the same commands, see [policy learning](../policy-learning.md).
+For imitation learning, IQL, DPO, PPO and GRPO, see [policy learning](../policy-learning.md) or run `sequifier docs policy`.
 
 `sequifier train` trains one shared transformer backbone through one or more
 named model interfaces. An interface is an ingestion module, its generated
@@ -13,6 +11,17 @@ adapter, and a decoder. Phases own batching, learning, trainability and lifecycl
 ```console
 sequifier train configs/train.yaml
 ```
+
+Run `sequifier plan train` to check the default config and prepared inputs.
+For example, preview a one-epoch experiment with the generated `fit` phase.
+
+```bash
+sequifier plan train --model-name pilot --phases '{fit: {budget: {epochs: 1}}}'
+```
+
+Remove `plan` to execute. The YAML mapping updates the named phase and
+preserves its other fields. A list such as `--plan '[fit]'` replaces the
+entire phase order. Choose distinct output paths if the config sets them explicitly.
 
 ## Training precision
 
@@ -23,6 +32,13 @@ phases. See [autocast and matrix precision](../training/resource-controls.md#aut
 
 This example trains a causal model for one epoch on a preprocessed categorical
 column named `event`. The metadata file supplies its vocabulary and split paths.
+For this example, preprocess `data/events.csv` with `categorical_columns: [event]`
+and a `train` split of width at least 129 for 128 inputs and one future item.
+The `sequifier make` example uses a different column (`value`) and width (49).
+
+This first example is a complete training config. Later blocks that show only
+selected fields illustrate edits to a larger config. Keep its `run`, model,
+datasets, phase sources, budgets and losses when applying those edits.
 
 ```yaml
 run:
@@ -75,8 +91,9 @@ plan:
 - train_events
 ```
 
-All configurations use `model.interfaces`, `datasets`, dataset `sources`,
-`policy_bindings` where applicable, and `phases`. A unique interface can be inferred. Every phase names its input views. See the [naming reference](naming.md).
+Define a model or load one with `initialize_from`. Dataset-backed phases
+refer to `dataset.view` in `sources`. An unambiguous interface can be inferred.
+Online policy phases use `collection.environment` instead. See the [naming reference](naming.md).
 
 To condition every model window on features from a separate per-sequence
 table, preprocess with `static_data_path` and configure the interface:
@@ -120,6 +137,12 @@ decoding. Include one extra token in the backbone's `max_context_length`,
 even when using [horizontal groups](#horizontal-feature-groups).
 
 ## Canonical configuration
+
+This CUDA example needs two prepared datasets with matching feature meanings,
+split names and storage formats. Prepare the increment with
+`metadata_config_path: data/events/metadata.json` to reuse the original transforms.
+The two parts share one interface. The `increment_train` view restricts a phase
+to the new part, while `train` and `validation` include both.
 
 ```yaml
 model:
@@ -327,6 +350,20 @@ at its own input position. Training computes loss over all valid decoded
 positions, regardless of `prediction_length`. Forward prediction phases
 require causal attention to keep future inputs out of these predictions.
 
+BERT predicts the item at the same position as its input. It defaults to
+`model.execution.target_offset: 0` and rejects any other value. The masking
+budget is `floor(valid_positions * masking_probability)` per example. Sequifier
+compares each fraction `k / valid_positions` with the configured probability,
+so a probability of `1 / context_length` masks exactly one position in a full
+context. A full context must allow at least one masked position. Shorter
+examples can still have a zero budget. If `replacement_distribution.random`
+is positive, each categorical input needs at least one non-special token
+after vocabulary fitting.
+
+Each supervised phase must score at least one valid training label for a
+positive-weight target across all batches and ranks. Sequifier records this
+in checkpoints so the requirement applies across interruptions and resumes.
+
 The policy objective requires `target_offset: 1`. A stored window gathers the
 action from the next row. An episode-based learner receives that same action
 already paired with its decision history.
@@ -345,6 +382,8 @@ learning:
 
 The trigger column must be a categorical target in every dataset used by that
 phase, and its values must exist in that dataset's preprocessing metadata.
+For integer labels, use the original numbers in `target_values` even though
+the keys in the metadata JSON are strings.
 For a depth column, a match in any occupied slot selects the whole item.
 Different phases may use different triggers. Only training and evaluation
 use these settings.
@@ -380,11 +419,14 @@ Static conditioning uses its own prefix.
 With causal next-item training, the last token of item `t` predicts the event
 at `t+1`. The recorded event at `t+1` then conditions both coordinate
 predictions. The recorded coordinates condition the value prediction.
+If noise or lookback changes one of these inputs, training uses the original
+target values to condition later groups at every prediction position.
 Generation feeds back the model's earlier predictions in the same order and
 advances the window after the full item. Each temporal target uses its input
 group. An input without a prediction before a later target group needs a
-`generation_inputs` behavior. Keep the targets of each `joint_targets` or
-`autoregressive_transformer` decoder branch together in one group.
+`generation_inputs` behavior. Keep the targets of each `joint_targets`,
+`autoregressive_transformer` or `depth_layout` decoder branch together in one
+group. A depth branch predicts one shared occupancy mask for all its targets.
 
 Preprocessing, `context_length`, `target_offset`, decoder `support_length`,
 `prediction_length`, and generation steps all count items. Loss weights
@@ -422,9 +464,8 @@ next input, each forecast origin gets a separate masked history.
 The policy equivalent orders action feedback before the next observation,
 for example `[[previous_move], [previous_size], [observation]]`. Bind the first
 two columns to the corresponding actions in the policy feedback mapping.
-Choose both fields before advancing the environment once. The critic reads
-the last complete history item. Any prefix needed before the decision must
-be available from executed actions.
+Choose both fields before advancing the environment once. Any prefix needed
+before the decision must be available from executed actions.
 
 For a policy that predicts a plan jointly, observations can supply **all** the
 input groups. This example uses a backbone of width 128, at least three history
@@ -464,6 +505,11 @@ matters. RoPE operates inside attention. Static conditioning prefixes require
 at least one backbone layer. A `joint_targets` decoder can prepend its own
 learned vectors to the cross-attention memory with `memory_prefix_tokens`
 (default zero). They do not occupy history positions.
+
+With backbone attention, PPO and IQL critics read the last token of the complete
+history. With zero backbone layers, they read every group from the start of
+the actor's support window through the current observation. In this example
+that includes three camera frames and three pairs of coordinates.
 
 To share the same linear projection across `passthrough` groups, set
 `shared_encoder` to the same name on each group. Use matching input widths
@@ -505,15 +551,21 @@ augmentation:
 
 Each training minibatch draws one integer lag uniformly from the inclusive
 range. The same lag applies to every mapped column, image and frame mask.
+In distributed training, each rank draws its own lag and noise from a
+reproducible stream that resumes with the checkpoint.
 Use real temporal columns in the same units and image views of matching shape.
+When real columns use different normalization statistics, lookback converts
+the source value to its original units and applies the destination's normalization.
 Supervised batches read within each input window. Imitation batches can read
 back to the first decision of the episode even with a one-row context.
 Earlier requests repeat the first available observation.
 
 After lookback, each selected scalar gets independent uniform noise in
 `[-a, a]`, where `a = amplitude * decay ** completed_optimizer_steps`.
-The default decay is 1. Padding and BERT prediction positions keep their
-prepared values. Validation and inference do not sample either transform.
+The default decay is 1. Lookback skips hidden observations, padding and BERT
+prediction positions as both sources and destinations. Noise skips those
+positions too. Recorded action feedback remains available when observations
+are hidden. Validation and inference do not sample either transform.
 For action labels that follow the same lag, see
 [policy horizons](../policy-learning.md).
 
@@ -547,7 +599,7 @@ choose how each column or temporal image view participates.
 | Behavior | Input available during generation |
 | --- | --- |
 | `prediction` (default) | Append the preceding prediction. The input must also be a target. Real feedback retains gradients across steps. Categorical feedback uses the most likely class mapped to its input vocabulary ID. |
-| `hold_last` | Append the last observed value on every step. For an image view, use the last seed item containing frames and carry its frame-slot mask with it. A view with no observed frames stays masked. |
+| `hold_last` | Append the last available value of each input on every step. Skip hidden measurements and padding. Recorded actions remain available on hidden rows. For an image view, carry the last observed frames and their frame-slot mask. An input with no observations stays masked. |
 | `observed_history` | Encode the selected seed observations together once. Their ordered, padding-masked tokens are added to the rolling input representation before the backbone at every step. |
 
 For example, a PushT interface can forecast chronological actions from episode
@@ -610,13 +662,32 @@ sum divided by the number of valid positions. The criterion also works with
 hashed target heads, which divide the target loss weight among their heads;
 class weights remain unsupported for hashed targets.
 
+For `PoissonNLLLoss`, use nonnegative counts stored as unnormalized real
+values. The model predicts log rates. The persistence baseline uses the
+previous count as its rate and applies a floor of `1e-8` before taking the
+logarithm so that a previous count of zero gives a finite score.
+
+When a prediction becomes an input, Sequifier converts it to the units of
+the training label. It exponentiates log rates from `PoissonNLLLoss` and
+applies the sigmoid function to `BCEWithLogitsLoss` logits. For
+`SoftMarginLoss`, use unnormalized real labels of `-1` and `+1`. Feedback
+uses the expected signed label, `tanh(score / 2)`. These conversions apply
+across time steps and within a prediction when later fields depend on
+earlier ones. Losses receive the original scores.
+
+The model stores this conversion for each target, so
+positive-weight losses on the same head must agree on its output units
+across datasets and phases. A real policy action requires a head that
+directly predicts values in target units.
+
 Every part of a dataset must resolve to the same schema, categorical semantics,
 normalization contract, per-split window widths, alignment settings, and
 file/folder storage form. Training validates the model view against each
-selected training or evaluation split width. A source
-named `events` iterates all parts in declaration order; `events.increment`
-iterates only that part. Only parts selected by `evaluation.sources` require a
-validation split.
+selected training or evaluation split width. A source selects a view using
+`dataset.view`, such as `events.train`. A prepared dataset's split views
+include all parts in declaration order by default. To select a subset,
+declare a view with `split` and `parts`. Only parts selected by
+`evaluation.sources` require a validation split.
 
 ### Categorical multi-hash embeddings and targets
 
@@ -698,15 +769,26 @@ In an `autoregressive_transformer` decoder branch, a hashed target must be the
 last target in that branch's `target_columns` order. Earlier targets use a
 full-size feedback embedding inside the decoder.
 
-Folder dataset parts accept `file_order: shuffled` (the default) or
-`file_order: name`. For curriculum training, these respectively reshuffle file
-blocks each epoch or keep them in lexicographic path order; curriculum order is
-local to each file. Without curriculum training, eager `shuffled` loading keeps
-the ordinary global sample shuffle. The setting has no effect on single-file
-parts.
-Set `curriculum.column` on the phase to visit lower values first within
-each physical training file. Equal-valued samples are reshuffled each epoch.
-Validation retains its usual order.
+Set `curriculum.column` on the phase to visit lower values first within each
+training file. Sequifier reshuffles equal-valued samples each epoch by
+default. With [proportional mixing](#proportional-source-mixing), it
+reshuffles each view when that view starts a new pass. The same timing
+applies to file and chunk shuffling. For folders, `file_order: shuffled`
+(the default) reshuffles file blocks and `file_order: name` sorts files by
+lexicographic path. Without a curriculum, eager `shuffled` loading keeps the
+ordinary global sample shuffle.
+
+Indexed datasets use chunks of up to 256 stored windows in index order,
+even when all rows come from one file. Each rank receives its chunks before
+ordering them. `file_order: name` preserves their index order and
+`file_order: shuffled` reshuffles them. Curriculum sorting applies
+to the samples expanded from each chunk, so values can decrease at a chunk
+boundary. Validation retains its usual order.
+
+Without a curriculum, `file_order` controls the order before workers divide
+the samples. With multiple loader workers, batches from different files or
+chunks can interleave. For strict file or chunk order, use `file_order: name`
+and set `run.execution.supervised.data_loading.num_workers` to 0 or 1.
 
 ```yaml
 run:
@@ -761,10 +843,13 @@ plan:
 - train
 ```
 
-Each target’s `losses.<target>.weight` scales each target's contribution to the training and reported
-aggregate loss. A weight of `0.0` disables that target's backward-loss
-component while retaining its output and per-target accounting. At least one
-target in each dataset must have a positive weight.
+Each target's `losses.<target>.weight` scales its contribution to training and
+reported loss. A weight of `0.0` excludes a target from backpropagation and
+aggregate metrics even if its raw loss is nonfinite. Sequifier retains the
+target's output and unweighted loss sums for per-target accounting. At least one
+target in each dataset must have a positive weight. Each evaluation source
+must supply at least one valid label for every positive-weight target across
+all batches and ranks. Individual batches and ranks may lack labels.
 
 ## Optimizer plans
 
@@ -816,7 +901,9 @@ parameter is assigned once. Group IDs are available to integration directives.
 
 The plan also supports different settings for one optimizer, for example two
 AdamW groups with different weight decay. The named optimizer must be available
-in Sequifier's optimizer registry. Muon availability depends on the installed
+in Sequifier's optimizer registry. Sequifier rejects `LBFGS` in both single
+and grouped configurations because its updates require a closure.
+Muon availability depends on the installed
 PyTorch version. The configured scheduler applies to every group; training
 metrics report the first group's learning rate. With `OneCycleLR`, each group's
 `learning_rate` is its peak rate. Omit `scheduler.max_lr` in plan mode;
@@ -843,7 +930,7 @@ Evaluation owns `before_phase` and `batch_size`. Supervised phases also accept
 `evaluation.interval_batches` for diagnostic evaluation. For supervised
 phases, an omitted or null evaluation `batch_size` inherits the phase training
 batch size. An explicit positive value overrides it. Model selection
-uses `model_selection.handoff: best | last`; stopping uses
+uses `model_selection.handoff: best | last` (default `last`); stopping uses
 `stopping: {patience: N, min_delta: 0, on_trigger: end_phase | end_plan}`.
 Patience counts scheduled finite observations. In supervised training, initial
 and batch evaluations are diagnostic. They do not select best weights or
@@ -861,28 +948,44 @@ different evaluation-mask seeds and therefore start separate histories. Set
 Policy phases use the same scope settings with their own
 [evaluation compatibility rules](../policy-learning.md#authoring-and-optimization).
 Best handoff, stopping and plateau
-scheduling require an evaluation monitor. See [ownership](ownership.md#phase-settings).
+scheduling require an evaluation monitor. One supervised evaluation source
+automatically monitors its loss with direction `min`. With multiple sources,
+select one explicitly, for example
+`monitor: {source: events.validation, metric: loss, direction: min}`. See [ownership](ownership.md#phase-settings).
 
 For BERT validation, set `phases.<name>.learning.objective.evaluation_mask_seed`
 to an integer from 0 through 4294967295 to choose an independent masking seed.
 The default mask seed is `0`. Use `run` to derive
 the masks from the phase seed, including when `run.reproducibility.seed` is
-`random`. Each validation batch adds offsets for its phase, epoch, and batch
-index. BERT evaluation recomputes its previous-input baseline from the corrupted inputs on the same selected positions. Training masks use the training random stream.
+`random`. Rank zero uses the configured seed. Other ranks derive their own
+seeds from it. Each validation batch adds offsets for its phase, epoch, and
+batch index. BERT evaluation recomputes its previous-input baseline from the
+corrupted inputs on the same selected positions. Training masks use the
+checkpointed training random stream, with independent draws per rank.
+
+When a BERT decoder includes `mask`, validation excludes that class before
+choosing the prediction for accuracy and predicted class shares, just as
+forecasting does. Training and validation loss use the full decoder vocabulary.
 
 Frozen normalization is an interface input contract or inherited artifact fact.
 To extend a completed run, append uniquely named phases to `plan` in the
 original config. Keep the completed phases unchanged and retain the final
-checkpoint. The new phase receives the preceding phase's selected model.
+checkpoint. Appended phases can use new views of an existing dataset as long
+as the completed phases keep their original inputs. The new phase receives
+the preceding phase's selected model.
 If the completed phase used an epoch-based OneCycleLR schedule, use
 `optimizer_state: reset` for the first appended phase. To share a single cycle
 across phases, declare the full continuation chain before starting training.
 Use a new name to repeat a phase's settings. To train independently, choose
 a new model name and set `initialize_from` to a portable PT or checkpoint.
+If you also declare the model, preserve the order of branches, groups and
+feature layout axes and columns. That order determines which inputs the
+saved weights act on.
 
 When the finished model already exists, an ordinary rerun of the same training
-request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to purge
-the outputs owned by that config and start training again. Use
+request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to replace
+the finished run and start training again. Retained checkpoint history and
+shared backbone revisions survive replacement. Use
 `sequifier plan train CONFIG_PATH --replace` to preview those steps.
 
 An unfinished run resumes the latest compatible checkpoint by default.
@@ -937,8 +1040,11 @@ interpret the Gaussian scale in latent units. Observation and feedback
 normalization are independent of this setting.
 
 Categorical actions declare `values` and cannot configure real scales or bounds.
-`GaussianNLLLoss` uses the model's Gaussian distribution and its scale; policy
-bounds, point masses and activity conditions apply only to policy likelihoods.
+`GaussianNLLLoss` uses the model's unbounded Gaussian distribution. Supervised
+and policy training keep learned scales within their configured bounds after
+each update so a later gradient can move them back into the interval. Policy
+action bounds and activity conditions govern recorded and executed commands.
+Policy likelihoods also account for any declared point masses.
 
 When initializing from an artifact, a full `model` declaration may add prediction
 distribution entries. The architecture and existing distribution declarations
@@ -950,10 +1056,25 @@ Each phase owns `batch_size` (32 by default), `accumulation_batches` (1), and
 `optimization.<role>`. Supervised phases have the single role `model`, meaning
 the trainable model parameters. Imitation learning, DPO and GRPO have `actor`; PPO also
 has `value`; IQL has `actor`, `value`, and `critic`. Unknown roles fail validation.
-Omitted roles use Adam, learning rate 0.0003 and gradient clip 1.0. Set
-`gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
+Omitted roles use Adam with learning rate 0.0003. Supervised training leaves
+gradients unclipped by default. Policy roles default to `gradient_clip_norm: 1.0`.
+Set `gradient_clip_norm: null` to disable clipping. Optimizer plans take their rates from
 their groups. Supervised roles default to StepLR (`step_size: 1`, `gamma: 0.99`);
 policy roles default to ConstantLR (`factor: 1`, `total_iters: 1`).
+
+With trainable `float16` parameters, the default epsilon rounds to zero in
+unfused Adam, AdamW and Adagrad, and in Adamax, AdamP, NAdam, RMSprop and AdEMAMix.
+Even an embedding row with a zero gradient can then become NaN. Sequifier
+checks the epsilon at the precision used for the denominator. A positive
+initial accumulator in Adagrad can also prevent division by zero. Set
+`optimizer.arguments.eps` to a representable positive value such as `1e-4`
+for each affected optimizer, or keep those parameters in `float32`.
+Using FP16 autocast alone leaves FP32 parameters unaffected.
+
+Supervised training stops before an unscaled update if an active gradient
+is nonfinite. With automatic loss scaling, an overflow skips the update
+and reduces the scale. Sequifier checks the model weights for finite values
+before retaining a best model or writing a checkpoint or final model.
 
 ```yaml
 phases:
@@ -984,17 +1105,26 @@ plan:
 - supervised
 ```
 
-`optimizer_state: reset | continue` describes the transition **into** this phase;
-its default is `reset`. Reset creates new optimizer, scheduler and scaler state.
-Continue preserves these states from the immediately preceding phase and requires
-that phase's `model_selection.handoff: last`, identical algorithm, role configurations, parameter
-ownership and freeze selections. The first phase cannot continue. Supervised
-continuation requires the same dataset ownership; policy continuation requires
-the same interface. A transition between algorithms must reset the optimizer.
-Policy OneCycleLR continuation is
-also rejected. Native checkpoints restore the active lifecycle in either mode. Supervised
-`model_selection.handoff: best` requires an evaluation monitor and selects the preceding phase’s
-best weights before starting the next phase; its monitor state is phase-local.
+`optimizer_state` controls the transition **into** each phase. The default,
+`reset`, creates new optimizer, scheduler and scaler state. Use `continue` to
+preserve these states from the preceding phase. That phase must use
+`model_selection.handoff: last`. Both phases must use the same algorithm,
+role configurations and parameter ownership. The first phase cannot continue.
+
+Supervised continuation requires the same training datasets. Each dataset may
+keep its freeze selections or unfreeze parameters, including in an appended
+phase. Previously trained parameters keep their optimizer state. Newly trainable
+parameters start with fresh state at the current learning rate. Use `reset` to
+freeze additional parameters. Policy continuation requires the same interface
+and freeze selections and does not support OneCycleLR.
+
+Native checkpoints restore training state in either mode. For supervised phases,
+`model_selection.handoff: best` requires an evaluation monitor. With the default
+`model_selection.scope: compatible_phases`, the best weights carry over across
+consecutive [compatible phases](#canonical-training-settings), even when the
+optimizer resets.
+Use `model_selection.scope: phase` to consider only the current phase's weights.
+Stopping patience resets at each phase boundary.
 
 Supervised `scheduler_step_on: epoch` advances once after a completed phase epoch;
 ReduceLROnPlateau receives the configured evaluation monitor at that boundary
@@ -1008,15 +1138,15 @@ For epoch OneCycleLR, the resolved `total_steps` is the phase's epoch count, or
 the sum of epochs in its contiguous continuation chain. An explicit value must
 match. For batch OneCycleLR, an explicit `total_steps` is used as configured
 without checking it against the number of optimizer updates. If omitted, preflight
-derives the value by counting loader batches using the same sequential/interleaved
-source scheduler, phase seeds and accumulation rules as training, including partial
-updates flushed at dataset boundaries, epoch ends, and batch-count snapshots.
+derives the value using the same source schedule, phase seeds and accumulation
+rules as training, including proportional quotas and partial updates flushed
+at dataset boundaries and epoch ends.
 The derived budget sums over a contiguous continuation chain. Every phase in the
 chain must resolve to the same `total_steps`. Resuming supervised training also
 requires the same effective budget. Counting batches preserves the loader's
 sample order and RNG state. Early stopping and explicitly skipped updates may consume fewer steps. If an
-explicit budget is shorter than the updates performed, the scheduler stops
-advancing after its configured number of steps.
+explicit budget is shorter than the updates performed, subsequent updates use
+the final scheduled learning rate and momentum.
 Policy OneCycleLR derives the maximum optimizer-update budget below. An explicit
 `total_steps` must match it:
 
@@ -1041,11 +1171,86 @@ durable model execution facts have separate owners; see [ownership](ownership.md
 
 ## Training plans
 
-A sequential phase exhausts each source in listed order and permits repeated
-entries. An interleaved phase requires unique `dataset.view` references and
-uses `round_robin` or `weighted_random`. Each selection consumes at most
-`batches_per_selection`. Every source is exhausted once per phase epoch.
-Source `selection_weight` values affect order and burst frequency, not the amount of data consumed.
+A supervised phase defaults to `mode: sequential`. It reads each listed
+source to exhaustion in order, allowing repeated entries. With
+`mode: interleaved`, list each `dataset.view` once. Each selection takes
+up to that source's `batches_per_selection`, which defaults to the phase's
+`accumulation_batches`.
+
+| Interleaved selection | How sources are mixed | End of epoch |
+| --- | --- | --- |
+| `round_robin` (default) | Take turns in list order, skipping exhausted sources | One full pass per view |
+| `weighted_random` | Draw among remaining sources using `selection_weight` (default 1) | One full pass per view |
+| `proportional` | Spread each view's share of batches across the epoch | Exactly `budget.batches_per_epoch` batches |
+
+### Proportional source mixing
+
+Use `selection: proportional` to control how much training data comes from
+each view. This phase takes **700 batches from events and 300 from telemetry**
+in each completed epoch. It assumes a categorical `event` target for
+`events` and a real `value` target for `telemetry`.
+
+```yaml
+phases:
+  mixed:
+    algorithm: supervised
+    mode: interleaved
+    selection: proportional
+    budget: {epochs: 3, batches_per_epoch: 1000}
+    sources:
+      - {source: events.train, selection_weight: 70}
+      - {source: telemetry.train, selection_weight: 30}
+    learning:
+      datasets:
+        events:
+          losses:
+            event: {criterion: CrossEntropyLoss}
+        telemetry:
+          losses:
+            value: {criterion: MSELoss}
+plan: [mixed]
+```
+
+Only proportional selection accepts `budget.batches_per_epoch`. Set it to
+a positive integer and give every training view a finite, positive
+`selection_weight`. Weights are relative. The same mix works with 7 and 3,
+or 0.7 and 0.3. Add as many views as needed. For example, weights 5, 3 and
+2 give 500, 300 and 200 batches at the same epoch size.
+
+Each view continues from its previous position across epochs. If the example
+views contain 900 and 100 batches, the first epoch reads 700 batches of
+`events.train` and makes three passes through `telemetry.train`. The next
+epoch finishes the remaining 200 event batches before taking 500 from the
+next pass. Each pass visits all parts of the view in order. A new phase
+starts each view from the beginning.
+
+Sequifier assigns whole microbatches to each view in proportion to its weight.
+It carries fractional rounding across epochs, breaking ties in source order.
+Three equally weighted views sharing ten batches get `4/3/3`, then `3/4/3`,
+then `3/3/4`. A small share can round to zero for an epoch. The scheduler
+spreads selections deterministically through the epoch and shortens the last
+selection for each view to fit its quota. Changing `batches_per_selection`
+preserves these totals.
+
+The training preview shows the next epoch's quotas and the totals for the
+full phase. At phase startup, Sequifier reports how many batches each
+view will contribute from repeat passes and warns if a view receives no
+batches across the phase. The epoch log records actual counts by view.
+
+Even a short final batch counts once. The shares of examples, valid tokens
+and optimizer updates can therefore differ from the batch shares. Source
+weights leave loss scaling and evaluation unchanged. Evaluation reads each
+selected view in full. Exact resume requires the same source order, weights
+and epoch size.
+
+### Dataset interfaces and gradient accumulation
+
+Every batch uses its dataset's interface, losses and trainability settings.
+For separate ingestion modules and decoders on a shared backbone, set
+`datasets.<name>.model_interface` to a different entry under
+`model.interfaces` for each dataset. Compatible datasets can share a named
+interface and its weights. All parts and views of a dataset use the same
+interface.
 
 Supervised gradient accumulation pools the valid positions for temporal targets
 and the eligible windows for static targets across all microbatches and ranks.
@@ -1058,6 +1263,8 @@ replays the entire unfinished group from the last saved optimizer boundary.
 Dataset-specific frozen gradients are removed before
 the optimizer step, preventing momentum and weight decay from changing frozen
 parameters.
+
+### Evaluation and checkpoints
 
 With several evaluation sources, configure an explicit monitor when
 validation-based saving or early stopping is enabled:
@@ -1086,7 +1293,8 @@ checkpoints:
 Supervised phases use epochs and batches. Policy phases use committed
 iterations. Imitation can also use epochs. For `keep` in imitation, choose
 one of epochs or iterations. Positions start at one in each phase. A retained
-batch must end an optimizer update. A rolling batch or minute interval waits
+batch must end an optimizer update. This includes the last batch of a partial
+accumulation group before a dataset change. A rolling batch or minute interval waits
 for a safe boundary without changing gradient accumulation. Every retained save
 also advances the rolling checkpoint.
 
@@ -1100,7 +1308,7 @@ leave the last scheduled save or handoff in place when training finishes.
 
 An entry file may declare complementary fragments with
 `additional_config_paths`. Relative paths resolve against the entry file's
-`project_root`. Fragments can contribute disjoint children under containers
+`run.project_root`. Fragments can contribute disjoint children under containers
 such as `run`, `model.interfaces`, and
 `datasets`; duplicate fields are rejected. CLI overrides are
 applied after composition and before metadata resolution.
@@ -1109,9 +1317,11 @@ Fragments use the same named paths as the entry file. Components use only
 `{name, arguments}`; constructor arguments must be nested under `arguments`.
 Initialization methods use mappings such as `{method: zeros}`.
 
-The training command accepts `--model-name`, `--seed`, and `--skip-metadata` as
-configuration overrides. Dataset paths, columns, metadata paths, and device
-selection must use their canonical YAML locations.
+Training accepts `--model-name` and `--seed` as scalar overrides and
+`--run`, `--plan`, and `--phases` as YAML overrides. Both `train` and
+`plan train` resolve prepared metadata from the configured sources.
+Python callers can supply inline metadata to `load_train_config` with
+`skip_metadata=True`.
 
 ## Artifacts
 
@@ -1120,7 +1330,9 @@ checkpoint envelopes, reports, logging and collection schemas across algorithms.
 
 Every run publishes one canonical PT for the final phase’s selected weights.
 It supports both ordinary inference and embeddings. If the run publishes a
-backbone revision, that revision uses the same weights.
+backbone revision, that revision uses the same weights. See
+[reusing a backbone](../supervised-policy-learning.md#reuse-a-backbone-with-new-inputs-and-targets)
+for the project-wide `model.backbone.repository` settings.
 
 The last executed phase's `model_selection.handoff` chooses `best` or `last`.
 The other selection is exported automatically if it exists and has a different
@@ -1274,6 +1486,11 @@ one microbatch at a time. This bounds transient backbone memory for frozen
 encoders; trainable encoders still retain activations for backward. ONNX export
 uses the unsplit encoder path.
 
+During imitation learning, a microbatch with no valid frames for an encoder
+leaves its accumulated gradients unchanged. If the entire update has no valid
+frames for that encoder, the optimizer skips its parameters, including weight
+decay.
+
 `phases.<name>.collection.image_feature_cache_bytes` defaults to `0` (disabled).
 A positive value opts frozen image encoders into GRPO phase-scoped feature caching
 on the model device. This is a runtime option, not a portable-model setting.
@@ -1283,10 +1500,11 @@ The trainable projection is always recomputed with autograd enabled. Trainable
 backbones always bypass caching. Outside GRPO's cache scope, encoding follows
 the ordinary microbatched path.
 
-Owned policy frames receive process-local identities only while caching is active;
-no pixels are hashed and identities are never written into model artifacts or
-checkpoints. Entries are discarded when encoder tensor versions, normalization,
-device or dtype change. Inference tensors without version counters bypass caching.
+While caching is active, each rank assigns unique frame IDs from a disjoint
+set of values so replayed frames keep their identity on other ranks.
+Sequifier never hashes pixels or saves these IDs in model artifacts or checkpoints.
+Entries are discarded when encoder tensor versions, normalization, device or
+dtype change. Inference tensors without version counters bypass caching.
 External code that mutates frozen weights using `.data` must call
 `encoder.clear_feature_cache()`; ordinary weight loading/in-place updates are
 tracked automatically. Entries are released after each iteration and on phase
@@ -1450,9 +1668,13 @@ differences between `architecture.model_dim` and `output_dim`.
 
 CLS occupies position zero, and physical slot `s` occupies position `s+1`.
 Empty collections have a learnable CLS-only representation. Use a
-`depth_layout` decoder to predict child columns and physical slot occupancy. BERT training masks
-valid child slots at selected outer time steps, using the configured masked,
-random, or unchanged replacement; padded child slots stay untouched.
+`depth_layout` decoder to predict child columns and physical slot occupancy.
+When BERT reconstructs a depth layout, masked and random replacements cover
+every physical slot at that time step, including empty slots. The encoder sees
+a full set of replacement slots. The original slot mask supplies the occupancy
+labels and selects the child values for the loss. Identical replacements retain
+the original collection. For layouts used only as inputs, BERT replaces values
+in occupied slots and preserves the slot mask.
 For autoregressive forecasting, predict each depth input with a `depth_layout`
 decoder for its layout. Its predicted occupancy supplies the next slot-validity mask.
 
@@ -1474,12 +1696,19 @@ and [`support_groups`](#horizontal-feature-groups).
 
 | Type | Settings | Output |
 | --- | --- | --- |
+| `mlp` | `hidden_dims`, optional `activation`, `dropout`, `hidden_weight_l2` | A shared MLP reads the flattened support window and feeds a separate head per target. |
 | `feature_pool` | `token_dim` | One learned token per target conditions a shared context projection. Each token has its own categorical or real head. |
 | `grouped` | `token_dim`, `groups` | Each named group has an independent feature-token readout. Groups partition the branch targets. |
 | `siamese` | `token_dim` | Target tokens distinguish entities. Output heads are shared between targets with the same type and output dimensions. |
 | `temporal_conv` | `channels`, `kernel_size`, optional `dilation` | A 1-D convolution reads the latest support states. Provide at least `1 + dilation * (kernel_size - 1)` support tokens, counting each group when `support_groups: all`. |
 | `static_readout` | `token_dim` | One prediction per target per sampled sequence window, using its final contextualized state. Training looks up the label by `sequenceId` in the prepared static table. Keep the target out of the conditioning inputs. |
 | `depth_layout` | `layout`, `architecture` | Learned physical-slot queries and a transformer produce one prediction per child column and slot. One additional `depth_occupancy:<layout>` output holds the occupancy logits. |
+
+For an `mlp` decoder or branch, `hidden_weight_l2` defaults to zero. A positive
+value adds the coefficient times the sum of squared hidden weights to the
+supervised training objective. Biases and output heads are excluded. Every
+interface used by a policy training phase must leave this setting at zero.
+A separate supervised interface in the same plan may still use the penalty.
 
 When an interface mixes static and temporal targets, each eligible window
 contributes once to the static loss and accuracy, regardless of its length.
@@ -1535,7 +1764,10 @@ decoder:
 
 Shared groups must contain categorical targets with identical decoder-ID
 mappings. Weight tying aliases each categorical input table with its output
-projection. A composite decoder may mix this branch with ordinary linear or
+projection. The two roles share initialization, storage dtype, trainability
+and optimizer assignment. See [parameter selection](ownership.md#parameter-selection)
+for how Sequifier resolves settings on tied weights.
+A composite decoder may mix this branch with ordinary linear or
 MLP branches. For variable-length byte patches, predict length first and encode
 unused slots with an explicit padding category.
 
@@ -1547,6 +1779,11 @@ decoder vocabulary includes `other` and excludes `mask`. For
 default vocabulary contains only the bins because they cover every finite
 value. An explicit special-token list overrides either default.
 
+The `embedding.position` group includes learned image positions. The
+`attention.output` group includes the self-attention and cross-attention
+output projections of `joint_targets` decoders. These groups apply to both
+initialization and parameter selection.
+
 Initialization overrides inherit per semantic group and per weight/bias target.
 A child overrides only the targets it specifies; `preserve` keeps the constructed
 value. Parameters are initialized once per identity. The ingestion adapter
@@ -1556,9 +1793,11 @@ now take effect; exact resume of those older runs is rejected.
 `initialization_seed` accepts integers from zero through `2**63-1`, excluding
 booleans. An explicit seed isolates constructor and custom-initializer randomness
 from the run stream. Descendants derive seeds from the namespace seed, relative
-branch path, and phase. Explicit child seeds start a new namespace. Omitted seeds preserve the existing RNG stream and initialization
-traversal. Initialization seeds do not control runtime dropout. Dropout continues
-using the run RNG and checkpointed per-rank state.
+branch path, and phase. The ingestion seed also covers the adapter, static
+conditioning encoder, preconditioning image encoder and combined prefix projection.
+Explicit child seeds start a new namespace. Omitted seeds preserve the existing
+RNG stream and initialization traversal. Runtime dropout continues using the
+run RNG and checkpointed per-rank state.
 
 Trainability belongs to the phase for every algorithm. Both supervised and policy
 roles use catalog selectors; supervised source-dependent updates use

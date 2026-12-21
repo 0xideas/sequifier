@@ -10,7 +10,10 @@ from sequifier.rl.batching import (
     batches,
     optimize_groups,
 )
-from sequifier.rl.clipped_objective import clipped_policy_objective
+from sequifier.rl.clipped_objective import (
+    clipped_policy_objective,
+    matches_collection_scores,
+)
 from sequifier.rl.collection import stream_seed
 from sequifier.rl.distributions import action_generator
 
@@ -63,8 +66,8 @@ def validate_collection_scores(actor, value, buffer, batch_size):
         indices = range(start, min(start + batch_size, len(buffer)))
         with buffer.batch_scope(indices, actor.device) as batch:
             history, actions, old_logp, old_v, *_ = batch
-            if not torch.allclose(
-                actor.evaluate_actions(history, actions), old_logp, atol=1e-5, rtol=1e-4
+            if not matches_collection_scores(
+                actor.evaluate_actions(history, actions), old_logp
             ):
                 raise ValueError(
                     "PPO reconstructed action scores differ from collection"
@@ -106,7 +109,7 @@ def update_ppo(session, value, buffer):
         with session.rounds.scope():
             for (history, actions, old_logp, _, _, _), _ in chunks(group):
                 log_ratio = actor.evaluate_actions(history, actions) - old_logp
-                kl = log_ratio.exp() - 1 - log_ratio
+                kl = log_ratio.expm1() - log_ratio
                 if not torch.isfinite(kl).all():
                     raise ValueError("non-finite PPO KL")
                 total += float(kl.sum())

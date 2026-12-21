@@ -1,10 +1,12 @@
 """Collection budgets, trajectory ownership and sealing shared by GRPO schedulers."""
 
+import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 import torch
 
-from sequifier.rl.collection import PolicyCursor, stream_seed
+from sequifier.rl.collection import PolicyCursor, centered_population, stream_seed
 from sequifier.rl.environment import OnlineStepResult, validate_start_token
 from sequifier.rl.grpo_buffer import GRPOTrajectory, SealedGroupBuffer
 from sequifier.rl.history import _json_payload_bytes, frame_storage_bytes
@@ -15,7 +17,16 @@ class GroupCollectionError(RuntimeError):
         super().__init__(
             f"{message}; discarded {executed_actions} uncommitted environment actions"
         )
+        self.reason = message
         self.executed_actions = executed_actions
+
+
+def grpo_score(scaled_rewards: Iterable[float]) -> float:
+    """Sum a trajectory in double precision before checking the learner's range."""
+    score = math.fsum(scaled_rewards)
+    if not torch.isfinite(torch.tensor(score, dtype=torch.float32)):
+        raise ValueError("non-finite FP32 GRPO trajectory score")
+    return score
 
 
 @dataclass
@@ -50,9 +61,7 @@ class GroupTrajectory:
         self.reference_scores.append(reference_score)
 
     def seal(self, generation, result: OnlineStepResult):
-        score = float(torch.tensor(self.rewards, dtype=torch.float32).sum())
-        if not torch.isfinite(torch.tensor(score)):
-            raise ValueError("non-finite FP32 GRPO trajectory score")
+        score = grpo_score(self.rewards)
         return GRPOTrajectory(
             self.group,
             self.sample,
@@ -178,17 +187,11 @@ class GroupCollection:
         if len(trajectories) != self.phase.collection.group_size:
             raise ValueError("GRPO cannot seal an incomplete group")
         trajectories = sorted(trajectories, key=lambda value: value.sample_index)
-        scores = torch.tensor([t.score for t in trajectories], dtype=torch.float32)
-        mean, spread = scores.mean(), scores.std(unbiased=False)
-        if not torch.isfinite(mean) or not torch.isfinite(spread):
-            raise ValueError(
-                "non-finite FP32 GRPO group mean or population standard deviation"
-            )
-        advantages = (scores - mean) / (spread + self.phase.advantage_epsilon)
-        if not torch.isfinite(advantages).all():
-            raise ValueError("non-finite GRPO group advantages")
+        centered, spread = centered_population([t.score for t in trajectories])
+        scale = spread + self.phase.advantage_epsilon
         return tuple(
-            replace(t, advantage=float(a)) for t, a in zip(trajectories, advantages)
+            replace(t, advantage=value / scale)
+            for t, value in zip(trajectories, centered, strict=True)
         )
 
     def finish(self, groups):

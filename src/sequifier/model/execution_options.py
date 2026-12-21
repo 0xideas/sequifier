@@ -47,12 +47,17 @@ class ModelExecutionOptions(ConfigModel):
             )
         return value
 
+    @property
+    def decoder_dtype(self) -> str:
+        dtypes = self.layer_type_dtypes or {}
+        return dtypes.get("decoder", dtypes.get("linear", "float32"))
+
     def validate_transformer_decoder_dtypes(self) -> None:
         # MultiheadAttention's fused input projection uses the linear dtype,
         # while its output projection inherits the decoder override.
         dtypes = self.layer_type_dtypes or {}
         linear = dtypes.get("linear", "float32")
-        decoder = dtypes.get("decoder", linear)
+        decoder = self.decoder_dtype
         norm = dtypes.get("norm", "float32")
         if decoder != linear or linear not in _TRANSFORMER_DTYPES:
             raise ValueError(

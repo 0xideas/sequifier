@@ -6,7 +6,10 @@ from types import SimpleNamespace
 
 import torch
 from torch import nn
+from torch.distributed.tensor import DTensor
 from torch.nn import functional as F
+
+from sequifier.io.actions import action_device
 
 
 class PredictionScales(nn.Module):
@@ -31,6 +34,18 @@ class PredictionScales(nn.Module):
                 )
         self.fields.update(fields)
 
+    @torch.no_grad()
+    def project_updated_(self) -> None:
+        """Bound learned log scales after a step without clipping forward gradients."""
+        for name, parameter in self.log_scales.items():
+            if not parameter.requires_grad or parameter.grad is None:
+                continue
+            spec = self.fields[name].scale
+            local = (
+                parameter.to_local() if isinstance(parameter, DTensor) else parameter
+            )
+            local.clamp_(math.log(spec.min), math.log(spec.max))
+
     def scale(self, name):
         if name not in self.fields:
             raise ValueError(
@@ -39,12 +54,7 @@ class PredictionScales(nn.Module):
         spec = self.fields[name].scale
         if not spec.trainable:
             return spec.initial
-        return (
-            self.log_scales[name]
-            .reshape(())
-            .clamp(math.log(spec.min), math.log(spec.max))
-            .exp()
-        )
+        return self.log_scales[name].reshape(()).exp()
 
 
 class RealPredictionDistribution:
@@ -55,9 +65,13 @@ class RealPredictionDistribution:
     """
 
     def __init__(self, location, scale, field=None, *, validate=True):
-        self.dtype = torch.float32 if location.device.type == "mps" else torch.float64
-        self.location = location.to(self.dtype)
-        self.scale = torch.as_tensor(scale, device=location.device).to(self.dtype)
+        # A saved action and its latent must reconstruct on any replay device.
+        # Fieldless supervised Gaussian losses stay on the model device.
+        device = action_device(location.device, real=field is not None)
+        self.dtype = torch.float32 if device.type == "mps" else torch.float64
+        # MPS cannot cast to double during the device copy.
+        self.location = location.to(device).to(self.dtype)
+        self.scale = torch.as_tensor(scale, device=device).to(self.dtype)
         self.field = (
             field
             if field is not None
@@ -85,7 +99,9 @@ class RealPredictionDistribution:
     def _transform(self, latent):
         lower, upper = self.field.lower, self.field.upper
         if lower is not None and upper is not None:
-            return lower + (upper - lower) * torch.sigmoid(latent)
+            # Rounding the interval width can put a saturated sample past upper.
+            value = lower + (upper - lower) * torch.sigmoid(latent)
+            return value.clamp(lower, upper)
         if lower is not None:
             return lower + F.softplus(latent)
         if upper is not None:
@@ -159,7 +175,11 @@ class RealPredictionDistribution:
         return value, latent, component
 
     def log_prob(self, value, latent=None, component=None):
-        value = value.to(self.dtype)
+        value = value.to(self.location.device).to(self.dtype)
+        if latent is not None:
+            latent = latent.to(self.location.device).to(self.dtype)
+        if component is not None:
+            component = component.to(self.location.device)
         if not torch.isfinite(value).all():
             raise ValueError("real actions must be finite")
         atoms = torch.zeros_like(value, dtype=torch.bool)
@@ -184,7 +204,6 @@ class RealPredictionDistribution:
             )
         supplied = torch.zeros_like(atoms) if latent is None else ~torch.isnan(latent)
         if latent is not None:
-            latent = latent.to(self.dtype)
             if (
                 latent.shape != value.shape
                 or not torch.isfinite(latent[supplied]).all()
@@ -222,8 +241,8 @@ class RealPredictionDistribution:
             )
         safe = torch.where(invert, value, self._transform(torch.zeros_like(value)))
         if lower is not None and upper is not None:
-            fraction = (safe - lower) / (upper - lower)
-            inverse = fraction.log() - torch.log1p(-fraction)
+            # Normalizing first can round a valid interior action to exactly one.
+            inverse = (safe - lower).log() - (upper - safe).log()
         elif lower is not None or upper is not None:
             if lower is None:
                 assert upper is not None

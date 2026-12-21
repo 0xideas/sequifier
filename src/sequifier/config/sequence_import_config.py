@@ -19,8 +19,10 @@ from sequifier.config.policy_config import (
     PolicyConfigBase,
     ResolvedPolicyBinding,
 )
+from sequifier.config.policy_inputs import observation_columns
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.config.splits import SequencePreprocessingSettings
+from sequifier.io.action_record import RecordedActions
 
 CommandRun = TypeVar("CommandRun", bound=CommandRunSettings)
 
@@ -129,10 +131,6 @@ class EpisodeSourceConfig(PolicyConfigBase, Generic[CommandRun]):
                 ).model_config.values,
                 interface_name=self.model_interface,
             )
-            if self.model_interface is None and len(execution.interface_names) > 1:
-                raise ValueError(
-                    "Select model_interface when initialize_from has multiple interfaces"
-                )
             return bind_policy(execution, name, self.policy_binding)
         observations = list(self.source.columns.observations)
         static = list(self.source.columns.static_inputs)
@@ -161,14 +159,6 @@ class SequenceImportConfig(EpisodeSourceConfig[CommandRunSettings]):
     operation: Literal["import_sequences"]
     passthrough_columns: list[str] = Field(default_factory=list)
     episodes_per_shard: int | None = Field(default=None, gt=0)
-    mask_column: str | None = Field(default=None, min_length=1)
-
-    @field_validator("mask_column")
-    @classmethod
-    def validate_mask_column(cls, name):
-        if name:
-            validate_column_names([name], "mask_column")
-        return name
 
     @field_validator("passthrough_columns")
     @classmethod
@@ -205,9 +195,6 @@ class PreparePolicyConfig(
     cardinality_config: dict[str, CardinalityLimitModel] = Field(default_factory=dict)
     normalize_on_all_data: bool = False
 
-    normalize_real_columns: bool = True
-    metadata_config_path: str | None = None
-    mask_column: str | None = Field(default=None, min_length=1)
     indexed_passthrough: list[str] = Field(default_factory=list)
 
     @field_validator("column_data_types")
@@ -283,17 +270,24 @@ class PreparePolicyConfig(
             )
         observations = columns.observations
         if self.selected_columns is not None:
-            manifest = (source or self.resolved_source()).manifest or {}
+            source = source or self.resolved_source()
+            manifest = source.manifest or {}
             known = observations or manifest.get("observation_columns", [])
-            observations = (
-                [name for name in self.selected_columns if name in known]
-                if known
-                else [
-                    name
-                    for name in self.selected_columns
-                    if name not in self.policy_binding.actions
+            if known:
+                observations = [name for name in self.selected_columns if name in known]
+            else:
+                # An aliased action can share its logical name with an observation.
+                actions = RecordedActions.resolve_columns(
+                    self.policy_binding.actions.keys(),
+                    source.declaration.action_columns,
+                    source.recorded_action_columns,
+                )
+                selected = observation_columns(
+                    self.selected_columns, self.policy_binding
+                )
+                observations = [
+                    name for name in selected if name not in actions.values()
                 ]
-            )
         source_config = self.source.model_copy(
             update={
                 "columns": columns.model_copy(
@@ -322,7 +316,7 @@ class PreparePolicyConfig(
     def validate_resources(self):
         from sequifier.config.splits import validate_preprocessing_columns
 
-        validate_preprocessing_columns(self)
+        validate_preprocessing_columns(self, mask_column=self.source.mask_column)
         if any(not name.isidentifier() for name in self.image_sources):
             raise ValueError("Image view names must be identifiers")
         observed = set(self.source.columns.observations)

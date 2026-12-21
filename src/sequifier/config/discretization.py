@@ -24,14 +24,10 @@ class DiscretizationRule(ConfigModel):
         return values
 
     def validate_output(self, name, dtype):
-        from sequifier.helpers import INTEGER_TYPE_INFO
+        from sequifier.helpers import validate_categorical_dtype
 
         last = SPECIAL_TOKEN_IDS.user_start + len(self.thresholds)
-        if dtype not in INTEGER_TYPE_INFO or last > INTEGER_TYPE_INFO[dtype].max:
-            raise ValueError(
-                f"discretization_config.{name} requires an integer output dtype "
-                f"that can hold ID {last}, got {dtype}"
-            )
+        validate_categorical_dtype(f"discretization_config.{name}", dtype, last)
 
     def id_map(self):
         return {

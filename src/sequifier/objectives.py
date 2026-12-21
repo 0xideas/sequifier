@@ -1,5 +1,6 @@
 import math
 from abc import ABC
+from functools import lru_cache
 from typing import Any, ClassVar, Optional
 
 import numpy as np
@@ -9,6 +10,7 @@ from torch import Tensor
 from sequifier.config.column_names import NEXT_ACTION_OFFSET
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.io.tensors import gather_tensor
+from sequifier.runtime.random_streams import training_generator
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
@@ -186,10 +188,9 @@ class NextOccurrenceObjective(CausalObjective):
         next_occurrence_config = config.learning.next_occurrence_config
 
         self.next_occurrence_column = next_occurrence_config.column_name
-        id_map = config.id_maps[self.next_occurrence_column]
-        self.next_occurrence_target_ids = [
-            id_map[value] for value in next_occurrence_config.target_values
-        ]
+        self.next_occurrence_target_ids = next_occurrence_config.target_ids(
+            config.interface
+        )
 
     @beartype
     def transform_targets_for_loss(
@@ -210,6 +211,9 @@ class NextOccurrenceObjective(CausalObjective):
             slots = targets[f"target_depth_valid_mask:{layout}"]
             matches = (matches & slots).any(dim=-1)
         occurrence_mask = matches & valid_mask.bool()
+        hidden = targets.get(f"target_observation_mask:{column}")
+        if hidden is not None:
+            occurrence_mask &= ~hidden
 
         batch_size, seq_len = occurrence_mask.shape
         position_ids = torch.arange(
@@ -245,6 +249,11 @@ class BERTObjective(Objective):
     name = "bert"
     forward_looking = False
     uses_causal_attention = False
+
+    @staticmethod
+    def can_mask(count: int, length: int, probability: float) -> bool:
+        """A probability of k / length must permit exactly k masked positions."""
+        return count / length <= probability
 
     @classmethod
     @beartype
@@ -396,6 +405,21 @@ def forward_objective_names() -> frozenset[str]:
     )
 
 
+@lru_cache(maxsize=8)
+def _bert_mask_budgets(
+    seq_len: int, probability: float, device: torch.device
+) -> Tensor:
+    # Each extra valid position can grow the budget by at most one. Compare
+    # shares as in preflight, then use only integer indexing on the device.
+    budgets = [0]
+    for length in range(1, seq_len + 1):
+        count = budgets[-1]
+        if BERTObjective.can_mask(count + 1, length, probability):
+            count += 1
+        budgets.append(count)
+    return torch.tensor(budgets, device=device, dtype=torch.long)
+
+
 @beartype
 def _build_bert_span_mask(
     valid_mask: Tensor,
@@ -410,7 +434,7 @@ def _build_bert_span_mask(
     device = valid_mask.device
 
     valid_lengths = valid_mask.sum(dim=1, dtype=torch.long)
-    budgets = (valid_lengths.to(torch.float32) * masking_probability).to(torch.long)
+    budgets = _bert_mask_budgets(seq_len, masking_probability, device)[valid_lengths]
 
     max_spans = max(1, math.ceil(seq_len * masking_probability))
     sampled_lengths = span_distribution.sample(
@@ -476,10 +500,13 @@ def apply_bert_masking(
 
     depth_layouts = config.depth_layouts
     depth_column_layout = depth_layouts.column_to_layout if depth_layouts else {}
+    target_layouts = set()
     for target_name, target in targets_batch.items():
         expected = tuple(valid_mask.shape)
         if target_name in depth_column_layout:
-            layout = depth_layouts[depth_column_layout[target_name]]
+            layout_name = depth_column_layout[target_name]
+            target_layouts.add(layout_name)
+            layout = depth_layouts[layout_name]
             expected = (*expected, layout.max_depth_length)
         if target.shape != expected:
             raise ValueError(
@@ -487,18 +514,29 @@ def apply_bert_masking(
                 f"expected {expected}"
             )
 
-    generator: Optional[torch.Generator] = None
-    if eval_seed is not None:
-        seeded_generator = torch.Generator(device=device)
-        seeded_generator.manual_seed(eval_seed)
-        generator = seeded_generator
+    generator = (
+        training_generator(device)
+        if eval_seed is None
+        else torch.Generator(device=device).manual_seed(eval_seed)
+    )
 
     bert_spec = config.learning.bert_spec
     if bert_spec is None:
         raise ValueError("bert_spec must be configured for BERT training")
 
+    # Spend the corruption budget only where at least one label is available.
+    eligible = valid_mask & metadata_batch.get("target_valid_mask", valid_mask).bool()
+    unavailable = None
+    for name in targets_batch:
+        hidden = metadata_batch.get(f"target_observation_mask:{name}")
+        if hidden is None:
+            break  # This target is available at every valid position.
+        unavailable = hidden if unavailable is None else unavailable & hidden
+    else:
+        if unavailable is not None:
+            eligible &= ~unavailable
     bert_mask = _build_bert_span_mask(
-        valid_mask,
+        eligible,
         bert_spec.masking_probability,
         bert_spec.span_masking,
         generator=generator,
@@ -520,6 +558,18 @@ def apply_bert_masking(
         & (replacement_probs >= p_masked)
         & (replacement_probs < (p_masked + p_random))
     )
+
+    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
+    if target_layouts:
+        # A depth target includes occupancy. Corrupt every physical slot together
+        # so the input attention mask cannot reveal which children are labels.
+        replaced = mask_token_mask | random_token_mask
+        if "observation_mask" in metadata_batch:
+            replaced &= ~metadata_batch["observation_mask"]
+        for layout_name in target_layouts:
+            key = depth_mask_metadata_key(layout_name)
+            if key in output_metadata:
+                output_metadata[key] = output_metadata[key] | replaced.unsqueeze(-1)
 
     masked_data = dict(data_batch)
     for col, tensor in data_batch.items():
@@ -548,9 +598,12 @@ def apply_bert_masking(
 
         masked = mask_token_mask
         random = random_token_mask
+        hidden = metadata_batch.get(f"input_observation_mask:{col}")
+        if hidden is not None:
+            random = random & ~hidden
         if col in depth_column_layout:
             layout_name = depth_column_layout[col]
-            slot_valid = metadata_batch[depth_mask_metadata_key(layout_name)].bool()
+            slot_valid = output_metadata[depth_mask_metadata_key(layout_name)].bool()
             masked = masked[:, :, None] & slot_valid
             random = random[:, :, None] & slot_valid
 
@@ -581,7 +634,6 @@ def apply_bert_masking(
             masked_data[col] = output
 
     detached_targets = {col: tensor.detach() for col, tensor in targets_batch.items()}
-    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
     output_metadata["bert_mask"] = bert_mask
     output_metadata["attention_valid_mask"] = valid_mask
 

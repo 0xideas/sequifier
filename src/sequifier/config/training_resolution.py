@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from sequifier.config.identifiers import dataset_identifier
 from sequifier.config.metadata import (
     DatasetMetadata,
     indexed_reference,
@@ -111,6 +112,19 @@ def _scheduled_dataset(dataset, views_used, physical_parts):
     )
 
 
+def preference_manifest_paths(dataset, ref):
+    """Include every manifest that can affect the requested pair partition."""
+    view = dataset.views.get(ref.part)
+    if view is None:
+        raise ValueError(f"{ref.source}: expected a preference view")
+    keys = dataset.sources if dataset.partition or not view.parts else view.parts
+    for key in keys:
+        source = dataset.sources[key]
+        if not isinstance(source, PreferencePartSpecModel):
+            raise ValueError(f"{ref.source}: DPO requires a preferences source")
+        yield source.manifest_path
+
+
 def _active_datasets(config, phases, root, prepared_inputs):
     """Include scheduled views and the episode datasets addressed by DPO spans."""
     references = defaultdict(set)
@@ -121,17 +135,8 @@ def _active_datasets(config, phases, root, prepared_inputs):
             if phase.source_kind != "preference":
                 continue
             dataset = config.datasets[ref.dataset]
-            view = dataset.views.get(ref.part)
-            if view is None:
-                raise ValueError(f"{ref.source}: expected a preference view")
-            keys = (
-                dataset.sources if dataset.partition or not view.parts else view.parts
-            )
-            for key in keys:
-                source = dataset.sources[key]
-                if not isinstance(source, PreferencePartSpecModel):
-                    raise ValueError(f"{ref.source}: DPO requires a preferences source")
-                path = str((root / source.manifest_path).absolute())
+            for manifest in preference_manifest_paths(dataset, ref):
+                path = str((root / manifest).absolute())
                 for pair in prepared_inputs.preference_pairs(path):
                     for span in (pair.chosen, pair.rejected):
                         name, _, part = span.source.partition(".")
@@ -159,6 +164,7 @@ class TrainingSources:
         self.parts = {}
         self.partitions = {}
         self.physical = {}
+        self.preference_consumers = set()
         self.view_parts = {}
         self.members = {}
         self._views = {}
@@ -207,7 +213,7 @@ class TrainingSources:
                 ]
                 first, *rest = metadata
                 dataset.views = {
-                    split: DatasetView(split=split)
+                    dataset_identifier(split, "Dataset view"): DatasetView(split=split)
                     for split in first.split_names
                     if all(split in item.split_names for item in rest)
                 }
@@ -289,24 +295,44 @@ class TrainingSources:
             self._metadata[path] = load_dataset_metadata(str(path))
         return self._metadata[path]
 
-    def interface_metadata(self, config, declarations):
+    def interface_parts(self, episode_sources):
+        # Preference spans can also select physical sources outside the named views.
+        for ref in dict.fromkeys([*self.parts, *episode_sources]):
+            yield ref, self.parts.get(ref) or self.physical[ref]
+
+        # Encoded observations must agree with the actor scoring the pair.
+        for ref, actor in sorted(self.preference_consumers):
+            source = episode_sources[ref]
+            if source.view is not None or source.declaration.encoding == "model":
+                part = self.parts.get(ref) or self.physical[ref]
+                yield ref, replace(part, interface=actor)
+
+    def interface_metadata(self, config, declarations, episode_sources):
         """Check feature semantics once across every source of each model interface."""
         metadata = dict(declarations)
         signatures = {}
 
         def signature(value, spec, require_table):
             features = _part_features(value, spec, require_static_table=require_table)
-            contract = features.signature()
-            if not features.normalize_real_columns:
-                contract["selected_columns_statistics"] = {}
-            return {**contract, **value.raw_input_contract(features.column_data_types)}
+            return {
+                **features.signature(),
+                **value.raw_input_contract(features.column_data_types),
+            }
 
-        for ref, part in self.parts.items():
+        episode_datasets = {ref.partition(".")[0] for ref in episode_sources}
+        for ref, part in self.interface_parts(episode_sources):
             value = part.metadata
             if value is None:
                 continue
             name = part.interface
             spec = config.model.interfaces[name]
+            if ref.partition(".")[0] in episode_datasets:
+                overrides = (
+                    part.spec.action_columns
+                    if isinstance(part.spec, SequencePartSpecModel)
+                    else None
+                )
+                value = value.for_policy_targets(spec.feature_selection, overrides)
             prepared = isinstance(part.spec, (DatasetPartSpecModel, IndexedSource))
             try:
                 actual = signature(value, spec, prepared)
@@ -322,11 +348,10 @@ class TrainingSources:
         return metadata
 
     def part_names(self, ref: SourceReference) -> tuple[str, ...]:
-        if ref.source in self.members:
-            return self.members[ref.source]
-        if ref.source in self.parts:
-            return (ref.part,)
-        raise ValueError(f"Unknown dataset view {ref.source!r}")
+        # Selecting an expanded member alongside its parent would reuse its loader.
+        if ref.source not in self.members:
+            raise ValueError(f"Unknown dataset view {ref.source!r}")
+        return self.members[ref.source]
 
     def expand(self, refs):
         for ref in refs:
@@ -373,6 +398,7 @@ class TrainingSources:
             if not isinstance(part, PreferencePartSpecModel):
                 raise ValueError(f"{ref}: DPO requires a preferences source")
             path = str((self.root / part.manifest_path).absolute())
+            actor = records[ref].interface
             preferences[ref] = path
             for pair in prepared_inputs.preference_pairs(path):
                 for span in (pair.chosen, pair.rejected):
@@ -384,6 +410,8 @@ class TrainingSources:
                             f"Preference span must select a physical episode source or recorded split: {span.source}"
                         )
                     episode_names.add(span.source)
+                    if records[span.source].interface != actor:
+                        self.preference_consumers.add((span.source, actor))
 
         for ref in sorted(episode_names):
             record = records[ref]
@@ -409,7 +437,7 @@ class TrainingSources:
                     encoding="model",
                 )
             elif record.split is None:
-                continue
+                raise ValueError(f"{ref}: prepared episodes require a recorded split")
             else:
                 source = SequenceSourceConfig(
                     metadata_config_path=part.metadata_config_path,
@@ -467,8 +495,10 @@ def phase_interface(config, phase, *, interfaces=None):
     return name
 
 
-def _inferred_metadata(config, name, binding, settings):
-    """Identity numeric inputs and explicitly declared categorical action codecs."""
+def _inferred_metadata(config, name, binding, settings, *, fit_observations=False):
+    """Use identity transforms for real columns unless declared or fitted offline."""
+    from sequifier.config.policy_inputs import observation_columns
+
     interface = config.model.interfaces[name]
     static = (
         interface.static_conditioning.columns if interface.static_conditioning else []
@@ -493,11 +523,17 @@ def _inferred_metadata(config, name, binding, settings):
         if normalization and normalization.source == "statistics"
         else {}
     )
+    real_columns = columns - counts.keys() - cardinality.keys()
+    if fit_observations and normalization is None:
+        real_columns.difference_update(
+            observation_columns(interface.input_columns, binding), static
+        )
     return DatasetMetadata.model_validate(
         dict(
             window_length=settings.context_length + max(1, settings.target_offset),
             column_data_types=types,
             cardinality_config=cardinality,
+            feedback_initial_values=binding.feedback_initial_values,
             static_columns=static,
             n_classes=counts,
             id_maps=maps,
@@ -511,10 +547,7 @@ def _inferred_metadata(config, name, binding, settings):
             },
             selected_columns_statistics={
                 column: statistics.get(column, {"mean": 0.0, "std": 1.0})
-                for column in columns
-                if column not in counts
-                and column not in cardinality
-                and (normalization is not None or column not in inputs)
+                for column in real_columns
             },
         )
     )
@@ -594,7 +627,12 @@ def _fit_input_metadata(
         ),
         None,
     )
-    if phase is None or phase.source_kind == "none":
+    offline = phase is not None and phase.source_kind != "none"
+    if metadata is None:
+        metadata = _inferred_metadata(
+            config, name, binding, settings, fit_observations=offline
+        )
+    if phase is None or not offline:
         missing = metadata.cardinality_config.keys() - metadata.id_maps.keys()
         if missing:
             raise InputError(
@@ -670,7 +708,7 @@ def resolve_execution_settings(
     phase_handoff=False,
 ):
     """Resolve the model and execution defaults before opening any datasets."""
-    from sequifier.artifacts.model_config import model_execution_from_model_config
+    from sequifier.artifacts.model_config import restore_model_execution
 
     model = config.model
     values = model.execution.model_dump(exclude_unset=True) if model else {}
@@ -685,7 +723,7 @@ def resolve_execution_settings(
     history_only = config.actor_initialization == "history_only"
     if config.initialize_from:
         path = (Path(config.run.project_root) / config.initialize_from).absolute()
-        source, _ = model_execution_from_model_config(load_model_config(path))
+        source = restore_model_execution(load_model_config(path))
         if model is not None and not history_only:
             from sequifier.artifacts.model_config import extend_prediction_distributions
 
@@ -871,9 +909,14 @@ def resolve_training_run(
         for name, spec in config.model.interfaces.items()
         if (path := spec.input_contract.metadata_config_path)
     }
-    declarations = {
-        name: sources.read_metadata(path) for name, path in metadata_paths.items()
-    }
+    declarations = {}
+    for name, path in metadata_paths.items():
+        declared = sources.read_metadata(path)
+        if name in config.policy_bindings:
+            declared = declared.for_policy_targets(
+                config.model.interfaces[name].feature_selection
+            )
+        declarations[name] = declared
     if loaded_metadata is not None:
         loaded_metadata.update(
             {
@@ -886,9 +929,6 @@ def resolve_training_run(
     sequences, preferences = (
         sources.policy_sources(phases, prepared_inputs) if has_policy else ({}, {})
     )
-    from sequifier.io.output_paths import rollout_directory
-
-    rollout_root = rollout_directory(config.run)
     policy_data = PolicyDataSettings(
         project_root=str(root),
         sources=sequences,
@@ -928,7 +968,7 @@ def resolve_training_run(
 
     resolved_phases = resolve_phases(phases, sources, seed=seed)
 
-    metadata = sources.interface_metadata(config, declarations)
+    metadata = sources.interface_metadata(config, declarations, episode_sources)
     window_view = ModelWindowView(
         context_length=training.context_length,
         objective=training.training_objective,
@@ -945,6 +985,22 @@ def resolve_training_run(
         declarations,
         metadata_from_file=metadata_by_part is None,
     )
+    # A head has one output space across datasets and phases. Learning config
+    # validation checks all active losses against this or the inherited link.
+    prediction_links = defaultdict(dict)
+    for phase in supervised:
+        for name, learning in phase.learning.datasets.items():
+            route = datasets[name].model_interface
+            for target, loss in learning.losses.items():
+                if loss.weight and (link := loss.prediction_link):
+                    prediction_links[route].setdefault(target, link)
+    # As with supervised datasets, select the first active view in declaration
+    # order. A separate input contract supplies transforms, not split locations.
+    policy_views = {}
+    for ref, part in sources.interface_parts(episode_sources):
+        episode = episode_sources.get(ref)
+        if episode is not None and episode.view is not None:
+            policy_views.setdefault(part.interface, episode.view)
 
     project = ProjectFiles(root)
     interfaces = {}
@@ -969,6 +1025,20 @@ def resolve_training_run(
     for name in interface_order:
         spec = config.model.interfaces[name]
         dataset_metadata, dataset_storage = dataset_inputs.get(name, (None, None))
+        if dataset_storage is None and name in policy_views:
+            indexed = policy_views[name]
+            recorded = indexed.metadata()
+            if window_view.objective == "policy" and recorded.max_target_offset == 0:
+                # The episode supplies the action separately from the history.
+                layout = replace(
+                    recorded.storage_layout,
+                    window_length=max(
+                        recorded.window_length, window_view.context_length
+                    ),
+                )
+            else:
+                layout = indexed.layout(window_view)
+            dataset_storage = ResolvedInterfaceStorage.from_metadata(recorded, layout)
         value = (
             metadata.get(name)
             if needs_policy_contracts
@@ -977,7 +1047,7 @@ def resolve_training_run(
         binding = config.policy_bindings.get(name)
         if source is not None and not history_only:
             interface = source.interface(name)
-            selected_storage = source.interface_storage[name]
+            source_storage = source.interface_storage[name]
             if value is not None:
                 features = _part_features(value, spec, require_static_table=False)
                 _assert_compatible(interface.signature(), features.signature(), name)
@@ -987,10 +1057,12 @@ def resolve_training_run(
                 _assert_compatible(interface.target_column_types, target_types, name)
                 columns = interface.column_data_types
                 _assert_compatible(
-                    selected_storage.raw_input_contract(columns),
+                    source_storage.raw_input_contract(columns),
                     value.raw_input_contract(columns),
                     name,
                 )
+            # Keep the fitted transforms, but publish the current dataset's splits.
+            selected_storage = dataset_storage or source_storage
         else:
             if name == history_interface and value is None:
                 assert source is not None
@@ -1004,10 +1076,6 @@ def resolve_training_run(
                     source.interface_storage[name],
                     training,
                 )
-            if value is None:
-                if binding is None:
-                    raise ValueError(f"{name}: model interface requires metadata")
-                value = _inferred_metadata(config, name, binding, training)
             if binding is not None and name != history_interface:
                 value = _fit_input_metadata(
                     config,
@@ -1018,24 +1086,20 @@ def resolve_training_run(
                     prepared_inputs,
                     training,
                 )
-            interface = _resolve_interface(name, spec, value, window_view)
+            elif value is None:
+                raise ValueError(f"{name}: model interface requires metadata")
+            interface = _resolve_interface(
+                name, spec, value, window_view, prediction_links=prediction_links[name]
+            )
             selected_storage = (
                 dataset_storage or ResolvedInterfaceStorage.from_metadata(value)
             )
-
-            selected_storage.validate_view(interface.window_view)
+        selected_storage.validate_view(interface.window_view)
         if dataset_metadata is not None and value is not dataset_metadata:
             # Fitting or an explicit declaration must agree with the encoded supervised data.
             features = _part_features(dataset_metadata, spec)
             _assert_compatible(interface.signature(), features.signature(), name)
-        storage[name] = selected_storage.model_copy(
-            update=portable_settings(
-                selected_storage.model_dump(
-                    include={"split_paths", "static_features_path"}
-                ),
-                project,
-            )
-        )
+        storage[name] = selected_storage.portable(project)
         if interface.image_sources:
             interface = interface.model_copy(
                 update={
@@ -1079,7 +1143,7 @@ def resolve_training_run(
         run=config.run,
         execution=execution,
         backbone_repository_path=(
-            str(rollout_root / "backbones" / repository.backbone_id)
+            str(root / "backbones" / repository.backbone_id)
             if (repository := execution.backbone.repository)
             else None
         ),
@@ -1116,7 +1180,7 @@ def prepare_locked_run(config, seed=None):
     if seed is None:
         from sequifier.artifacts.run_checkpoint import read_resume_seed
 
-        seed = read_resume_seed(config.run)
+        seed = read_resume_seed(config.run, identity=config._command_identity)
     if seed is None or seed == config.seed:
         return config
     authored, metadata = config._random_seed_inputs
@@ -1141,9 +1205,10 @@ def policy_run_config(
     from sequifier.config.components import ResumeConfig
     from sequifier.rl.run_config import ResolvedPolicyRun
 
-    if config.execution.options.layer_type_dtypes:
-        # Manual parameter casting belongs to supervised execution. A policy
-        # group rebuilds the same model with standard parameter precision.
+    if config.execution.options.layer_type_dtypes and not all(
+        phase.algorithm == "policy_imitation" for phase in config.training_plan
+    ):
+        # Keep supervised precision overrides out of mixed-plan policy groups.
         options = config.execution.options.model_copy(
             update={"layer_type_dtypes": None}
         )

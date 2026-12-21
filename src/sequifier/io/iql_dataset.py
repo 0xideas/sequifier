@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import torch
 
-from sequifier.io.actions import action_batch
+from sequifier.io.actions import action_batch, transfer_actions
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_window import PolicyWindowView, checked_policy_features
+from sequifier.io.policy_window import PolicyWindowView
 from sequifier.io.tensors import TensorRecord, collate_tensor_records
 from sequifier.io.values import numeric_scalar
 
@@ -18,6 +18,15 @@ class IQLBatch(TensorRecord):
     action: dict[str, torch.Tensor]
     reward: torch.Tensor
     bootstrap: torch.Tensor
+
+    def to(self, device):
+        return type(self)(
+            self.current.to(device),
+            self.successor.to(device),
+            transfer_actions(self.action, device),
+            self.reward.to(device, non_blocking=True),
+            self.bootstrap.to(device, non_blocking=True),
+        )
 
 
 class IQLTransitionDataset:
@@ -51,16 +60,12 @@ class IQLTransitionDataset:
     def validate_normalization(self, interface):
         for episode, length in zip(self.decisions.episodes, self.decisions.lengths):
             step = length - 1
-            if self._ends_at_horizon(episode, episode.decision(step)):
+            if self._ends_at_horizon(episode, step):
                 continue
-            inputs = self.view.successor_inputs(episode, step)
-            checked_policy_features(inputs, interface)
+            self.view.successor_inputs(episode, step)
 
-    def _ends_at_horizon(self, episode, decision):
-        # A fragment beginning at zero with a previous action has no known offset.
-        known_offset = episode.starts_episode or episode.first_position > 0
-        horizon = self.view.config.episode_horizon
-        return known_offset and decision.target_position == horizon
+    def _ends_at_horizon(self, episode, step):
+        return episode.remaining_horizon(self.view.config.episode_horizon) == step + 1
 
     def __len__(self):
         return len(self.decisions)
@@ -106,7 +111,7 @@ class IQLTransitionDataset:
                         self.view.successor_rows(episode, step, returns),
                         decision.action,
                         decision.reward,
-                        not self._ends_at_horizon(episode, decision)
+                        not self._ends_at_horizon(episode, step)
                         and not decision.terminated,
                     )
                 )

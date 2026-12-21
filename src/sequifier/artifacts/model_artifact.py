@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 
 from sequifier.artifacts.model_config import (
-    model_execution_from_model_config,
+    restore_model_execution,
     validate_interface_versions,
 )
 from sequifier.artifacts.model_export import model_execution_config
@@ -20,7 +20,7 @@ from sequifier.artifacts.state_dict import (
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.io.atomic import atomic_save
-from sequifier.model.execution import ModelExecution
+from sequifier.model.execution import ModelExecution, interface_architecture_contract
 from sequifier.model.factory import build_transformer_network
 
 
@@ -43,37 +43,9 @@ class ModelExecutionConfig:
     def contract(self):
         """Preserve execution order and typed labels in structural comparisons."""
 
-        def component_values(component):
-            values = dict(component)
-            if branches := values.get("branches"):
-                values["branches"] = [
-                    (name, component_values(branch))
-                    for name, branch in branches.items()
-                ]
-            if values.get("type") == "horizontal":
-                values["groups"] = [
-                    group if isinstance(group, list) else component_values(group)
-                    for group in values["groups"]
-                ]
-            for name in ("groups", "image_cells"):
-                if isinstance(values.get(name), dict):
-                    values[name] = list(values[name].items())
-            return values
-
         interfaces = []
         for name, interface in self.values["interfaces"].items():
-            values = dict(interface)
-            for component in ("ingestion", "decoder"):
-                values[component] = component_values(interface[component])
-            if layouts := interface.get("feature_layout"):
-                values["feature_layout"] = {
-                    key: {
-                        **layout,
-                        "axes": list(layout["axes"].items()),
-                        "columns": list(layout["columns"].items()),
-                    }
-                    for key, layout in layouts.items()
-                }
+            values = interface_architecture_contract(interface)
             if policy := interface.get("policy"):
                 values["policy"] = {
                     **policy,
@@ -217,7 +189,7 @@ def restore_model_artifact(
     interface_name: str | None = None,
 ) -> tuple[Any, ModelExecution, ModelArtifact]:
     """Reconstruct execution identically for portable models and run checkpoints."""
-    config, _ = model_execution_from_model_config(
+    config = restore_model_execution(
         artifact.model_config.values, interface_name=interface_name
     )
     return restore_execution_network(artifact, config, device), config, artifact

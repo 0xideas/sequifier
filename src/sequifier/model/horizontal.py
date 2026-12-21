@@ -9,12 +9,18 @@ import torch
 from torch import Tensor
 
 from sequifier.config.image_config import image_views, ingestion_leaves
-from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.config.model_interface import PredictionLink, ResolvedModelInterface
 from sequifier.io.preprocessing import denormalize_values, normalize_input_values
 from sequifier.io.tensors import gather_tensor
 from sequifier.model.decoders import resolve_decoding_plan
-from sequifier.model.generation import GROUP_CHOICES, GROUP_DRAWS, held_seed_values
+from sequifier.model.generation import (
+    GROUP_CHOICES,
+    GROUP_DRAWS,
+    feedback_value,
+    held_seed_values,
+)
 from sequifier.model.ingestion_compiler import horizontal_group_columns
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
 if TYPE_CHECKING:
     from sequifier.model.network import ModelInterfaceModule
@@ -33,9 +39,11 @@ class HorizontalLayout:
     all_groups: bool
     temporal_groups: tuple[int, ...]
     decoder_ids: dict[str, list[int]]
+    prediction_links: dict[str, PredictionLink]
     alias_ids: dict[str, tuple[int, ...]]
     statistics: dict
     sampled_prefix: tuple[str, ...]
+    held_prefix: tuple[str, ...]
 
     @property
     def tail(self) -> int:
@@ -96,7 +104,12 @@ def horizontal_layout(
             owners[name] = 0  # An action without feedback can only use history.
         targets[owners[name]].append(name)
     for branch in resolve_decoding_plan(interface).branches:
-        if branch.config.type in {"autoregressive_transformer", "joint_targets"}:
+        # A depth branch emits one occupancy prediction for its entire layout.
+        if branch.config.type in {
+            "autoregressive_transformer",
+            "depth_layout",
+            "joint_targets",
+        }:
             if len({owners[name] for name in branch.target_columns}) != 1:
                 raise ValueError(
                     f"Decoder branch {branch.name!r} must fit in one horizontal group"
@@ -109,6 +122,7 @@ def horizontal_layout(
     )
     alias_ids = {}
     sampled_prefix = []
+    held_prefix = []
     temporal_groups = set()
     if not bert:
         for index, group in enumerate(groups[:last]):
@@ -138,10 +152,10 @@ def horizontal_layout(
                     )
                 contiguous = False
             for column in group:
-                if (
-                    interface.generation_inputs.get(column, "prediction")
-                    != "prediction"
-                ):
+                behavior = interface.generation_inputs.get(column, "prediction")
+                if behavior == "hold_last":
+                    held_prefix.append(column)
+                if behavior != "prediction":
                     contiguous = False
                     continue
                 if column not in feedback:
@@ -175,11 +189,13 @@ def horizontal_layout(
         all_groups=interface.decoder.support_groups == "all",
         temporal_groups=tuple(sorted(temporal_groups)),
         decoder_ids=interface.target_decoder_ids,
+        prediction_links=interface.prediction_links,
         alias_ids=alias_ids,
         statistics=interface.selected_columns_statistics
         if interface.normalize_real_columns
         else {},
         sampled_prefix=tuple(sampled_prefix),
+        held_prefix=tuple(held_prefix),
     )
 
 
@@ -292,12 +308,16 @@ def _choose(layout, logits, draws, choices):
     values = {}
     for name, output in logits.items():
         if name not in layout.decoder_ids:
-            values[name] = output.squeeze(-1)
+            values[name] = feedback_value(
+                output.squeeze(-1), layout.prediction_links.get(name)
+            )
         elif name in layout.sampled_prefix:
             selection = output.argmax(-1)
             if draws is not None:
                 draw = draws[:, :, layout.sampled_prefix.index(name)]
-                cdf = output.float().softmax(-1).cumsum(-1)
+                dtype = torch.float32 if output.device.type == "mps" else torch.float64
+                cdf = output.float().softmax(-1).cumsum(-1, dtype=dtype)
+                cdf = cdf / cdf[..., -1:]
                 sample = (
                     (cdf <= draw[:, :, None]).sum(-1).clamp_max(output.size(-1) - 1)
                 )
@@ -338,7 +358,14 @@ def _prefix_inputs(route, index, features, seeds, values, valid=None):
                     Tensor,
                     normalize_input_values(value, layout.statistics[column], dtype),
                 )
-        inputs[column] = value.to(features[column].dtype)
+        hidden = values.get(f"target_observation_mask:{name}")
+        if hidden is not None:
+            # A change of units or vocabulary must not turn a missing prefix
+            # into an observed value.
+            fill = SPECIAL_TOKEN_IDS.mask if name in layout.decoder_ids else 0.0
+            value = value.masked_fill(hidden.flatten().to(value.device), fill)
+        # Mask categorical IDs while signed, before restoring unsigned storage.
+        inputs[column] = value.to(features[column])
     return inputs
 
 

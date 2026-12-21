@@ -6,7 +6,7 @@ import yaml
 from pydantic import ValidationError
 
 from sequifier.diagnostics import InputError, validation_message
-from sequifier.docs import docs
+from sequifier.docs import GUIDES, docs
 from sequifier.hyperparameter_search import hyperparameter_search
 from sequifier.infer import infer
 from sequifier.make import make
@@ -91,8 +91,8 @@ def setup_parser() -> ArgumentParser:
     parser_docs.add_argument(
         "topic",
         nargs="?",
-        choices=("train", "preprocess", "infer", "policy"),
-        help="Show documentation for one command (default: all documentation)",
+        choices=tuple(GUIDES),
+        help="Show documentation for one topic (default: all documentation)",
     )
     parser_preprocess = subparsers.add_parser(
         "preprocess", help="Run the preprocessing step"
@@ -103,7 +103,7 @@ def setup_parser() -> ArgumentParser:
     )
     parser_infer = subparsers.add_parser("infer", help="Run the inference step")
     parser_hyperparameter_search = subparsers.add_parser(
-        "hyperparameter-search", help="Run hyperparamter search"
+        "hyperparameter-search", help="Run hyperparameter search"
     )
     parser_visualize_training = subparsers.add_parser(
         "visualize-training", help="Visualize training losses"
@@ -134,6 +134,9 @@ def setup_parser() -> ArgumentParser:
     )
     parser_preprocess.add_argument("--storage", choices=("windows", "indexed"))
     parser_preprocess.add_argument("--output-path", type=str)
+    parser_infer.add_argument(
+        "--output-path", help="Override the table output path or rollout manifest path"
+    )
     parser_infer.add_argument("--data-path", type=str)
     parser_infer.add_argument("--input-layout", choices=["auto", "raw", "indexed"])
     parser_infer.add_argument(
@@ -143,8 +146,7 @@ def setup_parser() -> ArgumentParser:
         help="Space-separated list of input columns (e.g. --input-columns col1 col2)",
     )
 
-    for subparser in [parser_train, parser_hyperparameter_search]:
-        subparser.add_argument("--skip-metadata", action="store_true")
+    parser_hyperparameter_search.add_argument("--skip-metadata", action="store_true")
 
     parser_preprocess.add_argument(
         "--selected-columns",
@@ -288,6 +290,9 @@ def preview_global_plan(parser, args, commands):
         prior = parser.parse_args(["plan", command, config_path])
         # Each stage has its own config and accepts a subset of the CLI overrides.
         shared = vars(prior).keys() & vars(args).keys()
+        if command != args.plan_command:
+            # Preprocessing and inference own separate destinations.
+            shared.discard("output_path")
         for name in shared - {"plan_command", "config_path", "project_root"}:
             setattr(prior, name, getattr(args, name))
         commands[command](prior, build_args_config(prior), preview=True, lineage=step)

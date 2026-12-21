@@ -13,15 +13,13 @@ from pydantic import BaseModel
 from torch.nn.functional import one_hot
 
 from sequifier.helpers import construct_index_maps
+from sequifier.io.tensors import gather_tensor
 from sequifier.model.network import ModelOutput
 from sequifier.runtime.precision import PrecisionPolicy
-from sequifier.training.loss import (
-    LossService,
-    PreparedBatch,
-    mixed_readouts,
-    supervised_forward,
-    target_mask,
-)
+from sequifier.runtime.random_streams import rank_seed
+from sequifier.special_tokens import bert_mask_index
+from sequifier.training.loss import LossService, PreparedBatch, supervised_forward
+from sequifier.training.loss_plan import readouts_for
 from sequifier.training.metrics import class_shares
 from sequifier.training.plan import CompiledSupervisedPhase
 from sequifier.training.runtime import DatasetRuntimeRegistry, build_source_runtime
@@ -129,6 +127,7 @@ class EvaluationService:
         auxiliary_logits = {}
         for target in interface.target_columns:
             decoded_length = output.logits[target].shape[1]
+            criterion = dataset.criteria[target]
             values = dataset.objective.baseline_prediction_values(
                 target,
                 prepared.features,
@@ -161,6 +160,19 @@ class EvaluationService:
                     mapped.clamp_min(0),
                     dataset.interface.target_n_classes[target],
                 ).to(torch.float32) * (mapped >= 0).unsqueeze(-1)
+            elif isinstance(criterion, torch.nn.PoissonNLLLoss) and criterion.log_input:
+                # Persistence supplies rates. Keep the floor for zero counts
+                # representable even when the input is half precision.
+                dtype = torch.promote_types(values.dtype, torch.float32)
+                values = values.to(dtype).clamp_min(criterion.eps).log()
+            elif isinstance(
+                criterion, (torch.nn.BCEWithLogitsLoss, torch.nn.SoftMarginLoss)
+            ):
+                dtype = torch.promote_types(values.dtype, torch.float32)
+                values = values.to(dtype)
+                if isinstance(criterion, torch.nn.SoftMarginLoss):
+                    values = (values + 1) * 0.5
+                values = torch.logit(values, eps=torch.finfo(dtype).eps)
             if values.ndim + 1 == output.logits[target].ndim:
                 values = values.unsqueeze(-1)
             logits[target] = values
@@ -194,9 +206,8 @@ class EvaluationService:
                     source.set_epoch(context.phase_epoch, "validation")
                     dataset = source.dataset
                     targets = list(dataset.interface.target_columns)
-                    static = set(
-                        getattr(dataset.interface, "static_target_columns", ())
-                    )
+                    readouts = readouts_for(dataset)
+                    groups = len(readouts.groups)
                     dtype = (
                         torch.float32 if context.device.type == "mps" else torch.float64
                     )
@@ -205,7 +216,7 @@ class EvaluationService:
                         for target in targets
                     }
                     count = torch.zeros(
-                        (2,) if mixed_readouts(dataset.interface) else (),
+                        (groups,) if groups > 1 else (),
                         device=context.device,
                         dtype=dtype,
                     )
@@ -232,6 +243,10 @@ class EvaluationService:
                         target: torch.zeros_like(count)
                         for target, count in correct_counts.items()
                     }
+                    mask_indices = {
+                        target: bert_mask_index(dataset.objective.name, ids)
+                        for target, ids in dataset.interface.target_decoder_ids.items()
+                    }
                     baseline_key = (
                         source_config.source,
                         self._baseline_definition(dataset),
@@ -253,6 +268,7 @@ class EvaluationService:
                     mask_seed = bert.evaluation_mask_seed if bert is not None else 0
                     if mask_seed == "run":
                         mask_seed = phase.seed
+                    mask_seed = rank_seed(mask_seed, context.rank)
                     for batch_index, runtime_batch in enumerate(
                         source.iter_batches("validation")
                     ):
@@ -317,7 +333,9 @@ class EvaluationService:
                         for target in correct_counts:
                             logits = output.logits[target]
                             length = logits.shape[1]
-                            mask = target_mask(valid_mask, length, target in static)
+                            mask = readouts.mask(
+                                target, valid_mask, prepared.metadata, length
+                            )
                             if logits.ndim == 4:
                                 layout = (
                                     dataset.interface.depth_layouts.column_to_layout[
@@ -330,10 +348,14 @@ class EvaluationService:
                                         f"target_depth_valid_mask:{layout}"
                                     ][:, -length:]
                                 )
+                            # Keep the full decoder vocabulary for the loss.
+                            if (index := mask_indices[target]) is not None:
+                                logits = logits.clone()
+                                logits[..., index] = -torch.inf
                             predicted = logits.argmax(dim=-1)[mask]
-                            labels = prepared.loss_targets[target][:, -length:][
-                                mask
-                            ].long()
+                            labels = gather_tensor(
+                                prepared.loss_targets[target][:, -length:], mask
+                            ).long()
                             lookup = torch.tensor(
                                 dataset.interface.target_global_to_decoder[target],
                                 device=labels.device,
@@ -396,16 +418,20 @@ class EvaluationService:
                             dataset,
                         )
                     )
+                    # Strict validation requires every positive-weight target.
+                    assert total is not None and baseline_total is not None
                     baseline_total_value = float(baseline_total.item())
                     baseline_target_values = {
                         name: float(value.item())
                         for name, value in baseline_values.items()
+                        if value is not None
                     }
                     distributions: dict[str, list[dict[str, Any]]] = {}
                     index_maps = construct_index_maps(
                         dataset.interface.id_maps,
                         list(class_counts),
                         True,
+                        label_types=dataset.interface.categorical_label_types,
                     )
                     for target, counts in class_counts.items():
                         if (
@@ -425,6 +451,7 @@ class EvaluationService:
                         target_losses={
                             name: float(value.item())
                             for name, value in target_values.items()
+                            if value is not None
                         },
                         accuracies=accuracies,
                         baseline_loss=baseline_total_value,

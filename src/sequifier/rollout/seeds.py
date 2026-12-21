@@ -5,6 +5,7 @@ from pathlib import Path
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
+from sequifier.trajectory.row_layout import ACTION_METADATA
 from sequifier.trajectory.schema import SeedHistory
 
 
@@ -33,7 +34,7 @@ def seed_origin(config, sequence, position):
     }
 
 
-def indexed_history(view, seed, width):
+def indexed_history(view, seed, context_length, *, forecast_layout):
     sequence, position = seed.sequenceId, seed.itemPosition
     bounds = view.split_bounds()
     if str(sequence) not in view.dataset["sequences"] or (
@@ -44,9 +45,17 @@ def indexed_history(view, seed, width):
         )
     ):
         raise ValueError("Rollout seed coordinate is outside the selected split")
-    start = position - width + 1
+    start = position - context_length + 1
     if view.view["view"] != "predict":
-        for first, stop in view.covered_intervals(sequence, *bounds[sequence]):
+        low, high = bounds[sequence]
+        if forecast_layout is None:
+            intervals = view.policy_intervals(sequence, low, high, context_length)
+        else:
+            # Use the same widened windows as indexed forecast inference.
+            intervals = view.window_range(
+                sequence, low, high, forecast_layout.window_length
+            ).covered_intervals()
+        for first, stop in intervals:
             if first <= position < stop:
                 start = max(start, first)
                 break
@@ -94,23 +103,35 @@ def forecast_source_seed(config, sequence, rows, action_columns):
     )
     fields = {name: mapping[name] for name in targets} if has_actions else {}
     actions = [] if fields else None
-    feedback = set(action_columns.values())
+    feedback = {*action_columns.values(), *metadata.feedback_initial_values}
     observations = []
     columns = {"sequenceId", "itemPosition", *config.input_columns, *fields.values()}
-    if INCOMING_ACTION_PRESENT in rows.columns:
-        columns.add(INCOMING_ACTION_PRESENT)
+    columns.update(
+        {INCOMING_ACTION_PRESENT, ACTION_METADATA}.intersection(rows.columns)
+    )
     for row, masked in zip(
         rows.select(sorted(columns)).iter_rows(named=True), masks, strict=True
     ):
         if actions is not None:
             actions.append(decoder.incoming(row, fields))
+            present = actions[-1] is not None
+        else:
+            present = decoder.action_present(row, feedback)
+            if present and INCOMING_ACTION_PRESENT in config.input_columns:
+                raise decoder.error(
+                    row,
+                    INCOMING_ACTION_PRESENT,
+                    "a present seed action requires recorded values for every forecast target",
+                )
         observation = {}
         for name in config.input_columns:
-            if name in feedback and row[name] is None:
-                # A nullable passthrough action has no stored model input at reset.
-                value = decoder.statistics.get(name, {}).get("mean", 0.0)
+            if name in feedback and not present:
+                value = metadata.feedback_initial_values.get(name)
+                if value is None:
+                    # The default reset encodes as zero in model units.
+                    value = decoder.statistics.get(name, {}).get("mean", 0.0)
             elif name == INCOMING_ACTION_PRESENT:
-                value = float(decoder.action_present(row, feedback))
+                value = float(present)
             else:
                 value = decoder.value(
                     row,

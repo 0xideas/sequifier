@@ -147,13 +147,12 @@ def run_report(
 
 
 def publish_training_outputs(
-    config, checkpoint, parent_revision, run_id, phase, *, selections=None
+    config, checkpoint, parent_revision, run_id, commits, *, selections=None
 ):
     from sequifier.artifacts.backbone_repository import publish_selected_backbone
     from sequifier.artifacts.checkpoint_envelope import (
         phase_boundary,
         require_phase_boundary,
-        selected_model_identity,
     )
     from sequifier.artifacts.model_selection import checkpoint_exports
     from sequifier.artifacts.run_checkpoint import load_checkpoint_for_plan
@@ -162,7 +161,7 @@ def publish_training_outputs(
     if selections is None:
         envelope = load_checkpoint_for_plan(checkpoint, config.project_root)
         require_phase_boundary(
-            envelope, phase_boundary(run_id, selected=selected_model_identity(phase))
+            envelope, phase_boundary(run_id, selected=commits.selected_model)
         )
         selections = checkpoint_exports(envelope)
     identities, artifact_for = selections
@@ -175,7 +174,7 @@ def publish_training_outputs(
             artifact_for("selected").model_state_dict,
             parent_revision,
             run_id,
-            phase,
+            commits,
         ),
     }
 

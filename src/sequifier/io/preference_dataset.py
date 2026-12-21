@@ -8,7 +8,6 @@ import torch
 from sequifier.io.episode_corpus import EpisodeView
 from sequifier.io.episode_features import EpisodeFeatures
 from sequifier.io.partitioning import split_components
-from sequifier.io.policy_materialization import DESIRED_RETURN
 from sequifier.io.policy_window import PolicyWindowView
 
 
@@ -26,6 +25,21 @@ def _resolve_index(indices, span):
             f"{span.source}: preference span needs one episode named {span.episode_id!r}"
         )
     return index
+
+
+def _episode_keys(episode):
+    yield "sequence", episode.sequence_id
+    if episode.group_id is not None:
+        yield "group", episode.group_id
+
+
+def _pair_keys(pair, metadata):
+    yield "context", pair.context_id
+    if pair.group_id is not None:
+        yield "group", pair.group_id
+    # Fitting and causal histories use the episode beyond the scored span.
+    for span in (pair.chosen, pair.rejected):
+        yield from _episode_keys(metadata(span))
 
 
 @dataclass(frozen=True)
@@ -90,8 +104,26 @@ class PreferenceDataset:
     def __len__(self):
         return len(self.pairs)
 
+    def _metadata(self, span):
+        index = self.lookup[span.source][span.episode_id]
+        return self.corpora[span.source].episodes.metadata(index)
+
+    def leakage_keys(self):
+        for pair in self.pairs:
+            yield from _pair_keys(pair, self._metadata)
+
+    def validate_holdout(self, training_keys, against):
+        for pair in self.pairs:
+            for key in _pair_keys(pair, self._metadata):
+                if key in training_keys:
+                    raise ValueError(
+                        f"pair {pair.pair_id}: held-out preference shares "
+                        f"{key[0]} with {against}. "
+                        "Use disjoint training and evaluation views."
+                    )
+
     def validate_histories(self):
-        """Compare only the model-visible history up to each branch's first decision."""
+        """Require the same model-visible context at the first scored decision."""
         view = PolicyWindowView(self.config)
         for pair in self.pairs:
             batch = view.batch(
@@ -99,8 +131,7 @@ class PreferenceDataset:
                 for span in (pair.chosen, pair.rejected)
             )
             for name, values in (batch.inputs | batch.metadata).items():
-                # Return labels depend on the outcomes after the branches diverge.
-                if name != DESIRED_RETURN and not torch.equal(values[0], values[1]):
+                if not torch.equal(values[0], values[1]):
                     raise ValueError(
                         f"pair {pair.pair_id}: chosen and rejected histories differ "
                         f"at the first decision for {name!r}"
@@ -140,6 +171,20 @@ class PreferenceDataset:
         return self._fitting
 
 
+def check_preference_holdout(data, prior_training):
+    """Keep later preference evaluation disjoint from earlier offline training."""
+    if isinstance(data, PreferenceData):
+        if data.validation is not None and prior_training:
+            data.validation.validate_holdout(
+                prior_training, "an earlier training phase"
+            )
+        prior_training.update(data.training.leakage_keys())
+    else:
+        episodes = data.fitting_dataset().episodes
+        for i in range(len(episodes)):
+            prior_training.update(_episode_keys(episodes.metadata(i)))
+
+
 def prepare_preferences(run, phase, catalog, cache, membership):
     evaluation = phase.data_sources.evaluation
     key = (
@@ -155,23 +200,11 @@ def prepare_preferences(run, phase, catalog, cache, membership):
     @lru_cache(maxsize=None)
     def episode_groups(source):
         data = catalog.dataset([source])
-        return data, _episode_indices(data), data.content_signatures()
+        return data, _episode_indices(data)
 
-    def groups(pair):
-        yield "context", pair.context_id
-        if pair.group_id is not None:
-            yield "group", pair.group_id
-        # Fitting and causal histories use the episode beyond the scored span.
-        # A different context name or a nonoverlapping span cannot isolate it.
-        for span in (pair.chosen, pair.rejected):
-            data, indices, content = episode_groups(span.source)
-            index = _resolve_index(indices, span)
-            sequence = data.sequence_ids[index]
-            yield "sequence", sequence
-            if data.group_ids[index] is not None:
-                yield "group", data.group_ids[index]
-            if sequence in content:
-                yield "content", content[sequence]
+    def metadata(span):
+        data, indices = episode_groups(span.source)
+        return data.episodes.metadata(_resolve_index(indices, span))
 
     def select(ref):
         partition = run.partitions.get(ref.source)
@@ -184,6 +217,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
             run.seed,
         )
         if identity not in membership:
+            # The seeded split depends on manifest order, including on exact resume.
             entries = [
                 (name, i, pair)
                 for name in partition.sources
@@ -194,7 +228,7 @@ def prepare_preferences(run, phase, catalog, cache, membership):
 
             subsets = split_components(
                 entries,
-                lambda entry: groups(entry[2]),
+                lambda entry: _pair_keys(entry[2], metadata),
                 partition.validation_fraction,
                 run.seed,
             )
@@ -230,14 +264,9 @@ def prepare_preferences(run, phase, catalog, cache, membership):
         else None,
         tuple(validation_sizes),
     )
-    if validation:
-        training_groups = {group for pair in pairs for group in groups(pair)}
-        for pair in validation:
-            for group in groups(pair):
-                if group in training_groups:
-                    raise ValueError(
-                        f"pair {pair.pair_id}: held-out preference shares "
-                        f"{group[0]} with training preferences"
-                    )
+    if result.validation is not None:
+        result.validation.validate_holdout(
+            set(result.training.leakage_keys()), "training preferences"
+        )
     cache[key] = result
     return result

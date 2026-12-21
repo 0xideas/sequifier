@@ -10,9 +10,10 @@ from torch.distributed.tensor import DTensor
 
 from sequifier.artifacts.state_dict import canonicalize_state_dict
 from sequifier.config.policy_plan import ImitationLossConfig, IQLPhaseConfig
+from sequifier.io.tensors import all_finite
 from sequifier.rl.batching import batches as minibatches
 from sequifier.rl.imitation_loss import ImitationLoss
-from sequifier.rl.metric_accounting import MetricAccounting
+from sequifier.rl.metric_accounting import DeviceMetrics, MetricAccounting
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.window_storage import device_batch
@@ -147,7 +148,7 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
         )
         indices, scale = session.partition(indices)
         scale *= len(indices) / phase.batch_size
-        accounting = MetricAccounting()
+        fields = DeviceMetrics()
         with device_batch(data[0].batch(indices), actor.device) as batch:
             with torch.no_grad():
                 qbar = torch.minimum(
@@ -178,20 +179,28 @@ def run_iql_phase(context: PhaseContext[IQLPhaseConfig, OfflineData]):
             first, second = critic(batch.current, batch.action)
             q_loss = ((first - target).square() + (second - target).square()).mean()
             action_nll = score_actions(
-                actor, batch, objective, accounting if scale else None
+                actor, batch, objective, fields if scale else None
             )
             actor_loss = (weight * action_nll).mean()
             losses = {"value": v_loss, "critic": q_loss, "actor": actor_loss}
+            # Every rank must agree before entering the first backward collective.
+            valid = all_finite(losses.values()) and all(fields.finite_checks())
+            if session.strategy.sum(int(not valid)):
+                for role, loss in losses.items():
+                    if not torch.isfinite(loss):
+                        raise ValueError(f"non-finite IQL {role} objective")
+                if not valid:
+                    raise ValueError("non-finite IQL action metrics")
+                raise ValueError("non-finite IQL loss or metric on another rank")
             session.zero_grad()
             for role, loss in losses.items():
-                if not torch.isfinite(loss):
-                    raise ValueError(f"non-finite IQL {role} objective")
                 session.optimization[role].backward(loss * scale)
             del batch
         session.step()
         _polyak(session.networks["target_q1"], q1, phase.target_update_rate)
         _polyak(session.networks["target_q2"], q2, phase.target_update_rate)
 
+        accounting = fields.take()
         if scale:
             diagnostics = {f"{role}_loss": loss for role, loss in losses.items()}
             diagnostics.update(

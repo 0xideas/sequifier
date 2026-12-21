@@ -18,6 +18,7 @@ from sequifier.rl.environment import (
     load_online_adapter,
     require_group_start,
 )
+from sequifier.rl.group_collection import GroupCollectionError
 from sequifier.rl.grpo_collector import collect_groups
 from sequifier.rl.grpo_update import update_grpo
 from sequifier.rl.run_state import PhaseContext, PhaseSession, require_equal
@@ -31,6 +32,72 @@ def validate_grpo_adapter(adapter, phase, exact):
         from sequifier.rl.simulator_workers import require_parallel_group_start
 
         require_parallel_group_start(adapter)
+
+
+def _collection_failure(session, error, executed):
+    # A peer can fail while this rank is collecting, idle, or already finished.
+    # Only the interrupted collectors carry their local count on the exception.
+    if isinstance(error, GroupCollectionError):
+        executed = error.executed_actions
+        reason = error.reason
+    else:
+        reason = str(error)
+    if session.rounds.failure_reported:
+        reason = None  # The originating rank reports the underlying error.
+    reports = session.strategy.gather_objects((executed, reason))
+    failures = "; ".join(
+        f"rank {rank}: {message}"
+        for rank, (_, message) in enumerate(reports)
+        if message is not None
+    )
+    return GroupCollectionError(failures, sum(count for count, _ in reports))
+
+
+def _collect_iteration(
+    session, adapter, first_group, count, env_steps, restart_stream, *, workers, storage
+):
+    strategy = session.strategy
+    per_rank, tail = divmod(count, strategy.world_size)
+    owned = per_rank + int(strategy.rank < tail)
+    start = first_group + strategy.rank * per_rank + min(strategy.rank, tail)
+    buffer, executed = None, 0
+    try:
+        with session.rounds.scope():
+            if owned:
+                buffer, executed = collect_groups(
+                    session.context,
+                    adapter,
+                    start,
+                    owned,
+                    session.transaction,
+                    env_steps,
+                    restart_stream,
+                    workers=workers,
+                    storage=storage,
+                )
+    except Exception as error:
+        if strategy.world_size == 1:
+            raise
+        # All ranks must finish the inference failure exchange before counting.
+        raise _collection_failure(session, error, executed) from error
+    return buffer, int(strategy.sum(executed))
+
+
+def _rollout_diagnostics(context, buffer):
+    # Only the writer has a metrics object. All ranks must agree to gather.
+    if not context.run.parent.run.logging.rollout_diagnostics:
+        return None
+    trajectories = buffer.trajectories if buffer else ()
+    groups = buffer.groups if buffer else ()
+    local = {
+        "lengths": [len(t.actions) for t in trajectories],
+        "cutoffs": [t.cutoff_reason for t in trajectories],
+        "start_tokens": [group[0].start_token for group in groups],
+    }
+    gathered = context.strategy.gather_for_writer(local)
+    if not gathered:
+        return None
+    return {key: [item for part in gathered for item in part[key]] for key in local}
 
 
 def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
@@ -82,7 +149,11 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
         # optimizations are disabled for configurations that omit their opt-ins.
         resources.enter_context(
             frozen_image_cache_scope(
-                actor, context.reference, phase.collection.image_feature_cache_bytes
+                actor,
+                context.reference,
+                phase.collection.image_feature_cache_bytes,
+                rank=strategy.rank,
+                world_size=strategy.world_size,
             )
         )
         parallel = phase.collection.parallel
@@ -119,26 +190,16 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     > phase.budget.max_env_steps
                 ):
                     raise ValueError("complete GRPO groups exceed max_env_steps")
-                per_rank, tail = divmod(count, strategy.world_size)
-                owned = per_rank + int(strategy.rank < tail)
-                start = groups + strategy.rank * per_rank + min(strategy.rank, tail)
-                with session.rounds.scope():
-                    buffer, executed = (
-                        collect_groups(
-                            context,
-                            adapter,
-                            start,
-                            owned,
-                            session.transaction,
-                            env_steps,
-                            restart_stream,
-                            workers=workers,
-                            storage=storage,
-                        )
-                        if owned
-                        else (None, 0)
-                    )
-                executed = int(strategy.sum(executed))
+                buffer, executed = _collect_iteration(
+                    session,
+                    adapter,
+                    groups,
+                    count,
+                    env_steps,
+                    restart_stream,
+                    workers=workers,
+                    storage=storage,
+                )
                 collection_seconds = perf_counter() - collection_start
                 update_start = perf_counter()
                 if sequences is not None:
@@ -151,20 +212,13 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 session.update_seconds += update_seconds
                 env_steps += executed
                 groups += count
-                trajectories = buffer.trajectories if buffer else ()
-                details = strategy.gather_objects(
-                    (
-                        [t.score for t in trajectories],
-                        [len(t.actions) for t in trajectories],
-                        [t.cutoff_reason for t in trajectories],
-                        [group[0].start_token for group in buffer.groups]
-                        if buffer
-                        else [],
-                    )
-                )
-                scores, lengths, cutoffs, tokens = (
-                    [x for part in details for x in part[i]] for i in range(4)
-                )
+                local_scores = [t.score for t in buffer.trajectories] if buffer else []
+                scores = [
+                    score
+                    for part in strategy.gather_objects(local_scores)
+                    for score in part
+                ]
+                diagnostics = _rollout_diagnostics(context, buffer)
                 record.update(
                     {
                         "groups": groups,
@@ -191,7 +245,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                         "update_seconds": update_seconds,
                     }
                 )
-                del buffer, trajectories, details, scores
+                del buffer, local_scores, scores
 
             def training_metrics():
                 record.update(image_cache_statistics(actor, context.reference))
@@ -201,11 +255,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
             session.complete_update(
                 online=True,
                 final=groups == phase.budget.groups,
-                rollout_diagnostics={
-                    "lengths": lengths,
-                    "cutoffs": cutoffs,
-                    "start_tokens": tokens,
-                },
+                rollout_diagnostics=diagnostics,
                 training=training_metrics,
                 evaluate=lambda: session.evaluate_online(adapter),
                 checkpoint=lambda: dict(
@@ -216,7 +266,7 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                     **(sequences.checkpoint() if sequences is not None else {}),
                 ),
             )
-            del lengths, cutoffs, tokens
+            del diagnostics
             logger.debug(
                 "GRPO iteration {}: {} steps, collection {:.2f}s ({:.1f} steps/s), "
                 "update {:.2f}s",

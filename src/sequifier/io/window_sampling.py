@@ -50,6 +50,7 @@ def gather_window_inputs(
     rows: Tensor,
     offsets: Tensor,
     image_store: ImageStore | IndexedImageStore | None,
+    mask_exempt_columns: Sequence[str] = (),
 ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
     """Gather model inputs and masks for an already selected set of windows."""
     inputs = {
@@ -61,15 +62,22 @@ def gather_window_inputs(
     metadata["target_valid_mask"] &= (
         targets >= batch.split_start_item_positions[rows, None]
     ) & (targets < batch.split_end_item_positions[rows, None])
+    visible = metadata["attention_valid_mask"]
+    if batch.observation_mask is not None:
+        hidden = plan.gather(batch.observation_mask, rows, offsets)
+        metadata["observation_mask"] = hidden
+        for name in columns:
+            if name not in mask_exempt_columns:
+                metadata[f"input_observation_mask:{name}"] = hidden
+        visible = visible & ~hidden
     if image_store is not None:
         positions = starts + torch.arange(plan.resolved_view.view.context_length)
-        images, masks = image_store.gather(
-            batch.sequence_ids[rows], positions, metadata["attention_valid_mask"]
-        )
+        images, masks = image_store.gather(batch.sequence_ids[rows], positions, visible)
         inputs.update(images)
         metadata.update(masks)
     for name, mask in batch.depth_valid_masks.items():
-        metadata[depth_mask_metadata_key(name)] = plan.gather(mask, rows, offsets)
+        slots = plan.gather(mask, rows, offsets)
+        metadata[depth_mask_metadata_key(name)] = slots & visible.unsqueeze(-1)
     return inputs, metadata
 
 
@@ -81,12 +89,14 @@ def build_window_batch(
     sample_is_real,
     static_table,
     image_store,
+    mask_exempt_columns=(),
+    arrival_action_columns=(),
 ):
     batch = chunk.payload
     plan = chunk.sample_index.plan
     rows, offsets = chunk.sample_index.resolve(indices)
     inputs, metadata = gather_window_inputs(
-        batch, input_columns, plan, rows, offsets, image_store
+        batch, input_columns, plan, rows, offsets, image_store, mask_exempt_columns
     )
     static = (
         static_table.lookup(batch.sequence_ids[rows])
@@ -102,6 +112,19 @@ def build_window_batch(
         else plan.gather(batch.sequences[name], rows, offsets, target=True)
         for name in target_columns
     }
+    if batch.observation_mask is not None:
+        # A hidden measurement still occupies a timestep. Do not mask an
+        # independently recorded action or a window's static label with it.
+        hidden = plan.gather(batch.observation_mask, rows, offsets, target=True)
+        for name in target_columns:
+            if name not in static and name not in mask_exempt_columns:
+                metadata[f"target_observation_mask:{name}"] = hidden
+    if actions := targets.keys() & set(arrival_action_columns):
+        # A seeded reset can contain feedback, but no decision produced row zero.
+        starts = batch.start_item_positions[rows, None] + offsets[:, None]
+        reset = starts + plan.target_positions == 0
+        for name in actions:
+            metadata[f"target_observation_mask:{name}"] = reset
     if any(value.ndim == 3 for value in targets.values()):
         for name, mask in batch.depth_valid_masks.items():
             metadata[f"target_depth_valid_mask:{name}"] = plan.gather(

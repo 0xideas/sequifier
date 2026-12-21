@@ -38,7 +38,14 @@ def sequence_batches(actor, episode, start, end, chunk_size, *, rounds=None):
 
 
 def score_chunk(actor, inputs, actions, active):
-    scores = actor.evaluate_actions(inputs, actions).float()
+    if actor.role_call is None:
+        scores = actor.distribution(inputs).action_log_probs(actions)
+    else:
+        scores = actor.role_call(inputs, actions, per_field=True)
+    # MPS lacks float64. Real-valued replay already runs on CPU there.
+    if scores.device.type == "mps":
+        scores = scores.cpu()
+    scores = scores.double()
     if not torch.isfinite(scores).all():
         raise ValueError("non-finite sequence action log likelihood")
     return scores if active else scores * 0

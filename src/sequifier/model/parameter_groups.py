@@ -1,11 +1,13 @@
 """Ordered semantic parameter discovery for initialization and parameter selection."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from typing import Generic, TypeVar
 
 from torch import Tensor, nn
 
 from sequifier.config.initialization_config import LayerGroup, ParameterKind
+from sequifier.diagnostics import InputError, brief
 from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.ingestions import (
     RealFeatureProjection,
@@ -28,6 +30,40 @@ NORMALIZATIONS = (
     nn.BatchNorm2d,
     nn.BatchNorm3d,
 )
+
+T = TypeVar("T")
+
+
+class ParameterAssignments(Generic[T]):
+    """Resolve explicit settings across aliases before changing any tensors."""
+
+    def __init__(self, model: nn.Module, setting: str):
+        self.model = model
+        self.setting = setting
+        self._requests: dict[Tensor, tuple[str, T]] = {}
+
+    def get(self, parameter: Tensor) -> T | None:
+        request = self._requests.get(parameter)
+        return request[1] if request else None
+
+    def assign(
+        self, parameters: Iterable[Tensor], source: str, value: T | None
+    ) -> None:
+        if value is None:
+            return
+        for parameter in parameters:
+            origin, previous = self._requests.setdefault(parameter, (source, value))
+            if previous == value:
+                continue
+            aliases = (
+                name
+                for name, tensor in self.model.named_parameters(remove_duplicate=False)
+                if tensor is parameter
+            )
+            raise InputError(
+                f"Conflicting {self.setting} for a shared parameter ({brief(aliases)}): "
+                f"{origin} requests {previous}, {source} requests {value}"
+            )
 
 
 @dataclass(frozen=True)
@@ -73,7 +109,11 @@ def _module_batches(model: nn.Module) -> Iterator[ParameterBatch]:
     for decoder in decoder_modules(model):
         outputs = decoder_output_ids(decoder)
         for layer in decoder.modules():
-            if isinstance(layer, nn.Linear) and layer not in classified:
+            # Claim out_proj before the decoder walk reaches its Linear child.
+            if isinstance(layer, nn.MultiheadAttention):
+                if layer.out_proj not in classified:
+                    yield from affine("attention.output", layer.out_proj)
+            elif isinstance(layer, nn.Linear) and layer not in classified:
                 yield from affine(
                     "decoder.output" if id(layer) in outputs else "decoder.hidden",
                     layer,
@@ -154,8 +194,8 @@ def _module_batches(model: nn.Module) -> Iterator[ParameterBatch]:
 def semantic_batches(model: nn.Module) -> Iterator[ParameterBatch]:
     seen = set()
     for batch in _module_batches(model):
-        seen.update(id(p) for p in batch.parameters if p is not None)
+        seen.update(batch.parameters)
         yield batch
     for parameter in model.parameters():
-        if id(parameter) not in seen:
+        if parameter not in seen:
             yield ParameterBatch("free_parameter", "weight", (parameter,), "normal")

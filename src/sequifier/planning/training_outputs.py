@@ -13,7 +13,7 @@ def auxiliary_outputs(report):
     backbone = report.get("backbone_publication") or {}
     if backbone.get("success"):
         path = backbone["manifest_path"]
-        outputs[path] = {"json": json.loads(Path(path).read_bytes())}
+        outputs[path] = {"json": json.loads(Path(path).read_bytes()), "backbone": True}
         outputs[backbone["weights_path"]] = {"backbone": True}
     for phase in report["phases"]:
         if path := phase["provenance"].get("sequence_manifest"):
@@ -29,7 +29,7 @@ def repair_auxiliary(report, paths, artifact_for, project):
     for path in paths:
         entry = saved[project.name(path)]
         if "json" in entry:
-            write_json_atomic(path, entry["json"])
+            write_json_atomic(path, entry["json"], track=not entry.get("backbone"))
         elif entry.get("backbone"):
             weights = artifact_for("selected").model_state_dict
             atomic_save(
@@ -39,6 +39,7 @@ def repair_auxiliary(report, paths, artifact_for, project):
                     for k, v in weights.items()
                     if k.startswith("backbone.")
                 },
+                track=False,
             )
         else:
             raise ValueError(f"Missing trajectory data requires training: {path}")

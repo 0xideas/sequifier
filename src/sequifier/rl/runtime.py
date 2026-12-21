@@ -56,13 +56,13 @@ def collect_policy_rollout(
         count = sum(seed.attention_valid_mask)
         if len(seed.attention_valid_mask) != spec.context_length:
             raise ValueError("policy seed width must match context_length")
+        if seed.observation_mask[-1]:
+            raise ValueError("Cannot reset a policy rollout from a masked observation")
         actions = [
             encode_action(action, spec) if action is not None else None
             for action in seed.valid_actions
         ]
-        if spec.previous_action_inputs and any(
-            action is None for action in actions[1:]
-        ):
+        if spec.uses_incoming_actions and any(action is None for action in actions[1:]):
             raise ValueError(
                 "Each observation after reset requires recorded action feedback"
             )

@@ -204,7 +204,7 @@ def _export_graphs(config, artifact, targets):
             path,
             interface_name=bound_name,
             batch_size=graph.batch_size,
-            context_length=execution.options.context_length,
+            options=execution.options,
             training=graph.with_dropout,
             metadata=metadata,
         )

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from numbers import Integral, Real
 from typing import Annotated, Any, TypeAlias
 
+import numpy as np
 from pydantic import BeforeValidator, FiniteFloat, StrictInt, StrictStr
 
 from sequifier.diagnostics import InputError, field_diff
@@ -29,6 +30,29 @@ def numeric_scalar(value, label: str) -> float:
     if not math.isfinite(number):
         raise ValueError(f"{label} must be finite, got {value!r}")
     return number
+
+
+def is_media_key(key: str) -> bool:
+    return key == "__preconditioning_image" or key.startswith(
+        ("__image:", "__image_mask:")
+    )
+
+
+def media_array(key: str, values, *, copy=False) -> np.ndarray:
+    """Convert pixels and frame masks only when every stored value is exact."""
+    array = np.asarray(values)
+    mask = key.startswith("__image_mask:")
+    dtype = np.bool_ if mask else np.uint8
+    if array.dtype != dtype:
+        upper = 1 if mask else 255
+        if (
+            array.dtype.kind not in "biuf"
+            or not ((array >= 0) & (array <= upper)).all()
+            or (array.dtype.kind == "f" and not (array == np.trunc(array)).all())
+        ):
+            expected = "binary frame masks" if mask else "integer pixels in [0, 255]"
+            raise ValueError(f"{key}: expected {expected}")
+    return array.astype(dtype, copy=copy)
 
 
 def portable_value(value):

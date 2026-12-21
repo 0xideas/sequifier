@@ -4,8 +4,6 @@ from copy import deepcopy
 from dataclasses import replace
 from time import perf_counter
 
-import torch
-
 from sequifier.config.policy_plan import PPOPhaseConfig
 from sequifier.rl.collection import stream_seed
 from sequifier.rl.environment import (
@@ -13,6 +11,7 @@ from sequifier.rl.environment import (
     load_online_adapter,
     require_exact_snapshot,
 )
+from sequifier.rl.ppo_buffer import normalize_advantages
 from sequifier.rl.ppo_collector import PPOCollector
 from sequifier.rl.ppo_update import update_ppo
 from sequifier.rl.run_state import PhaseContext, PhaseSession, require_equal
@@ -153,23 +152,13 @@ def run_ppo_phase(context: PhaseContext[PPOPhaseConfig, None]):
                         else (None, [])
                     )
                 if distributed and phase.normalize_advantages and horizon > 1:
-                    advantages = torch.tensor(
-                        buffer.advantages if buffer else (), dtype=torch.float64
-                    )
-                    mean = strategy.sum(float(advantages.sum())) / horizon
-                    variance = (
-                        strategy.sum(float((advantages - mean).square().sum()))
-                        / horizon
+                    advantages = normalize_advantages(
+                        buffer.advantages if buffer else (),
+                        strategy=strategy,
+                        count=horizon,
                     )
                     if buffer is not None:
-                        buffer = replace(
-                            buffer,
-                            advantages=tuple(
-                                ((advantages - mean) / max(variance**0.5, 1e-8))
-                                .float()
-                                .tolist()
-                            ),
-                        )
+                        buffer = replace(buffer, advantages=advantages)
                 episodes = [
                     item
                     for stream in strategy.gather_for_writer(episodes)

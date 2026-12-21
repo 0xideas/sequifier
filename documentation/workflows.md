@@ -1,3 +1,59 @@
+# Getting started and workflows
+
+## Train your first forecast on CPU
+
+Use Python 3.10 or later (3.x) on macOS or Linux. In a fresh virtual environment,
+run the following commands from the directory where you want to create `demo`.
+The example generates ten short sequences locally and uses all three YAML files
+from `sequifier make` unchanged.
+
+```bash
+python -m pip install sequifier
+sequifier make demo
+cd demo
+python - <<'PYTHON'
+import csv
+import math
+
+with open("data/events.csv", "w", newline="") as stream:
+    writer = csv.writer(stream)
+    writer.writerow(["sequenceId", "itemPosition", "value"])
+    for sequence in range(10):
+        for position in range(100):
+            writer.writerow([sequence, position, math.sin((position + sequence) / 10)])
+PYTHON
+sequifier plan preprocess
+sequifier preprocess
+sequifier train
+sequifier infer
+head outputs/predictions/forecast/part-000.csv
+sequifier visualize-training forecast
+```
+
+| Stage | What to check |
+| --- | --- |
+| `preprocess` | `data/events/metadata.json` records fitted transforms and the train, validation and test split paths. |
+| `train` | `configs/train.yaml` already references that metadata. Phase `fit` uses 48 inputs and one future position per 49-item window, minimizes squared error and evaluates on validation data. The selected model is `models/forecast.pt`. |
+| `infer` | `configs/infer.yaml` selects the recorded test split. Each prediction row identifies the sequence and target position. Expect one prediction per eligible model window here, not one per CSV input row. |
+| `visualize-training` | Open `outputs/visualization/forecast-training-visualization.html` to compare training and validation loss. |
+
+### Adapt the example to your data
+
+- Keep integer `sequenceId` and `itemPosition` columns. For ordinary flat data,
+  start positions at zero within each sequence and increment by one. Keep
+  timestamps in a separate feature. Declare integer measurements in `real_columns`
+  when their magnitudes matter.
+- The default `between_sequence` split holds out whole sequences. Three splits
+  need at least three independent sequences. Keep related sequences together with
+  `groupId`. For one long series, set `split_method: within_sequence` in
+  `configs/preprocess.yaml` to hold out later positions.
+- If you rename `value`, update `selected_columns`, `real_columns`, the model
+  interface's input and target lists, and the phase loss key. Changing the input
+  basename can also change the default metadata path.
+- To forecast fresh rows, replace the entire `input` block in `configs/infer.yaml`
+  with `input: {layout: raw, path: data/new.csv}`. Keep the model and set
+  `run: {inference_name: fresh}` to save a separate result. The model supplies
+  the fitted transforms. See `sequifier docs infer` for window and output options.
 
 ## How does it work?
 
@@ -7,33 +63,41 @@ You can go from multivariate sequence data, images and/or video to a model that 
 
 Through configuration, most modern architectural variants such as RoPE, GQA, SwiGLU, and RMSNorm are supported. The ambition is to follow the frontier when industrial-grade implementations become available.
 
-You can train the transformer using supervised losses, imitation learning, or reinforcement learning algorithms such as implicit Q learning (IQL), direct policy optimization (DPO), proximal policy optimization (PPO) or group relative policy optimization (GRPO).
+You can train the transformer using supervised losses, imitation learning, or reinforcement learning algorithms such as implicit Q learning (IQL), direct preference optimization (DPO), proximal policy optimization (PPO) or group relative policy optimization (GRPO).
 
 
 ### Data Formats
 
-The core modelling primitive is the `itemPosition`: it represents the unit of the sequence that the core model learns to represent. At each `itemPosition` value, each input variable is projected into a latent space, and these are concatenated and ingested into the core model. An input variable can be real-valued, discrete/categorical, a uni- or multivariate sequence itself (this type is ingested using `structured input`), or an image (or equivalently, a frame from a video). Real-valued variables are passed to a fixed position in the core model, or transformed through a single neural layer, discrete variables are projected to an embedding space, sequences are fed through a small transformer model, and images are ingested through a ResNet model, which has either frozen weights from a separate training run, or is newly initialized. This is a high-level overview, with many of the specifics configurable.
+A `sequenceId` identifies one ordered history. Each `itemPosition` is a step
+within that history. Temporal features can include real measurements,
+categorical values, collections of child rows and image or video frames.
+The interface defines how to encode and combine those features. For example,
+a depth encoder can summarize the items in a basket at a single checkout event.
 
-The second modelling primitive is the `static variable`. It is a variable which is either real-valued or categorical, and is embedded separately from the variables that vary with `itemPosition` - they stay constant across a whole individual sequence, and vary only between sequences. Each static variable is embedded separately and these embeddings are concatenated. This joint embedding for all static variables is prepended to the sequence of `itemPosition`-variant embeddings, and treated as the "first" token for any window based on that sequence.
+Static features such as an account type have one value per sequence. For
+tabular static conditioning, supply a separate table keyed by `sequenceId`
+and select its features on the model interface. The model prepends the
+resulting representation to each window for that sequence.
 
 ### Target Variables
 
-Sequifier currently supports categorical and real-valued target variables, but not images (sequences will be supported, but aren't yet). This is because training generative models for video outputs requires modelling approaches that are not supported by sequifier, and the recommendation is to use other frameworks that are specialised in the development of such models.
-
+Prediction heads support categorical and real targets. Images and video
+serve as inputs. Use `task: embedding` to extract learned representations
+or `task: policy` for action selection from a policy-bound interface.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `make` | Create a new sequifier project with config templates. |
-| `preprocess` | Convert input data into fixed-length subsequences. |
+| `preprocess` | Prepare windows, indexed datasets or policy data, or reuse fitted transforms. |
 | `train` | Train supervised models or ordered imitation learning, IQL, PPO, DPO and GRPO policy phases. |
 | `infer` | Generate predictions, probabilities, embeddings, or policy actions and rollouts. |
 | `hyperparameter-search` | Use Optuna to find optimal configurations across multiple training runs. |
 | `visualize-training` | Generate interactive HTML plots from structured training metrics. |
 | `plan` | Preview a run or inspect its recorded dependencies. |
 | `purge` | Remove the recorded outputs of one config or all existing project configs. |
-| `docs` | Print the consolidated documentation, or the guide for `train`, `preprocess`, or `infer`. |
+| `docs` | Print the complete manual or one topic. Use `sequifier docs --help` for the list. |
 
 For `preprocess`, `train`, `infer`, and `hyperparameter-search`, put the config path
 immediately after the command, as in `sequifier train experiment.yaml --seed 42`.
@@ -45,22 +109,25 @@ and retains the publication history. Use `plan --affected-by` to inspect consume
 shared dataset gives the consumer no ownership of it. Run `sequifier purge --global`
 from the project directory to purge outputs of configs that still exist in the project.
 
-Run `sequifier docs` for all documentation, or `sequifier docs train`, `sequifier docs preprocess`, or `sequifier docs infer` for one command guide.
+Use `sequifier COMMAND --help` for arguments. Put `--debug` before the command
+to see tracebacks, for example `sequifier --debug train`. For recovery and file
+ownership see `sequifier docs artifacts`. For configuration examples and field
+locations see `sequifier docs ownership`.
 
-The processing and visualization commands have dedicated documentation pages:
+The following guides cover each stage in detail.
 
-- [canonical configuration names](./documentation/configs/naming.md)
-- [preprocess documentation](./documentation/configs/preprocess.md)
-- [train documentation](./documentation/configs/train.md)
-- [policy training](./documentation/policy-learning.md), including imitation learning, IQL, DPO, GRPO and [online categorical PPO](./documentation/policy-learning.md#online-categorical-ppo)
-- [infer documentation](./documentation/configs/infer.md)
-- [hyperparameter-search documentation](./documentation/configs/hyperparameter-search.md)
-- [visualize-training documentation](./documentation/commands/visualize-training.md)
+- [canonical configuration names](./configs/naming.md)
+- [preprocess documentation](./configs/preprocess.md)
+- [train documentation](./configs/train.md)
+- [policy training](./policy-learning.md), including imitation learning, IQL, DPO, GRPO and [online PPO](./policy-learning.md#ppo-and-grpo)
+- [infer documentation](./configs/infer.md)
+- [hyperparameter-search documentation](./configs/hyperparameter-search.md)
+- [visualize-training documentation](./commands/visualize-training.md)
 
 
 ## Structure of a Sequifier Project
 
-Sequifier is designed with a specific folder structure in mind:
+The scaffold creates `configs/`, `data/`, `scripts/` and `.gitignore`. Other directories appear as you run commands.
 
 ```text
 YOUR_PROJECT_NAME/
@@ -74,64 +141,18 @@ YOUR_PROJECT_NAME/
 ├── models/
 ├── checkpoints/
 ├── outputs/
-│   ├── embeddings(?)
-│   ├── predictions(?)
-│   ├── probabilities(?)
+│   ├── embeddings/
+│   ├── predictions/
+│   │   └── <model>/probabilities/
 │   └── visualization/
 ├── logs/
 ├── state/ (created when hyperparameter search runs)
 └── scripts/
 ```
 
-The `sequifier` commands should typically be run in the project root.
+Run commands from the project root. The config argument is relative to the working directory. Most paths inside YAML are relative to `run.project_root`, which defaults to the working directory. A search resolves `base_config_path` beside the search YAML.
 
 Within YOUR_PROJECT_NAME, you can also add other folders for additional steps, such as `notebooks` or `scripts` for pre- or postprocessing, and `analysis`, `visualizations` or `evals` for files you generate in other, manual steps.
-
-### Complete Example of Training and Inferring a Transformer Model
-
-Once you have your data in the input format described above, you can train a transformer model in a couple of steps:
-
-1. **Install sequifier.** Create and activate an environment with Python >=3.10, then run:
-
-   ```console
-   pip install sequifier
-   ```
-
-2. **Create a project.** Generate a project folder with config templates in its `configs` subfolder:
-
-   ```console
-   sequifier make YOUR_PROJECT_NAME
-   ```
-
-3. **Add your data.** Change into the `YOUR_PROJECT_NAME` folder and place a CSV with `sequenceId`, `itemPosition` and a numeric `value` column at `data/events.csv`. For another schema, adjust the preprocessing columns and the model interface.
-
-4. **Preprocess the data.** Run:
-
-   ```console
-   sequifier preprocess
-   ```
-
-5. **Reference the generated metadata.** Preprocessing outputs metadata at `data/[INPUT BASENAME]/metadata.json`. Reference that file from `datasets.<dataset>.sources.<source>.metadata_config_path` in `train.yaml`. Inference reads the fitted metadata from the selected model interface.
-
-6. **Configure and train the model.** Adapt `train.yaml` with your transformer hyperparameters, then run:
-
-   ```console
-   sequifier train
-   ```
-
-7. **Configure inference.** The scaffold selects the final model at `models/forecast.pt` and the prepared test data. To use different inputs or another export, select a different `input.split` or specify `input.path`, and set `artifact.paths` in `infer.yaml`. See [inference configuration](./documentation/configs/infer.md).
-
-   **GPU ONNX inference:** `run.execution.device: cuda` requires `onnxruntime-gpu` built for
-   your CUDA and cuDNN versions. The CPU-only `onnxruntime` package does not
-   provide `CUDAExecutionProvider`.
-
-8. **Run inference.** Run:
-
-   ```console
-   sequifier infer
-   ```
-
-9. **Find your predictions.** They are written to `[PROJECT ROOT]/outputs/predictions/[EXPORTED_MODEL_BASENAME]/part-000.[FORMAT]`, for example `outputs/predictions/your-model/part-000.csv`.
 
 ### Previewing work
 
@@ -174,7 +195,7 @@ sequifier preprocess --strict
 
 Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference publishes complete result sets and starts a fresh attempt after an interruption.
 
-A random seed is retained across retries of the same computation. If the finished model already exists, both training commands stop and show its path. Use `sequifier plan train CONFIG_PATH --replace` to preview replacement, then `sequifier train CONFIG_PATH --replace` to purge that config's outputs and train again. To keep both results, give the replicate its own model name and distinct output paths.
+Reusing a prepared dataset or resuming training preserves the recorded seed. For repeatable inference, supply a numeric seed. Repeating a completed training request reports the existing model. Appending phases or changing only the export settings can trigger further work. Use `sequifier plan train CONFIG_PATH --replace` to preview replacement, then `sequifier train CONFIG_PATH --replace` to replace the finished run and train again while retaining checkpoint history. To keep both results, give the replicate its own model name and distinct output paths.
 
 Inference publishes a result directory per model or a manifest for rollout. Give `run.inference_name` a distinct value to keep several results for one model. Use `sequifier plan infer CONFIG_PATH --replace` to preview replacement and `sequifier infer CONFIG_PATH --replace` to publish the newly computed result.
 
@@ -194,8 +215,7 @@ their fragments are inputs. Relative paths in the catalog can reach external
 destinations. Copy the catalog with the project to preserve its history.
 
 `--affected-by` starts with all recorded uses of a path or directory, then
-follows the specific versions consumed downstream. A multi-model inference
-run records which model produced each output part. Use the publication ID from
+follows the specific versions consumed downstream. Each inference request selects one artifact. Use the publication ID from
 the listing to restrict a query to one generation. Historical publications
 remain queryable after replacement or purge.
 
@@ -234,7 +254,7 @@ Masks for BERT-style training are sampled from a distribution that is parametriz
 
 ### Training Algorithms
 
-Sequifier supports supervised learning, where conventional supervised losses are applied to individual real-valued and categorical target variables separately and then aggregated, as well as imitation learning and several reinforcement learning algorithms, including implicit Q learning, direct policy optimisation, proximal policy optimisation and group relative policy optimisation.
+Sequifier supports supervised learning, where conventional supervised losses are applied to individual real-valued and categorical target variables separately and then aggregated, as well as imitation learning and several reinforcement learning algorithms, including implicit Q learning, direct preference optimisation, proximal policy optimisation and group relative policy optimisation.
 
 ### Outputs
 
@@ -244,7 +264,7 @@ For causal models, predictions consist in `prediction_length` output values per 
 
 #### Autoregressive Generation
 
-For autoregressive inference, either all the input variables must also be target variables, or those inputs that aren't target variables must be derivable from target variables, through a simulator or something like it. The derivation logic must be integrated into inference through the forecast rollout adapter. The `prediction_length` must be set to 1.
+Use `generation_steps` for repeated model predictions when predicted values can supply the next temporal inputs. For external inputs, use a forecast rollout with explicit bindings and an environment adapter. Static features stay fixed. For forecast generation, use `target_offset: 1` and `prediction_length: 1`.
 
 #### Probabilities
 
@@ -252,7 +272,7 @@ Probabilities can be output for categorical target variables and are returned as
 
 #### Embeddings
 
-Embeddings can be exported per `itemPosition`, and are configurable: by default the activations of the last core model layer are exported, but other layers can be used when set in  `embedding_layer_names`. If multiple layers are specified, the activations from the named layers are concatenated and output as on large embedding. Each row of output embeddings is an `itemPosition` for a given sequence, and the columns are the positions in the embedding space.
+Embeddings can be exported per `itemPosition`, and are configurable: by default the activations of the last core model layer are exported, but other layers can be used when set in  `run.export.embedding.layers`. If multiple layers are specified, the activations from the named layers are concatenated and output as one large embedding. Each row of output embeddings is an `itemPosition` for a given sequence, and the columns are the positions in the embedding space.
 
 
 ### Model Architecture Elements
@@ -287,6 +307,6 @@ Between different training runs and hyperparameter searches, a lot of configurat
 
 ### Distributed Training
 
-Sequifier supports distributed training using torch `DistributedDataParallel` and `FullyShardedDataParallel`. To make use of multi gpu support, the preprocessing step must write sharded output with `merge_output: false`. `write_format: pt` is the recommended file format; sharded `parquet` is also supported but currently considered beta for distributed training.
+Sequifier supports distributed training using torch `DistributedDataParallel` and `FullyShardedDataParallel`. For distributed supervised training with materialized windows, write sharded output with `merge_output: false`. `write_format: pt` is the recommended file format; sharded `parquet` and indexed data are also supported.
 
-For the full guide on how to configure a distributed run, check the [multi-GPU training guide](./documentation/training/multi-gpu-training.md).
+For the full guide on how to configure a distributed run, check the [multi-GPU training guide](./training/multi-gpu-training.md).

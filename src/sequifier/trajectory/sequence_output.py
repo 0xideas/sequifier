@@ -57,26 +57,27 @@ def trajectory_policy(trajectory):
     return ResolvedPolicyBinding.model_validate(binding) if binding else None
 
 
-def trajectory_layout(trajectory, output=None, mask_column=None):
+def trajectory_layout(seed, actions, output, mask_column=None):
     return TrajectoryRowLayout(
-        trajectory.observation_columns,
-        trajectory.seed.static_inputs,
-        trajectory.prediction_columns,
-        mask_column=mask_column or (output.mask_column if output else None),
-        aliases=output.action_columns if output else None,
-        default_mask=output is None or trajectory.seed.observation_mask[-1],
+        seed.observation_columns,
+        seed.static_inputs,
+        actions,
+        mask_column=output.mask_column or mask_column,
+        aliases=output.action_columns,
+        default_mask=seed.observation_mask[-1],
     )
 
 
 def trajectory_rows(trajectory, layout, policy=None, previous=None, *, scores=False):
     metadata = action_record_layout(policy) if policy else None
     seed = trajectory.seed
+    columns = seed.observation_columns
     coordinates = trajectory_coordinates(
         trajectory.episode_id, 0, trajectory.seed_group
     )
     initial = layout.row(
         coordinates,
-        {name: seed.observations[name][-1] for name in trajectory.observation_columns},
+        {name: seed.observations[name][-1] for name in columns},
         seed.static_inputs,
         action=previous,
         masked=seed.observation_mask[-1],
@@ -94,10 +95,7 @@ def trajectory_rows(trajectory, layout, policy=None, previous=None, *, scores=Fa
         )
         row = layout.row(
             {**coordinates, "itemPosition": position},
-            {
-                name: arrival.observation[name]
-                for name in trajectory.observation_columns
-            },
+            {name: arrival.observation[name] for name in columns},
             seed.static_inputs,
             action=action,
             reward=arrival.reward,
@@ -233,6 +231,52 @@ def collection_schema(directory, part):
     return metadata.schema.to_arrow_schema()
 
 
+def _collection_schemas(directory, shards, observations):
+    """Only observation types may vary between sealed training parts."""
+    first = collection_schema(directory, shards[0])
+    names = set(first.names)
+    observations = set(observations)
+    yield first
+    for shard in shards[1:]:
+        schema = collection_schema(directory, shard)
+        if schema == first:
+            yield first
+            continue
+        if set(schema.names) != names or any(
+            field.name not in observations and field != first.field(field.name)
+            for field in schema
+        ):
+            raise ValueError(f"Collection shard schema changed: {shard['path']}")
+        yield schema
+
+
+def _align_shards(directory, shards, observations, immutable, destination_scope):
+    """Reconcile domain labels inferred independently across ranks and checkpoints."""
+    if immutable:
+        schemas = list(_collection_schemas(directory, shards, observations))
+    else:
+        schemas = [pq.read_schema(directory / part["path"]) for part in shards]
+        destination_scope = atomic_path
+    if all(schema == schemas[0] for schema in schemas):
+        return shards
+
+    unified = pa.unify_schemas(schemas, promote_options="permissive")
+    aligned = []
+    with ExitStack() as staging:
+        for part, schema in zip(shards, schemas, strict=True):
+            if schema != unified:
+                source = directory / part["path"]
+                if immutable:
+                    # Checkpoints and earlier snapshots still own the original.
+                    part = {**part, "path": f"part-{uuid4().hex}.parquet"}
+                staged = staging.enter_context(
+                    destination_scope(directory / part["path"])
+                )
+                _copy_row_groups([source], staged, unified)
+            aligned.append(part)
+    return aligned
+
+
 def write_sequence_manifest(
     path,
     layout,
@@ -251,19 +295,10 @@ def write_sequence_manifest(
     directory = Path(members_directory) if members_directory else path.parent
     if not shards or not any(shard["decisions"] for shard in shards):
         raise ValueError("A rollout dataset requires at least one decision")
-    if immutable:
-        schema = collection_schema(directory, shards[0])
-        for shard in shards[1:]:
-            if collection_schema(directory, shard) != schema:
-                raise ValueError(f"Collection shard schema changed: {shard['path']}")
-    elif len(shards) > 1:
-        paths = [directory / shard["path"] for shard in shards]
-        schemas = [pq.read_schema(member) for member in paths]
-        unified = pa.unify_schemas(schemas, promote_options="permissive")
-        for member, schema in zip(paths, schemas, strict=True):
-            if schema != unified:
-                with atomic_path(member) as staged:
-                    _copy_row_groups([member], staged, unified)
+    if immutable or len(shards) > 1:
+        shards = _align_shards(
+            directory, shards, observations, immutable, destination_scope
+        )
     from sequifier.io.sequence import inline_static_records
 
     members = {}
@@ -369,7 +404,7 @@ def validate_arrivals(scan, actions, observations=(), *, mask_column=None):
     return bounds
 
 
-def publish_inference_rollout(trajectory, config):
+def publish_inference_rollout(trajectory, config, layout):
     from sequifier.helpers import normalize_path
     from sequifier.io.inference_workspace import inference_output
     from sequifier.io.sequence import seed_metadata
@@ -382,11 +417,6 @@ def publish_inference_rollout(trajectory, config):
     config.validate_output_destination(str(parts), label="sequence shards")
     directory = parts / uuid4().hex
     policy = trajectory_policy(trajectory)
-    layout = trajectory_layout(
-        trajectory,
-        rollout.output,
-        policy.raw_mask_column if policy and not rollout.output.mask_column else None,
-    )
     context, previous = trajectory_seed_context(
         trajectory.seed, trajectory.metadata.get("policy_execution", {})
     )
@@ -407,7 +437,7 @@ def publish_inference_rollout(trajectory, config):
     write_sequence_manifest(
         manifest,
         layout,
-        trajectory.observation_columns,
+        trajectory.seed.observation_columns,
         static,
         [shard],
         metadata,

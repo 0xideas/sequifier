@@ -7,7 +7,7 @@ from itertools import accumulate
 import torch
 
 from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
-from sequifier.io.actions import action_batch, stack_action_fields
+from sequifier.io.actions import action_batch, transfer_actions
 from sequifier.io.batch import SequifierInputs
 from sequifier.io.episode_cache import EpisodeCache
 from sequifier.io.image_feature_cache import IMAGE_DENSE_PREFIX
@@ -53,12 +53,7 @@ class RecordedActionBatch(TensorRecord):
                 history.metadata[hint] = history.metadata[key]
             else:
                 history.metadata.pop(hint, None)
-        if len({v.dtype for v in self.actions.values()}) == 1:
-            packed = stack_action_fields(self.actions, tuple(self.actions))
-            values = transfer_tensor(packed, device).unbind(-1)
-            actions = dict(zip(self.actions, values, strict=True))
-        else:
-            actions = {k: transfer_tensor(v, device) for k, v in self.actions.items()}
+        actions = transfer_actions(self.actions, device, pack=True)
         positions = torch.stack(
             (self.remaining, self.elapsed, self.rows, self.positions)
         )
@@ -97,19 +92,21 @@ class ImitationWindows:
             episode = decisions.episodes.metadata(index)
             source = decisions.episodes.source(index)
             origin = episode.first_position
-            prefix = episode.context_size
+            # Leave room for the first decision alongside its visible prefix.
+            prefix = min(episode.context_size, context - 1)
+            earliest = origin - prefix
             if isinstance(source, TableEpisodeReference) and isinstance(
                 source.table, IndexedEpisodeTable
             ):
                 coordinates = source.table.training_coordinates(
-                    source.sequence_id, model_view
+                    source.sequence_id, model_view, history_start=earliest
                 )
                 assert source.metadata is not None
                 offset = max(1, source.metadata.max_target_offset)
             else:
                 width = context + 1
                 placement = WindowRange(
-                    origin - prefix,
+                    earliest,
                     origin,
                     origin + length + 1,
                     width,
@@ -207,7 +204,7 @@ class ImitationWindows:
                 horizon_targets(actions, step, sources) for step in window.steps
             )
             elapsed.extend(window.steps)
-            remaining.extend(len(episode.actions) - step for step in window.steps)
+            remaining.extend(len(actions) - step for step in window.steps)
             rows.extend([row] * count)
             positions.extend(range(context - count, context))
         return RecordedActionBatch(

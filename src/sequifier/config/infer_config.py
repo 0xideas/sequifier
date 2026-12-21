@@ -27,6 +27,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.config.model_interface import (
     GenerationInput,
+    PredictionLink,
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
     validate_generation_inputs,
@@ -102,6 +103,8 @@ def bind_indexed_input_resources(
         update={
             "tensor_payload_kind": kind,
             "tensor_payload_version": dataset_tensor_version(kind),
+            "raw_mask_column": stored.raw_mask_column,
+            "mask_exempt_columns": stored.mask_exempt_columns,
             **stored.select_media(
                 metadata.image_sources, metadata.preconditioning_image is not None
             ),
@@ -144,10 +147,9 @@ def _merge_loaded_execution_values(
 def _execution_values(
     settings: Any, interface: Any, *, policy: bool = False
 ) -> dict[str, Any]:
-    return {
+    values = {
         "model_interface": interface.name,
         "input_columns": list(interface.input_columns),
-        **({} if policy else {"generation_inputs": dict(interface.generation_inputs)}),
         "static_columns": (
             list(interface.static_conditioning.columns)
             if interface.static_conditioning
@@ -162,6 +164,10 @@ def _execution_values(
         "prediction_length": interface.decoder.prediction_length,
         "decoder_support_length": interface.decoder.support_length,
     }
+    if not policy:
+        values["generation_inputs"] = dict(interface.generation_inputs)
+        values["prediction_links"] = dict(interface.prediction_links)
+    return values
 
 
 InferenceMetadataLayout = Literal["raw", "indexed", "stored"]
@@ -240,6 +246,11 @@ class InferenceMetadataSource:
         actual = selection.resolve(metadata).signature()
         expected.update(self.storage.raw_input_contract(columns))
         actual.update(metadata.raw_input_contract(columns))
+        if prediction and layout == "raw":
+            # A prediction view may add a mask just as direct raw input can.
+            expected["raw_mask_column"] = self.storage.resolve_mask_column(
+                metadata.raw_mask_column
+            )
         for field, value in expected.items():
             if value != actual[field]:
                 raise ValueError(
@@ -267,38 +278,31 @@ def _model_input(config, source: InferenceMetadataSource):
         source.storage, raw=layout != "stored"
     )
     if view is not None:
-        source.validate(view.metadata(), layout, prediction=True)
+        stored = view.metadata()
+        if config.task == "policy" and layout == "indexed":
+            stored = stored.for_policy_targets(
+                source.interface.feature_selection, config.action_columns
+            )
+        source.validate(stored, layout, prediction=True)
     return metadata, view, layout
 
 
-@beartype
-def _assert_folder_metadata_matches(
+def _validate_window_features(
     data_path: str,
+    stored: DatasetMetadata,
     selected_metadata: DatasetMetadata,
     selection: FeatureSelection,
-    *,
-    placement: DatasetMetadata,
-) -> DatasetMetadata | None:
-    """Validate a preprocessed folder's contract against selected metadata."""
-    if not os.path.isdir(data_path):
-        return None
-
-    metadata_path = os.path.join(data_path, "metadata.json")
-    if not os.path.isfile(metadata_path):
-        raise ValueError(
-            f"Inference data folder {data_path!r} has no metadata.json; "
-            "the stored-window contract cannot be validated."
-        )
-    folder_metadata = load_dataset_metadata(metadata_path)
+) -> None:
+    """Check selected feature meanings for both merged and sharded windows."""
     required_semantics = {
         "id_maps",
         "selected_columns_statistics",
         "normalize_real_columns",
     }
-    missing_semantics = sorted(required_semantics - folder_metadata.model_fields_set)
+    missing_semantics = sorted(required_semantics - stored.model_fields_set)
     if missing_semantics:
         raise ValueError(
-            f"Inference data folder {data_path!r} has metadata.json missing "
+            f"Inference data {data_path!r} has metadata.json missing "
             f"semantic fields {missing_semantics}; reprocess this data to verify "
             "its category and normalization meanings."
         )
@@ -309,60 +313,81 @@ def _assert_folder_metadata_matches(
     columns = [
         name
         for name in selection.columns
-        if name in required or name in folder_metadata.column_data_types
+        if name in required or name in stored.column_data_types
     ]
     fields = columns, selection.images, selection.use_prefix
     expected = selected_metadata.feature_contract(*fields, raw_inputs=True)
-    actual = folder_metadata.feature_contract(*fields, raw_inputs=True)
+    actual = stored.feature_contract(*fields, raw_inputs=True)
     mismatches = [key for key, value in expected.items() if actual[key] != value]
     if selection.static and (
-        not set(selection.static) <= set(folder_metadata.static_columns)
-        or folder_metadata.static_features_path is None
+        not set(selection.static) <= set(stored.static_columns)
+        or stored.static_features_path is None
     ):
         mismatches.append("static_features")
-    expected_layout = placement.storage_layout
-    if folder_metadata.split_index is not None:
-        expected_layout = placement.layout_for_split(folder_metadata.split_index)
-    folder_layout = folder_metadata.storage_layout
-    layout_matches = folder_layout == expected_layout or (
-        folder_layout.window_length > expected_layout.window_length
-        and folder_layout.max_target_offset == expected_layout.max_target_offset
-    )
-    if not layout_matches:
-        mismatches.append("storage_layout")
-    if (
-        folder_metadata.prediction_aligned_splits != placement.prediction_aligned_splits
-        or folder_metadata.prediction_length != placement.prediction_length
-        or folder_metadata.target_offset != placement.target_offset
-        or folder_metadata.prediction_alignment_steps
-        != placement.prediction_alignment_steps
-        or (
-            folder_metadata.split_index is not None
-            and placement.split_index is not None
-            and folder_metadata.split_index != placement.split_index
-        )
-    ):
-        mismatches.append("prediction_alignment")
-    if folder_metadata.tensor_payload_kind != placement.tensor_payload_kind:
+    if stored.tensor_payload_kind != selected_metadata.tensor_payload_kind:
         mismatches.append("tensor_payload_kind")
+    if stored.max_target_offset != selected_metadata.max_target_offset:
+        mismatches.append("storage_layout")
     if mismatches:
         raise ValueError(
-            f"Inference data folder {data_path!r} has metadata fields that do not "
+            f"Inference data {data_path!r} has metadata fields that do not "
             f"match the selected metadata: {mismatches}."
         )
+
+
+@beartype
+def _folder_window_metadata(
+    data_path: str,
+    selected_metadata: DatasetMetadata,
+    selection: FeatureSelection,
+) -> DatasetMetadata:
+    """Keep the split index, width and alignment together in their owning dataset."""
+    metadata_path = os.path.join(data_path, "metadata.json")
+    if not os.path.isfile(metadata_path):
+        raise ValueError(
+            f"Inference data folder {data_path!r} has no metadata.json; "
+            "the stored-window contract cannot be validated."
+        )
+    folder_metadata = load_dataset_metadata(metadata_path)
+    _validate_window_features(data_path, folder_metadata, selected_metadata, selection)
     return folder_metadata
+
+
+def _merged_window_metadata(
+    data_path: str,
+    config: "InferenceConfig",
+    placement: DatasetMetadata,
+    metadata: DatasetMetadata,
+    selection: FeatureSelection,
+) -> tuple[DatasetMetadata, str | None]:
+    """Use the metadata that owns this split, including its local resources."""
+    path = Path(data_path).parent / "metadata.json"
+    if path.is_file():
+        stored = load_dataset_metadata(str(path))
+        if stored.split_index_for_path(data_path, config.project_root) is not None:
+            _validate_window_features(data_path, stored, metadata, selection)
+            return stored, str(path)
+
+    needs_static = bool(selection.static) and not config.static_features_path
+    needs_indexes = any(
+        source.time_index_path or source.video_index_paths
+        for name, source in placement.image_sources.items()
+        if name in selection.images
+    )
+    if (needs_static or needs_indexes) and placement.split_index_for_path(
+        data_path, config.project_root
+    ) is None:
+        raise ValueError(
+            f"Inference file {data_path!r} needs metadata.json listing this split "
+            "to resolve its static features or media indexes"
+        )
+    return placement, None
 
 
 def _resolve_policy_inference(
     request: PolicyInferenceConfig,
 ) -> ResolvedPolicyInferenceConfig:
     (model_path,) = request.model_paths
-    parallel = request.run.execution.parallel
-    devices = parallel.devices if parallel else [request.device]
-    if model_path.lower().endswith(".onnx") and any(
-        device.split(":")[0] not in {"cpu", "cuda"} for device in devices
-    ):
-        raise ValueError("ONNX policy inference requires CPU or CUDA")
     model = ResolvedInferenceModel.load(
         normalize_path(model_path, request.project_root),
         interface_name=request.model_interface,
@@ -433,7 +458,10 @@ def load_inferer_config(
         normalize_request_inputs,
     )
 
-    composed = merge_config_fragments((config_values, inference_overrides(cli_values)))
+    overrides = inference_overrides(
+        cli_values, rollout=config_values.get("rollout") is not None
+    )
+    composed = merge_config_fragments((config_values, overrides))
     normalize_request_inputs(composed)
     from sequifier.config.command_ownership import bind_request_seed
 
@@ -473,6 +501,21 @@ def load_inferer_config(
     return config
 
 
+def _route_name(field: str, name: str | None, choices: dict) -> str:
+    """Omitted route fields are unambiguous only for a single choice."""
+    if name is None:
+        if len(choices) == 1:
+            return next(iter(choices))
+        raise InputError(
+            f"Select an input.training_route.{field} from {brief(choices)}"
+        )
+    if name not in choices:
+        raise InputError(
+            f"Unknown input.training_route.{field} {name!r}. Available choices: {brief(choices)}"
+        )
+    return name
+
+
 def _policy_training_route(values):
     """Select the same physical prepared part that the training dataset view owns."""
     from sequifier.config.train_config import load_train_config_with_source
@@ -483,13 +526,7 @@ def _policy_training_route(values):
     values["training_config_path"] = str(path)
     loaded = load_train_config_with_source(str(path), {}, False)
     config = loaded.config
-    name = values.pop("dataset", None)
-    if name is None and len(config.datasets) == 1:
-        name = next(iter(config.datasets))
-    if name not in config.datasets:
-        raise ValueError(
-            "Select an input.training_route.dataset from the training config"
-        )
+    name = _route_name("dataset", values.pop("dataset", None), config.datasets)
     sources = TrainingSources(
         config, Path(config.run.project_root).absolute(), loaded.metadata
     )
@@ -508,28 +545,33 @@ def _policy_training_route(values):
             f"training dataset {name!r}",
         )
     view = values.pop("part", None)
-    if view is None and len(dataset.views) == 1:
-        view = next(iter(dataset.views))
-    if view is None and values.get("data_path"):
-        view = next(iter(dataset.views))
-    if view not in dataset.views:
+    if values.get("data_path") is not None:
+        if view is not None:
+            _route_name("view", view, dataset.views)
+        return
+    view = _route_name("view", view, dataset.views)
+    if dataset.partition:
         raise InputError(
-            f"Select an input.training_route.view from {brief(dataset.views)}"
+            f"{name}.{view} is an in-memory partition. Supply the selected rows "
+            "with input.path and input.layout: raw"
         )
     refs = sources.members[f"{name}.{view}"]
-    if len(refs) != 1 and not values.get("data_path"):
+    if len(refs) != 1:
         raise ValueError("A multi-part inference view requires an explicit input.path")
     ref = f"{name}.{refs[0]}"
     part = sources.parts[ref]
-    if not values.get("data_path"):
-        if part.indexed is None and part.spec.type != "prepared":
-            raise ValueError(
-                "A policy training route requires an indexed split or an explicit raw input"
-            )
-        path = sources.split_path(ref)
-        if path is None:
-            raise ValueError(f"{ref}: training view has no prepared data path")
-        values["data_path"] = str(Path(path).absolute())
+    if part.indexed is None and part.spec.type != "prepared":
+        raise ValueError(
+            "A policy training route requires an indexed split or an explicit raw input"
+        )
+    path = sources.split_path(ref)
+    if path is None:
+        raise ValueError(f"{ref}: training view has no prepared data path")
+    values["data_path"] = str(Path(path).absolute())
+    if part.spec.type == "sequence":
+        _merge_loaded_execution_values(
+            values["action_columns"], part.spec.action_columns, f"{ref} action_columns"
+        )
 
 
 def _resolve_inference_request(public_request, config_path):
@@ -560,29 +602,24 @@ def _resolve_inference_request(public_request, config_path):
 
         training = load_train_config(training_config_path, {}, False)
         datasets = training.dataset_training
-        if dataset_name is not None:
-            if dataset_name not in datasets:
-                raise ValueError(f"Unknown inference dataset {dataset_name!r}")
-            interface = training.dataset_interface(dataset_name)
-            storage = training.dataset_storage(dataset_name)
-            source = f"training config dataset {dataset_name!r}"
-        elif authored_values.get("model_interface") is not None:
-            interface_name = authored_values["model_interface"]
+        interface_name = request.model_interface
+        if (
+            request.data_path is not None
+            and interface_name is not None
+            and dataset_name is None
+            and request.part is None
+        ):
+            # With a separate input, the route can assert just the interface.
             if interface_name not in training.interfaces:
                 raise ValueError(f"Unknown model interface {interface_name!r}")
             interface = training.interface(interface_name)
             storage = training.execution.interface_storage[interface_name]
             source = f"training config interface {interface_name!r}"
-        elif len(datasets) == 1:
-            dataset_name = next(iter(datasets))
+        else:
+            dataset_name = _route_name("dataset", dataset_name, datasets)
             interface = training.dataset_interface(dataset_name)
             storage = training.dataset_storage(dataset_name)
             source = f"training config dataset {dataset_name!r}"
-        else:
-            raise ValueError(
-                "A dataset or model_interface selection is required for the "
-                "training config"
-            )
         training_source = InferenceMetadataSource(interface, storage, source)
         _merge_loaded_execution_values(
             authored_values,
@@ -592,19 +629,11 @@ def _resolve_inference_request(public_request, config_path):
 
         if dataset_name is not None:
             dataset = datasets[dataset_name]
-            part_name = authored_values.get("part")
-            if part_name is None and len(dataset.views) == 1:
-                part_name = next(iter(dataset.views))
-            if part_name is None:
-                if request.data_path is None:
-                    raise InputError(
-                        f"Select an input.training_route.view from {brief(dataset.views)}"
-                    )
+            if request.part is None and request.data_path is not None:
                 # Use the route to check the selected interface against the model.
                 part = next(iter(dataset.parts.values()))
             else:
-                if part_name not in dataset.views:
-                    raise ValueError(f"Unknown input view {dataset_name}.{part_name}")
+                part_name = _route_name("view", request.part, dataset.views)
                 members = dataset.views[part_name]
                 if len(members) != 1 and request.data_path is None:
                     raise ValueError(
@@ -625,11 +654,9 @@ def _resolve_inference_request(public_request, config_path):
     )
     execution, interface_name = model.execution, model.interface_name
     interface = execution.interface(interface_name)
-    decoder = interface.decoder
-    branches = decoder.branches.values() if decoder.type == "composite" else (decoder,)
     autoregressive_decoder_targets.update(
         target
-        for branch in branches
+        for branch in interface.decoder_branches.values()
         if branch.type == "autoregressive_transformer"
         for target in branch.target_columns
     )
@@ -695,26 +722,16 @@ def _resolve_inference_config(
     if config.context_length is None or config.training_objective is None:
         raise ValueError("Inference requires context_length and training_objective")
 
-    fresh = config.input_layout == "raw" or (
-        indexed_view is not None and indexed_view.view["view"] == "predict"
-    )
-    if indexed_view is not None:
-        placement_metadata = indexed_view.metadata()
-    else:
-        placement_metadata = metadata if fresh else route_metadata or metadata
-    if (
-        not fresh
-        and "prediction_alignment_steps" in config.model_fields_set
-        and config.prediction_alignment_steps
-        != placement_metadata.prediction_alignment_steps
-    ):
-        raise ValueError(
-            "Inference config prediction_alignment_steps does not match dataset "
-            "metadata: configured "
-            f"{config.prediction_alignment_steps}, "
-            f"metadata {placement_metadata.prediction_alignment_steps}."
+    fresh = _metadata_layout(config, indexed_view) == "raw"
+    check_alignment = "prediction_alignment_steps" in config.model_fields_set
+    if fresh and check_alignment:
+        raise InputError(
+            "assertions.prediction_alignment_steps requires stored windows or an indexed split"
         )
-    storage_layout = placement_metadata.storage_layout
+    if not fresh and config.fresh_prediction_positions is not None:
+        raise InputError(
+            "input.fresh_prediction_positions requires raw input or a prepared #predict view"
+        )
     available_column_data_types = config.column_data_types or metadata.column_data_types
     input_columns = (
         [
@@ -767,39 +784,55 @@ def _resolve_inference_config(
     )
     data_path = config.data_path
     normalized_data_path = normalize_path(data_path, config.project_root)
-    if config.input_layout == "raw":
+    folder_input = os.path.isdir(normalized_data_path)
+    merged_metadata_path = None
+    if indexed_view is not None:
+        placement_metadata = indexed_view.metadata()
+    elif fresh:
         normalized_data_path = os.path.abspath(normalized_data_path)
-    normalized_splits = [
-        normalize_path(path, config.project_root)
-        for path in placement_metadata.split_paths
-    ]
-    folder_metadata = (
-        None
-        if config.input_layout == "raw"
-        else _assert_folder_metadata_matches(
+        placement_metadata = metadata
+    elif folder_input:
+        placement_metadata = _folder_window_metadata(
+            normalized_data_path, metadata, selection
+        )
+    else:
+        placement_metadata, merged_metadata_path = _merged_window_metadata(
             normalized_data_path,
+            config,
+            route_metadata or metadata,
             metadata,
             selection,
-            placement=placement_metadata,
         )
-    )
+    if (
+        check_alignment
+        and config.prediction_alignment_steps
+        != placement_metadata.prediction_alignment_steps
+    ):
+        raise ValueError(
+            "Inference config prediction_alignment_steps does not match dataset "
+            "metadata: configured "
+            f"{config.prediction_alignment_steps}, "
+            f"metadata {placement_metadata.prediction_alignment_steps}."
+        )
+    storage_layout = placement_metadata.storage_layout
     media_metadata = bind_indexed_input_resources(
-        metadata, folder_metadata or placement_metadata, static_inputs=static_columns
+        metadata, placement_metadata, static_inputs=static_columns
     )
-    split_index = (
-        normalized_splits.index(normalized_data_path)
-        if normalized_data_path in normalized_splits
-        else placement_metadata.split_index
+    split_index = placement_metadata.split_index_for_path(
+        data_path, config.project_root
     )
-    if split_index is None and folder_metadata is not None:
-        split_index = folder_metadata.split_index
+    if config.static_features_path is not None and (
+        fresh or indexed_view is not None or folder_input or split_index is not None
+    ):
+        raise InputError(
+            "input.static_features_path is only valid for a standalone window file. "
+            "Prepared datasets own their static features. For raw data, use "
+            "input.static_data_path."
+        )
+    if split_index is None:
+        split_index = placement_metadata.split_index
     if split_index is not None and not fresh and indexed_view is None:
         storage_layout = placement_metadata.layout_for_split(split_index)
-    if (
-        folder_metadata is not None
-        and folder_metadata.window_length > storage_layout.window_length
-    ):
-        storage_layout = folder_metadata.storage_layout
     if fresh:
         storage_layout = StoredWindowLayout(
             window_view.context_length + window_view.target_offset,
@@ -812,10 +845,10 @@ def _resolve_inference_config(
     if (
         not fresh
         and placement_metadata.prediction_aligned_splits
-        and not normalized_splits
+        and not placement_metadata.split_paths
     ):
         folder_index = None
-        if os.path.isdir(normalized_data_path):
+        if folder_input:
             match = re.search(r"-split(\d+)$", os.path.basename(normalized_data_path))
             if match is not None:
                 folder_index = int(match.group(1))
@@ -884,13 +917,14 @@ def _resolve_inference_config(
     elif (
         resolved.generation_steps is not None
         and indexed_view is None
-        and folder_metadata is None
+        and not folder_input
         and resolved.read_format in ("csv", "parquet")
     ):
         # A single tabular file supplies only the first subsequence of each sequence.
         resolved._subsequence_spacing = None
     resolved._model = model
     resolved._indexed_view = indexed_view
+    resolved._merged_metadata_path = merged_metadata_path
     return resolved
 
 
@@ -918,6 +952,7 @@ class _InferenceConfigBase(
     part: Optional[str] = None
 
     generation_inputs: dict[str, GenerationInput] = Field(default_factory=dict)
+    prediction_links: dict[str, PredictionLink] = Field(default_factory=dict)
     input_columns: _InputColumnsT
     static_columns: list[str] = Field(default_factory=list)
     static_features_path: Optional[str] = None
@@ -940,9 +975,12 @@ class _InferenceConfigBase(
     infer_with_dropout: bool = Field(default=False)
     rollout: RolloutConfig | None = None
     generation_steps: int | None = Field(default=None, gt=0)
+    _merged_metadata_path: str | None = PrivateAttr(default=None)
 
     def input_paths(self) -> list[str]:
         inputs = super().input_paths()
+        if self._merged_metadata_path:
+            inputs.append(self._merged_metadata_path)
         if self.static_features_path:
             inputs.append(normalize_path(self.static_features_path, self.project_root))
         if self.training_config_path:
@@ -1059,6 +1097,17 @@ class ResolvedInferenceConfig(
 
     @model_validator(mode="after")
     def validate_forecast_columns(self):
+        invalid = {
+            name
+            for name in self.sample_from_distribution_columns or ()
+            if name not in self.target_columns
+            or self.target_column_types.get(name) != "categorical"
+        }
+        if invalid:
+            raise InputError(
+                "sample_from_distribution_columns must name categorical targets. "
+                f"Invalid columns: {brief(sorted(invalid))}"
+            )
         layouts = self.dataset_metadata.depth_layouts
         if self.task != "forecast" or not layouts:
             return self

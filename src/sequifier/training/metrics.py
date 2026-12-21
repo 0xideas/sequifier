@@ -19,6 +19,7 @@ from sequifier.logging_paths import model_metric_prefix
 from sequifier.typechecking import beartype
 
 TOTAL_TARGET = "__total__"
+SOURCE_EVALUATION_PREFIX = "source_"
 
 COMMON_FIELDS = [
     "phase",
@@ -156,10 +157,14 @@ def _metric_value(value: Any) -> float:
 
 
 @beartype
-def _format_number(number: float) -> str:
+def _format_number(number: float | None) -> str:
     """Format console metrics like the historical training reports."""
+    if number is None:
+        return "unavailable"
     if np.isnan(number):
         return "NaN"
+    if np.isinf(number):
+        return str(number)
     order_of_magnitude = 0 if number == 0 else int(np.floor(np.log10(abs(number))))
     adjusted = number * (10 ** (-order_of_magnitude))
     return f"{adjusted:5.2f}e{order_of_magnitude}"
@@ -313,7 +318,7 @@ class StructuredMetricWriters:
         **position,
     ) -> None:
         common = self._common(**position)
-        total_value = _metric_value(total_loss)
+        total_value = None if total_loss is None else _metric_value(total_loss)
         self._write_metrics(
             common,
             {"loss": total_value},
@@ -496,7 +501,7 @@ class StructuredMetricWriters:
         if validation:
             kind = "initial" if initial else "iteration_end"
             if source_detail:
-                kind = f"source_{kind}"
+                kind = f"{SOURCE_EVALUATION_PREFIX}{kind}"
             evaluation_id = uuid.uuid4().hex
             metadata.update(
                 evaluation_id=evaluation_id,
@@ -522,11 +527,7 @@ class StructuredMetricWriters:
             f"Iteration {iteration:5d}/{batches_total:5d}"
         )
         if validation:
-            value = (
-                _format_number(values[primary])
-                if values.get(primary) is not None
-                else "unavailable"
-            )
+            value = _format_number(values.get(primary))
             logger.bind(dataset=common["dataset"] or None).info(
                 f"[INFO] Validation | {progress} | {primary}: {value} | "
                 f"Elapsed {_format_number(elapsed_seconds)}s"

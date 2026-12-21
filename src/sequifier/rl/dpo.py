@@ -12,29 +12,28 @@ from sequifier.rl.run_state import PhaseContext, PhaseSession
 from sequifier.rl.scoring import score_chunk, sequence_batches
 
 
-def dpo_loss(chosen, rejected, reference_chosen, reference_rejected, beta):
-    margin = (chosen.float() - rejected.float()) - (
-        reference_chosen.float() - reference_rejected.float()
-    )
-    loss = -F.logsigmoid(beta * margin)
+def _pair_loss(actor, reference, dataset, pair, phase, rounds=(None, None)):
+    log_ratios = []
+    for span, count in zip((pair.chosen, pair.rejected), rounds, strict=True):
+        chunks = []
+        for batch in sequence_batches(
+            actor,
+            dataset.episode(span),
+            span.start,
+            span.end,
+            phase.scoring_chunk_size,
+            rounds=count,
+        ):
+            # Cancel shared likelihoods before summing across fields and decisions.
+            log_ratio = score_chunk(actor, *batch) - score_chunk(reference, *batch)
+            chunks.append(log_ratio.sum())
+            del batch, log_ratio
+        log_ratios.append(torch.stack(chunks).sum())
+    margin = log_ratios[0] - log_ratios[1]
+    loss = -F.logsigmoid(phase.beta * margin)
     if not torch.isfinite(margin).all() or not torch.isfinite(loss).all():
         raise ValueError("non-finite DPO margin/loss")
     return loss, margin
-
-
-def pair_scores(actor, reference, dataset, pair, chunk_size, rounds=(None, None)):
-    actor_scores, reference_scores = [], []
-    for span, count in zip((pair.chosen, pair.rejected), rounds, strict=True):
-        policy_chunks, reference_chunks = [], []
-        for batch in sequence_batches(
-            actor, dataset.episode(span), span.start, span.end, chunk_size, rounds=count
-        ):
-            policy_chunks.append(score_chunk(actor, *batch).sum())
-            reference_chunks.append(score_chunk(reference, *batch).sum())
-            del batch
-        actor_scores.append(torch.stack(policy_chunks).sum())
-        reference_scores.append(torch.stack(reference_chunks).sum())
-    return actor_scores[0], actor_scores[1], reference_scores[0], reference_scores[1]
 
 
 def record_pair(accounting, prefix, pair, loss, margin):
@@ -54,10 +53,7 @@ def dpo_accounting(actor, reference, dataset, phase, positions):
     accounting = MetricAccounting()
     for index in positions:
         pair = dataset.pairs[index]
-        loss, margin = dpo_loss(
-            *pair_scores(actor, reference, dataset, pair, phase.scoring_chunk_size),
-            phase.beta,
-        )
+        loss, margin = _pair_loss(actor, reference, dataset, pair, phase)
         record_pair(accounting, "validation", pair, loss, margin)
     return accounting
 
@@ -127,11 +123,8 @@ def run_dpo_phase(context: PhaseContext[DPOPhaseConfig, PreferenceData]):
             ]
 
             with torch.no_grad():
-                chosen, rejected, ref_chosen, ref_rejected = pair_scores(
-                    actor, reference, data.training, pair, chunk_size, rounds
-                )
-                loss, margin = dpo_loss(
-                    chosen, rejected, ref_chosen, ref_rejected, phase.beta
+                loss, margin = _pair_loss(
+                    actor, reference, data.training, pair, phase, rounds
                 )
                 coefficient = -phase.beta * torch.sigmoid(-phase.beta * margin) * scale
                 if scale:

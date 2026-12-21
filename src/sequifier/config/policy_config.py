@@ -5,15 +5,28 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from sequifier.config.column_names import TRANSITION_COLUMNS, validate_column_names
+from sequifier.config.column_names import (
+    INCOMING_ACTION_PRESENT,
+    TRANSITION_COLUMNS,
+    validate_column_names,
+)
 from sequifier.config.metadata import FeatureTransforms, RawInputMetadata
 from sequifier.config.naming import ConfigModel
 from sequifier.diagnostics import InputError, brief, mapping_diff
-from sequifier.io.values import DomainValue
+from sequifier.io.categorical import is_hash_bucket_label
+from sequifier.io.values import DomainValue, numeric_scalar
 from sequifier.model.execution_schema import ExecutionSchema
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
+from sequifier.special_tokens import (
+    SPECIAL_TOKEN_ID_VALUES,
+    SPECIAL_TOKEN_IDS,
+    SPECIAL_TOKEN_LABELS,
+)
 
 NonemptyStr = Annotated[str, Field(min_length=1)]
+
+
+def is_reserved_action_label(value):
+    return value in SPECIAL_TOKEN_LABELS or is_hash_bucket_label(value)
 
 
 class PolicyConfigBase(ConfigModel):
@@ -43,9 +56,16 @@ class ActionFieldConfig(PolicyConfigBase):
     inactive_value: DomainValue = 0.0
     atoms: dict[float, float] = Field(default_factory=dict)
 
+    def within_bounds(self, value: float) -> bool:
+        return (self.lower is None or value >= self.lower) and (
+            self.upper is None or value <= self.upper
+        )
+
     @model_validator(mode="after")
     def validate_distribution(self):
         if self.type == "real":
+            if self.active_when:
+                numeric_scalar(self.inactive_value, "inactive_value")
             if (
                 self.location_space == "latent"
                 and self.lower is None
@@ -72,6 +92,10 @@ class ActionFieldConfig(PolicyConfigBase):
             raise ValueError("categorical action values must all have the same type")
         if len(set(self.values)) != len(self.values):
             raise ValueError("action labels must be unique")
+        if any(is_reserved_action_label(value) for value in self.values):
+            raise ValueError(
+                "categorical actions cannot use reserved tokens or hash buckets"
+            )
         if (
             self.lower is not None
             and self.upper is not None
@@ -90,13 +114,31 @@ class ActionFieldConfig(PolicyConfigBase):
             raise ValueError(
                 "atom probabilities must be positive and sum to less than one"
             )
-        if any(
-            (self.lower is not None and value < self.lower)
-            or (self.upper is not None and value > self.upper)
-            for value in self.atoms
-        ):
+        if any(not self.within_bounds(value) for value in self.atoms):
             raise ValueError("point masses must lie within the declared action domain")
         return self
+
+    def fitted_action_ids(self, name, transforms) -> list[int] | None:
+        """Resolve every executable label in a fitted target or feedback vocabulary."""
+        expected = transforms.categorical_label_types.get(name)
+        if self.values and expected and type(self.values[0]).__name__ != expected:
+            raise ValueError(
+                f"{name}: action label {self.values[0]!r} must have type {expected}"
+            )
+        if self.type != "categorical" or name not in transforms.id_maps:
+            return None
+        ids = []
+        for label, token in transforms.resolve_labels(name, self.values):
+            if token is None:
+                raise InputError(
+                    f"{name}: action label {label!r} is absent from the model codec"
+                )
+            if token in SPECIAL_TOKEN_ID_VALUES:
+                raise InputError(f"{name}: reserved tokens cannot be policy actions")
+            ids.append(token)
+        if len(set(ids)) != len(ids):
+            raise InputError(f"{name}: categorical actions need distinct IDs")
+        return ids
 
 
 class ActionFeedback(PolicyConfigBase):
@@ -142,12 +184,8 @@ class PolicyBinding(PolicyConfigBase):
         return {column: feedback.action for column, feedback in self.feedback.items()}
 
     @property
-    def initial_inputs(self):
-        return {
-            column: feedback.initial
-            for column, feedback in self.feedback.items()
-            if feedback.initial is not None
-        }
+    def feedback_initial_values(self):
+        return {name: feedback.initial for name, feedback in self.feedback.items()}
 
     @property
     def episode_horizon(self) -> int | None:
@@ -175,10 +213,11 @@ class PolicyBinding(PolicyConfigBase):
                 maps[name] = mapping
 
         feedback = {}
-        for column, action_name in self.previous_action_inputs.items():
+        for column, binding in self.feedback.items():
+            action_name = binding.action
             if action_name in maps:
                 mapping = maps[action_name].copy()
-                initial = self.initial_inputs.get(column)
+                initial = binding.initial
                 if (
                     initial is not None
                     and initial not in self.actions[action_name].values
@@ -197,8 +236,44 @@ class PolicyBinding(PolicyConfigBase):
     def validate_input_bindings(self):
         if any(not name for name in self.actions):
             raise ValueError("actions require nonempty target names")
-        if set(self.previous_action_inputs.values()) - set(self.actions):
-            raise ValueError("feedback entries must reference declared actions")
+        for name, field in self.actions.items():
+            if (
+                field.active_when
+                and field.values
+                and field.inactive_value not in field.values
+            ):
+                raise ValueError(
+                    f"{name}: inactive categorical value must be executable"
+                )
+            for parent, labels in field.active_when.items():
+                if parent not in self.actions:
+                    raise ValueError(f"{name}: unknown active_when action {parent!r}")
+                source = self.actions[parent]
+                if source.type == "real":
+                    for label in labels:
+                        numeric_scalar(label, f"{name}.active_when.{parent}")
+                elif source.values and any(
+                    label not in source.values for label in labels
+                ):
+                    raise ValueError(
+                        f"{name}: activity condition uses an unknown category of {parent!r}"
+                    )
+        for column, feedback in self.feedback.items():
+            if feedback.action not in self.actions:
+                raise ValueError("feedback entries must reference declared actions")
+            if feedback.initial is None:
+                continue
+            action = self.actions[feedback.action]
+            name = f"feedback.{column}.initial"
+            if action.type == "real":
+                numeric_scalar(feedback.initial, name)
+            elif action.values and not isinstance(
+                feedback.initial, type(action.values[0])
+            ):
+                raise ValueError(
+                    f"{name} must have type {type(action.values[0]).__name__} "
+                    f"to match action {feedback.action!r}"
+                )
         return self
 
 
@@ -230,6 +305,16 @@ class ResolvedPolicyBinding(PolicyBinding):
     @property
     def raw_mask_column(self):
         return self.raw_inputs.raw_mask_column if self.raw_inputs else None
+
+    @property
+    def uses_incoming_actions(self):
+        return bool(self.feedback) or (
+            self.input_schema is not None
+            and any(
+                field.key == INCOMING_ACTION_PRESENT
+                for field in self.input_schema.inputs
+            )
+        )
 
     @property
     def id_maps(self):

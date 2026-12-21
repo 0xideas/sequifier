@@ -8,15 +8,17 @@ from sequifier.training.runtime import SourceScheduler
 
 
 def _phase_update_budget(config, parts, phase):
+    scheduler = SourceScheduler(phase, config.dataset_training)
+    # Continuous sources can supply up to the entire epoch, even across passes.
+    limit = scheduler.mix.batches_per_epoch if scheduler.mix else None
     sources = []
     for source in phase.sources:
-        batches = sum(
+        batches = limit or sum(
             parts[source.dataset][part].factory.count_batches(phase.loading, "training")
             for part in source.parts
         )
         sources.append((source.dataset, batches))
-    scheduler = SourceScheduler(phase, config.dataset_training)
-    total_batches = sum(count for _, count in sources)
+    total_batches = limit or sum(count for _, count in sources)
     kept = set(phase.checkpoints.keep.batches)
     if kept and max(kept) > total_batches * phase.budget.epochs:
         raise ValueError(
@@ -35,9 +37,10 @@ def _phase_update_budget(config, parts, phase):
                 last_batch=batch == total_batches,
             )
             position = (epoch - 1) * total_batches + batch
-            if position in kept and not update.step_after:
+            # A partial group closes if the next batch switches datasets.
+            if pending is not None and position - 1 in kept and not update.flush_before:
                 raise ValueError(
-                    f"{phase.name}: retained batch {position} falls inside gradient accumulation"
+                    f"{phase.name}: retained batch {position - 1} falls inside gradient accumulation"
                 )
             updates += int(update.flush_before) + int(update.step_after)
             pending = None if update.step_after else update

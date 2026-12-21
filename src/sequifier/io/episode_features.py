@@ -6,14 +6,15 @@ from dataclasses import replace
 import polars as pl
 
 from sequifier.config.policy_inputs import PolicyFittingSpec
+from sequifier.io.categorical import categorical_label_type
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittingRules,
-    categorical_label_type,
     validate_cardinality_values,
     vocabulary_sizes,
 )
-from sequifier.io.policy_window import encode_feature
+from sequifier.io.policy_materialization import encode_value
+from sequifier.io.policy_window import PolicyWindowView
 from sequifier.trajectory.returns import return_to_go
 
 
@@ -46,8 +47,10 @@ class EpisodeFeatures:
         # A prefix of N decisions includes the observation reached by decision N.
         values = episode.observations[column][: length + 1]
         masks = episode.observation_masks[: length + 1]
-        if any(masks):
-            return [
+        context = episode.initial_context(self.config.context_length)
+        if context or any(masks):
+            prefix = [step.observation[column] for step in context if not step.masked]
+            return prefix + [
                 value for value, masked in zip(values, masks, strict=True) if not masked
             ]
         return values
@@ -93,12 +96,16 @@ class EpisodeFeatures:
             return
         config = self.config
         # Validate held-out values against the fixed training codec before updates.
+        codecs = {}
+        columns = [
+            name
+            for name in config.observation_columns + config.static_columns
+            if name in config.id_maps
+        ]
         for episode, length in zip(self.episodes, self.lengths):
-            for column, values in episode.observations.items():
-                for value in values[: length + 1]:
-                    encode_feature(value, column, config)
-            for column, value in episode.static_inputs.items():
-                encode_feature(value, column, config)
+            for column in columns:
+                for value in self.values(episode, length, column):
+                    encode_value(value, column, config, codecs=codecs)
 
         self._features_validated = True
 
@@ -113,16 +120,13 @@ class EpisodeFeatures:
         signature = (interface.normalize_real_columns, statistics)
         if self._validated_statistics == signature:
             return
-        from sequifier.io.policy_window import PolicyWindowView, checked_policy_features
-
         view = PolicyWindowView(self.config)
         for episode, length in zip(self.episodes, self.lengths):
             step = 0
             try:
                 returns = self._episode_returns(episode, length)
                 for step in range(length):
-                    inputs = view.episode_inputs(episode, step, returns)
-                    checked_policy_features(inputs, interface)
+                    view.episode_inputs(episode, step, returns)
             except ValueError as error:
                 raise ValueError(
                     f"episode {episode.episode_id}, item {episode.first_position + step}: {error}"

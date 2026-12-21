@@ -486,7 +486,7 @@ def execute_policy(
         if phase_index == 0 and config.actor_initialization == "history_only":
             initialization["actor_initialization"] = recovery.initialization
         actor.eval()
-        reference, reference_identity = references.resolve(
+        reference, reference_identity, evaluation_reference = references.resolve(
             actor, phase_index, incoming_binding
         )
         evaluation = policy_evaluation_identity(
@@ -502,7 +502,7 @@ def execute_policy(
                 else None
             ),
             adapter=adapter_contract.get(f"{phase_index}.evaluation"),
-            reference=reference_identity,
+            reference=evaluation_reference,
         )
         incoming_best = HandoffCandidate()
         if (
@@ -563,7 +563,7 @@ def execute_policy(
                 and publication.following_phase is None
             ),
         )
-        with compiled_policies(
+        with context.resources, compiled_policies(
             config.parent.run.execution.policy_compile_mode, actor, reference
         ):
             execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)
@@ -688,7 +688,7 @@ def execute_policy(
                 publication_checkpoint,
                 parent_revision_id,
                 identity.run_id,
-                recovery.completed[-1].result,
+                recovery.completed,
                 selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),

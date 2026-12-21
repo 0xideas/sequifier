@@ -2,10 +2,12 @@
 
 import multiprocessing
 import pickle
+import threading
 import time
 import traceback
 from contextlib import contextmanager
 from multiprocessing.reduction import ForkingPickler
+from queue import Empty, SimpleQueue
 
 from sequifier.io.memory_budget import resident_bytes
 from sequifier.rl.environment import (
@@ -50,8 +52,6 @@ def _serve(connection, spec, threads, mode):
         connection.send((request, True, adapter_identity(adapter)))
         while True:
             request, method, args = connection.recv()
-            if method == "close":
-                break
             if method not in operations:
                 raise ValueError(f"unsupported simulator operation: {method}")
             connection.send((request, True, operations[method](*args)))
@@ -70,6 +70,26 @@ def _serve(connection, spec, threads, mode):
             connection.close()
 
 
+def _read_response(connection):
+    payload = connection.recv_bytes()
+    return len(payload), pickle.loads(payload)
+
+
+def _pipe_io(tasks):
+    while (task := tasks.get()) is not None:
+        operation, args, deadline, reply = task
+        if time.monotonic() < deadline:
+            try:
+                response = (True, operation(*args))
+            except BaseException as exc:
+                response = (False, exc)
+            if time.monotonic() < deadline:
+                reply.put(response)
+            del response
+        # Release large messages before waiting for the next operation.
+        del task, operation, args, reply
+
+
 class SimulatorWorkers:
     """One in-flight request per worker; never retries an issued environment action."""
 
@@ -81,7 +101,12 @@ class SimulatorWorkers:
         self.pending, self.sequence = {}, 0
         self.requests = {}
         self.closed = False
+        self.io_tasks = SimpleQueue()
+        self.io_thread = threading.Thread(
+            target=_pipe_io, args=(self.io_tasks,), name="simulator-io", daemon=True
+        )
         try:
+            self.io_thread.start()
             context = multiprocessing.get_context("spawn")
             for index in range(count):
                 parent, child = context.Pipe()
@@ -112,6 +137,20 @@ class SimulatorWorkers:
     def __len__(self):
         return len(self.connections)
 
+    def _communicate(self, index, operation, *args):
+        # Pipe readability only guarantees part of a message. Bound the complete
+        # operation without interfering with the evaluation timer on the caller.
+        _, method, deadline = self.pending[index]
+        reply = SimpleQueue()
+        self.io_tasks.put((operation, args, deadline, reply))
+        try:
+            ok, result = reply.get(timeout=max(0.0, deadline - time.monotonic()))
+        except Empty:
+            raise TimeoutError(f"simulator {index} timed out during {method}") from None
+        if not ok:
+            raise result
+        return result
+
     def send(self, index, method, *args):
         if self.closed or index in self.pending:
             raise RuntimeError(
@@ -131,7 +170,10 @@ class SimulatorWorkers:
             payload = ForkingPickler.dumps((self.sequence, method, args))
             storage = self.requests[index] = allocation("worker_payloads")
             storage.resize(len(payload))
-            self.connections[index].send_bytes(payload)
+            self._communicate(index, self.connections[index].send_bytes, payload)
+        except TimeoutError:
+            # The evaluation deadline can interrupt any pipe operation.
+            raise
         except (OSError, EOFError) as exc:
             raise RuntimeError(
                 f"simulator {index} failed while sending {method}"
@@ -145,15 +187,15 @@ class SimulatorWorkers:
     def response(self, index):
         if self.closed or index not in self.pending:
             raise RuntimeError("simulator has no pending response")
-        request, method, deadline = self.pending[index]
-        connection = self.connections[index]
+        request, method, _ = self.pending[index]
         with allocation("worker_payloads") as storage:
             try:
-                if not connection.poll(max(0.0, deadline - time.monotonic())):
-                    raise TimeoutError(f"simulator {index} timed out during {method}")
-                payload = connection.recv_bytes()
-                storage.resize(len(payload))
-                received, ok, result = pickle.loads(payload)
+                size, (received, ok, result) = self._communicate(
+                    index, _read_response, self.connections[index]
+                )
+                storage.resize(size)
+            except TimeoutError:
+                raise
             except (OSError, EOFError) as exc:
                 raise RuntimeError(f"simulator {index} exited during {method}") from exc
             if received != request:
@@ -170,23 +212,21 @@ class SimulatorWorkers:
                 )
             if storage.accounting is not None:
                 decoded_size = resident_bytes(result)
-                storage.resize(len(payload) + decoded_size)
+                storage.resize(size + decoded_size)
                 storage.resize(decoded_size)
-            del payload
             yield result
 
     def close(self):
         if self.closed:
             return
         self.closed = True
-        # Do not queue close behind a blocked, incomplete response. Such workers
-        # are terminated below; no pending collection is ever checkpointed.
+        # A timed-out I/O call can still be waiting on a worker until it exits.
+        self.io_tasks.put(None)
+        # Idle workers close on EOF. Pending workers may still be in a pipe
+        # operation, so terminate them before closing their descriptors.
         for index, connection in enumerate(self.connections):
             if index not in self.pending:
-                try:
-                    connection.send((-1, "close", ()))
-                except (OSError, EOFError):
-                    pass
+                connection.close()
         deadline = time.monotonic() + 2.0
         for process in self.processes:
             process.join(timeout=max(0.0, deadline - time.monotonic()))
@@ -203,6 +243,8 @@ class SimulatorWorkers:
             process.join(timeout=0.1)
         for connection in self.connections:
             connection.close()
+        if self.io_thread.ident is not None:
+            self.io_thread.join(timeout=0.1)
         self.pending.clear()
         for storage in self.requests.values():
             storage.close()

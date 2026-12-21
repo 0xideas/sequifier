@@ -19,6 +19,7 @@ from sequifier.io.feature_fitting import (
     FittedColumns,
     FittingRules,
     cast_input_columns,
+    preserve_executed_actions,
 )
 from sequifier.io.preprocess_pool import ordered_worker_results
 from sequifier.io.sequence import seed_metadata
@@ -30,7 +31,7 @@ from sequifier.io.window_placement import (
 )
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.trajectory.export import episode_table
-from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
+from sequifier.trajectory.row_layout import TrajectoryRowLayout
 from sequifier.trajectory.table_schema import cast_episode_table
 from sequifier.trajectory.tables import REWARD_COLUMN, TRANSITION_FLAGS
 
@@ -109,7 +110,7 @@ class PolicyFit:
         )
         return cast_episode_table(table, schema)
 
-    def cast_inputs(self, rows, discretization=None):
+    def cast_inputs(self, rows, fitted: FittedColumns | None = None):
         if not self.types:
             return rows
         # Integer action dtypes apply to encoded IDs. The binding defines the labels.
@@ -117,29 +118,48 @@ class PolicyFit:
             self.rules.categorical or ()
         )
         columns = [name for name in rows.columns if name not in labels]
-        return cast_input_columns(rows, columns, self.types, discretization)
+        return cast_input_columns(
+            rows,
+            columns,
+            self.types,
+            fitted.discretization if fitted else None,
+            label_types=fitted.label_types if fitted else None,
+        )
 
-    def feature_schema(self, schema, discretization=None):
+    def feature_schema(self, schema, fitted: FittedColumns | None = None):
         rows = _action_features(
             pl.from_arrow(schema.empty_table()), self.policy, self.layout.actions
         )
-        return self.cast_inputs(rows, discretization).schema
+        return self.cast_inputs(rows, fitted).schema
 
-    def observe(self, table, audit):
+    def observe(self, table, episode, audit):
         length = audit.usable + 1
         if not self.all_data and audit.assigned is None:
             length = min(
                 length, self.plan.training_length(len(table), bounds=audit.bounds)
             )
-        rows = _action_features(
-            pl.from_arrow(table.slice(0, length)), self.policy, self.layout.actions
-        )
+        rows = pl.from_arrow(table.slice(0, length))
+        static = rows.head(1)
+        context = episode.initial_context(self.policy.context_length)
+        if length > 1 and context:
+            # Seed rows inform the first decision but own no targets or static data.
+            prefix = [
+                self.layout.row(
+                    {},
+                    step.observation if not step.masked else {},
+                    {},
+                    action=step.previous_action,
+                    masked=step.masked,
+                )
+                for step in context
+            ]
+            rows = pl.from_dicts(prefix, schema=rows.schema).vstack(rows)
+        rows = _action_features(rows, self.policy, self.layout.actions)
         features_fit = FeatureStatistics()
         for frame, selected in (
             (rows.filter(~pl.col(self.layout.mask_column)), self.features),
-            (rows.slice(1), self.actions + self.feedback),
-            (rows, [INCOMING_ACTION_PRESENT]),
-            (rows.head(1), self.static),
+            (rows, [*self.actions, *self.feedback, INCOMING_ACTION_PRESENT]),
+            (static, self.static),
         ):
             if frame.is_empty():
                 continue
@@ -173,7 +193,8 @@ class PolicyFit:
         return features_fit
 
     def __call__(self, source, audit):
-        return self.observe(self.table(source, source.load()), audit)
+        episode = source.load()
+        return self.observe(self.table(source, episode), episode, audit)
 
 
 def _episode_bounds(raw, episode, cutoff):
@@ -220,7 +241,7 @@ class AuditEpisode:
             retained.add(mask_column)
         audit = EpisodeAudit(ordinal, record, usable, bounds, retained)
         summary = (
-            self.fit.observe(table, audit)
+            self.fit.observe(table, episode, audit)
             if self.combined and usable is not None
             else None
         )
@@ -276,25 +297,18 @@ class EncodeEpisode:
                 ),
             )
             rows = rows.hstack(extra)
-        # Replay needs the executed values before normalization or Float32 rounding.
-        executed = [
-            pl.col(column).alias(name)
+        executed = {
+            name: column
             for name, column in fit.layout.actions.items()
             if fit.policy.actions[name].type == "real"
             and (
                 self.transforms[column].statistics is not None
                 or self.transforms[column].output_dtype != pl.Float64
             )
-        ]
-        if executed:
-            aux = pl.col(ACTION_METADATA).struct.field("*")
-            rows = rows.with_columns(pl.struct(aux, *executed).alias(ACTION_METADATA))
-        rows = rows.with_columns(
-            pl.col(name).fill_null(value)
-            for name, value in fit.policy.initial_inputs.items()
-            if name in fit.actions + fit.feedback
-        )
-        rows = fit.cast_inputs(rows, self.fitted.discretization)
+        }
+        rows = preserve_executed_actions(rows, executed)
+        rows = self.fitted.fill_initial_feedback(rows)
+        rows = fit.cast_inputs(rows, self.fitted)
         rows = rows.with_columns(
             _encoded_observation(rows, name, fit.layouts, transform)
             for name, transform in self.transforms.items()
@@ -317,15 +331,22 @@ class EncodeEpisode:
 
         first = int(rows["itemPosition"][0])
         values = {name: rows[name].to_numpy() for name in self.stored_curriculum}
+        # A prepared split can include the observation before its first target.
+        # Keep that row as history without giving the new split its incoming action.
         ranges = fit.plan.ranges(
-            first, len(rows), assigned=audit.assigned, bounds=audit.bounds
+            first,
+            len(rows),
+            assigned=audit.assigned,
+            bounds=audit.bounds,
+            target_start=source.table.ranges[sequence_id][0],
         )
         views = indexed_ranges(ranges, sequence_id, values)
         return EncodedEpisode(
             rows,
             static_row,
             views,
-            seed_metadata(episode.context) if episode.context else None,
+            seed_metadata(episode.context, episode_offset=episode.episode_offset)
+            or None,
         )
 
 
@@ -346,7 +367,8 @@ def matching_action_aliases(fit, fitted, transforms, cardinality):
     """Equal transforms share all incoming actions. The writer records reset differences."""
     aliases = {}
     for alias in fit.feedback:
-        action = fit.layout.actions[fit.policy.previous_action_inputs[alias]]
+        binding = fit.policy.feedback[alias]
+        action = fit.layout.actions[binding.action]
         # A feedback-only reset token is stored in the sequence's initial_values.
         source = fitted.id_maps.get(action, {})
         feedback = fitted.id_maps.get(alias, {})
@@ -356,9 +378,8 @@ def matching_action_aliases(fit, fitted, transforms, cardinality):
             and (
                 feedback.keys() == source.keys()
                 or (
-                    alias in fit.policy.initial_inputs
-                    and feedback.keys() - source.keys()
-                    == {str(fit.policy.initial_inputs[alias])}
+                    binding.initial is not None
+                    and feedback.keys() - source.keys() == {str(binding.initial)}
                 )
             )
             and transforms[alias].statistics == transforms[action].statistics
@@ -373,14 +394,25 @@ def _mask_features(rows, features, fitted, layouts, *, masked):
     for name in features:
         fill = SPECIAL_TOKEN_IDS.mask if name in fitted.id_maps else 0
         layout = layouts.layout_for_column(name)
-        value = [fill] * layout.max_depth_length if layout else fill
+        # A hidden depth item has no occupied slots, even for categorical children.
+        value = [0] * layout.max_depth_length if layout else fill
         expressions.append(
             pl.when(masked)
             .then(pl.lit(value, dtype=rows.schema[name]))
             .otherwise(pl.col(name))
             .alias(name)
         )
-    return rows.with_columns(expressions)
+    for name, layout in layouts.relevant_layouts(features).items():
+        key = depth_mask_metadata_key(name)
+        expressions.append(
+            pl.when(masked)
+            .then(pl.lit([False] * layout.max_depth_length, dtype=rows.schema[key]))
+            .otherwise(pl.col(key))
+            .alias(key)
+        )
+    rows = rows.with_columns(expressions)
+    fitted.validate_stored_reals(rows)
+    return rows
 
 
 def _encoded_observation(rows, name, layouts, transform):

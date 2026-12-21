@@ -8,6 +8,7 @@ from time import perf_counter
 import torch
 from torch import nn
 
+from sequifier.io.actions import transfer_actions
 from sequifier.rl.distributions import action_generator
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.training.distributed_strategy import FullyShardedStrategy
@@ -31,7 +32,11 @@ class ActionForward(nn.Module):
         positions=None,
         imitation_loss=None,
         remaining=None,
+        per_field=False,
     ):
+        if per_field:
+            distribution = self.policy.distribution(inputs, positions=positions)
+            return distribution.action_log_probs(actions)
         if imitation_loss is not None:
             distribution = self.policy.distribution(inputs, positions=positions)
             return imitation_loss(distribution, actions, remaining)
@@ -117,13 +122,12 @@ class InferenceRounds:
         self.failure_reported = False
         try:
             yield
+            if self.active:
+                self.submit(None, None, (), {})
         except Exception as error:
             if self.active and not self.failure_reported:
                 self.strategy.gather_objects(_RankFailure(str(error)))
             raise
-        else:
-            if self.active:
-                self.submit(None, None, (), {})
         finally:
             self.active = False
 
@@ -168,7 +172,7 @@ class InferenceRounds:
         module = self.modules[role]
         inputs = history.to(device)
         if role == "critic":
-            self.forward(module, inputs, {k: v.to(device) for k, v in action.items()})
+            self.forward(module, inputs, transfer_actions(action, device))
         elif role == "value":
             self.forward(module, inputs)
         else:

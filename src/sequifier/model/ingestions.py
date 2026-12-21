@@ -532,19 +532,21 @@ class PassthroughFeatureIngestion(BaseFeatureIngestion):
             self.output_projection_layer = None
 
     @conditional_beartype
-    def _target_dtype(self, src: dict[str, Tensor]) -> torch.dtype:
+    def _target_dtype(self) -> torch.dtype | None:
         if self.output_projection_layer is not None:
             return self.output_projection_layer.weight.dtype
         if self.direct_real_dtype_provider is not None:
             return self.direct_real_dtype_provider()
-        return src[self.real_columns[0]].dtype
+        return None
 
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         srcs = []
-        target_dtype = self._target_dtype(src)
+        target_dtype = self._target_dtype()
         for col in self.real_columns:
-            src_t = src[col].unsqueeze(2).to(dtype=target_dtype)
+            src_t = src[col].unsqueeze(2)
+            if target_dtype is not None:
+                src_t = src_t.to(dtype=target_dtype)
             srcs.append(
                 _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
             )

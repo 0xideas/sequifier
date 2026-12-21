@@ -29,7 +29,8 @@ from sequifier.config.metadata import (
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief
-from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
+from sequifier.helpers import PANDAS_TO_TORCH_TYPES
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.pt_payload import StoredTensorBatch
@@ -295,6 +296,7 @@ class IndexedSequenceWriter:
             "categorical_label_types",
             "n_classes",
             "cardinality_config",
+            "feedback_initial_values",
             "discretization_config",
             "selected_columns_statistics",
         ):
@@ -488,10 +490,20 @@ class IndexedView:
         )
 
     @cached_property
+    def incoming_action_columns(self):
+        """Recover feedback roles on plain predictions as well as recorded sequences."""
+        provenance = self.dataset.get("provenance", {})
+        return provenance.get("action_columns") or RecordedActions.fitted_columns(
+            self._metadata.arrival_action_columns, provenance.get("action_aliases")
+        )
+
+    @cached_property
     def decoder(self):
         from sequifier.io.feature_fitting import FeatureDecoder
 
-        return FeatureDecoder(self._metadata)
+        return FeatureDecoder(
+            self._metadata, action_columns=self.incoming_action_columns
+        )
 
     def metadata(self):
         return self._metadata.model_copy(deep=True)
@@ -704,10 +716,6 @@ class IndexedView:
     def split_bounds(self):
         return {sequence: (low, high) for sequence, low, high in self.view["ranges"]}
 
-    @property
-    def has_arrival_rows(self):
-        return bool(self.dataset.get("provenance", {}).get("action_columns"))
-
     def window_range(self, sequence, low, high, width=None):
         metadata = self._metadata
         split = int(self.view["view"])
@@ -719,34 +727,25 @@ class IndexedView:
             width,
             getattr(metadata, "window_stride", None) or width,
             PredictionAlignment.for_split(metadata, split),
-            self.has_arrival_rows,
+            arrivals=bool(metadata.arrival_action_columns),
         )
 
-    def history_start(self, sequence, low, high, requested):
-        interval = self.window_range(sequence, low, high)
-        start, pad = next(iter(interval.placement(end=1)))
-        return max(requested, start + pad)
+    def policy_history_start(self, sequence, low, context_length):
+        """The first target at low uses the history ending at low - 1."""
+        first = self.dataset["sequences"][str(sequence)]["position"]
+        return max(first, low - context_length)
 
-    def covered_intervals(self, sequence, low, high):
-        """Contiguous physical rows represented by the preprocessing windows."""
+    def policy_intervals(self, sequence, low, high, context_length):
         interval = self.window_range(sequence, low, high)
-        width = interval.width
-        if interval.alignment is not None or interval.stride <= width:
-            yield self.history_start(sequence, low, high, low - width), high
-            return
-        for _, start, stop in interval.placement().coverage():
+        for start, stop in interval.covered_intervals():
+            # A policy can look back across the split boundary regardless of
+            # how the features were prepared. Gaps in sparse coverage reset it.
+            if start <= low:
+                start = self.policy_history_start(sequence, low, context_length)
             yield start, stop
 
     def layout(self, window_view):
-        metadata = self._metadata
-        index = int(self.view["view"])
-        base = metadata.layout_for_split(index)
-        offset = max(base.max_target_offset, window_view.target_offset)
-        width = window_view.context_length + offset
-        alignment = PredictionAlignment.for_split(metadata, index)
-        if alignment:
-            width = alignment.required_width(window_view.context_length, offset)
-        return StoredWindowLayout(max(width, base.window_length), offset)
+        return self._metadata.indexed_layout(int(self.view["view"]), window_view)
 
     def prediction_entries(self, context, offset, stride, right_edge, forecast):
         """Build prediction coordinates for a dataset without training splits."""
@@ -762,7 +761,13 @@ class IndexedView:
             if right_edge or latest < first:
                 starts = (latest,)
             else:
-                starts = range(first + (latest - first) % stride, latest + 1, stride)
+                earliest = first + (latest - first) % stride
+                # BERT and embeddings read observed positions. Keep the stride
+                # anchored at the newest item and pad a partial leading window.
+                previous = earliest - stride
+                if not forecast and earliest > first and previous + context > first:
+                    earliest = previous
+                starts = range(earliest, latest + 1, stride)
             for index, start in enumerate(starts):
                 yield {
                     "sequence": int(sequence),
@@ -868,6 +873,11 @@ class IndexedView:
             for name in masks
         }
         selected = [*columns, *masks.values()]
+        mask_column = self._metadata.raw_mask_column
+        observation_mask = None
+        if mask_column:
+            selected.append(mask_column)
+            observation_mask = torch.zeros((len(entries), width), dtype=torch.bool)
         for sequence, rows in groupby(
             enumerate(entries), key=lambda pair: pair[1]["sequence"]
         ):
@@ -901,6 +911,10 @@ class IndexedView:
                     else self.read(sequence, start, stop, selected)
                 )
                 output = slice(entry["pad"], entry["pad"] + len(items))
+                if observation_mask is not None:
+                    observation_mask[i, output] = torch.tensor(
+                        items[mask_column].to_numpy(), dtype=torch.bool
+                    )
                 for column, destination in features.items():
                     values = (
                         items[column].to_list()
@@ -921,6 +935,7 @@ class IndexedView:
         curriculum = entries[0]["curriculum"]
         return StoredTensorBatch(
             sequences=features,
+            observation_mask=observation_mask,
             sequence_ids=vector("sequence"),
             subsequence_ids=vector("id"),
             start_item_positions=vector("start"),

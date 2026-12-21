@@ -26,6 +26,7 @@ from sequifier.artifacts.run_checkpoint import (
     select_run_checkpoint,
 )
 from sequifier.config.optimizer_config import OptimizerPlan
+from sequifier.config.train_config import ResolvedSequifierConfig
 from sequifier.evaluation.service import EvaluationService
 from sequifier.integration.callbacks import IntegrationManager
 from sequifier.model.factory import build_transformer_network, compile_unique_layers
@@ -34,7 +35,7 @@ from sequifier.model.parameter_catalog import (
     semantic_optimizer_groups,
 )
 from sequifier.runtime.context import ExecutionEnvironment, RunContext
-from sequifier.runtime.plan import RunIdentity
+from sequifier.runtime.plan import RunIdentity, continuation_groups
 from sequifier.runtime.precision import PrecisionPolicy
 from sequifier.runtime.random_state import RandomStateManager
 from sequifier.training.checkpoint_service import CheckpointRestorer, CheckpointService
@@ -59,9 +60,17 @@ from sequifier.training.runtime import (
 from sequifier.training.state import RunState
 
 
+def _permanently_frozen(plans, datasets):
+    """Parameters masked for every dataset throughout this plan."""
+    return frozenset.intersection(
+        *(plan.parameter_ids_by_dataset[name] for plan in plans for name in datasets)
+    )
+
+
 @dataclass
 class TrainingRun:
-    config: Any
+    request: ResolvedSequifierConfig
+    config: ResolvedSequifierConfig
     plan: SupervisedRunPlan
     network: Any
     callable_network: Any
@@ -300,10 +309,10 @@ class RunBuilder:
                         return None
         else:
             state = RunState(
-                CommittedPhases(plan.phases, phase_offset), phase_offset=phase_offset
+                CommittedPhases(plan.phases, phase_offset),
+                phase_offset=phase_offset,
+                global_step_offset=publication.global_step_offset,
             )
-        if loaded is None or "global_step_offset" not in loaded.checkpoint.run_state:
-            state.global_step_offset = publication.global_step_offset
         if state.phase_offset != phase_offset:
             raise ValueError("Supervised recovery has a different phase offset")
         if identity is None:
@@ -344,20 +353,25 @@ class RunBuilder:
         catalog = ParameterCatalog(network)
         freezing_plans = []
         planned_phases = []
-        permanent_masks = []
         for phase in plan.phases:
             freezing_plan = PhaseTrainabilityPlan.resolve(
                 config, network, phase, catalog
             )
             masks = freezing_plan.parameter_ids_by_dataset
             if phase.optimizer_state == "continue" and (
-                not freezing_plans or freezing_plan != freezing_plans[-1]
+                not freezing_plans
+                or any(
+                    not frozen.issubset(
+                        freezing_plans[-1].parameter_ids_by_dataset[name]
+                    )
+                    for name, frozen in masks.items()
+                )
             ):
                 raise ValueError(
-                    "optimizer continuation requires identical resolved parameter masks"
+                    "supervised optimizer continuation cannot freeze additional "
+                    "parameters. Use optimizer_state: reset."
                 )
             freezing_plans.append(freezing_plan)
-            permanent_masks.extend(set(selected) for selected in masks.values())
             summary = {
                 name: sorted(masks[name])
                 for name in dict.fromkeys(source.dataset for source in phase.sources)
@@ -368,9 +382,9 @@ class RunBuilder:
         plan = SupervisedRunPlan(tuple(planned_phases))
         # Compatibility: avoid building backward graphs for parameters that
         # every dataset in every phase leaves frozen.
-        if permanent_masks:
-            for parameter_id in set.intersection(*permanent_masks):
-                catalog.parameter(parameter_id).requires_grad_(False)
+        frozen = _permanently_frozen(freezing_plans, config.dataset_training)
+        for parameter_id in frozen:
+            catalog.parameter(parameter_id).requires_grad_(False)
 
         compile_before_ddp = (
             execution.distributed
@@ -410,21 +424,35 @@ class RunBuilder:
 
         datasets = dataset_factory(active_phase)
         parameters: Any = tuple(strategy.prepare_optimizer_parameters(network))
+        # A supervised optimizer can own inactive interfaces. Only parameters
+        # updated during its lifetime need to satisfy its precision requirements.
+        trainable_by_phase = {}
+        for _, group in continuation_groups(plan.phases):
+            trainable = {
+                catalog.parameter(key)
+                for phase in group
+                for key in freezing_plans[phase.index].trainable_ids
+            }
+            for phase in group:
+                trainable_by_phase[phase.index] = trainable
 
-        def optimization_factory(phase: CompiledSupervisedPhase) -> OptimizationRuntime:
+        def optimization_factory(
+            phase: CompiledSupervisedPhase, *, available=parameters
+        ) -> OptimizationRuntime:
             role = phase.optimization["model"]
-            selected_parameters = parameters
+            selected_parameters = available
             if self.semantic_optimizer_grouping and not isinstance(
                 role.optimizer, OptimizerPlan
             ):
                 selected_parameters = semantic_optimizer_groups(
-                    catalog, parameters=catalog.parameter_ids(parameters)
+                    catalog, parameters=catalog.parameter_ids(available)
                 )
             return OptimizationRuntime.create(
                 role,
                 str(execution.device),
                 selected_parameters,
                 parameter_catalog=catalog,
+                trainable_parameters=trainable_by_phase[phase.index],
                 accumulation_batches=phase.accumulation_batches,
                 layer_type_dtypes=config.execution.options.layer_type_dtypes,
                 autocast_dtype=precision.autocast_dtype,
@@ -432,7 +460,28 @@ class RunBuilder:
 
         optimization = optimization_factory(active_phase)
         if loaded is not None:
-            restorer.restore_optimization(loaded, optimization, network, strategy)
+            saved = loaded.checkpoint.training_config
+            prefix = len(saved.training_plan)
+            restored = optimization
+            if prefix < len(plan.phases) and (
+                self.semantic_optimizer_grouping
+                or isinstance(
+                    active_phase.optimization["model"].optimizer, OptimizerPlan
+                )
+            ):
+                # Grouped optimizers omit permanently frozen parameters. Restore the
+                # original groups before adding parameters used only by the suffix.
+                previously_frozen = _permanently_frozen(
+                    freezing_plans[:prefix], saved.dataset_training
+                )
+                added = previously_frozen - frozen
+                if added:
+                    new_parameters = {catalog.parameter(key) for key in added}
+                    original = tuple(p for p in parameters if p not in new_parameters)
+                    restored = optimization_factory(active_phase, available=original)
+            restorer.restore_optimization(loaded, restored, network, strategy)
+            if restored is not optimization:
+                optimization.expand_from(restored)
 
         callable_network = prepared.callable_network
         if (
@@ -462,6 +511,7 @@ class RunBuilder:
         )
         loss_service = LossService()
         run = TrainingRun(
+            request=group_data.request,
             config=config,
             plan=plan,
             network=network,

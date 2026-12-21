@@ -1,12 +1,18 @@
 """Filesystem versions and locations of inputs consumed by training."""
 
 import json
+import os
 from pathlib import Path
 
 from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
 
 GROUPS = ("folders", "views", "media", "sequences")
+
+
+def dependency_path(path):
+    """Match checkpoint inventory normalization without dereferencing symlinks."""
+    return os.path.abspath(path)
 
 
 def portable_groups(selection, project):
@@ -70,9 +76,7 @@ class DependencyManifest:
             "folders": self.folders,
             "views": self.views,
             "sequences": self.sequences,
-            "media": {
-                str(path.absolute()): list(names) for path, names in self._media.items()
-            },
+            "media": {str(path): list(names) for path, names in self._media.items()},
         }
 
     def _record(self, path, resolved, version):
@@ -83,7 +87,7 @@ class DependencyManifest:
             raise InputError(f"Training dependency changed during preparation: {path}")
 
     def add(self, path, version=None):
-        path = Path(path).absolute()
+        path = Path(dependency_path(path))
         resolved = path.resolve()
         if version is None:
             version = self.project.require([path])[self.project.name(path)]
@@ -100,7 +104,7 @@ class DependencyManifest:
 
     def include_files(self, other, paths):
         for path in paths:
-            path = Path(path).absolute()
+            path = Path(dependency_path(path))
             resolved = other._paths[path]
             self._record(
                 path,
@@ -109,11 +113,11 @@ class DependencyManifest:
             )
 
     def add_reference(self, path, checkpoint_version):
-        resolved = str(path.absolute())
-        if checkpoint_version is None and resolved in self._embedded_references:
+        name = dependency_path(path)
+        if checkpoint_version is None and name in self._embedded_references:
             # A later phase can still need this same file to create its reference.
             self.add(path)
-            self._embedded_references.remove(resolved)
+            self._embedded_references.remove(name)
             return
         try:
             self.add(path)
@@ -121,7 +125,7 @@ class DependencyManifest:
             if checkpoint_version is None:
                 raise
             self.add(path, checkpoint_version)
-            self._embedded_references.add(resolved)
+            self._embedded_references.add(name)
 
     def add_prepared_split(self, path: Path, *, storage_form=None) -> None:
         """Resolve the split's physical inputs and record what selected them."""
@@ -136,7 +140,7 @@ class DependencyManifest:
             from sequifier.io.folder_dataset import folder_shards
 
             members = [shard["path"] for shard in folder_shards(path, metadata)]
-            self.folders[str(path.absolute())] = members
+            self.folders[dependency_path(path)] = members
             files = tuple(path / member for member in members)
         elif form == "indexed":
             self.add_indexed_view(IndexedView.load(path))
@@ -147,13 +151,18 @@ class DependencyManifest:
             self.add(file)
 
     def add_indexed_view(self, view, *, include_media=False):
-        self.views[str(view.path)] = view.selected_members()
+        self.views[dependency_path(view.path)] = view.selected_members()
         for file in view.input_files(include_media=include_media):
             self.add(file)
 
+    def add_sequence_manifest(self, path, members):
+        self.sequences[dependency_path(path)] = members
+
     def add_media_directory(self, directory, files):
         self.roots.add(directory.resolve())
-        self._media[directory] = tuple(file.name for file in files)
+        self._media[Path(dependency_path(directory))] = tuple(
+            file.name for file in files
+        )
         for path in files:
             self.add(path)
 
@@ -290,7 +299,7 @@ def policy_dependencies(
         if reference and reference.path:
             path = Path(config.project_root) / reference.path
             version = (
-                saved.get(str(path.absolute()))
+                saved.get(dependency_path(path))
                 if saved is not None and index < committed_reference_count
                 else None
             )

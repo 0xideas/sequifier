@@ -23,6 +23,8 @@ from sequifier.artifacts.dependencies import DependencyManifest
 from sequifier.config.column_names import (
     ARRIVAL_AUXILIARY_COLUMNS,
     INCOMING_ACTION_PRESENT,
+    OBSERVATION_MASK,
+    validate_parameter_columns,
 )
 from sequifier.config.discretization import DiscretizationRule
 from sequifier.config.metadata import (
@@ -53,22 +55,26 @@ from sequifier.helpers import (
     read_data,
     resolve_unified_polars_numeric_dtype,
 )
+from sequifier.io.action_record import RecordedActions
 from sequifier.io.feature_fitting import (
     FeatureStatistics,
     FittedColumns,
     FittingRules,
     cast_input_columns,
     configured_column_types,
+    csv_label_schema,
+    encoded_real_actions,
     load_precomputed_id_maps,
     mask_expression,
     normalize_cardinality_config,
     precomputed_map_paths,
+    preserve_executed_actions,
     validate_cardinality_columns,
     validate_cardinality_values,
     validate_declared_column_roles,
 )
 from sequifier.io.images import media_files
-from sequifier.io.media_preparation import MediaBinding, add_media_hashes, prepare_media
+from sequifier.io.media_preparation import MediaBinding, prepare_media
 from sequifier.io.preprocess_pool import (
     create_preprocess_pool as _create_preprocess_pool,
 )
@@ -88,7 +94,7 @@ from sequifier.io.window_placement import (
     SplitWindowPlan,
     cutoff_intervals,
 )
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
+from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
 INPUT_METADATA_COLUMNS = ("sequenceId", "itemPosition")
@@ -176,6 +182,34 @@ def _sequence_windows_nbytes(windows: SequenceWindows) -> int:
 
 def _is_temporal_dtype_name(dtype_name: str) -> bool:
     return dtype_name.startswith(("Date", "Datetime", "Time", "Duration"))
+
+
+def _frozen_output_types(config, stored, *, indexed):
+    """Apply width overrides consistently to temporal and static window features."""
+    types = stored.copy()
+    for name, dtype in (config.column_data_types or {}).items():
+        original = stored.get(name)
+        # Auxiliary fields, such as an excluded cutoff column, have no fitted dtype.
+        if original is None or dtype == original:
+            continue
+        if indexed:
+            raise InputError("Indexed output types must match the original metadata")
+        if config.depth_layouts:
+            raise InputError(
+                "Configured output types differ from reused metadata. "
+                f"{name}: configured {dtype}, stored {original}"
+            )
+        if (
+            _is_temporal_dtype_name(original)
+            or _is_temporal_dtype_name(dtype)
+            or is_integer_dtype_name(dtype) != is_integer_dtype_name(original)
+        ):
+            raise InputError(
+                f"{name}: changing {original} to {dtype} would change the "
+                "feature role in frozen metadata"
+            )
+        types[name] = dtype
+    return types
 
 
 def _torch_dtype_for_column(dtype_name: str) -> torch.dtype:
@@ -500,6 +534,59 @@ class _FolderFit:
     cutoff_counts: list[int] | None
 
 
+@dataclass(frozen=True)
+class _FolderReader:
+    """Apply the same projection and fitted transforms in every folder worker."""
+
+    config: PreprocessorModel
+    features: FittedColumns
+    selected_columns: list[str] | None
+    auxiliary_columns: list[str]
+    recorded_inputs: set[str]
+    csv_schema: dict
+    cutoff: CutoffSplit | None
+    normalize: bool
+    cardinality: dict
+
+    def read(self, paths, *, sort_rows):
+        config = self.config
+        expected = [*self.features.data_columns, *self.auxiliary_columns]
+        remaining = config.max_rows
+        for path in paths:
+            if remaining is not None and remaining <= 0:
+                break
+            data = _load_and_preprocess_data(
+                path,
+                config.read_format,
+                self.selected_columns,
+                remaining,
+                config.mask_column,
+                config.curriculum_column,
+                sort_rows=sort_rows,
+                cutoff=self.cutoff,
+                passthrough=self.auxiliary_columns,
+                nullable_actions=self.recorded_inputs,
+                csv_schema=self.csv_schema,
+            )
+            if remaining is not None:
+                remaining -= data.height
+            columns = _get_data_columns(data, config.mask_column)
+            if set(columns) != set(expected):
+                raise InputError(
+                    f"Schema mismatch in file {path!r}. {field_diff(expected, columns)}"
+                )
+            data = self.features.transform(
+                data,
+                self.normalize,
+                self.cardinality,
+                config.mask_column,
+                input_types=config.column_data_types,
+                incoming_actions=self.recorded_inputs,
+                retain_mask=True,
+            )
+            yield path, data
+
+
 def _spans_files(summaries: dict[int, list[int]]) -> bool:
     return any(summary[3] > 1 for summary in summaries.values())
 
@@ -619,6 +706,7 @@ class Preprocessor:
         self.external_static_source = None
         self.static_cardinality = {}
         self.static_discretization = {}
+        self.raw_prediction_columns = frozenset()
 
     def run(self) -> None:
         from sequifier.planning.preprocessing import reconcile
@@ -629,11 +717,11 @@ class Preprocessor:
         if self.config.metadata_config_path is None:
             return None
         path = Path(self.config.project_root) / self.config.metadata_config_path
-        frozen = load_dataset_metadata(str(path)).model_dump(mode="json")
-        validate_special_token_ids(frozen["special_token_ids"], source=str(path))
-        return frozen
+        return load_dataset_metadata(str(path))
 
-    def prepare_prediction(self, writer, provenance, metadata):
+    def prepare_prediction(
+        self, writer, provenance, metadata, *, raw_columns=frozenset()
+    ):
         from sequifier.io.preprocessing_output import IndexedOutput
 
         frozen = metadata.model_dump()
@@ -652,27 +740,36 @@ class Preprocessor:
             temporal
         ).model_dump()
         self.sequence_table_provenance = provenance
+        self.raw_prediction_columns = raw_columns
         self._process(IndexedOutput(self, writer, prediction=True), frozen)
 
     def _build(self) -> None:
         if (
+            self.config.storage == "windows"
+            and self.config.write_format == "csv"
+            and shutil.which("csvstack") is None
+        ):
+            raise InputError(
+                "CSV window output requires csvstack on PATH. "
+                "Install the sequifier[csv] extra in the active environment."
+            )
+        frozen = self._read_frozen_metadata()
+        if frozen is not None:
+            mask = frozen.resolve_mask_column(self.config.mask_column)
+            if mask != self.config.mask_column:
+                self.config = PreprocessorModel.model_validate(
+                    self.config.model_copy(update={"mask_column": mask})
+                )
+        if (
             self.config.read_format == "sequence"
-            or Path(self.config.preprocessing_data_path).suffix.lower() == ".json"
-        ) and Path(self.config.preprocessing_data_path).is_file():
+            and Path(self.config.preprocessing_data_path).is_file()
+        ):
             from sequifier.trajectory.sequence_output import supervised_manifest_input
 
-            mask_column = self.config.mask_column
-            frozen = None
-            if self.config.metadata_config_path:
-                metadata_path = (
-                    Path(self.config.project_root) / self.config.metadata_config_path
-                )
-                frozen = load_dataset_metadata(str(metadata_path))
-                mask_column = mask_column or frozen.raw_mask_column
             with supervised_manifest_input(
                 self.config.preprocessing_data_path,
                 dependencies=self.sequence_dependencies,
-                mask_column=mask_column,
+                mask_column=self.config.mask_column,
                 split_column=self.config.split_column,
                 curriculum_columns=curriculum_columns(self.config.curriculum_column),
             ) as (
@@ -700,6 +797,13 @@ class Preprocessor:
                     ]
                 passthrough = self.config.indexed_passthrough
                 if self.config.storage == "indexed":
+                    schema = arrivals.collect_schema()
+                    executed = {
+                        name: column
+                        for name, column in manifest["action_columns"].items()
+                        if column in columns and schema[column].is_float()
+                    }
+                    arrivals = preserve_executed_actions(arrivals, executed)
                     available = arrivals.collect_schema()
                     passthrough = list(
                         dict.fromkeys(
@@ -749,9 +853,9 @@ class Preprocessor:
                 run.sequence_manifest_path = Path(
                     self.config.preprocessing_data_path
                 ).absolute()
-                run._run_table(self.config)
+                run._run_table(self.config, frozen)
             return
-        self._run_table(self.config)
+        self._run_table(self.config, frozen)
 
     def raw_table_files(self):
         if self._input_files is not None:
@@ -776,12 +880,13 @@ class Preprocessor:
             files.append(Path(config.static_data_path))
         return files
 
-    def _run_table(self, authored):
+    def _run_table(self, authored, frozen):
         from sequifier.io.indexed_sequences import IndexedSequenceWriter
         from sequifier.io.preprocessing_output import IndexedOutput, WindowOutput
 
+        metadata = frozen.model_dump(mode="json") if frozen is not None else None
         if authored.storage == "windows":
-            self._process(WindowOutput(self), self._read_frozen_metadata())
+            self._process(WindowOutput(self), metadata)
             return
         root = Path(authored.project_root).resolve()
         assert authored.output_path is not None
@@ -807,7 +912,7 @@ class Preprocessor:
                     root / location, media_files(location, authored.project_root)
                 )
             self.sequence_dependencies = dependencies
-            self._process(IndexedOutput(self, writer), self._read_frozen_metadata())
+            self._process(IndexedOutput(self, writer), metadata)
 
     def source_provenance(self):
         if self.sequence_manifest_path:
@@ -830,6 +935,9 @@ class Preprocessor:
                     self.sequence_dependencies.add(path)
         from sequifier.planning.settings import portable_settings
 
+        recorded_source = self.sequence_table_provenance.get("source", {})
+        if recorded_source.get("units") is not None:
+            source["units"] = recorded_source["units"]
         project = self.sequence_dependencies.project
         self.sequence_dependencies.revalidate()
         return {
@@ -840,23 +948,29 @@ class Preprocessor:
             ),
         }
 
-    def _read_sequence_identities(self):
+    def _read_table_metadata(self):
+        """Read episode identities and locate optional action-presence flags."""
         from sequifier.io.sequence import episode_identity
         from sequifier.io.values import domain_scalar
+        from sequifier.trajectory.tables import CSV_IDENTITY_TYPES
 
         config = self.config
         files = self.raw_table_files()
-        reader = pl.scan_parquet if config.read_format == "parquet" else pl.scan_csv
+        reader = (
+            pl.scan_parquet
+            if config.read_format == "parquet"
+            else partial(pl.scan_csv, schema_overrides=CSV_IDENTITY_TYPES)
+        )
         sources = []
+        presence_flags = []
         for file in files:
             scan = self.arrivals if self.arrivals is not None else reader(file)
             schema = scan.collect_schema()
-            fields = [name for name in ("sequenceName", "groupId") if name in schema]
-            if fields and config.read_format == "csv":
-                scan = pl.scan_csv(file, infer_schema_length=None)
+            presence_flags.append(INCOMING_ACTION_PRESENT in schema)
+            fields = [name for name in CSV_IDENTITY_TYPES if name in schema]
             sources.append((scan, fields))
         if not any(fields for _, fields in sources):
-            return
+            return presence_flags
         for scan, fields in sources:
             for row in (
                 scan.select("sequenceId", *fields)
@@ -882,6 +996,24 @@ class Preprocessor:
         for key, (label, group) in self.sequence_identities.items():
             if label is None:
                 self.sequence_identities[key] = (episode_identity(key), group)
+        return presence_flags
+
+    def _auxiliary_columns(self, presence_flags):
+        """Read the reset flag alongside fitted actions even if it is not a feature."""
+        columns = list(self.config.indexed_passthrough)
+        if self._frozen_metadata is None or not any(presence_flags):
+            return columns
+        features = self.config.selected_columns
+        if features is None:
+            features = self._frozen_metadata["column_data_types"]
+        retained = {*features, *columns}
+        if INCOMING_ACTION_PRESENT not in retained and self.feedback_columns & retained:
+            if not all(presence_flags):
+                raise InputError(
+                    f"{INCOMING_ACTION_PRESENT} must occur in every input file or none"
+                )
+            columns.append(INCOMING_ACTION_PRESENT)
+        return columns
 
     def _sequence_assignments(self, lengths):
         groups = {
@@ -889,48 +1021,48 @@ class Preprocessor:
             for sid, (_, group) in self.sequence_identities.items()
             if sid in lengths
         }
-        content = None
-        if len(self.window_plan.ratios) > 1:
-            from sequifier.io.partitioning import sequence_signatures
-            from sequifier.trajectory.tables import scan_tables
-
-            rows = self.arrivals
-            if rows is None:
-                rows = scan_tables(tuple(map(Path, self.raw_table_files())))
-            static = self._static_source
-            content = sequence_signatures(
-                rows, static.lazy() if static is not None else None
-            )
-            add_media_hashes(self.config, content)
-        return self.window_plan.assign_sequences(
-            lengths, groups, self.config.seed, content
-        )
+        return self.window_plan.assign_sequences(lengths, groups, self.config.seed)
 
     def _process(self, output, frozen) -> None:
         config = self.config
         self.output = output
+        self.normalize_real_columns = config.normalize_real_columns
+        if frozen is not None:
+            types = _frozen_output_types(
+                config, frozen["column_data_types"], indexed=output.indexed
+            )
+            frozen = {**frozen, "column_data_types": types}
+            self.normalize_real_columns = config.resolve_normalization(
+                frozen["normalize_real_columns"]
+            )
         self._frozen_metadata = frozen
+        # A plain table inherits action and feedback roles from the fitted data.
+        recorded = self.sequence_table_provenance.get("action_columns", {})
+        fitted = frozen or {}
+        self.arrival_actions = {
+            *recorded.values(),
+            *fitted.get("arrival_action_columns", ()),
+        }
+        self.feedback_columns = self.arrival_actions.union(
+            fitted.get("feedback_initial_values", {})
+        )
+        self.recorded_inputs = self.feedback_columns.union(
+            fitted.get("mask_exempt_columns", ())
+        ) - {INCOMING_ACTION_PRESENT}
+        self.csv_schema = csv_label_schema(
+            fitted.get("categorical_label_types", {}),
+            fitted.get("discretization_config", {}),
+        )
         self.n_splits = len(config.window_lengths)
         self.storage_layout = StoredWindowLayout(
             config.window_lengths[0],
             config.max_target_offset,
         )
         self.window_plan = SplitWindowPlan.from_settings(
-            config, arrivals=bool(self.sequence_table_provenance.get("action_columns"))
+            config, arrivals=bool(recorded)
         )
         if config.split_method == "within_sequence" and config.split_ratios is not None:
             self.window_plan.validate_training_share(config.split_ratios)
-        self.normalize_real_columns = config.normalize_real_columns
-        if self.output.indexed and frozen is not None:
-            frozen_types = frozen["column_data_types"]
-            if any(
-                frozen_types.get(column) != dtype
-                for column, dtype in (self.config.column_data_types or {}).items()
-            ):
-                raise ValueError(
-                    "Indexed output types must match the original metadata"
-                )
-            self.normalize_real_columns = frozen["normalize_real_columns"]
         self.metadata_fitted_on_all_data = config.normalize_on_all_data
         np.random.seed(config.seed)
         self.num_workers = config.num_workers or multiprocessing.cpu_count()
@@ -945,12 +1077,13 @@ class Preprocessor:
             self.output.bind_media_paths(self.image_manifest)
         self._setup_directories()
 
-        self._read_sequence_identities()
+        presence_flags = self._read_table_metadata()
+        self.auxiliary_columns = self._auxiliary_columns(presence_flags)
         selected_columns = config.selected_columns
         if (
             self.sequence_identities
             or config.time_alignment_column is not None
-            or config.indexed_passthrough
+            or self.auxiliary_columns
         ):
             if selected_columns is None:
                 source_file = self.raw_table_files()[0]
@@ -969,7 +1102,7 @@ class Preprocessor:
                         "groupId",
                         config.time_alignment_column,
                         config.mask_column,
-                        *config.indexed_passthrough,
+                        *self.auxiliary_columns,
                     }
                 ]
             else:
@@ -1078,7 +1211,7 @@ class Preprocessor:
 
     def _process_file(self, selected_columns):
         config = self.config
-        actions = set(self.sequence_table_provenance.get("action_columns", {}).values())
+        actions = self.recorded_inputs
         data = _load_and_preprocess_data(
             config.preprocessing_data_path,
             config.read_format,
@@ -1089,10 +1222,11 @@ class Preprocessor:
             cutoff=self.window_plan.cutoff,
             nullable_actions=actions,
             projection=self.arrivals,
-            passthrough=config.indexed_passthrough,
+            passthrough=self.auxiliary_columns,
+            csv_schema=self.csv_schema,
         )
-        extra = data.select(config.indexed_passthrough)
-        data = data.drop(config.indexed_passthrough)
+        extra = data.select(self.auxiliary_columns)
+        data = data.drop(self.auxiliary_columns)
         if self._static_source is not None:
             self._select_static_sequences(data["sequenceId"].unique().to_list())
         self.has_sample_positions = bool(curriculum_storage_columns(data.columns))
@@ -1103,9 +1237,6 @@ class Preprocessor:
         configured_col_types = configured_column_types(
             self.config.column_data_types, data_columns
         )
-        data = cast_input_columns(
-            data, data_columns, configured_col_types, self.discretization
-        )
         sequence_split_assignments = None
         if config.split_method == "between_sequence":
             lengths = dict(data.group_by("sequenceId").agg(pl.len()).iter_rows())
@@ -1115,6 +1246,9 @@ class Preprocessor:
         if self._frozen_metadata is not None:
             fitted = self._frozen_temporal_features(data_columns=data_columns)
         else:
+            data = cast_input_columns(
+                data, data_columns, configured_col_types, self.discretization
+            )
             precomputed_id_maps = self.temporal_maps
             validate_cardinality_columns(
                 self.cardinality_config, data_columns, precomputed_id_maps
@@ -1140,22 +1274,17 @@ class Preprocessor:
             features = FeatureStatistics()
             features.observe(
                 fitting_data,
-                [
-                    name
-                    for name in data_columns
-                    if name not in actions
-                    and not (actions and name == INCOMING_ACTION_PRESENT)
-                ],
+                [name for name in data_columns if name not in actions],
                 rules,
                 mask_column=config.mask_column,
             )
-            if actions and INCOMING_ACTION_PRESENT in data_columns:
-                features.observe(fitting_data, [INCOMING_ACTION_PRESENT], rules)
-            features.observe(
-                fitting_data.filter(pl.col("itemPosition") > 0),
-                [name for name in data_columns if name in actions],
-                rules,
-            )
+            # A continuation can carry real feedback at position zero. Only
+            # resets lack an incoming action, independently of target eligibility.
+            action_columns = [name for name in data_columns if name in actions]
+            if action_columns:
+                features.observe(
+                    fitting_data.drop_nulls(action_columns), action_columns, rules
+                )
             id_maps, selected_columns_statistics = features.finish(rules)
             fitted = FittedColumns.resolve(
                 data_columns,
@@ -1167,15 +1296,17 @@ class Preprocessor:
             )
         self._export_metadata(fitted)
         data = fitted.transform(
-            data,
+            data.hstack(extra) if extra.width else data,
             self.normalize_real_columns,
             self.cardinality_config,
             config.mask_column,
+            input_types=(
+                configured_col_types if self._frozen_metadata is not None else None
+            ),
             incoming_actions=actions,
-            retain_mask=self.output.indexed,
+            retain_mask=True,
         )
 
-        data = data.hstack(extra) if extra.width else data
         self.output.write_sequences(data, sequence_split_assignments)
 
     def _process_folder(self, selected_columns):
@@ -1258,43 +1389,42 @@ class Preprocessor:
         if self._static_source is not None:
             self._select_static_sequences(fit.sequence_summaries)
         self._export_metadata(fit.features)
+        reader = _FolderReader(
+            config=config,
+            features=fit.features,
+            selected_columns=selected_columns,
+            auxiliary_columns=self.auxiliary_columns,
+            recorded_inputs=self.recorded_inputs,
+            csv_schema=self.csv_schema,
+            cutoff=self.window_plan.cutoff,
+            normalize=self.normalize_real_columns,
+            cardinality=self.cardinality_config,
+        )
         if _spans_files(fit.sequence_summaries):
             logger.warning(
                 "Sequences span multiple input files; processing the folder as "
                 "one logical dataset to preserve sequence boundaries."
             )
             self._process_fragmented_folder(
-                fit, selected_columns, sequence_split_assignments
+                fit.files, reader, sequence_split_assignments
             )
         elif self.output.indexed:
-            for path, data in self._encoded_folder_files(fit, selected_columns):
+            for path, data in reader.read(fit.files, sort_rows=False):
                 self.output.write_sequences(
                     _validate_sequence_coordinates(data, path),
                     sequence_split_assignments,
                 )
         else:
             self._process_batches_multiple_files(
-                fit,
-                selected_columns,
+                fit.files,
+                reader,
                 self.output.worker_plan(sequence_split_assignments),
             )
-
-    def _add_indexed_passthrough(self, data, path):
-        if not self.config.indexed_passthrough:
-            return data
-        coordinates = ["sequenceId", "itemPosition"]
-        auxiliary = read_data(
-            path,
-            self.config.read_format,
-            columns=coordinates + self.config.indexed_passthrough,
-        ).with_columns(pl.col(coordinates).cast(pl.Int64))
-        return data.join(
-            auxiliary, on=coordinates, how="left", validate="1:1", maintain_order="left"
-        )
 
     def _prepare_media(self) -> MediaBinding | None:
         if not self.config.image_sources and self.config.preconditioning_image is None:
             return None
+        fitted_sources = (self._frozen_metadata or {}).get("image_sources", {})
         return prepare_media(
             self.config.image_sources,
             self.config.preconditioning_image,
@@ -1306,12 +1436,13 @@ class Preprocessor:
             max_rows=self.config.max_rows,
             repeated=bool(self.config.depth_layouts),
             read_format=self.config.read_format,
+            fitted_timing={
+                name: source["timing_mode"] for name, source in fitted_sources.items()
+            },
         )
 
     def _load_static_source(self) -> Optional[pl.DataFrame]:
         """Validate the one-to-one source table before writing any windows."""
-        from sequifier.io.preprocessing_output import IndexedOutput
-
         if self.config.static_data_path is None:
             return None
         from sequifier.trajectory.tables import scan_static
@@ -1320,8 +1451,9 @@ class Preprocessor:
         scan = scan_static(
             (Path(path),),
             None if self.external_static_source else self.arrival_manifest,
+            csv_schema=self.csv_schema,
         )
-        if isinstance(self.output, IndexedOutput) and self.output.prediction:
+        if self.output.prediction:
             assert self._frozen_metadata is not None
             columns = self._frozen_metadata["static_columns"]
             if not columns:
@@ -1347,6 +1479,8 @@ class Preprocessor:
             )
         if not columns:
             raise ValueError("Static data must contain at least one feature column")
+        if not declared:
+            validate_parameter_columns(columns, "inferred static columns")
         static = scan.select("sequenceId", *columns).collect()
         source_files = self.raw_table_files()
         for source in source_files:
@@ -1403,16 +1537,21 @@ class Preprocessor:
         static = self._static_source
         columns = [column for column in static.columns if column != "sequenceId"]
         configured = configured_column_types(self.config.column_data_types, columns)
-        static = cast_input_columns(
-            static, columns, configured, self.static_discretization
-        )
         existing = self._frozen_metadata
+        static = cast_input_columns(
+            static,
+            columns,
+            configured,
+            self.static_discretization,
+            label_types=(existing or {}).get("categorical_label_types"),
+        )
         if existing is not None:
             fitted = FittedColumns.from_metadata(
                 columns,
                 existing,
                 categorical=self.config.static_categorical_columns,
                 real=self.config.static_real_columns,
+                raw_columns=self.raw_prediction_columns,
             )
         else:
             fitting = (
@@ -1453,11 +1592,31 @@ class Preprocessor:
             raise InputError(
                 f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
+        retained = {*data_columns, *self.config.indexed_passthrough}
+        actions = self.arrival_actions & retained
+        if actions:
+            self.window_plan = replace(self.window_plan, arrivals=True)
+        feedback = self.feedback_columns & retained
+        executed = {}
+        # A supervised manifest projection already captured the commands before
+        # fitting. Frozen tables and raw predictions enter here in input units.
+        if self.output.indexed and self.sequence_manifest_path is None:
+            provenance = self.sequence_table_provenance
+            bound = provenance.get("action_columns") or RecordedActions.fitted_columns(
+                sorted(actions), provenance.get("action_aliases")
+            )
+            executed = encoded_real_actions(
+                bound, data_columns, metadata["column_data_types"]
+            )
         fitted = FittedColumns.from_metadata(
             data_columns,
             metadata,
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
+            action_columns=actions,
+            require_arrivals=bool(feedback) and not self.output.prediction,
+            executed_actions=executed,
+            raw_columns=self.raw_prediction_columns,
         )
         self.metadata_fitted_on_all_data = metadata["normalize_on_all_data"]
         self.cardinality_config = {
@@ -1465,24 +1624,7 @@ class Preprocessor:
             for name in data_columns
             if name in self.cardinality_config
         }
-        configured = configured_column_types(
-            self.config.column_data_types, data_columns
-        )
-        if self.config.depth_layouts and configured:
-            conflicts = [
-                f"{name}: configured {dtype}, stored {fitted.col_types[name]}"
-                for name, dtype in configured.items()
-                if fitted.col_types[name] != dtype
-            ]
-            if conflicts:
-                raise InputError(
-                    f"Configured output types differ from reused metadata. {brief(conflicts)}"
-                )
-        return (
-            replace(fitted, col_types=fitted.col_types | configured)
-            if configured
-            else fitted
-        )
+        return fitted
 
     @beartype
     def _create_schema(
@@ -1506,7 +1648,10 @@ class Preprocessor:
             )
         schema["inputCol"] = pl.String
 
-        if self.config.write_format == "parquet":
+        if not col_types:
+            # Image-only windows have just the observation mask at each step.
+            sequence_position_type = pl.Boolean
+        elif self.config.write_format == "parquet":
             sequence_position_type = _resolve_unified_parquet_type(col_types)
         else:
             sequence_position_type = _resolve_pt_extraction_type(col_types)
@@ -1671,48 +1816,15 @@ class Preprocessor:
             for i in range(n_splits)
         ]
 
-    def _encoded_folder_files(self, fit, selected_columns):
-        rows_read = 0
-
-        for path in fit.files:
-            remaining_rows = (
-                None
-                if self.config.max_rows is None
-                else self.config.max_rows - rows_read
-            )
-            if remaining_rows is not None and remaining_rows <= 0:
-                break
-            data = _load_and_preprocess_data(
-                path,
-                self.config.read_format,
-                selected_columns,
-                remaining_rows,
-                self.config.mask_column,
-                self.config.curriculum_column,
-                False,
-                self.window_plan.cutoff,
-            )
-            data = _transform_folder_data(
-                self.config,
-                fit.features,
-                data,
-                self.normalize_real_columns,
-                self.cardinality_config,
-                path,
-            )
-            data = self._add_indexed_passthrough(data, path)
-            rows_read += data.height
-            yield path, data
-
     @beartype
     def _process_fragmented_folder(
         self,
-        fit: _FolderFit,
-        selected_columns: Optional[list[str]],
+        files: list[str],
+        reader: _FolderReader,
         sequence_split_assignments: Optional[dict[int, int]],
     ) -> None:
         """Process cross-file fragments through bounded disk-backed hash buckets."""
-        total_input_bytes = sum(os.path.getsize(path) for path in fit.files)
+        total_input_bytes = sum(os.path.getsize(path) for path in files)
         target_bucket_bytes = 256 * 1024 * 1024
         bucket_count = min(
             4096,
@@ -1726,9 +1838,13 @@ class Preprocessor:
         )
         bucket_files: dict[int, list] = {}
         remaining = MAX_WINDOW_BUFFER_BYTES
-        for file_index, (_, data) in enumerate(
-            self._encoded_folder_files(fit, selected_columns)
-        ):
+        columns = None
+        for file_index, (_, data) in enumerate(reader.read(files, sort_rows=False)):
+            # Vertical concatenation requires the same column order across fragments.
+            if columns is None:
+                columns = data.columns
+            else:
+                data = data.select(columns)
             data = data.with_columns(
                 (
                     pl.col("sequenceId").hash(seed=self.config.seed % (2**64))
@@ -1781,8 +1897,8 @@ class Preprocessor:
     @beartype
     def _process_batches_multiple_files(
         self,
-        fit: _FolderFit,
-        selected_columns: Optional[list[str]],
+        file_paths: list[str],
+        reader: _FolderReader,
         plan: WindowWritePlan,
     ) -> None:
         """Dispatch folder preprocessing by file or by process shard."""
@@ -1798,13 +1914,9 @@ class Preprocessor:
         process_files = partial(
             _process_batches_multiple_files_inner,
             plan,
-            fit.features,
-            selected_columns,
-            self.normalize_real_columns,
-            self.cardinality_config,
+            reader,
             self.num_workers if process_by_file else 1,
         )
-        file_paths = fit.files
         if process_by_file:
             results = [process_files(0, file_paths)]
         else:
@@ -1883,8 +1995,15 @@ class Preprocessor:
     def _shared_metadata(self) -> dict[str, Any]:
         """Keep each standalone split's feature contract identical to the dataset's."""
         tensor_kind = dataset_tensor_kind(self.config.depth_layouts)
-        return {
+        columns = self.output_features.data_columns
+        retained = {INCOMING_ACTION_PRESENT, *self.recorded_inputs}
+        metadata = {
             **self.output_features.metadata(),
+            "mask_exempt_columns": (
+                sorted(retained.intersection(columns))
+                if self.config.mask_column
+                else []
+            ),
             "cardinality_config": self.cardinality_config | self.static_cardinality,
             "raw_mask_column": self.config.mask_column,
             "normalize_real_columns": self.normalize_real_columns,
@@ -1895,10 +2014,28 @@ class Preprocessor:
             "tensor_payload_version": dataset_tensor_version(tensor_kind),
             **self.config.window_metadata(),
         }
+        if (
+            actions := self.output_features.action_columns
+            or self.arrival_actions.intersection(columns)
+        ):
+            metadata["arrival_action_columns"] = sorted(actions)
+        return metadata
 
     @beartype
     def _export_metadata(self, fitted: FittedColumns) -> None:
         """Write metadata config JSON for training/inference."""
+        if configured := self.config.column_data_types:
+            known = {
+                *fitted.data_columns,
+                self.config.split_column,
+                self.config.time_alignment_column,
+            }
+            if self._static_source is not None:
+                known.update(set(self._static_source.columns) - {"sequenceId"})
+            if unknown := configured.keys() - known:
+                raise InputError(
+                    f"column_data_types names unknown or unselected columns: {brief(sorted(unknown))}"
+                )
         self.output_features = fitted
         data_driven_config = {
             **self._shared_metadata(),
@@ -1952,30 +2089,26 @@ class Preprocessor:
                         layouts=self.config.depth_layouts,
                         n_classes=self.output_features.n_classes,
                     )
-                    sequences_dict = payload.sequences
                     left_pad_lengths = payload.left_pad_lengths
                     target_valid_from = torch.maximum(
                         left_pad_lengths,
                         payload.split_start_item_positions
                         - payload.start_item_positions,
                     )
-                    if sequences_dict:
-                        n_samples = sequences_dict[
-                            list(sequences_dict.keys())[0]
-                        ].shape[0]
-                        batch_files_metadata.append(
-                            {
-                                "path": file_path.name,
-                                "samples": n_samples,
-                                "target_valid_from_histogram": {
-                                    str(value): count
-                                    for value, count in Counter(
-                                        target_valid_from.tolist()
-                                    ).items()
-                                },
-                            }
-                        )
-                        total_samples += n_samples
+                    n_samples = len(left_pad_lengths)
+                    batch_files_metadata.append(
+                        {
+                            "path": file_path.name,
+                            "samples": n_samples,
+                            "target_valid_from_histogram": {
+                                str(value): count
+                                for value, count in Counter(
+                                    target_valid_from.tolist()
+                                ).items()
+                            },
+                        }
+                    )
+                    total_samples += n_samples
                 elif write_format == "parquet":
                     # Use Polars lazy scanning to efficiently count rows and features
                     lazy_df = pl.scan_parquet(file_path)
@@ -2050,11 +2183,13 @@ def _data_column_names(
         SPLIT_VALUE_COLUMN,
         *curriculum_columns(curriculum_column),
     }
-    return [
+    features = [
         name
         for name in columns
         if name not in excluded and not name.startswith(CURRICULUM_COLUMN_PREFIX)
     ]
+    validate_parameter_columns(features, "data columns")
+    return features
 
 
 @beartype
@@ -2173,6 +2308,7 @@ def _load_and_preprocess_data(
     nullable_actions: Optional[set[str]] = None,
     projection: pl.LazyFrame | None = None,
     passthrough: list[str] | None = None,
+    csv_schema: dict | None = None,
 ) -> pl.DataFrame:
     """Read, validate, column-filter, and row-limit one input file."""
     logger.info(f"Reading data from '{data_path}'...")
@@ -2188,6 +2324,8 @@ def _load_and_preprocess_data(
     extra = passthrough or []
     if columns_to_read is not None:
         columns_to_read = _deduplicate_columns(columns_to_read + extra)
+    if read_format == "csv" and csv_schema and projection is None:
+        projection = pl.scan_csv(data_path, schema_overrides=csv_schema)
     if projection is not None:
         data = (
             projection.select(columns_to_read) if columns_to_read else projection
@@ -2215,7 +2353,12 @@ def _load_and_preprocess_data(
         raise ValueError(f"mask_column '{mask_column}' not found in {data_path}")
 
     actions = nullable_actions or set()
-    observations = set(_get_data_columns(data, mask_column)) - actions
+    observations = (
+        set(_get_data_columns(data, mask_column))
+        - actions
+        - set(extra)
+        - {INCOMING_ACTION_PRESENT}
+    )
     hidden = (
         mask_expression(data[mask_column], data.schema[mask_column], mask_column)
         if mask_column
@@ -2228,7 +2371,7 @@ def _load_and_preprocess_data(
         missing = pl.col(name).is_null()
         if name in actions:
             missing &= pl.col("itemPosition") != 0
-        elif name in observations and actions:
+        elif name in observations and name != split_column:
             missing &= ~hidden
         invalid.append(missing.alias(name))
     if data.select(pl.any_horizontal(invalid).any()).item():
@@ -2276,6 +2419,15 @@ def _load_and_preprocess_data(
         )
     if split_column is not None and not output_split_column:
         data = data.drop(split_column)
+
+    # Discard masked measurements before dtype, finiteness and label checks.
+    # Split coordinates above still use their original values.
+    if mask_column:
+        data = data.with_columns(
+            pl.when(~hidden).then(pl.col(name)).alias(name)
+            for name in data.columns
+            if name in observations
+        )
 
     float_columns = [
         column
@@ -2337,31 +2489,8 @@ def _invalid_value_counts(label, path, counts):
     return f"{label} in {path} (total: {sum(affected.values())}). Counts by column: {examples}"
 
 
-def _transform_folder_data(config, features, data, normalize, cardinality, path):
-    columns = _get_data_columns(data, config.mask_column)
-    if set(columns) != set(features.data_columns):
-        raise InputError(
-            f"Schema mismatch in file {path!r}. {field_diff(features.data_columns, columns)}"
-        )
-    return features.transform(
-        data,
-        normalize,
-        cardinality,
-        config.mask_column,
-        input_types=config.column_data_types,
-        retain_mask=config.storage == "indexed",
-    )
-
-
 def _process_batches_multiple_files_inner(
-    plan,
-    features,
-    selected_columns,
-    normalize,
-    cardinality,
-    num_workers,
-    process_id,
-    file_paths,
+    plan, reader, num_workers, process_id, file_paths
 ):
     """Apply the fitted transform and write each file in this worker's shard."""
     config = plan.config
@@ -2369,30 +2498,13 @@ def _process_batches_multiple_files_inner(
     if not file_paths:
         raise ValueError("No files found to process.")
     pad_width = len(str(len(file_paths) - 1))
-    rows_read = 0
     with (
         _create_preprocess_pool(num_workers) if num_workers > 1 else nullcontext()
     ) as pool:
-        for index, path in enumerate(file_paths):
-            remaining = None if config.max_rows is None else config.max_rows - rows_read
-            if remaining is not None and remaining <= 0:
-                break
+        for index, (_, data) in enumerate(reader.read(file_paths, sort_rows=True)):
             file_index = str(index).zfill(pad_width)
             name = f"{plan.name}-{process_id}-{file_index}"
             file_plan = plan.named(name)
-            data = _load_and_preprocess_data(
-                path,
-                config.read_format,
-                selected_columns,
-                remaining,
-                config.mask_column,
-                config.curriculum_column,
-                cutoff=plan.windows.cutoff,
-            )
-            rows_read += data.height
-            data = _transform_folder_data(
-                config, features, data, normalize, cardinality, path
-            )
             shards = _process_batches_single_file(file_plan, data, num_workers, pool)
             if config.merge_output:
                 paths = file_plan.intermediate_paths
@@ -2421,22 +2533,10 @@ def _process_batches_single_file(
             raise ValueError(
                 "split_column values must be non-decreasing within each sequence"
             )
-    num_workers = num_workers or multiprocessing.cpu_count()
-    sequence_count = len(_sequence_run_bounds(data)[0])
-    maximum_batches = data.height if config.allow_sequence_splitting else sequence_count
-    num_workers = min(num_workers, maximum_batches)
-    if config.allow_sequence_splitting and num_workers > sequence_count:
-        raise ValueError(
-            "Splitting sequences across worker batches can produce invalid windows "
-            f"(effective num_workers={num_workers}, sequences={sequence_count}). "
-            "Set allow_sequence_splitting=False or reduce num_workers "
-            f"to at most {sequence_count}."
-        )
-    batch_limits = get_batch_limits(data, num_workers, config.allow_sequence_splitting)
-    valid_batch_limits = [(s, e) for s, e in batch_limits if (e - s) > 0]
+    batch_limits = get_batch_limits(data, num_workers or multiprocessing.cpu_count())
     batches = [
         (plan, process_id, data.slice(start, end - start))
-        for process_id, (start, end) in enumerate(valid_batch_limits)
+        for process_id, (start, end) in enumerate(batch_limits)
     ]
 
     if len(batches) == 1:
@@ -2448,62 +2548,16 @@ def _process_batches_single_file(
 
 
 @beartype
-def get_batch_limits(
-    data: pl.DataFrame, n_batches: int, allow_sequence_splitting: bool
-) -> list[tuple[int, int]]:
-    """Split rows into batches without crossing sequenceId boundaries unless allowed."""
+def get_batch_limits(data: pl.DataFrame, n_batches: int) -> list[tuple[int, int]]:
+    """Divide ordered rows into at most n_batches, keeping each sequence intact."""
     if n_batches <= 0:
         raise ValueError("n_batches must be positive.")
     if data.is_empty():
         raise ValueError("Cannot split an empty dataset into batches.")
 
-    sequence_ids = data.get_column("sequenceId").to_numpy()
-    sequence_start_indices = np.concatenate(
-        [[0], np.where(sequence_ids[1:] != sequence_ids[:-1])[0] + 1]
-    )
-    sequence_boundaries = np.concatenate([sequence_start_indices, [data.shape[0]]])
-    sequence_count = len(sequence_start_indices)
-
-    if n_batches > sequence_count:
-        if not allow_sequence_splitting:
-            raise ValueError(
-                "Cannot create more non-empty batches than there are sequences without "
-                "splitting a sequence."
-            )
-
-        original_lengths = np.diff(sequence_boundaries)
-        pieces = np.ones(len(original_lengths), dtype=int)
-
-        for _ in range(n_batches - sequence_count):
-            largest_piece_idx = int(np.argmax(original_lengths / pieces))
-            pieces[largest_piece_idx] += 1
-
-        if np.any(pieces > original_lengths):
-            raise ValueError(
-                "Cannot split further: sequences are too short to reach the "
-                "requested number of non-empty batches."
-            )
-
-        new_boundaries = []
-        for start, length, num_pieces in zip(
-            sequence_boundaries[:-1], original_lengths, pieces
-        ):
-            # Calculate evenly spaced boundaries within this sequence
-            splits = start + np.round(np.linspace(0, length, num_pieces + 1)).astype(
-                int
-            )
-
-            if not new_boundaries:
-                new_boundaries.extend(splits)
-            else:
-                new_boundaries.extend(
-                    splits[1:]
-                )  # Avoid duplicating the shared boundary
-
-        sequence_boundaries = np.array(new_boundaries)
-
+    _, available = _sequence_run_bounds(data)
+    n_batches = min(n_batches, len(available))
     limits = [0]
-    available = sequence_boundaries[1:]
     ideal_limits = np.linspace(0, data.height, n_batches + 1)[1:-1]
     for batch, target in enumerate(ideal_limits, start=1):
         # Reserve one end boundary for each remaining batch.
@@ -2654,9 +2708,13 @@ def process_and_write_sequence_windows_pt(
         sample_positions_tensor = sample_positions_tensor[:, 0]
 
     sequences_dict = {}
+    observation_mask = None
     for column in feature_names:
         values = np.concatenate([sequence.values[column] for sequence in windows])
         tensor = torch.from_numpy(ordered(values))
+        if column == OBSERVATION_MASK:
+            observation_mask = tensor
+            continue
         target_dtype = _torch_dtype_for_column(column_data_types[column])
         sequences_dict[column] = (
             tensor if tensor.dtype == target_dtype else tensor.to(dtype=target_dtype)
@@ -2673,6 +2731,7 @@ def process_and_write_sequence_windows_pt(
             split_start_item_positions=split_start_item_positions_tensor,
             split_end_item_positions=split_end_item_positions_tensor,
             sample_positions=sample_positions_tensor,
+            observation_mask=observation_mask,
             curriculum_columns=tuple(
                 source_curriculum_column(column) for column in curriculum_value_columns
             ),
@@ -2822,7 +2881,16 @@ def preprocess_batch(
 ) -> list[str] | list[dict]:
     """Extract and write all split windows for one batch."""
     config = plan.config
-    batch_arrays = _batch_to_arrays(batch, plan.columns)
+    # Window the mask with the same placement, padding and sort as every feature.
+    # Long tables keep a reserved row per window. PT stores it as boolean metadata.
+    columns = plan.columns
+    if config.mask_column or not columns:
+        # With no temporal features, an all-visible mask carries the window
+        # coordinates in long tables and the temporal width in PT.
+        mask = pl.col(config.mask_column) if config.mask_column else pl.lit(False)
+        batch = batch.with_columns(mask.alias(OBSERVATION_MASK))
+        columns = [*columns, OBSERVATION_MASK]
+    batch_arrays = _batch_to_arrays(batch, columns)
     split_schemas = [
         _schema_for_split(plan.schema, width) for width in plan.windows.widths
     ]
@@ -2844,7 +2912,7 @@ def preprocess_batch(
                 else None
             )
             windows[split] = _dense_windows(
-                batch_arrays, run_start, run_stop, placement, samples, plan.columns
+                batch_arrays, run_start, run_stop, placement, samples, columns
             )
         return windows
 

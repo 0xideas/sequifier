@@ -15,6 +15,7 @@ from sequifier.io.prepared_policy_data import PreparedPolicyData
 from sequifier.model.factory import build_transformer_network, validate_hash_contracts
 from sequifier.rl.checkpoint import validate_policy_weights
 from sequifier.rl.environment import adapter_identity, load_online_adapter
+from sequifier.rl.imitation_loss import ImitationLoss
 from sequifier.rl.offline_data import OfflineData
 from sequifier.rl.policy import Policy
 from sequifier.rl.ppo_evaluation import require_evaluation_timer
@@ -92,6 +93,7 @@ class PolicyGroupPreparation:
         group=False,
         backbone_revision_id=None,
         known_adapters=None,
+        prior_training=None,
     ):
         inputs = prepared.resolve(config.parent.policy_data)
         inputs.dependencies.revalidate()
@@ -118,6 +120,7 @@ class PolicyGroupPreparation:
             config.policy,
             inputs,
             config.parent.execution,
+            prior_training=prior_training,
         )
         interface = config.parent.execution.interface(config.policy.interface_name)
         validate_data(config.phases, data, interface)
@@ -175,6 +178,12 @@ def preflight_optimization(config, actor, data):
     try:
         for phase, part in zip(config.phases, data):
             restore_trainability()
+            if phase.algorithm == "policy_imitation":
+                try:
+                    loss = ImitationLoss(phase.loss, actor.config.actions)
+                    loss.validate_dependencies(actor.action_plan)
+                except ValueError as error:
+                    raise InputError(f"phases.{phase.name}.loss: {error}") from error
             roles = PhaseRoles.build(actor, phase, metadata_only=True)
             population = None if part is None else part.training
             if isinstance(part, OfflineData) and part.windows is not None:

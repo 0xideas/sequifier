@@ -5,6 +5,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from itertools import accumulate, chain, pairwise
 
 import numpy as np
@@ -68,7 +69,9 @@ class PredictionAlignment:
 
 def split_intervals(length: int, ratios: Sequence[float]) -> list[tuple[int, int]]:
     """Partition every item, including the final item when ratios round down."""
-    cuts = (min(length, int(fraction * length)) for fraction in accumulate(ratios[:-1]))
+    # Floor the cumulative decimal shares without losing an item at exact cuts.
+    shares = (Decimal(str(ratio)) for ratio in ratios[:-1])
+    cuts = (min(length, int(fraction * length)) for fraction in accumulate(shares))
     return list(pairwise((0, *cuts, length)))
 
 
@@ -202,12 +205,10 @@ class SplitWindowPlan:
         else:
             raise ValueError(message)
 
-    def assign_sequences(self, lengths, groups, seed, content=None):
+    def assign_sequences(self, lengths, groups, seed):
         from sequifier.io.partitioning import sequence_assignments
 
-        assignments = sequence_assignments(
-            lengths, groups, list(self.ratios), seed, content
-        )
+        assignments = sequence_assignments(lengths, groups, list(self.ratios), seed)
         counts = [0] * len(self.ratios)
         for sid, length in lengths.items():
             counts[assignments[sid]] += length
@@ -227,8 +228,10 @@ class SplitWindowPlan:
         split, (_, stop) = self.intervals(count, assigned, bounds)[0]
         return stop if split == 0 else 0
 
-    def ranges(self, first, count, *, assigned=None, bounds=None):
+    def ranges(self, first, count, *, assigned=None, bounds=None, target_start=None):
         for split, (low, high) in self.intervals(count, assigned, bounds):
+            if target_start is not None:
+                low = max(low, target_start - first)
             if low < high:
                 yield (
                     split,
@@ -285,6 +288,15 @@ class WindowRange:
             spacing = self.alignment.spacing
             return (span + spacing - 1) // spacing
         return 1 + (max(0, span - self.width) + self.stride - 1) // self.stride
+
+    def covered_intervals(self):
+        """Contiguous physical rows represented by the preprocessing windows."""
+        if self.alignment is not None or self.stride <= self.width:
+            start, pad = next(iter(self.placement(end=1)))
+            yield start + pad, self.high
+            return
+        for _, start, stop in self.placement().coverage():
+            yield start, stop
 
     def placement(self, begin=0, end=None):
         """Place all or a slice of the windows in this target interval."""

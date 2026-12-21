@@ -8,7 +8,7 @@ its own order and uses each selected phase once. Search parameters and CLI patch
 | --- | --- |
 | `run` | Identity, resources, seed, recovery, logging, outputs and artifact publication |
 | `model` | Backbone, named interfaces, input contracts and durable prediction geometry |
-| `datasets.<name>` | Physical sources, optional partition and named views |
+| `datasets.<name>` | Model interface reference, physical sources, optional partition and named views |
 | `policy_bindings.<interface>` | Actions, feedback, units and return interpretation |
 | `environments.<name>` | Environment factory, configuration and units |
 | `phases.<name>` | Algorithm, inputs, objective, budget, collection, optimization and lifecycle |
@@ -61,7 +61,8 @@ optional weight and class weights. A policy declares each lagged input under
 
 | Algorithm | Phase budget | Input or collection |
 | --- | --- | --- |
-| Supervised, imitation learning | `budget.epochs` | `sources` |
+| Supervised | `budget.epochs`, plus `budget.batches_per_epoch` for proportional selection only | `sources` |
+| Imitation learning | `budget.epochs` | `sources` |
 | IQL, DPO | `budget.iterations` | Episode or preference `sources` |
 | PPO | `budget.env_steps` | `collection.environment`, `collection.env_steps_per_iteration` |
 | GRPO | `budget.groups`, optional `budget.max_env_steps` | `collection.environment`, `collection.group_size`, `collection.max_steps` |
@@ -100,10 +101,14 @@ run:
 
 Policy plans publish the portable prediction actor. Inference has its own
 execution settings for device and batch size. Preprocessing workers are set
-under `run.execution.data_loading.num_workers`. Every command accepts
-`run.project_root`.
+under `run.execution.data_loading.num_workers`. The YAML-based commands accept
+`run.project_root`. Visualization, the plan overview and catalog queries use
+`--project-root`.
 
 ## Phase settings
+
+This fragment assumes an existing run, model and `events` dataset with a
+categorical `event` target and train and validation views.
 
 ```yaml
 phases:
@@ -155,10 +160,13 @@ plan:
 - fit
 ```
 
-Declare phase learning losses for all training and evaluation datasets. Source
-scheduling still uses supervised `selection: round_robin | weighted_random`;
-`model_selection` is distinct. Curriculum is `curriculum: {column: name}` on a
-supervised phase. Sampling stride is `learning.window_stride`.
+Declare phase learning losses for all training and evaluation datasets.
+Interleaved supervised phases use `selection` to choose `round_robin`,
+`weighted_random` or [`proportional`](train.md#proportional-source-mixing).
+Set `selection_weight` on each training entry in the phase's `sources` for
+proportional selection. The same view can have different weights in different
+phases. Use `model_selection` for model handoff, `curriculum.column` for
+curriculum ordering and `learning.window_stride` for sampling stride.
 
 Evaluation runs on its own cadence and at the final update. Supervised initial
 and batch evaluations are diagnostic. Only scheduled epoch-end evaluation
@@ -188,6 +196,27 @@ every `exclude_semantic_groups` pattern must match the positively selected scope
 before exclusions are applied. Patterns are case-sensitive and are never
 corrected or ignored. A valid alternative does not hide an unmatched pattern.
 Overlapping and repeated matching patterns remain valid union selections.
+
+For a shared parameter, each selector must cover all its structural aliases
+or leave the parameter unselected. For example, when two image branches share
+an encoder, selecting one branch alone fails preflight. Select their common
+parent to include the encoder, or narrow the selector to private parameters
+such as a branch's view embedding.
+
+One parameter can have several semantic roles. With tied decoder embeddings,
+both `embedding.input` and `decoder.output` select the same weight. Freezing
+either role freezes the weight for both uses. An exclusion removes the whole
+weight from that selector. Put both roles in a single optimizer group if they
+should follow the same schedule. Assigning the weight to two groups is an error.
+
+Initialization and `layer_type_dtypes` also resolve shared weights once. An
+explicit setting on either role takes precedence over a default. Explicit
+settings on both roles must agree. For example, a tied table and projection
+cannot store their shared weight in two different dtypes.
+
+For policy value and Q networks, `component: backbone` selects the history
+backbone. Scalar value and Q heads belong to `decoder`, and the Q action
+encoders belong to `ingestion`.
 
 Each role accepts either `freeze` or `freeze_except`. Empty `freeze` masks nothing;
 empty `freeze_except` masks everything and fails if an update has no trainable

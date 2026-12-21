@@ -60,7 +60,7 @@ def train(
 
     config_files = []
     authored, metadata, request = load_training_request(
-        config_path, args_config, args.skip_metadata, input_paths=config_files
+        config_path, args_config, input_paths=config_files
     )
     identity = command_identity(authored, metadata, request)
     from sequifier.planning.artifacts import ProjectFiles
@@ -96,18 +96,13 @@ def train(
             from sequifier.config.command_ownership import bind_request_seed
             from sequifier.config.train_config import SequifierConfig
 
-            seed = read_resume_seed(authored.run)
+            seed = read_resume_seed(authored.run, identity=identity)
             authored = SequifierConfig.model_validate(
                 bind_request_seed(request, 0 if seed is None else seed)
             )
-        config = resolve_training_request(
-            authored, metadata, args.skip_metadata
-        ).resolved
+        config = resolve_training_request(authored, metadata).resolved
         if random_request is not None:
-            config._random_seed_inputs = (
-                random_request,
-                metadata if args.skip_metadata else None,
-            )
+            config._random_seed_inputs = (random_request, None)
         config._command_identity = identity
         if preview:
             if lineage:
@@ -265,8 +260,6 @@ def infer_with_generative_model(
                 }
             batch = {}
             for name, value in logits.items():
-                if name != GROUP_CHOICES:
-                    value = value.float()
                 if route.target_column_types.get(name) == "categorical":
                     value = torch.log_softmax(value, dim=-1)
                 batch[name] = value.cpu()

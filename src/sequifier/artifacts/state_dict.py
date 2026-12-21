@@ -7,6 +7,7 @@ from typing import TypeVar
 
 from torch import Tensor
 
+from sequifier.config.column_names import PARAMETER_WRAPPERS
 from sequifier.diagnostics import InputError, brief
 
 T = TypeVar("T")
@@ -15,8 +16,7 @@ T = TypeVar("T")
 def canonical_parameter_name(name: str) -> str:
     """Remove compiler/distributed wrapper segments from one parameter name."""
 
-    parts = [part for part in name.split(".") if part not in {"_orig_mod", "module"}]
-    return ".".join(parts)
+    return ".".join(part for part in name.split(".") if part not in PARAMETER_WRAPPERS)
 
 
 def canonicalize_state_dict(state_dict: Mapping[str, T]) -> dict[str, T]:

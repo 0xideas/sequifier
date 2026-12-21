@@ -7,8 +7,7 @@ Only the current ownership structure is accepted.
 from __future__ import annotations
 
 import copy
-import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,18 +25,19 @@ from pydantic.json_schema import SkipJsonSchema
 
 from sequifier.config.augmentation import InputAugmentation
 from sequifier.config.components import BackboneComponentConfig
+from sequifier.config.identifiers import dataset_identifier
 from sequifier.config.identifiers import identifier as _identifier
 from sequifier.config.image_config import MediaPath, bind_image_paths, ingestion_leaves
 from sequifier.config.learning_config import SupervisedLearningConfig
 from sequifier.config.metadata import (
     DatasetMetadata,
     FeatureMetadata,
-    load_dataset_metadata,
     validate_authored_metadata,
 )
 from sequifier.config.model_interface import (
     ModelInterfaceSpecModel,
     ModelSpecModel,
+    PredictionLink,
     ResolvedInterfaceStorage,
     ResolvedModelInterface,
 )
@@ -81,7 +81,6 @@ from sequifier.helpers import (
     ModelWindowView,
     StoredWindowLayout,
     derive_target_column_types,
-    normalize_path,
     resolve_window_sampling_plan,
 )
 from sequifier.io.window_placement import PredictionAlignment
@@ -176,11 +175,19 @@ class EvaluationSpecModel(EvaluationTriggers):
         return self
 
 
+SourceSelection = Literal["round_robin", "weighted_random", "proportional"]
+
+
+class ProportionalBudget(ConfigModel):
+    epochs: int = Field(gt=0)
+    batches_per_epoch: int = Field(strict=True, gt=0)
+
+
 class SupervisedPhaseSettings(PhaseControls):
     augmentation: InputAugmentation | None = None
     algorithm: Literal["supervised"] = "supervised"
     name: SkipJsonSchema[str]
-    budget: EpochBudget
+    budget: ProportionalBudget | EpochBudget
     mode: Literal["sequential", "interleaved"] = "sequential"
     evaluation: EvaluationSpecModel | None = None
     learning: SupervisedLearningConfig = Field(default_factory=SupervisedLearningConfig)
@@ -189,6 +196,54 @@ class SupervisedPhaseSettings(PhaseControls):
     optimizer_state: Literal["reset", "continue"] = "reset"
     batch_size: int = Field(default=32, gt=0)
     accumulation_batches: int = Field(default=1, gt=0)
+
+    @field_validator("sources", mode="before", check_fields=False)
+    @classmethod
+    def validate_proportional_weights(cls, sources, info):
+        # Check before float coercion and before resolution supplies defaults.
+        if info.data.get("selection") != "proportional":
+            return sources
+        if not isinstance(sources, (list, tuple)) or not sources:
+            raise ValueError("Proportional selection requires a nonempty source list")
+        for ref in sources:
+            if isinstance(ref, SourceReference):
+                ref = ref.model_dump(exclude_unset=True)
+            if not isinstance(ref, Mapping):
+                continue
+            weight = ref.get("selection_weight")
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not 0 < weight < float("inf")
+            ):
+                raise ValueError(
+                    f"{info.data.get('name')}: {ref.get('source')} requires a "
+                    "positive finite selection_weight for proportional selection"
+                )
+        return sources
+
+    @model_validator(mode="after")
+    def validate_source_schedule(self):
+        proportional = getattr(self, "selection", None) == "proportional"
+        if proportional != isinstance(self.budget, ProportionalBudget):
+            raise ValueError(
+                f"{self.name}: configure proportional selection and "
+                "budget.batches_per_epoch together"
+            )
+        if proportional and self.mode != "interleaved":
+            raise ValueError(
+                f"{self.name}: proportional selection requires interleaved mode"
+            )
+        if self.mode == "interleaved":
+            seen = set()
+            for ref in self.data_sources.training:
+                if ref.source in seen:
+                    raise ValueError(
+                        f"{self.name}: Interleaved training sources must be unique, "
+                        f"duplicate {ref.source!r}"
+                    )
+                seen.add(ref.source)
+        return self
 
 
 class TrainingPhaseSpecModel(SupervisedPhaseSettings):
@@ -200,7 +255,7 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
     def optimization_configs(self):
         return {"model": self.optimization.get("model", SupervisedOptimizationConfig())}
 
-    selection: Optional[Literal["round_robin", "weighted_random"]] = None
+    selection: SourceSelection | None = None
     sources: list[TrainingSourceSpecModel] = Field(..., min_length=1)
 
     @field_validator("name")
@@ -231,14 +286,12 @@ class TrainingPhaseSpecModel(SupervisedPhaseSettings):
             if any(source.selection_weight is not None for source in self.sources):
                 raise ValueError("selection_weight is invalid in sequential phases")
         else:
-            if len({ref.source for ref in self.sources}) != len(self.sources):
-                raise ValueError("Interleaved training sources must be unique")
             self.selection = self.selection or "round_robin"
             if self.selection == "round_robin" and any(
                 source.selection_weight is not None for source in self.sources
             ):
                 raise ValueError(
-                    "selection_weight is only valid for weighted_random selection"
+                    "selection_weight requires weighted_random or proportional selection"
                 )
         return self
 
@@ -350,10 +403,6 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             raise ValueError(
                 f"{phase.name}: autoregressive generation requires a causal objective and target_offset=1"
             )
-        if stage_objective.name == "policy":
-            stage_objective.validate_window_view(
-                settings.context_length, settings.target_offset
-            )
         if stage_objective.uses_causal_attention and settings.attention != "causal":
             task = (
                 "forward prediction"
@@ -368,10 +417,20 @@ def validate_training_contract(run, model, phases, settings: ModelExecutionOptio
             raise ValueError(
                 f"{phase.name}: the objective requires different prediction geometry from the shared model"
             )
-        if issubclass(stage_objective, BERTObjective) and learning.bert_spec is None:
-            raise ValueError(
-                f"{phase.name}: BERT training requires learning.objective masking settings"
-            )
+        if issubclass(stage_objective, BERTObjective):
+            bert = learning.bert_spec
+            if bert is None:
+                raise ValueError(
+                    f"{phase.name}: BERT training requires learning.objective masking settings"
+                )
+            if not stage_objective.can_mask(
+                1, context_length, bert.masking_probability
+            ):
+                raise ValueError(
+                    f"{phase.name}: masking_probability={bert.masking_probability} "
+                    f"cannot mask even one position at context_length={context_length}"
+                )
+        stage_objective.validate_window_view(context_length, settings.target_offset)
 
     for name, interface in model.interfaces.items():
         if interface.decoder.support_length > context_length:
@@ -403,6 +462,7 @@ class ResolvedDatasetPart(ConfigModel):
     split_paths: dict[Literal["training", "validation"], str]
     read_format: Literal["csv", "parquet", "pt"] = "parquet"
     storage_form: Literal["file", "folder", "indexed"]
+    storage_layout: StoredWindowLayout
     file_order: Literal["shuffled", "name"] = "shuffled"
 
 
@@ -436,7 +496,7 @@ class ResolvedTrainingPhase(SupervisedPhaseSettings):
 
     optimization: dict[str, SupervisedOptimizationConfig]
 
-    selection: Literal["round_robin", "weighted_random"] = "round_robin"
+    selection: SourceSelection = "round_robin"
     sources: list[ResolvedTrainingSource]
 
     def part_roles(
@@ -620,16 +680,10 @@ class ResolvedSequifierConfig(ConfigModel):
                         f"{phase.name}: learning.objective.column_name must have "
                         f"a preprocessing id_map, got {column!r}"
                     )
-                missing = [
-                    value
-                    for value in next_config.target_values
-                    if value not in interface.id_maps[column]
-                ]
-                if missing:
-                    raise ValueError(
-                        f"{phase.name}: learning.objective.target_values must "
-                        f"match keys in id_maps[{column!r}], missing {missing!r}"
-                    )
+                try:
+                    next_config.target_ids(interface)
+                except ValueError as error:
+                    raise ValueError(f"{phase.name}: {error}") from error
 
     @model_validator(mode="after")
     @beartype
@@ -660,9 +714,20 @@ class ResolvedSequifierConfig(ConfigModel):
                     interface = self.interface(
                         self.dataset_training[name].model_interface
                     )
-                    learning.validate_interface(interface, f"{phase.name}: {name}")
+                    usage = f"{phase.name}: {name}"
+                    learning.validate_interface(interface, usage)
+                    if bert := phase.learning.bert_spec:
+                        bert.validate_interface(interface, usage)
             else:
                 binding = self.policy_binding(phase.model_interface)
+                interface = self.interface(binding.interface_name)
+                for name, branch in interface.decoder_branches.items():
+                    if branch.type == "mlp" and branch.hidden_weight_l2:
+                        raise ValueError(
+                            f"{phase.name}: interface {interface.name!r} decoder "
+                            f"branch {name!r} uses hidden_weight_l2, which requires "
+                            "supervised learning"
+                        )
                 for environment in (
                     phase.training_environment,
                     phase.evaluation_environment,
@@ -727,23 +792,6 @@ class LoadedTrainConfig:
     config: Any
     resolved: ResolvedSequifierConfig
     metadata: dict[str, DatasetMetadata]
-
-
-@beartype
-def _layout_for_part_path(
-    metadata: DatasetMetadata, path: str, project_root: str
-) -> StoredWindowLayout:
-    split_paths = [
-        normalize_path(split_path, project_root) for split_path in metadata.split_paths
-    ]
-    if path in split_paths:
-        return metadata.layout_for_split(split_paths.index(path))
-    folder_metadata_path = os.path.join(path, "metadata.json")
-    if os.path.isfile(folder_metadata_path):
-        return load_dataset_metadata(folder_metadata_path).storage_layout
-    if metadata.split_index is not None:
-        return metadata.layout_for_split(metadata.split_index)
-    return metadata.storage_layout
 
 
 @beartype
@@ -817,6 +865,8 @@ def _resolve_interface(
     spec: ModelInterfaceSpecModel,
     metadata: DatasetMetadata,
     window_view: ModelWindowView,
+    *,
+    prediction_links: dict[str, PredictionLink] | None = None,
 ) -> ResolvedModelInterface:
     features = _part_features(metadata, spec, require_static_table=False)
     target_types = derive_target_column_types(
@@ -854,7 +904,8 @@ def _resolve_interface(
                 column, [] if column in features.discretization_config else ["other"]
             )
         )
-        for column in categorical_targets
+        for column in spec.target_columns
+        if column in categorical_targets
     }
     target_decoder_ids = resolve_categorical_decoder_ids(
         spec.target_columns,
@@ -898,6 +949,7 @@ def _resolve_interface(
         )
     return ResolvedModelInterface(
         name=name,
+        prediction_links=prediction_links or {},
         policy=None,
         **{
             key: getattr(spec, key)
@@ -942,6 +994,15 @@ def ordered_parts(dataset_name, parts, roles_by_part):
     return sorted(parts, key=role_order)
 
 
+def supervised_interface_input(parts):
+    """The first role-ordered part supplies the default metadata and layout."""
+    first = next(iter(parts.values()))
+    storage = ResolvedInterfaceStorage.from_metadata(
+        first.metadata, first.storage_layout
+    )
+    return first.metadata, storage
+
+
 @beartype
 def resolve_supervised_datasets(
     config,
@@ -971,8 +1032,6 @@ def resolve_supervised_datasets(
         declared = declarations.get(interface_name)
         expected_signature = declared.window_contract() if declared else None
         expected_form = None
-        first_metadata = None
-        first_layout: StoredWindowLayout | None = None
 
         parts = sources.view_parts[dataset_name]
         for part_name in ordered_parts(dataset_name, parts, roles_by_part):
@@ -992,13 +1051,22 @@ def resolve_supervised_datasets(
                 if roles:
                     raise ValueError(f"{ref}: missing selected split")
                 continue
-            if first_metadata is None:
-                first_metadata = part_metadata
             form = (
                 "indexed"
                 if record.indexed is not None
                 else prepared_split_form(Path(path))
             )
+            indexed = record.indexed
+            if form == "indexed" and roles:
+                indexed = indexed or sources.indexed_view(Path(path).resolve())
+                derived = set(part_metadata.indexed_derived_features).intersection(
+                    interface_spec.feature_selection.columns
+                )
+                if derived:
+                    raise InputError(
+                        f"{ref}: supervised phases require stored features. "
+                        f"Only policy phases derive {brief(sorted(derived))} from episodes."
+                    )
             # Indexed views derive their layout from the selected split below,
             # including when the view was reached through prepared metadata.
             if form != "indexed":
@@ -1009,7 +1077,7 @@ def resolve_supervised_datasets(
                     _assert_compatible(expected_signature, signature, ref)
 
             paths = dict.fromkeys(sorted(roles), path)
-            if path is None or record.metadata_path is None:
+            if record.metadata_path is None:
                 raise ValueError(f"{ref}: expected metadata and a split path")
             if expected_form is None:
                 expected_form = form
@@ -1017,19 +1085,31 @@ def resolve_supervised_datasets(
                 raise ValueError(
                     f"Dataset {dataset_name!r} parts must share file/folder storage form"
                 )
-            layout = (
-                sources.indexed_view(Path(path).resolve()).layout(view)
-                if form == "indexed"
-                else _layout_for_part_path(part_metadata, path, config.run.project_root)
+            # Keep unused views for later phases, but only scheduled splits
+            # need to accommodate this model's context and prediction horizon.
+            index = (
+                int(indexed.view["view"])
+                if indexed is not None
+                else part_metadata.named_split_index(record.split)
             )
-            try:
-                resolve_window_sampling_plan(
-                    layout, view, None, horizons_by_part.get((dataset_name, part_name))
-                )
-            except ValueError as error:
-                raise ValueError(f"{ref}: {error}") from error
-            if first_layout is None:
-                first_layout = layout
+            layout = (
+                part_metadata.indexed_layout(index, view)
+                if form == "indexed"
+                else part_metadata.layout_for_split(index)
+            )
+            if roles:
+                horizon = horizons_by_part.get((dataset_name, part_name))
+                try:
+                    resolve_window_sampling_plan(layout, view, None, horizon)
+                except ValueError as error:
+                    raise ValueError(f"{ref}: {error}") from error
+                if alignment := PredictionAlignment.for_split(part_metadata, index):
+                    alignment.validate_width(
+                        layout.window_length, view, f"{ref} split {index}"
+                    )
+                    alignment.validate_decoder(
+                        view, interface_spec.decoder.prediction_length, ref
+                    )
             resolved_parts[part_name] = ResolvedDatasetPart(
                 name=part_name,
                 read_format=part_spec.read_format
@@ -1043,6 +1123,7 @@ def resolve_supervised_datasets(
                 view_path=path,
                 split_paths=paths,
                 storage_form=form,
+                storage_layout=layout,
                 file_order=part_spec.file_order
                 if isinstance(part_spec, DatasetPartSpecModel)
                 else "shuffled",
@@ -1050,45 +1131,13 @@ def resolve_supervised_datasets(
 
         if not resolved_parts:
             continue
-        assert first_metadata is not None
-        assert first_layout is not None
-        storage = ResolvedInterfaceStorage.from_metadata(first_metadata, first_layout)
-        for part_name, resolved_part in resolved_parts.items():
-            ref = f"{dataset_name}.{part_name}"
-            aligned_metadata = resolved_part.metadata
-            alignment = PredictionAlignment.from_settings(aligned_metadata)
-            if alignment is None:
-                continue
-            for index in alignment.splits:
-                if resolved_part.storage_form != "indexed":
-                    alignment.validate_width(
-                        aligned_metadata.width_for_split(index),
-                        view,
-                        f"{ref} split {index}",
-                    )
-                path = normalize_path(
-                    aligned_metadata.split_paths[index], config.run.project_root
-                )
-                if path in resolved_part.split_paths.values():
-                    alignment.validate_decoder(
-                        view, interface_spec.decoder.prediction_length, ref
-                    )
-        prior_metadata, prior_storage = inputs_by_interface.setdefault(
+        first_metadata, storage = supervised_interface_input(resolved_parts)
+        _, prior_storage = inputs_by_interface.setdefault(
             interface_name, (first_metadata, storage)
         )
-        if prior_storage.storage_layout != first_layout:
+        if prior_storage.storage_layout != storage.storage_layout:
             raise ValueError(
                 f"Datasets sharing interface {interface_name!r} require compatible storage layouts"
-            )
-        if (
-            not first_metadata.normalize_real_columns
-            and prior_metadata is not first_metadata
-        ):
-            # Supervised datasets sharing a decoder also share its stored output statistics.
-            _assert_compatible(
-                _part_features(prior_metadata, interface_spec).signature(),
-                _part_features(first_metadata, interface_spec).signature(),
-                interface_name,
             )
 
         resolved_datasets[dataset_name] = ResolvedDatasetTrainingSpec(
@@ -1243,7 +1292,7 @@ def _inline_metadata(
 def load_training_request(
     config_path: str,
     args_config: dict[str, Any],
-    skip_metadata: bool,
+    skip_metadata: bool = False,
     *,
     input_paths: list[str] | None = None,
 ):
@@ -1251,13 +1300,11 @@ def load_training_request(
     from sequifier.helpers import try_catch_excess_keys
 
     raw = load_composed_yaml_config(config_path, input_paths=input_paths)
-    args = {
-        key: value
-        for key, value in args_config.items()
-        if key != "skip_metadata" and value is not None
-    }
+    args = {key: value for key, value in args_config.items() if value is not None}
     metadata_inline_values = {
-        key: args.pop(key) for key in list(args) if key in _INLINE_METADATA_KEYS
+        key: args.pop(key)
+        for key in list(args)
+        if skip_metadata and key in _INLINE_METADATA_KEYS
     }
     from sequifier.config.command_ownership import apply_run_overrides
 
@@ -1310,7 +1357,7 @@ def load_train_config_with_source(
     return resolve_training_request(authored, metadata_by_part, skip_metadata)
 
 
-def resolve_training_request(authored, metadata_by_part, skip_metadata):
+def resolve_training_request(authored, metadata_by_part, skip_metadata=False):
     from sequifier.config.training_resolution import resolve_training_run
 
     resolved = resolve_training_run(
@@ -1372,6 +1419,7 @@ class SelectedDatasetPartConfig(SelectedInterfaceConfig):
 
     project_root: str
     device: str
+    world_size: int
     seed: int
     data_loading: DataLoadingSettings
     static_features_path: str | None
@@ -1435,11 +1483,12 @@ def dataset_part_view(
         data_loading=config.run.execution.supervised_settings.data_loading,
         static_features_path=part.metadata.static_features_path,
         tensor_payload_version=part.metadata.tensor_payload_version,
-        storage_layout=config.dataset_storage(dataset_name).storage_layout,
+        storage_layout=part.storage_layout,
         batch_size=batch_size,
         interface=interface,
         project_root=config.project_root,
         device=config.device,
+        world_size=config.run.execution.distribution_settings.world_size,
         seed=config.seed,
         dataset_training=dataset,
         part=part,
@@ -1541,7 +1590,7 @@ class DatasetTrainingSpecModel(ConfigModel):
             elif not self.uses_metadata_views:
                 self.views = {name: DatasetView(parts=[name]) for name in self.sources}
         for name, view in self.views.items():
-            _identifier(name, "Dataset view")
+            dataset_identifier(name, "Dataset view")
             parts = view.parts or list(self.sources)
             if set(parts) - self.sources.keys() or len(set(parts)) != len(parts):
                 raise ValueError(f"{name}: view requires unique known source parts")
@@ -1618,6 +1667,7 @@ class SequifierConfig(ConfigModel):
             self.run,
             supervised=any(p.algorithm == "supervised" for p in active),
             policy=any(p.algorithm != "supervised" for p in active),
+            imitation_only=all(p.algorithm == "policy_imitation" for p in active),
         )
         if self.run.execution.offline is not None and not any(
             p.algorithm != "supervised" and p.source_kind != "none" for p in active
@@ -1655,7 +1705,7 @@ class SequifierConfig(ConfigModel):
         ) and self.initialize_from is None:
             raise ValueError("a run requires a complete model or initialize_from")
         for name, dataset in self.datasets.items():
-            _identifier(name, "Dataset name")
+            dataset_identifier(name, "Dataset name")
             if dataset.model_interface is not None:
                 dataset.validate_policy_units(
                     self.policy_bindings.get(dataset.model_interface)

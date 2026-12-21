@@ -48,6 +48,9 @@ class WindowChunk:
 
     @classmethod
     def from_payload(cls, payload, config, sampling_plan, file_path):
+        part = getattr(config, "part", None)
+        if part is not None:
+            payload = payload.with_resolved_mask(part.metadata)
         for tensor in payload.sequences.values():
             validate_stored_window_width(
                 tensor, sampling_plan.resolved_view.storage.window_length
@@ -111,9 +114,21 @@ class WindowDataset(IterableDataset):
     ):
         super().__init__()
         # DataLoader spawn workers do not inherit the process group.
-        self.world_size = dist.get_world_size() if dist.is_initialized() else 1
-        self.rank = dist.get_rank() if dist.is_initialized() else 0
+        if dist.is_initialized():
+            self.world_size = dist.get_world_size()
+            self.rank = dist.get_rank()
+        else:
+            # A preview counts per-rank batches before a process group exists.
+            self.world_size = getattr(config, "world_size", 1)
+            self.rank = 0
         self.config = config
+        part = getattr(config, "part", None)
+        self.mask_exempt_columns = (
+            part.metadata.mask_exempt_columns if part is not None else ()
+        )
+        self.arrival_action_columns = (
+            part.metadata.arrival_action_columns if part is not None else ()
+        )
         self.static_table = table_for_config(config, static_frame)
         self.image_store = None
         if config.image_sources or config.preconditioning_image is not None:
@@ -188,6 +203,8 @@ class WindowDataset(IterableDataset):
             real,
             static_table=self.static_table,
             image_store=self.image_store,
+            mask_exempt_columns=self.mask_exempt_columns,
+            arrival_action_columns=self.arrival_action_columns,
         )
 
     def _eager_batches(self, chunk, indices, *, pad_ranks=False):

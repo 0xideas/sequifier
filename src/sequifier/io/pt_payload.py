@@ -1,10 +1,11 @@
 """Central versioned PT tensor payload and validation at host boundaries."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import torch
 from torch import Tensor
 
+from sequifier.config.column_names import OBSERVATION_MASK
 from sequifier.config.depth_layout import DepthLayoutRegistryModel
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief, field_diff
@@ -97,6 +98,18 @@ class StoredTensorBatch:
     depth_valid_masks: dict[str, Tensor] = field(default_factory=dict)
     sample_positions: Tensor | None = None
     curriculum_columns: tuple[str, ...] = ()
+    observation_mask: Tensor | None = None
+
+    def with_resolved_mask(self, metadata):
+        """Expose the declared mask and drop storage-only rows for image windows."""
+        if metadata.raw_mask_column and self.observation_mask is None:
+            raise InputError(
+                "Stored windows are missing the declared observation mask. "
+                "Regenerate them with preprocessing."
+            )
+        if not metadata.raw_mask_column and not self.sequences:
+            return replace(self, observation_mask=None)
+        return self
 
     def slice_rows(self, start: int, stop: int) -> "StoredTensorBatch":
         # Own just the selected storage so saving a shard cannot serialize its parent.
@@ -115,6 +128,11 @@ class StoredTensorBatch:
                 else None
             ),
             curriculum_columns=self.curriculum_columns,
+            observation_mask=(
+                self.observation_mask[rows].clone()
+                if self.observation_mask is not None
+                else None
+            ),
             sequence_ids=self.sequence_ids[rows].clone(),
             subsequence_ids=self.subsequence_ids[rows].clone(),
             start_item_positions=self.start_item_positions[rows].clone(),
@@ -130,12 +148,17 @@ class StoredTensorBatch:
             raise InputError(
                 f"Stored payload is missing layout features: {brief(sorted(missing))}"
             )
-        if not self.sequences:
-            raise ValueError("Stored tensor batch has no features")
-        first = next(iter(self.sequences.values()))
+        first = next(iter(self.sequences.values()), self.observation_mask)
+        if first is None:
+            raise ValueError("Stored windows require features or an observation mask")
         if first.ndim < 2:
             raise ValueError("Stored tensors require batch and temporal axes")
         n, width = first.shape[:2]
+        if self.observation_mask is not None and (
+            self.observation_mask.dtype != torch.bool
+            or self.observation_mask.shape != (n, width)
+        ):
+            raise ValueError(f"observation_mask must be bool [{n}, {width}]")
         for key, value in (
             ("sequence_ids", self.sequence_ids),
             ("subsequence_ids", self.subsequence_ids),
@@ -185,6 +208,8 @@ class StoredTensorBatch:
                 )
         if ((self.left_pad_lengths < 0) | (self.left_pad_lengths > width)).any().item():
             raise ValueError("Invalid stored left padding lengths")
+        if not self.sequences and not self.depth_valid_masks:
+            return self
         outer = (
             torch.arange(width, device=self.left_pad_lengths.device)[None, :]
             >= self.left_pad_lengths[:, None]
@@ -203,6 +228,7 @@ def tabular_tensor_batch(
     data, column_data_types, columns, window_length, *, curriculum=(), sort_rows=True
 ) -> StoredTensorBatch:
     """Decode features, coordinates and curriculum values in the same window order."""
+    import numpy as np
     import polars as pl
 
     from sequifier.helpers import columns_from_slice
@@ -255,9 +281,9 @@ def tabular_tensor_batch(
 
     identities = positions.select(keys)
     steps = columns_from_slice(slice(0, window_length), window_length)
-    partitions = data.partition_by("inputCol", as_dict=True) if columns else {}
-    sequences = {}
-    for name in columns:
+    partitions = data.partition_by("inputCol", as_dict=True)
+
+    def tensor(name, dtype):
         rows = partitions.get((name,))
         if rows is None:
             raise ValueError(f"Column not found in preprocessed data: {name}")
@@ -265,9 +291,20 @@ def tabular_tensor_batch(
             rows = identities.join(rows, on=keys, validate="1:1", maintain_order="left")
             if rows.height != identities.height:
                 raise ValueError(f"{name}: expected one feature row per stored window")
-        sequences[name] = torch.tensor(
-            rows.select(steps).to_numpy(), dtype=column_data_types[name]
-        )
+        values = rows.select(steps).to_numpy()
+        stored = torch.tensor(values, dtype=dtype)
+        # A table can use a common floating dtype for real features, IDs and masks.
+        # Check the cast before a truncated ID or a truthy mask becomes valid.
+        if dtype.is_floating_point:
+            return stored
+        cast = stored.numpy()
+        if values.dtype != cast.dtype and not np.array_equal(values, cast):
+            if dtype == torch.bool:
+                raise ValueError(f"{name}: expected boolean or 0/1 mask values")
+            raise ValueError(
+                f"{name}: categorical IDs must be exact integers in {dtype}"
+            )
+        return stored
 
     def coordinate(name):
         return torch.tensor(
@@ -275,7 +312,12 @@ def tabular_tensor_batch(
         )
 
     return StoredTensorBatch(
-        sequences=sequences,
+        sequences={name: tensor(name, column_data_types[name]) for name in columns},
+        observation_mask=(
+            tensor(OBSERVATION_MASK, torch.bool)
+            if (OBSERVATION_MASK,) in partitions
+            else None
+        ),
         sequence_ids=coordinate("sequenceId"),
         subsequence_ids=coordinate("subsequenceId"),
         start_item_positions=coordinate("startItemPosition"),
@@ -312,12 +354,13 @@ def load_pt_payload(path, *, layouts=None, n_classes=None) -> StoredTensorBatch:
     if (
         set(value) != expected
         or not isinstance(metadata, dict)
-        or set(metadata) != expected_metadata
+        or set(metadata) - {"observation_mask"} != expected_metadata
     ):
         raise ValueError("Inconsistent tensor payload schema")
     batch = StoredTensorBatch(
         **{key: value[key] for key in expected - {"format", "version", "metadata"}},
         depth_valid_masks=metadata["depth_valid_masks"],
+        observation_mask=metadata.get("observation_mask"),
         sample_positions=metadata["sample_positions"],
         curriculum_columns=tuple(metadata["curriculum_columns"]),
     )
@@ -335,6 +378,11 @@ def save_pt_payload(batch: StoredTensorBatch, path, *, layouts=None, n_classes=N
                 "depth_valid_masks": batch.depth_valid_masks,
                 "sample_positions": batch.sample_positions,
                 "curriculum_columns": list(batch.curriculum_columns),
+                **(
+                    {"observation_mask": batch.observation_mask}
+                    if batch.observation_mask is not None
+                    else {}
+                ),
             },
             "sequence_ids": batch.sequence_ids,
             "subsequence_ids": batch.subsequence_ids,
@@ -360,6 +408,8 @@ def concatenate_pt_batches(batches: list[StoredTensorBatch]) -> StoredTensorBatc
                 raise InputError(
                     f"Batch {index} {label} differ from batch 0: {field_diff(expected, actual)}"
                 )
+        if (batch.observation_mask is None) != (first.observation_mask is None):
+            raise InputError("Inconsistent observation masks across stored batches")
         if (batch.sample_positions is None) != (first.sample_positions is None):
             raise InputError(
                 f"Batch {index} and batch 0 disagree on whether sample positions are present"
@@ -383,6 +433,11 @@ def concatenate_pt_batches(batches: list[StoredTensorBatch]) -> StoredTensorBatc
             else None
         ),
         curriculum_columns=first.curriculum_columns,
+        observation_mask=(
+            torch.cat([b.observation_mask for b in batches])
+            if first.observation_mask is not None
+            else None
+        ),
         split_start_item_positions=torch.cat(
             [b.split_start_item_positions for b in batches]
         ),

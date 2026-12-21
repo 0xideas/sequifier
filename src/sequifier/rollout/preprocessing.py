@@ -56,19 +56,21 @@ class FixedNumericPreprocessing:
         mask = np.asarray([history.attention_valid_mask], dtype=np.bool_)
         visible = mask & ~np.asarray([history.observation_mask], dtype=np.bool_)
         features = {}
+        metadata = {"attention_valid_mask": mask}
         for column, values in history.observations.items():
             encoded = np.zeros(mask.shape, dtype=self.dtypes[column])
             # False-mask padding is not a physical value to normalize.
             selected = mask if column in self.feedback_columns else visible
             encoded[selected] = self.encode(column, np.asarray([values])[selected])
             features[column] = encoded
+            metadata[f"input_observation_mask:{column}"] = mask & ~selected
         features.update(
             {
                 column: self.encode(column, [value])
                 for column, value in history.static_inputs.items()
             }
         )
-        return features, {"attention_valid_mask": mask}
+        return features, metadata
 
     def to_dict(self):
         return {

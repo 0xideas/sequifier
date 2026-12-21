@@ -3,7 +3,10 @@
 import torch
 
 from sequifier.rl.batching import MetricTotals, RolloutPartition, optimize_groups
-from sequifier.rl.clipped_objective import clipped_policy_objective
+from sequifier.rl.clipped_objective import (
+    clipped_policy_objective,
+    matches_collection_scores,
+)
 from sequifier.rl.grpo_buffer import GRPOTrajectory, SealedGroupBuffer
 
 
@@ -13,9 +16,13 @@ def grpo_objective(
     policy = clipped_policy_objective(
         log_probability, old_log_probability, advantage, phase.clip_epsilon
     )
-    reference_delta = reference_log_probability.float() - log_probability.float()
-    penalty = torch.expm1(reference_delta) - reference_delta
-    loss = policy.loss + phase.reference_kl_coefficient * penalty
+    if phase.reference_kl_coefficient:
+        reference_delta = reference_log_probability.float() - log_probability.float()
+        penalty = reference_delta.expm1() - reference_delta
+        loss = policy.loss + phase.reference_kl_coefficient * penalty
+    else:
+        loss = policy.loss
+        penalty = torch.zeros_like(policy.loss)
     old_kl = policy.approximate_kl
     if any(not torch.isfinite(t).all() for t in (policy.ratio, penalty, loss, old_kl)):
         raise ValueError(
@@ -28,11 +35,8 @@ def grpo_objective(
 def validate_old_scores(actor, buffer, chunk_size):
     for trajectory in buffer.trajectories:
         for inputs, actions, old, _ in trajectory.batches(actor, chunk_size):
-            if not torch.allclose(
-                actor.evaluate_actions(inputs, actions).float(),
-                old,
-                atol=1e-5,
-                rtol=1e-4,
+            if not matches_collection_scores(
+                actor.evaluate_actions(inputs, actions), old
             ):
                 raise ValueError(
                     "GRPO reconstructed old-policy scores differ before first update"
@@ -71,10 +75,13 @@ def update_grpo(session, buffer: SealedGroupBuffer | None):
     def group_kl(group):
         total = 0.0
         with session.rounds.scope():
-            for inputs, actions, old, ref, advantage, length in chunks(group):
-                _, _, kl, _ = grpo_objective(
-                    actor.evaluate_actions(inputs, actions), old, ref, advantage, phase
-                )
+            for inputs, actions, old, _, _, length in chunks(group):
+                # Only old-policy drift matters here. An overflowing exponential
+                # for a finite log ratio already exceeds any finite KL target.
+                log_ratio = actor.evaluate_actions(inputs, actions).float() - old
+                if not torch.isfinite(log_ratio).all():
+                    raise ValueError("non-finite GRPO old-policy log ratio")
+                kl = log_ratio.expm1() - log_ratio
                 total += float(kl.sum()) / length
         return strategy.sum(total) / len(group)
 

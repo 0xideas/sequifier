@@ -48,6 +48,10 @@ class SeedHistory(Record):
         )
 
     @property
+    def observation_columns(self):
+        return [name for name in self.observations if name != INCOMING_ACTION_PRESENT]
+
+    @property
     def valid_actions(self):
         count = sum(self.attention_valid_mask)
         return (
@@ -116,12 +120,6 @@ class Trajectory(Record):
             if (row.terminated or row.truncated) and index + 1 != len(self.arrivals):
                 raise ValueError("An episode boundary must be the last arrival")
         return self
-
-    @property
-    def observation_columns(self):
-        return [
-            name for name in self.seed.observations if name != INCOMING_ACTION_PRESENT
-        ]
 
     @property
     def collection_cutoff(self):

@@ -87,10 +87,10 @@ def atomic_copy(source, destination):
         shutil.copyfile(source, temporary)
 
 
-def atomic_save(path, payload, *, durable=True):
+def atomic_save(path, payload, *, durable=True, track=True):
     import torch
 
-    with atomic_path(path, durable=durable) as temporary:
+    with atomic_path(path, durable=durable, track=track) as temporary:
         torch.save(payload, temporary)
 
 

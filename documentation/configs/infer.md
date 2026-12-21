@@ -1,5 +1,25 @@
 # Infer Command Guide
 
+## Start with a trained model
+
+After the CPU example in `sequifier docs workflows`, save this request as
+`configs/infer.yaml`. Run `sequifier plan infer` to preview it and
+`sequifier infer` to write `outputs/predictions/forecast/part-000.csv`.
+
+```yaml
+task: forecast
+artifact: {paths: [models/forecast.pt]}
+input: {split: test}
+```
+
+Each request requires `task`, exactly one path in `artifact.paths`, and an
+`input` mapping. Choose a recorded split, a training route, or a direct path.
+For a fresh CSV, replace the split with `input: {layout: raw, path: data/new.csv}`.
+A raw forward forecast predicts beyond the newest row by default.
+To extract activations from the same PT model and test split, run
+`sequifier infer --task embedding` with the original config. For decisions from
+a policy-bound model use `task: policy` and see the policy section below.
+
 For CPU numeric inference with externally calculated next-step inputs, see
 [local forecast rollouts](../rollout.md). An explicit `rollout` configuration
 selects a single seed window and saves a versioned trajectory through the
@@ -17,7 +37,9 @@ image encoder, also set `input.preconditioning_image_paths` to a view-to-folder 
 contracts and signatures, but omits folder paths. The folders must remain
 available and unchanged after preprocessing. The inference loader applies the
 same frame-to-`itemPosition` or time-column alignment and image transform used
-during training. Timed sources also require the item-time index written by preprocessing.
+during training. Each fresh image or video view must retain its fitted timing
+mode (untimed, relative or absolute). Timed sources also require the item-time
+index written by preprocessing.
 PT and ONNX model execution accept image tensors and frame-valid masks; media
 decoding stays outside the exported model.
 
@@ -65,7 +87,7 @@ and output part boundaries. Policy sampling derives a stream from the run seed
 and batch index, so changing worker count preserves the draws for a fixed batch
 size and device type. A rollout from a single seed executes sequentially.
 
-## Start here: ONNX
+## Using ONNX
 
 > **GPU ONNX inference requires `onnxruntime-gpu`.** If you set `run.execution.device: cuda`,
 > install a build compatible with your CUDA and cuDNN versions. The CPU-only
@@ -81,6 +103,11 @@ the same model stem followed by the purpose and interface. For example, when
 and last updates coincide, only the unqualified model and its graphs exist.
 
 Both formats embed the execution contract and fitted preprocessing metadata.
+For direct ONNX Runtime calls, follow the input types in the graph's
+`sequifier.execution_schema` metadata. Temporal and static real features
+fitted as Float64 use Float64 inputs. Other real features use Float32 inputs,
+and categorical features use Int64 IDs.
+
 Select an existing dataset view with an optional training route.
 
 ```yaml
@@ -99,10 +126,11 @@ input:
     view: test
 ```
 
-The training route selects the input data. For forecasts and embeddings, set
-`input.training_route.dataset` when you specify both `artifact.interface` and
-`input.training_route.view`. To use an input file directly, set `input.path`
-and omit the route.
+The training route selects the input data. You can omit `dataset` when the
+training config has a single dataset and `view` when that dataset has a
+single view. Setting `artifact.interface` checks the selected route's
+interface and leaves the data selection unchanged. To use an input file
+directly, set `input.path` and omit the route.
 
 All table routes accept `output.path` for one selected model. Its filename stem names the result directory and each prediction or embedding part. For example, `reports/scores.csv` publishes `reports/scores/scores-part-000.csv`.
 Prediction identity and probability-file layouts are described in
@@ -133,7 +161,9 @@ input:
   path: data/events-test.parquet
 ```
 
-For multi-interface PT, add `artifact.interface`. `task` is required for both formats: `forecast`, `policy`, or `embedding`.
+For multi-interface PT, set `artifact.interface` unless the selected training
+route already identifies the interface. Inference rejects ambiguous requests.
+Each ONNX graph supports one task. A PT bundle can support several tasks.
 `run.project_root` defaults to `.`, and `run.execution.batch_size` defaults
 to `1`.
 
@@ -142,7 +172,7 @@ to `1`.
 Sequifier resolves inference configuration in this order:
 
 1. Compose `additional_config_paths`, then apply CLI overrides.
-2. Load the selected interface and its fitted preprocessing metadata from each model.
+2. Load the selected interface and its fitted preprocessing metadata from the selected model.
 3. Resolve the input path or dataset view and validate its recorded metadata when available.
 4. Check authored assertions against the selected model.
 
@@ -151,7 +181,7 @@ type, objective, context, prediction length, interface, or metadata value
 disagrees with its training config or portable artifact, inference stops and names the
 conflicting field and source.
 
-Relative model and data paths resolve under `project_root`.
+Relative model and data paths resolve under `run.project_root`.
 `additional_config_paths` also resolve there; fragments cannot include further
 fragments or define the same field twice.
 
@@ -173,8 +203,8 @@ fragments or define the same field twice.
 | `input.preconditioning_image_paths` | `null` | View-to-folder mapping for all preconditioning views. Required when the model uses preconditioning images. |
 | `input.training_route.config_path` | `null` | Training config used to resolve a route. |
 | `input.training_route.dataset` / `input.training_route.view` | `null` | Select a dataset and named view from the training config. |
-| `artifact.interface` | Implicit when unique | Select a route from a training config or portable artifact. |
-| `input.read_format` | `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
+| `artifact.interface` | Implicit when unique | Select the model interface. It must match any selected training dataset. |
+| `input.read_format` | File suffix for a single raw file, otherwise `parquet` | `csv`, `parquet`, folder-based `pt`, or `sequence` for raw sequence manifests. |
 | `output.write_format` | `csv` | `csv` or `parquet`. |
 | `run.execution.batch_size` | `1` | Sequences processed per batch. |
 
@@ -191,22 +221,41 @@ targets. Other numeric columns from the same dataset remain usable normally.
 
 `input.window_stride` optionally evaluates several model windows inside each
 stored preprocessing row. `null` uses the legacy right-aligned view.
-For stored inputs, `assertions.prediction_alignment_steps` can verify the alignment recorded for the dataset. For aligned splits, it sets the number of consecutive
-prediction groups evaluated per stored window. Aligned inference requires
-`input.window_stride: null` and a stored width of at least `context_length +
+Only stored windows and indexed splits accept `assertions.prediction_alignment_steps`.
+It verifies the alignment recorded for the dataset. On aligned splits, the
+recorded value determines how many consecutive prediction groups Sequifier
+evaluates per stored window. Aligned inference requires
+`input.window_stride: null` and a window width of at least `context_length +
 target_offset + (prediction_alignment_steps - 1) × prediction_length`.
+Indexed inputs widen their windows to fit the model. Materialized windows
+must already meet this minimum.
 With `task: embedding`, aligned splits label each embedding by its target
 `itemPosition` and omit positions outside the split. For causal models, the
 embedding represents the context used to predict that row. Other splits label
 embeddings by the input activation position.
 
-Prepared PT and Parquet folders must carry `metadata.json` with matching storage
-and semantic metadata, including category maps and normalization statistics.
+Keep merged CSV and Parquet splits beside the `metadata.json` produced by
+preprocessing. Inference matches the file against `split_paths`, checks the
+selected feature meanings against the model, and uses that split's window
+width, prediction alignment, static table and media indexes. Labels may be
+omitted when they are not model inputs.
+
+For a standalone file outside the recorded splits, supply any required
+prepared static table through `input.static_features_path`. Recorded splits,
+folders and indexed datasets supply their own static features and reject
+this override. Only `input.layout: raw` accepts `input.static_data_path`.
+If the model requires time or video indexes, use a recorded split with its
+own metadata.
+
+Prepared PT and Parquet folders must carry their own `metadata.json`. Like merged
+splits, each folder supplies its own split number, window width and prediction
+alignment. A new dataset can have different splits and widths from the training
+dataset. Its windows must fit the model, and the selected feature meanings,
+tensor payload kind and `max_target_offset` must match.
+
 Inference reads the shards listed in `batch_files` in order and ignores unlisted
 files. Each shard must match `input.read_format` and contain the declared number
-of stored windows. When using metadata embedded in a portable artifact alone,
-inference can accept a wider stored folder window if the remaining layout and
-semantics match.
+of stored windows.
 
 ### Output and runtime options
 
@@ -215,7 +264,7 @@ semantics match.
 | `output.shard_size` | `null` | Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file. |
 | `output.output_probabilities` | `false` | Write full distributions for categorical targets. Invalid for embeddings. |
 | `output.decode_categories` | `true` | Use class labels for categorical predictions and probability headers. Set to `false` to use global category IDs for both. [Discretized features](preprocess.md#discretizing-numeric-features) decode to bin labels such as `[bin:1]`. |
-| `sample_from_distribution_columns` | `null` | Sample these categorical targets instead of using argmax. |
+| `sample_from_distribution_columns` | `null` | Sample the listed categorical targets instead of using argmax. Unknown names, input-only columns and real-valued targets raise a configuration error. |
 | `infer_with_dropout` | `false` | Enable dropout at inference; ONNX also requires dropout-preserving export. |
 | `run.reproducibility.enforce_determinism` | `false` | Request deterministic PyTorch algorithms. |
 | `run.reproducibility.seed` | `1010` | Random seed. |
@@ -251,23 +300,57 @@ model interface's `generation_inputs` settings. Each temporal input defaults
 to prediction feedback and requires a matching target. Columns and image
 views can instead hold their last observed value or condition every step on
 the encoded seed history. See [autoregressive training](train.md#autoregressive-generation-during-supervised-training).
+
+Forecast files retain log rates for `PoissonNLLLoss`, logits for
+`BCEWithLogitsLoss` and raw scores for `SoftMarginLoss`. When feeding
+predictions back into history or passing them to a numeric rollout adapter,
+Sequifier converts these scores to rates, probabilities and expected signed
+labels, respectively.
+
+For horizontal ONNX graphs, each scalar `hold_last` input used before a later
+prediction has a boolean mask of shape `[batch, context_length]`. Its schema key
+is `input_observation_mask:<column>`. True marks hidden measurements. The CLI
+supplies the masks and uses all false for fully observed inputs.
 Additional targets can be reported. For each depth layout, the forecast appends one frame
 of child values and uses predicted occupancy to mark its valid slots. Static
 conditioning stays fixed. A static readout appears on the final generated row
 of each seed window.
 
-For tabular CSV or Parquet input,
-it begins at the first input window for each sequence and generates the same
-number of steps for every sequence. Folder-based PT input is processed using
-its stored windows rather than this first-window reduction.
+### Which windows start autoregressive forecasts?
+
+Setting `generation_steps` selects forecast origins according to the **prepared
+input format**. The choice of PyTorch or ONNX model does not affect this rule.
+
+| Prepared input | Stored windows used for each `sequenceId` |
+| --- | --- |
+| CSV or Parquet | Only the smallest `subsequenceId`, regardless of row or curriculum order |
+| PT or indexed split | Every eligible stored window |
+
+By default, each selected stored window contributes its rightmost model window.
+`input.window_stride` can select several model windows within it. Each model
+window starts an independent forecast of `generation_steps` steps.
+
+For example, suppose a sequence has three eligible stored windows, each
+contributing one model window. With `generation_steps: 4`, CSV or Parquet generates
+four predictions from the earliest window. PT or an indexed split generates
+twelve predictions from three origins. When comparing forecasts across formats,
+match the sequence and forecast origin first. Overlapping forecasts can predict
+the same item from different histories.
 
 ## CLI overrides
 
-`--data-path`, `--input-columns`, `--model-paths`,
-`--seed`, `--dataset`, `--view`, `--model-interface`, `--task`,
-`--enforce-determinism`, and `--action-selection` override YAML values.
-`--seed random` resolves a fresh integer seed once; the resolved configuration records it.
-`--enforce-determinism true|false` explicitly overrides the YAML boolean.
+| Flag | Effect |
+| --- | --- |
+| `--model-paths PATH`, `--model-interface NAME` | Set `artifact.paths` (one path) and `artifact.interface`. |
+| `--task` | Choose `forecast`, `embedding` or `policy`. Remove any YAML options incompatible with the new task. |
+| `--data-path`, `--input-layout` | Set `input.path` and `input.layout`. A path override clears `input.split`. Use `raw` for fresh observations. |
+| `--input-columns` | Assert the input column list in order. Use `None` to clear the assertion. |
+| `--dataset`, `--view` | Select a dataset and view within `input.training_route`. Supply its `config_path` in YAML. |
+| `--run` | Merge a YAML mapping into `run`, for example `--run '{execution: {batch_size: 32}}'`. |
+| `--action-selection` | Choose `deterministic` or `stochastic` for a policy. |
+| `--output-path` | Set `output.path` for tables or `rollout.output.manifest_path` for a rollout. |
+| `--seed` | Set `run.reproducibility.seed` to an integer or `random`. The resolved configuration records the integer. |
+| `--enforce-determinism` | Set `run.reproducibility.enforce_determinism` to `true` or `false`. |
 
 ## Outputs
 
@@ -294,10 +377,13 @@ invocation leaves the previous result visible. An explicit retry starts fresh.
 Prediction and embedding outputs include `sequenceId` and `itemPosition`.
 The [window settings](../training/artifacts.md#inference-and-collection-outputs)
 determine when `subsequenceId` and `windowStartOffset` are needed. Probability files
-contain one column per class in decoder order. Forecast and policy Parquet probability files store these columns as Float64. Categorical
-predictions are decoded when `output.decode_categories` is enabled, and normalized
-real predictions are restored to their original scale. Every input writes one
-or more numbered parts.
+contain one column per class in decoder order. Forecast and policy Parquet
+probability files store these columns as Float64. With `output.decode_categories`
+enabled, forecast IDs missing from a fitted map decode to `other`. The `other`
+column sums the probabilities of all IDs with that label, separately from
+the reserved `[other]` token. Disable decoding to retain individual IDs and
+probabilities. Normalized real predictions are restored to their original
+scale. Every input writes one or more numbered parts.
 
 ## Portable depth models and dropout modes
 
@@ -393,9 +479,17 @@ Policy prediction and rollout group rows by `sequenceId` and order them by
 `itemPosition`, using the same coordinates as preprocessing. Sequence IDs must
 be non-null integers. If your source uses `episode` and `step` for these roles,
 map them to `sequenceId` and `itemPosition` before preprocessing.
-Policy predictions and rollouts read available preceding context at split boundaries.
-The split owns a prediction by its target row and a rollout seed by its observation row. Use
-`rollout.seed_history: current` for a fresh one-observation reset.
+For both supervised and policy indexed datasets, predictions and rollouts
+use available history across temporal split boundaries up to the model's
+context length. A split owns a prediction by its target row and a rollout seed
+by its observation row. For example, if the split starts at position 80,
+the prediction for 80 uses history ending at 79. A gap between sparse windows
+starts a new history. Use `rollout.seed_history: current` for a fresh
+one-observation reset.
+
+When the source or producing policy declares `units`, each recorded mapping
+must match the selected policy's units. An explicit empty mapping also counts
+as a declaration.
 
 Optional assertions `assertions.input_columns`, `assertions.static_columns`,
 `assertions.target_columns`, `assertions.column_data_types`, `assertions.target_column_types`, `assertions.training_objective`,
@@ -403,16 +497,24 @@ Optional assertions `assertions.input_columns`, `assertions.static_columns`,
 match the selected policy contract. For policy prediction, the action target offset is always 1. Unknown/cross-route options fail even at default values.
 Policy rejects external per-column sampling, dropout, category decoding,
 autoregression and `generation_steps`. Policy accepts `input.training_route` to select an
-indexed dataset view. For an in-memory training partition, select `input.layout: raw` and supply the inference table.
+indexed dataset view. Generated training and validation partitions share
+the same source files. For these views, provide the selected rows explicitly
+with `input.path` and `input.layout: raw`.
 Forecast rejects policy-only output/return/action/history options; embeddings also
 reject generative sampling, decoding, probabilities, autoregression and rollout.
 
-Policy rollout requires an environment and `max_steps`. Forecast rollout also
-requires bindings for temporal inputs. Both decode seed observations and static features using the indexed view's
-fitted metadata. Fresh input with `input.layout: raw` uses the same projection.
-Numeric precision follows the stored dtype. A forecast reset requires recoverable
-values throughout its valid history. A policy reset requires concrete current and
-static inputs and can retain earlier masked observations in its model context. Both accept `rollout.seed` with
+Policy rollout requires an environment and `max_steps`. With `input.layout: raw`,
+the adapter receives the original observation and static values, including
+labels that the policy hashes and numbers that it discretizes. With indexed
+input, Sequifier decodes these features at stored precision. A reset requires
+concrete current and static inputs. Supply raw data if the index contains only
+a bin, bucket or fallback token for one of them. Earlier masked observations
+can remain in the model context. Policy feedback uses the recorded command
+before feature normalization and rounding.
+
+Forecast rollout also requires bindings for temporal inputs. It decodes the
+entire valid seed history at stored precision for both raw and indexed input.
+Both routes accept `rollout.seed` with
 `sequenceId` and `itemPosition`. As an alternative, policies accept a zero-based
 `seed_row_index` and forecasts accept a zero-based `seed_window_index`.
 Policy rollouts store action log probabilities only when `rollout.output.include_scores` is enabled.
@@ -437,9 +539,16 @@ input:
   split: validation
 ```
 
-With a named split, the model supplies the path. If the model records several
-splits, select one explicitly, including `input.split: test` for the test split.
-Only a sole recorded split is selected automatically.
+With a named split, the model supplies the path. After training with
+`initialize_from`, each interface with new prepared data records the new
+dataset’s split paths. If an interface uses several datasets, the first
+supervised dataset in declaration order supplies its paths. With only policy
+data, the first active indexed view supplies them. Interfaces without new
+prepared data retain their original paths.
+
+If the model records several splits, select one explicitly, including
+`input.split: test` for the test split. Only a sole recorded split is selected
+automatically.
 
 Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
 a named split uses each covered target with an available predecessor. A policy
@@ -447,9 +556,27 @@ decision from row 7 emits `itemPosition=8`, matching a one-step forecast.
 Join predictions to recorded actions on `sequenceId` and `itemPosition`.
 A fresh prediction view can request the next action at every observation,
 including the final one. Its target coordinate can extend beyond the input.
-With ordinary input tables, use `input.action_columns` if the
-physical column names differ from the policy action names. Feedback at a decision
+Use `input.action_columns` to map policy actions to distinct physical columns.
+When a training route supplies the data, inference inherits the sequence
+source's `action_columns`. Explicit entries for those actions must agree.
+Omitted entries keep their recorded aliases, or default to their policy names
+on plain tables. The [same mapping rules](../policy-learning.md) apply during
+training and prediction. Feedback at a decision
 uses the incoming action recorded alongside the observation at that position.
+For table predictions using only `incomingActionPresent`, Sequifier can use
+the recorded flag alone. With neither a flag nor action columns, position zero
+is a reset and all later positions are arrivals. Supply the flag or incoming
+actions for a continuation that starts at position zero.
+
+An explicit `incomingActionPresent` flag takes precedence over placeholders in
+the recorded columns. Indexed views with encoded actions must store this flag
+separately. A real action equal to the training mean and a reset slot can
+both encode to zero.
+
+Return-conditioned predictions interpret `input.desired_return_column` in the
+same units as `desired_return`. Sequifier decodes a normalized input column
+before applying the policy's return scale. A raw passthrough column preserves
+the budget when an observation is masked.
 
 To infer directly from fresh data in the original preprocessing input layout,
 select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, discretization thresholds, normalization statistics, and mask and time-alignment settings.
@@ -467,13 +594,26 @@ the same original metadata, then use the prediction manifest.
 input: {path: data/new-events-indexed/dataset.json#predict}
 ```
 
-Both paths apply the same fitted maps, casting rules and statistics. The
-prepared dataset records how it encoded the columns present in the new data.
+Both paths apply the same fitted maps, casting rules and statistics. For CSV
+inputs, recorded categorical label types guide parsing so a text label like
+`001` keeps its leading zeros even when every label in the file looks numeric.
+The prepared dataset records how it encoded the columns present in the new data.
 Inference checks those transforms against the selected model, which supplies
 the output vocabulary even when the new data omits the target column.
 You can omit ground-truth labels for both temporal and static predictions.
 If a target is also a model input, supply its observed values. Prepared data
 that includes labels must use the model's fitted transforms for those labels.
+
+If training used an observation mask, include the same column in fresh data.
+Sequifier applies it automatically. If training used no mask, you can add one
+with `input.mask_column` for direct inference using `input.layout: raw` or
+`mask_column` when running `prepare_inference`. The prediction manifest records
+the mask. The `auto` and `indexed` layouts reject an `input.mask_column` override.
+On a hidden row, Sequifier masks the observations and keeps recorded action
+inputs and their presence flag. Plain CSV and Parquet tables inherit these
+roles from the fitted metadata.
+For forecasts and embeddings, a reset uses the same initial feedback value
+and feature transform as the prepared training data.
 
 One-shot raw inference keeps encoded rows in bounded buffers and spills larger
 tables to temporary shards. Only explicit preparation writes a reusable dataset
@@ -486,10 +626,13 @@ Every sequence includes its final observation.
 
 For policy prediction, the direct and prepared paths use the same categorical
 lookup and numeric normalization. An unseen category in an ordinary vocabulary
-maps to `[other]` (ID 1). When preparing a policy view explicitly, list recorded
-action columns used for lagged feedback in `passthrough_columns` to preserve
-their original values. With a rollout manifest, policy inference uses the
-manifest's action column mapping to read the incoming action at the current position.
+maps to `[other]` (ID 1). For a CSV with a recorded column `incoming_action` for
+the action `move`, set `input.action_columns: {move: incoming_action}` for
+direct prediction. For `prepare_inference`, set `action_columns: {move: incoming_action}`
+at the top level. Both routes parse the recorded values using the action’s
+label type. Indexed prediction inherits the prepared mapping by default.
+With a rollout manifest, policy inference uses the manifest's action column
+mapping to read the incoming action at the current position.
 Forecast prediction also accepts materialized windows. Fresh rows require integer
 `sequenceId` and `itemPosition`. Supply `input.static_data_path` for a separate raw
 table when the selected model uses static conditioning inputs. A recorded rollout can supply these
@@ -498,12 +641,22 @@ For repeated inference, [prepare the inputs](preprocess.md) with
 `operation: prepare_inference` and `model_path`. Add `model_interface` to
 choose the actor on a multi-interface model.
 
-For a folder of raw files, set `input.read_format` to their source format.
+For a single raw file, `input.read_format` takes precedence over the suffix.
+When omitted, `.csv`, `.parquet` and `.json` select CSV, Parquet and a sequence
+manifest respectively. For a folder of raw files, set `input.read_format`
+to their source format.
+Only raw inputs and prepared `#predict` views accept `input.fresh_prediction_positions`.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
-data. For fresh embeddings, the last window ends at the newest observation
-even when the model predicts a future target. Supply prior items when a new
-batch contains only a sequence fragment.
+data. Supply prior items when a new batch contains only a sequence fragment.
+
+Fresh BERT predictions and embeddings default to observed positions. The last
+window ends at the newest observation, even for embeddings from a forward-looking
+model. Sequifier left-pads a partial first window and omits the padding from
+the output. With the default stride of one context length and full-length
+predictions, each observation appears once. A shorter prediction length emits
+only the final positions of each window. Set `input.window_stride` to change
+the spacing or select `right_edge` for just the last window.
 
 ## Repeating an inference command
 

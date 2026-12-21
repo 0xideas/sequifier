@@ -12,6 +12,7 @@ import torch
 from beartype.typing import Iterator
 from loguru import logger
 
+from sequifier.config.column_names import OBSERVATION_MASK
 from sequifier.config.depth_layout import depth_mask_metadata_key
 from sequifier.config.infer_config import ResolvedInferenceConfig, load_inferer_config
 from sequifier.config.inference_common import (
@@ -46,14 +47,12 @@ from sequifier.model.generation import (
     GROUP_CHOICES,
     GROUP_DRAWS,
     HISTORY_MEMORY,
+    feedback_value,
     held_seed_values,
 )
 from sequifier.model.horizontal import horizontal_layout
 from sequifier.objectives import get_objective_class
-from sequifier.special_tokens import (
-    ONNX_CATEGORICAL_TARGET_CODECS_KEY,
-    SPECIAL_TOKEN_IDS,
-)
+from sequifier.special_tokens import ONNX_CATEGORICAL_TARGET_CODECS_KEY, bert_mask_index
 from sequifier.train import (
     infer_observed_memory,
     infer_with_embedding_model,
@@ -355,6 +354,7 @@ def _windowed_inference_batch_from_storage(
         target_valid_from_offsets,
     )
 
+    payload = payload.with_resolved_mask(config.dataset_metadata)
     left_pad_lengths = payload.left_pad_lengths
     plan = resolve_window_sampling_plan(
         config.storage_layout,
@@ -393,7 +393,11 @@ def _windowed_inference_batch_from_storage(
         stored_rows,
         input_starts,
         config.image_store(),
+        config.dataset_metadata.mask_exempt_columns,
     )
+    if config.window_view.objective == "policy":
+        # As in PolicyObjective, a prediction needs a real decision origin.
+        metadata["target_valid_mask"] &= metadata["attention_valid_mask"]
     static = config._static_table or table_for_config(config)
     if static is not None:
         inputs.update(static.lookup(payload.sequence_ids[stored_rows]))
@@ -422,7 +426,9 @@ def _windowed_inference_batch_from_dataframe(
     column_data_types: dict[str, torch.dtype],
 ) -> WindowedInferenceBatch:
     if config.input_columns:
-        subset = subset_to_input_columns(data, config.input_columns)
+        subset = subset_to_input_columns(
+            data, [*config.input_columns, OBSERVATION_MASK]
+        )
         if not isinstance(subset, pl.DataFrame):
             raise TypeError("Expected eager preprocessed inference data")
         data = subset
@@ -686,21 +692,19 @@ def _autoregressive_seed_dataframe(
     config: ResolvedInferenceConfig,
     data: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Keep the first physical subsequence for each autoregressive sequence."""
-    verify_variable_order(data)
-    if not config.input_columns:
-        return data.filter(
-            pl.col("subsequenceId")
-            == pl.col("subsequenceId").first().over("sequenceId")
-        ).unique(subset=["sequenceId", "subsequenceId"], maintain_order=True)
-    selected = subset_to_input_columns(data, config.input_columns)
-    if not isinstance(selected, pl.DataFrame):
-        raise TypeError("Expected eager preprocessed autoregressive data")
-
-    seed_data = selected.filter(
-        pl.col("subsequenceId") == pl.col("subsequenceId").first().over("sequenceId")
+    """Keep each sequence's earliest subsequence independent of row order."""
+    seeds = data.filter(
+        pl.col("subsequenceId") == pl.col("subsequenceId").min().over("sequenceId")
     )
+    if not config.input_columns:
+        return seeds
+    columns = [*config.input_columns, OBSERVATION_MASK]
+    seed_data = subset_to_input_columns(seeds, columns)
+    if not isinstance(seed_data, pl.DataFrame):
+        raise TypeError("Expected eager preprocessed autoregressive data")
     expected_columns = set(config.input_columns)
+    if OBSERVATION_MASK in seeds.get_column("inputCol"):
+        expected_columns.add(OBSERVATION_MASK)
     for sequence_id, sequence_data in seed_data.group_by(
         "sequenceId",
         maintain_order=True,
@@ -906,6 +910,18 @@ def infer_embedding(config, inferer, data, column_data_types):
     return embeddings_df, {}
 
 
+def _decoded_probabilities(index_map, decoder_ids, values):
+    """Combine the probability mass of IDs sharing the fallback label."""
+    labels = [index_map[i] for i in decoder_ids]
+    other = [i for i, label in enumerate(labels) if label == "other"]
+    if len(other) > 1:
+        combined = values[..., other].sum(axis=-1)
+        values = np.delete(values, other[1:], axis=-1)
+        values[..., other[0]] = combined
+        labels = list(dict.fromkeys(labels))
+    return labels, values
+
+
 def infer_generative(config, inferer, data, column_data_types):
     if config.generation_steps is not None and isinstance(data, pl.DataFrame):
         data = _autoregressive_seed_dataframe(config, data)
@@ -959,7 +975,10 @@ def infer_generative(config, inferer, data, column_data_types):
                 ).reshape(predictions.shape)
 
     for target_column, predictions in preds.items():
-        if inferer.target_column_types.get(target_column) == "real":
+        if (
+            inferer.target_column_types.get(target_column) == "real"
+            and target_column not in config.prediction_links
+        ):
             preds[target_column] = inferer.invert_normalization(
                 predictions, target_column
             )
@@ -997,12 +1016,12 @@ def infer_generative(config, inferer, data, column_data_types):
                 decoder_ids = inferer.target_decoder_ids.get(
                     target_column, range(probs[target_column].shape[-1])
                 )
-                labels = (
-                    [inferer.index_map[target_column][i] for i in decoder_ids]
-                    if inferer.decode_categories
-                    else decoder_ids
-                )
+                labels = decoder_ids
                 values = probs[target_column]
+                if inferer.decode_categories:
+                    labels, values = _decoded_probabilities(
+                        inferer.index_map[target_column], decoder_ids, values
+                    )
                 if values.ndim == 3:
                     layout = config.dataset_metadata.depth_layouts.layout_for_column(
                         target_column
@@ -1047,12 +1066,29 @@ def infer_generative(config, inferer, data, column_data_types):
     return predictions, tables
 
 
+def _forecast_feedback(config, column, value):
+    link = config.prediction_links.get(column)
+    if link is None:
+        return value
+    return feedback_value(torch.as_tensor(value), link).numpy()
+
+
 def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types):
     """Run the opt-in single-seed path through the shared forecast coordinator."""
+    from sequifier.config.rollout_config import CoordinateSeed
     from sequifier.model.execution_schema import ExecutionSchema
     from sequifier.rollout.coordinator import collect_rollout
     from sequifier.rollout.factories import load_adapter
     from sequifier.rollout.preprocessing import FixedNumericPreprocessing
+    from sequifier.rollout.seeds import (
+        forecast_source_seed,
+        indexed_history,
+        seed_origin,
+    )
+    from sequifier.trajectory.sequence_output import (
+        publish_inference_rollout,
+        trajectory_layout,
+    )
 
     rollout = config.rollout
     metadata = config.dataset_metadata
@@ -1061,14 +1097,9 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             config.input_columns + config.static_columns + config.target_columns
         )
     )
-    from sequifier.rollout.seeds import (
-        forecast_source_seed,
-        indexed_history,
-        seed_origin,
-    )
 
     view = config._indexed_view
-    action_columns = view.dataset.get("provenance", {}).get("action_columns", {})
+    action_columns = view.incoming_action_columns
     codec = FixedNumericPreprocessing(
         columns,
         metadata.selected_columns_statistics,
@@ -1077,14 +1108,12 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             column: torch.empty((), dtype=column_data_types[column]).numpy().dtype
             for column in columns
         },
-        incoming_columns=action_columns.values(),
+        incoming_columns={*action_columns.values(), *metadata.feedback_initial_values},
     )
 
-    if rollout.seed is not None:
-        sequence = rollout.seed.sequenceId
-        rows = indexed_history(view, rollout.seed, config.window_view.context_length)
-        origin = seed_origin(config, sequence, rollout.seed.itemPosition)
-    else:
+    coordinate = rollout.seed
+    window_origin = {}
+    if coordinate is None:
         row = rollout.seed_window_index
         for data_id, data in enumerate(dataset):
             windowed = _windowed_inference_batch(config, data, column_data_types)
@@ -1097,22 +1126,28 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
                 f"rollout seed_window_index {rollout.seed_window_index} is outside the prepared dataset windows"
             )
         start = int(windowed.model_start_positions[row])
-        sequence = int(windowed.sequence_ids[row])
-        stop = start + config.window_view.context_length
-        valid = int(windowed.metadata["attention_valid_mask"][row].sum())
-        rows = view.read(sequence, stop - valid, stop)
-        if rows["itemPosition"].to_list() != list(range(stop - valid, stop)):
-            raise ValueError("Source observations do not cover the rollout window")
-        origin = {
-            **seed_origin(config, sequence, stop - 1),
+        coordinate = CoordinateSeed(
+            sequenceId=int(windowed.sequence_ids[row]),
+            itemPosition=start + config.window_view.context_length - 1,
+        )
+        window_origin = {
             "data_id": data_id,
             "seed_window_index": rollout.seed_window_index,
-            "sequence_id": sequence,
+            "sequence_id": coordinate.sequenceId,
             "subsequence_id": int(windowed.subsequence_ids[row]),
             "model_start_position": start,
             "window_start_offset": int(windowed.window_start_offsets[row]),
         }
-    seed = forecast_source_seed(config, sequence, rows, action_columns)
+    rows = indexed_history(
+        view,
+        coordinate,
+        config.window_view.context_length,
+        forecast_layout=config.storage_layout,
+    )
+    origin = seed_origin(config, coordinate.sequenceId, coordinate.itemPosition)
+    origin.update(window_origin)
+    seed = forecast_source_seed(config, coordinate.sequenceId, rows, action_columns)
+    layout = trajectory_layout(seed, config.target_columns, rollout.output)
     schema = (
         ExecutionSchema.from_interface(
             inferer.inference_model.interface, config.window_view.context_length
@@ -1140,7 +1175,8 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
                 raise ValueError(
                     f"rollout predictor must produce one scalar for {column!r}"
                 )
-            decoded[column] = float(codec.decode(column, value).reshape(-1)[0])
+            value = _forecast_feedback(config, column, value)
+            decoded[column] = np.asarray(codec.decode(column, value)).item()
         return decoded
 
     # Instantiate only after validating the seed; collect_rollout owns close(),
@@ -1170,9 +1206,7 @@ def infer_numeric_rollout(config, inferer, model_id, dataset, column_data_types)
             "seed_origin": origin,
         },
     )
-    from sequifier.trajectory.sequence_output import publish_inference_rollout
-
-    publish_inference_rollout(trajectory, config)
+    publish_inference_rollout(trajectory, config, layout)
 
 
 def _append_forecast(history: np.ndarray, value: np.ndarray) -> np.ndarray:
@@ -1246,7 +1280,7 @@ def forecast_steps(
 
         next_metadata = metadata_for_step.copy()
         next_values = {
-            col: preds_for_step[col]
+            col: _forecast_feedback(config, col, preds_for_step[col])
             for col in config.input_columns
             if behaviors.get(col, "prediction") == "prediction"
         }
@@ -1288,32 +1322,6 @@ def forecast_steps(
         else None
     )
     return (final_probs, final_preds)
-
-
-@beartype
-def verify_variable_order(data: pl.DataFrame) -> None:
-    """Require sequenceId order and in-sequence subsequenceId order."""
-    is_globally_sorted = data.select(
-        (pl.col("sequenceId").diff().fill_null(0) >= 0).all()
-    ).item()
-    if not is_globally_sorted:
-        raise ValueError(
-            "sequenceId must be in ascending order for autoregressive inference"
-        )
-
-    is_group_sorted = (
-        data.select(
-            (pl.col("subsequenceId").diff().fill_null(0) >= 0)
-            .all()
-            .over("sequenceId")
-            .alias("is_sorted")
-        )
-        .get_column("is_sorted")
-        .all()
-    )
-
-    if not is_group_sorted:
-        raise ValueError("subsequenceId must be sorted within sequenceId groups")
 
 
 def _conditioned_onnx_sessions(path, providers, **options):
@@ -1385,6 +1393,7 @@ class Inferer:
                 if self.target_column_types[name] == "categorical"
             ],
             config.decode_categories,
+            label_types=metadata.categorical_label_types,
         )
         self.device = config.device
         self.sample_from_distribution_columns = config.sample_from_distribution_columns
@@ -1465,6 +1474,14 @@ class Inferer:
             )
             self.target_decoder_ids = self.inference_model.target_decoder_ids
 
+        # A numeric category may share its output column with a reserved token
+        # or a sparse fallback. Choose one dtype before the first batch.
+        for target, labels in self.index_map.items():
+            ids = self.target_decoder_ids.get(target, ())
+            if any(isinstance(labels[i], str) for i in ids):
+                for i, label in labels.items():
+                    labels[i] = str(label)
+
     @beartype
     def invert_normalization(
         self, values: np.ndarray, target_column: str
@@ -1484,15 +1501,12 @@ class Inferer:
         target_column: str,
     ) -> np.ndarray:
         """Remove the input-only BERT mask class and renormalize rows."""
-        if self.training_objective != "bert":
-            return values
-
         decoder_ids = self.target_decoder_ids.get(
             target_column, range(values.shape[-1])
         )
-        if SPECIAL_TOKEN_IDS.mask not in decoder_ids:
+        mask_id = bert_mask_index(self.training_objective, decoder_ids)
+        if mask_id is None:
             return values
-        mask_id = decoder_ids.index(SPECIAL_TOKEN_IDS.mask)
 
         adjusted = np.array(values, copy=True)
         adjusted[..., mask_id] = -np.inf
@@ -1531,8 +1545,8 @@ class Inferer:
             metadata = {**metadata, GROUP_DRAWS: draws}
         outputs = self.adjust_and_infer_generative(x, size, metadata, column_data_types)
         for name, values in outputs.items():
-            if np.any(values == np.inf):
-                raise ValueError(f"Inference resulted in infinite values for {name}")
+            if not np.isfinite(values).all():
+                raise ValueError(f"Inference resulted in non-finite values for {name}")
             if self.target_column_types.get(name) == "categorical":
                 outputs[name] = self._exclude_mask_token(values, target_column=name)
         return outputs
@@ -1715,6 +1729,15 @@ class Inferer:
     def _onnx_inputs(self, session, x, metadata):
         schema = self.execution_schema
         assert schema is not None
+        # A graph accepts masked and fully observed datasets. Exempt fields
+        # (including recorded actions) have no observation mask in storage.
+        metadata = metadata.copy()
+        for item in schema.inputs:
+            if (
+                item.key.startswith("input_observation_mask:")
+                and item.key not in metadata
+            ):
+                metadata[item.key] = np.zeros_like(metadata["attention_valid_mask"])
         schema.validate(
             {key: torch.from_numpy(value) for key, value in x.items()},
             {key: torch.from_numpy(value) for key, value in metadata.items()},
@@ -1790,7 +1813,7 @@ def sample_with_cumsum(probabilities: np.ndarray) -> np.ndarray:
     """Draw one class per prediction, retaining its sample and depth axes."""
     if not np.isfinite(probabilities).all():
         raise ValueError("Sampling probabilities must be finite.")
-    cumulative = probabilities.cumsum(axis=-1)
-    cumulative[..., -1] = 1.0
+    cumulative = probabilities.cumsum(axis=-1, dtype=np.float64)
+    cumulative /= cumulative[..., -1:]
     threshold = np.random.random((*probabilities.shape[:-1], 1))
     return (threshold < cumulative).argmax(axis=-1)

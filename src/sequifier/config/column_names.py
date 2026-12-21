@@ -1,5 +1,6 @@
 """Prediction coordinates and reserved names in column declarations."""
 
+PARAMETER_WRAPPERS = frozenset({"module", "_orig_mod"})
 NEXT_ACTION_OFFSET = 1
 PREDICTION_COORDINATES = (
     "sequenceId",
@@ -9,6 +10,7 @@ PREDICTION_COORDINATES = (
 )
 ACTION_LOG_PROBABILITY = "action_log_probability"
 INCOMING_ACTION_PRESENT = "incomingActionPresent"
+OBSERVATION_MASK = "__observation_mask"
 TRANSITION_COLUMNS = ("reward", "terminated", "truncated")
 ARRIVAL_AUXILIARY_COLUMNS = (*TRANSITION_COLUMNS, "actionMetadata", "__collection")
 _STORAGE_COLUMNS = {
@@ -27,8 +29,19 @@ _STORAGE_COLUMNS = {
 }
 
 
+def validate_parameter_columns(names, field):
+    """Keep authored and inferred features distinct from model wrapper names."""
+    conflicts = sorted(
+        name for name in names if any(part in name for part in PARAMETER_WRAPPERS)
+    )
+    if conflicts:
+        raise ValueError(f"{field} uses reserved parameter name fragments: {conflicts}")
+
+
 def validate_column_names(names, field, *, allowed=(), prefixes=()):
     """Reject storage and output names while allowing explicit recorded-field references."""
+    names = tuple(names)
+    validate_parameter_columns(names, field)
     reserved = set(PREDICTION_COORDINATES) | _STORAGE_COLUMNS | {ACTION_LOG_PROBABILITY}
     conflicts = sorted(
         name
@@ -41,6 +54,8 @@ def validate_column_names(names, field, *, allowed=(), prefixes=()):
                     "depth_valid_mask:",
                     "depth_occupancy:",
                     "target_depth_valid_mask:",
+                    "target_observation_mask:",
+                    "input_observation_mask:",
                 )
             )
         )
@@ -51,13 +66,21 @@ def validate_column_names(names, field, *, allowed=(), prefixes=()):
         raise ValueError(f"{field} uses reserved Sequifier column names: {conflicts}")
 
 
+def validate_action_columns(columns):
+    validate_column_names(columns, "action_columns actions")
+    validate_column_names(columns.values(), "action_columns inputs")
+
+
 def normalize_column_dtypes(types, *, temporal_columns=()):
     """Canonicalize explicit storage dtypes for temporal and static inputs."""
     from sequifier.helpers import canonicalize_polars_dtype_name
 
     normalized = {}
     for name, dtype in (types or {}).items():
-        if name in temporal_columns and dtype.startswith(("Date", "Datetime")):
+        if name in temporal_columns and (
+            dtype in {"Date", "Datetime"}
+            or (dtype.startswith("Datetime(") and dtype.endswith(")"))
+        ):
             normalized[name] = dtype
             continue
         try:

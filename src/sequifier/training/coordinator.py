@@ -160,7 +160,7 @@ def _group_termination(result):
     return "early_stopping" if result["stop_scope"] == "end_plan" else None
 
 
-def _prepare_plan(config, groups, revision, state, completed, stopped):
+def _prepare_plan(config, groups, revision, state, completed, stopped, prior_training):
     manifest = DependencyManifest(config.project_root)
     add_initialization(manifest, config)
     add_backbone_revision(
@@ -182,6 +182,7 @@ def _prepare_plan(config, groups, revision, state, completed, stopped):
             state["dependencies"],
             max(0, committed - group.index + int(recovering)),
             finished=stopped or group.index + len(group.phases) <= committed,
+            prior_training=prior_training,
         )
         manifest.merge(dependencies)
         last_data_phase = max(last_data_phase, last)
@@ -200,14 +201,28 @@ def _prepare_plan(config, groups, revision, state, completed, stopped):
     return manifest, last_data_phase
 
 
-def compile_learning_plan(config, prepared):
+def _native_policy_prefix(envelope):
+    """Preserve the original policy runner across promotion and later retries."""
+    if envelope and envelope["recovery_type"] == "learning":
+        envelope = envelope["recovery"]["native_checkpoint"]
+    if envelope and envelope["recovery_type"] == "policy":
+        plan = envelope["recovery"]["plan"]
+        if plan["phase_offset"] == 0:
+            # A standalone policy run can include several optimizer resets.
+            return len(plan["phases"])
+    return 0
+
+
+def compile_learning_plan(config, prepared, *, envelope=None):
     """Resolve the same phase groups and scheduler budgets for preview and recovery."""
     # Policy groups retain this parent, including resolved supervised budgets.
     config = config.model_copy()
     groups: list[PolicyPhaseGroup | SupervisedPhaseGroup | PendingGroup] = [
         compile_phase_group(config, phases, index, prepared)
         for index, phases in continuation_groups(
-            config.training_plan, group_supervised=True
+            config.training_plan,
+            group_supervised=True,
+            native_prefix=_native_policy_prefix(envelope),
         )
     ]
     config.training_plan = [phase for group in groups for phase in group.phases]
@@ -275,7 +290,7 @@ def validate_learning_resume(config, state, settings, budgets, *, extension=0):
 
 
 def _run_learning_plan(
-    config,
+    request,
     prepared,
     environment,
     *,
@@ -284,10 +299,10 @@ def _run_learning_plan(
 ):
     from sequifier.training.distributed_strategy import on_writer, strategy_for
 
-    strategy = strategy_for(environment, config.run.execution.distribution_settings)
+    strategy = strategy_for(environment, request.run.execution.distribution_settings)
     writer = strategy.rank == 0
-    resume = config.run.recovery.resume or ResumeConfig()
-    checkpoint = checkpoint_path(config)
+    resume = request.run.recovery.resume or ResumeConfig()
+    checkpoint = checkpoint_path(request)
     state = {
         "dependencies": {},
         "deferred_dependencies": {},
@@ -299,13 +314,18 @@ def _run_learning_plan(
     }
     envelope = None
     selected_checkpoint = select_run_checkpoint(
-        checkpoint_path(config, for_read=True), resume
+        checkpoint_path(request, for_read=True), resume
     )
     resuming = selected_checkpoint is not None
     extension = 0
     if selected_checkpoint is not None:
-        envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
-        extension = extension_size(config, envelope)
+        envelope = load_checkpoint_for_plan(selected_checkpoint, request.project_root)
+        extension = extension_size(request, envelope)
+    # Compare completed prefixes only after resolving loader-derived schedules.
+    config, groups, phases, budgets = compile_learning_plan(
+        request, prepared, envelope=envelope
+    )
+    if envelope is not None:
         state = (
             coordinated_prefix(config, envelope)
             if extension and envelope["recovery_type"] != "learning"
@@ -315,7 +335,6 @@ def _run_learning_plan(
             integrations.load_state_dict(state["supervised_integrations"])
     state["run_id"] = strategy.broadcast(state["run_id"])
     active = state["active"]
-    config, groups, phases, budgets = compile_learning_plan(config, prepared)
     resume_settings = learning_resume_settings(config)
     if envelope is not None and envelope["recovery_type"] == "learning":
         validate_learning_resume(
@@ -374,9 +393,16 @@ def _run_learning_plan(
         and commits
         and _group_termination(commits[-1]["result"])
     )
-    manifest, last_data_phase = _prepare_plan(
-        config, groups, revision, state, commits, stopped
+    last_holdout = max(
+        (i for i, p in enumerate(phases) if p.algorithm == "dpo" and p.evaluation),
+        default=-1,
     )
+    prior_training = set() if last_holdout > 0 else None
+    manifest, last_data_phase = _prepare_plan(
+        config, groups, revision, state, commits, stopped, prior_training
+    )
+    if last_holdout < len(config.training_plan):
+        prior_training = None
     if resuming:
         manifest.validate(state["dependencies"], extending=bool(extension))
     from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
@@ -455,6 +481,37 @@ def _run_learning_plan(
 
     workspaces = set()
 
+    def prepare_pending(group, scope, *, finished=False):
+        nonlocal prior_training
+        group, sources, workspace = group.compile(
+            config,
+            completed,
+            artifact_before(group.index),
+            prepared,
+            strategy,
+            identity.run_id,
+            scope,
+            run_scope=run_scope,
+            workspaces=workspaces,
+        )
+        recovering = not finished and state["native_checkpoint"] is not None
+        inputs, _ = group.preflight(
+            state["deferred_dependencies"].get(str(group.index)),
+            len(completed) - group.index + int(recovering),
+            finished=finished,
+            prior_training=prior_training,
+        )
+        inputs.substitute_prepared_inputs(workspace, sources)
+        add_initialization(inputs, group.config, artifact_before(group.index))
+        expected = state["deferred_dependencies"].setdefault(
+            str(group.index), inputs.identity
+        )
+        inputs.validate(expected)
+        inputs.revalidate()
+        if group.index + len(group.phases) > last_holdout:
+            prior_training = None
+        return group, inputs
+
     def run_group(transition):
         with ExitStack() as scope:
             return execute_group(transition.phase, scope)
@@ -473,32 +530,10 @@ def _run_learning_plan(
             if group.phases[0].latest_checkpoints.enabled:
                 on_writer(strategy, save_boundary)
         if isinstance(group, PendingGroup):
-            group, sources, workspace = group.compile(
-                config,
-                completed,
-                artifact_before(group.index),
-                prepared,
-                strategy,
-                identity.run_id,
-                scope,
-                run_scope=run_scope,
-                workspaces=workspaces,
-            )
-            recovering = state["native_checkpoint"] is not None
-            inputs, _ = group.preflight(
-                state["deferred_dependencies"].get(str(group.index)),
-                len(completed) - group.index + int(recovering),
-            )
-            inputs.substitute_prepared_inputs(workspace, sources)
-            add_initialization(inputs, group.config, artifact_before(index))
-            expected = state["deferred_dependencies"].setdefault(
-                str(group.index), inputs.identity
-            )
+            group, inputs = prepare_pending(group, scope)
             group_selection = inputs.selection()
             for kind in GROUPS:
                 selection[kind].update(group_selection.get(kind, {}))
-            inputs.validate(expected)
-            inputs.revalidate()
             validate_training_destinations(
                 group.config,
                 group.checkpoint,
@@ -604,6 +639,17 @@ def _run_learning_plan(
         if report is not None:
             return _learning_result(config, report)
     with ExitStack() as run_scope:
+        # Completed rollout consumers are absent from ordinary preflight. Rebuild
+        # their training coverage only if a remaining DPO holdout needs it.
+        if not stopped and last_holdout >= next_index:
+            for group in groups[:start]:
+                if isinstance(group, PendingGroup) and group.phases[0].algorithm in (
+                    "policy_imitation",
+                    "iql",
+                    "dpo",
+                ):
+                    with ExitStack() as scope:
+                        prepare_pending(group, scope, finished=True)
         completion_reason = run_phases(
             groups,
             run_group,
@@ -663,12 +709,12 @@ def _run_learning_plan(
                 publication_checkpoint,
                 state["backbone_revision"],
                 identity.run_id,
-                completed[-1].result,
+                completed,
                 selections=final_models,
             ),
             resource_accounting=prepared.accounting.snapshot(),
         )
-        publish_run_report(manifest_report, config)
+        publish_run_report(manifest_report, request)
         return manifest_report
 
     manifest_report = on_writer(strategy, publish_final)

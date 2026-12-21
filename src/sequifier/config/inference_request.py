@@ -5,7 +5,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
-from sequifier.config.column_names import normalize_column_dtypes, validate_column_names
+from sequifier.config.column_names import (
+    normalize_column_dtypes,
+    validate_action_columns,
+    validate_column_names,
+)
 from sequifier.config.command_ownership import InferenceRunSettings
 from sequifier.config.image_config import MediaPath
 from sequifier.config.naming import ConfigModel
@@ -44,6 +48,10 @@ class InferenceInput(ConfigModel):
 
     @model_validator(mode="after")
     def select_split(self):
+        if self.mask_column is not None and self.layout != "raw":
+            raise ValueError("input.mask_column requires input.layout: raw")
+        if self.static_data_path is not None and self.layout != "raw":
+            raise ValueError("input.static_data_path requires input.layout: raw")
         if self.read_format == "sequence" and self.layout != "raw":
             raise ValueError("Sequence manifest input requires input.layout: raw")
         if self.split is not None and (
@@ -67,8 +75,7 @@ class PolicyInput(InferenceInput):
 
     @model_validator(mode="after")
     def validate_columns(self):
-        validate_column_names(self.action_columns, "action_columns actions")
-        validate_column_names(self.action_columns.values(), "action_columns inputs")
+        validate_action_columns(self.action_columns)
         validate_column_names([self.desired_return_column], "desired_return_column")
         return self
 
@@ -170,21 +177,6 @@ class PredictionRequest(InferenceRequest):
     assertions: ForecastAssertions = Field(default_factory=ForecastAssertions)
     infer_with_dropout: bool = False
 
-    @model_validator(mode="after")
-    def validate_training_view(self):
-        route = self.input.training_route
-        if (
-            self.artifact.interface is not None
-            and route is not None
-            and route.view is not None
-            and route.dataset is None
-        ):
-            raise ValueError(
-                "Set input.training_route.dataset when selecting both "
-                "artifact.interface and input.training_route.view"
-            )
-        return self
-
 
 class ForecastRequest(PredictionRequest):
     task: Literal["forecast"]
@@ -264,7 +256,7 @@ def normalize_request_inputs(values):
                 }
 
 
-def inference_overrides(values):
+def inference_overrides(values, *, rollout=False):
     """Project CLI conveniences onto the same paths used by YAML and search."""
     overrides = dict(values)
     paths = {
@@ -272,6 +264,9 @@ def inference_overrides(values):
         "model_interface": ("artifact", "interface"),
         "data_path": ("input", "path"),
         "input_layout": ("input", "layout"),
+        "output_path": ("rollout", "output", "manifest_path")
+        if rollout
+        else ("output", "path"),
         "dataset": ("input", "training_route", "dataset"),
         "view": ("input", "training_route", "view"),
         "input_columns": ("assertions", "input_columns"),

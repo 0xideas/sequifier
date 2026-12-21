@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from torch import Tensor
 
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.categorical import inverse_id_map
 from sequifier.io.tensors import gather_tensor
 from sequifier.logging_paths import model_log_directory
 from sequifier.objectives import (
@@ -21,7 +22,6 @@ from sequifier.objectives import (
     OBJECTIVE_NAME_MESSAGE,
     get_objective_class,
 )
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
 _LOGGER_CONFIGURATION: tuple[int, str, str, int, str | None, bool] | None = None
@@ -146,6 +146,14 @@ def is_float_dtype_name(dtype_name: str) -> bool:
 def is_integer_dtype_name(dtype_name: str) -> bool:
     canonical = canonicalize_polars_dtype_name(dtype_name)
     return canonical.startswith("Int") or canonical.startswith("UInt")
+
+
+def validate_categorical_dtype(name: str, dtype: str | None, last_id: int) -> None:
+    if dtype not in INTEGER_TYPE_INFO or last_id > INTEGER_TYPE_INFO[dtype].max:
+        raise ValueError(
+            f"{name} requires an integer output dtype that can hold ID {last_id}, "
+            f"got {dtype}"
+        )
 
 
 @beartype
@@ -602,9 +610,7 @@ def try_catch_excess_keys(
     config_path: str, PydanticClass: Any, config_values: dict[Any, Any]
 ):
     try:
-        return PydanticClass(
-            **{k: v for k, v in config_values.items() if k != "skip_metadata"}
-        )
+        return PydanticClass(**config_values)
     except ValidationError as e:
         # Filter the errors to find only the "extra fields"
         extra_fields = [
@@ -619,27 +625,33 @@ def try_catch_excess_keys(
         raise e
 
 
+class _CategoryLabels(dict[int, str | int | float]):
+    """Sparse vocabularies can predict IDs without a fitted label."""
+
+    def __missing__(self, token: int) -> str:
+        return "other"
+
+
 @beartype
 def construct_index_maps(
     id_maps: Optional[dict[str, dict[Union[str, int], int]]],
     target_columns_index_map: list[str],
     decode_categories: Optional[bool],
-) -> dict[str, dict[int, Union[str, int]]]:
+    *,
+    label_types: dict[str, str] | None = None,
+) -> dict[str, dict[int, str | int | float]]:
     """Build index-to-ID maps, including reserved token labels."""
-    index_map = {}
-    if decode_categories is not None and decode_categories:
-        if id_maps is None:
-            raise ValueError("id_maps cannot be None when decode_categories is True")
-        for target_column in target_columns_index_map:
-            map_ = {v: k for k, v in id_maps[target_column].items()}
-            val = next(iter(map_.values()))
-            if not isinstance(val, (str, int)):
-                raise TypeError(
-                    f"Expected string or integer ID in map, got {type(val)}"
-                )
-            map_.update(SPECIAL_TOKEN_IDS.labels_by_id)
-            index_map[target_column] = map_
-    return index_map
+    if not decode_categories:
+        return {}
+    if id_maps is None:
+        raise ValueError("id_maps cannot be None when decode_categories is True")
+    label_types = label_types or {}
+    return {
+        name: _CategoryLabels(
+            inverse_id_map(id_maps[name], label_types.get(name), column=name)
+        )
+        for name in target_columns_index_map
+    }
 
 
 @beartype

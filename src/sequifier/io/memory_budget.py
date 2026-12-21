@@ -12,6 +12,7 @@ import json
 import math
 import sys
 import zipfile
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +22,11 @@ import torch
 from loguru import logger
 
 from sequifier.config.metadata import validate_persisted_metadata_versions
-from sequifier.helpers import PANDAS_TO_TORCH_TYPES, normalize_path
+from sequifier.helpers import (
+    PANDAS_TO_TORCH_TYPES,
+    configured_window_stride,
+    normalize_path,
+)
 from sequifier.io.images import ImageStore
 
 if TYPE_CHECKING:
@@ -163,6 +168,15 @@ class LoaderMemoryEstimate:
         return self.resident + self.working
 
 
+def _sample_index_bytes(config, width: int, max_target_offset: int) -> int:
+    """Reserve one stored index plus ordering and shuffle space for all its views."""
+    stride = configured_window_stride(config)
+    span = width - max_target_offset - config.window_view.context_length
+    views = 1 + max(0, span) // stride if stride else 1
+    # Include the expanded curriculum and Python tie groups as well as tensor indices.
+    return 64 + 160 * views
+
+
 def _estimate_loader(
     path: str, config: SelectedDatasetPartConfig, eager: bool, batch_bytes: int
 ) -> LoaderMemoryEstimate:
@@ -187,20 +201,8 @@ def _estimate_loader(
     stored_row += width * sum(
         layout.max_depth_length for _, layout in config.depth_layouts.items()
     )
-    stride = config.window_stride
-    views = (
-        1
-        if stride is None
-        else max(
-            1,
-            (
-                width
-                - config.storage_layout.max_target_offset
-                - config.window_view.context_length
-            )
-            // stride
-            + 1,
-        )
+    index_bytes = _sample_index_bytes(
+        config, width, config.storage_layout.max_target_offset
     )
     string_width = (
         max((len(name.encode("utf-8")) for name in config.column_data_types), default=0)
@@ -215,10 +217,7 @@ def _estimate_loader(
                 if rows is not None
                 else math.ceil(decoded / max(1, stored_row))
             )
-        # Window indices, curriculum order/tie groups and epoch shuffles include
-        # Python lists as well as tensor indices. Reserve their expanded size.
-        indices = samples * (64 + 160 * views)
-        resident = samples * stored_row + indices
+        resident = samples * (stored_row + index_bytes)
         residents.append(resident)
         decode_peak = max(decode_peak, 3 * decoded + 2 * resident)
     static = 0
@@ -247,16 +246,21 @@ def _estimate_loader(
 class DataLoadingBudget:
     limit: int
     estimates: dict[str, LoaderMemoryEstimate]
+    accumulation_bytes: int = 0
+
+    @property
+    def required(self) -> int:
+        return self.accumulation_bytes + sum(e.total for e in self.estimates.values())
 
     def check(self) -> None:
-        required = sum(estimate.total for estimate in self.estimates.values())
-        if required > self.limit:
+        if self.required > self.limit:
             raise MemoryError(
                 "Prepared-data loading exceeds run.execution.supervised.data_loading.max_ram_gb: "
-                f"planned {required / 1e9:.3f} GB, budget {self.limit / 1e9:.3f} GB "
+                f"planned {self.required / 1e9:.3f} GB, budget {self.limit / 1e9:.3f} GB "
                 "per training rank including loader workers. Use lazy folders "
                 "(load_full_data_to_ram: false), smaller shards/batches, fewer "
-                "workers, or increase max_ram_gb. Model/optimizer memory is additional."
+                "workers or accumulation batches, or increase max_ram_gb. "
+                "Model/optimizer memory is additional."
             )
 
     def validate_dataset(self, key: str, dataset: Any, workers: int) -> None:
@@ -288,6 +292,9 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
         sum(_column_bytes(config, column) for column in columns)
         + sum(layout.max_depth_length for _, layout in config.depth_layouts.items())
     )
+    metadata = config.part.metadata
+    if metadata.raw_mask_column:
+        row_bytes += width
     workers = config.data_loading.num_workers
     resident = (workers + 1) * (resident_bytes(index) + index.chunk_count * 960)
     if config.static_features_path and config.static_columns:
@@ -299,11 +306,13 @@ def _estimate_indexed(path, config: SelectedDatasetPartConfig, batch_bytes: int)
                 64,
             )[0]
         )
-    chunk = 4 * min(rows, WINDOW_CHUNK_SIZE) * (row_bytes + 256) + 8_000_000
-    chunk += min(rows, WINDOW_CHUNK_SIZE) * (64 + 8 * len(index.curriculum))
-    cache = (
-        0 if config.part.metadata.indexed_inline_media else _frame_cache_bytes(config)
+    chunk_rows = min(rows, WINDOW_CHUNK_SIZE)
+    chunk = 4 * chunk_rows * (row_bytes + 256) + 8_000_000
+    chunk += chunk_rows * (
+        _sample_index_bytes(config, width, layout.max_target_offset)
+        + 8 * len(index.curriculum)
     )
+    cache = 0 if metadata.indexed_inline_media else _frame_cache_bytes(config)
     return LoaderMemoryEstimate(
         resident,
         max(1, workers) * (chunk + cache) + 2 * (4 * workers + 1) * batch_bytes,
@@ -315,52 +324,55 @@ def plan_data_loading(config: Any) -> DataLoadingBudget:
     """Budget every cached source and the largest phase working requirements."""
     from sequifier.config.train_config import dataset_part_view
     from sequifier.evaluation.compatibility import evaluation_batch_size
+    from sequifier.training.loss_plan import PREPARED_MASK_OBJECTIVES, Readouts
 
     settings = config.run.execution.supervised_settings.data_loading
     if not math.isfinite(settings.max_ram_gb) or settings.max_ram_gb <= 0:
         raise ValueError("max_ram_gb must be finite and positive")
     budget = DataLoadingBudget(int(Decimal(str(settings.max_ram_gb)) * 10**9), {})
-    phases = config.training_plan
-    batch = max(
-        [phase.batch_size for phase in phases]
-        + [evaluation_batch_size(phase) for phase in phases],
-        default=1,
-    )
-    strides = [
-        phase.learning.window_stride
-        for phase in phases
-        if phase.learning.window_stride is not None
-    ]
-    stride = min(strides) if strides else None
-    target_lengths = {}
-    for phase in phases:
-        length = (
-            phase.learning.generation_steps or config.execution.options.context_length
-        )
-        for part_role in phase.part_roles():
-            target_lengths[part_role] = max(target_lengths.get(part_role, 0), length)
-    for (name, part_name, split), target_length in target_lengths.items():
-        part = config.dataset_training[name].parts[part_name]
+    by_loader = defaultdict(list)
+    for phase in config.training_plan:
+        for name, part_name, split in phase.part_roles():
+            size = (
+                phase.batch_size
+                if split == "training"
+                else evaluation_batch_size(phase)
+            )
+            by_loader[name, part_name, split].append((phase, size))
+
+    for (name, part_name, split), schedule in by_loader.items():
+        dataset = config.dataset_training[name]
+        part = dataset.parts[part_name]
         path = part.split_paths[split]
-        selected = dataset_part_view(
+        strides = (phase.learning.window_stride for phase, _ in schedule)
+        view = dataset_part_view(
             config,
             name,
             part_name,
-            batch_size=batch,
-            window_stride=stride,
+            batch_size=max(size for _, size in schedule),
+            window_stride=min((s for s in strides if s is not None), default=None),
         )
-        normalized = normalize_path(path, config.project_root)
-        splits = [
-            normalize_path(item, config.project_root)
-            for item in part.metadata.split_paths
-        ]
-        layout = (
-            part.metadata.layout_for_split(splits.index(normalized))
-            if normalized in splits
-            else selected.storage_layout
+        mixed = (
+            split == "training"
+            and Readouts.for_parts(view.interface, dataset.parts).mixed
         )
-        view = replace(selected, storage_layout=layout)
-        batch_bytes = _batch_bytes(view, target_length)
+        batch_bytes = 0
+        for phase, size in schedule:
+            length = (
+                phase.learning.generation_steps
+                or config.execution.options.context_length
+            )
+            payload = _batch_bytes(replace(view, batch_size=size), length)
+            batch_bytes = max(batch_bytes, payload)
+            if mixed and phase.accumulation_batches > 1:
+                # The loader already covers one consumer batch. Only one group
+                # is buffered per rank, even when it spans several loaders.
+                extra = (phase.accumulation_batches - 1) * payload
+                objective = phase.learning.objective_name(view.window_view.objective)
+                if view.device == "cpu" and objective in PREPARED_MASK_OBJECTIVES:
+                    # The group retains raw inputs alongside prepared batches.
+                    extra *= 2
+                budget.accumulation_bytes = max(budget.accumulation_bytes, extra)
         eager = part.storage_form == "file" or settings.load_full_data_to_ram
         budget.estimates[f"{name}.{part_name}.{split}"] = (
             _estimate_indexed(path, view, batch_bytes)
@@ -370,7 +382,7 @@ def plan_data_loading(config: Any) -> DataLoadingBudget:
     budget.check()
     logger.info(
         "Prepared-data RAM plan: {:.3f} GB / {:.3f} GB per rank (including workers)",
-        sum(item.total for item in budget.estimates.values()) / 1e9,
+        budget.required / 1e9,
         budget.limit / 1e9,
     )
     return budget

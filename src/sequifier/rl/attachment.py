@@ -1,9 +1,46 @@
 """Attach a policy task to a resolved model without rebuilding its interface."""
 
-from sequifier.config.policy_config import PolicyBinding, ResolvedPolicyBinding
+from sequifier.config.policy_config import (
+    PolicyBinding,
+    ResolvedPolicyBinding,
+    is_reserved_action_label,
+)
 from sequifier.config.policy_inputs import observation_columns
 from sequifier.io.categorical import inverse_id_map
 from sequifier.model.execution_schema import ExecutionSchema
+from sequifier.special_tokens import SPECIAL_TOKEN_ID_VALUES
+
+
+def _action_labels(interface, name):
+    support = [
+        token
+        for token in interface.target_decoder_ids[name]
+        if token not in SPECIAL_TOKEN_ID_VALUES
+    ]
+    mapping = interface.id_maps.get(name)
+    if mapping is None:
+        return support
+    labels = inverse_id_map(
+        mapping, interface.categorical_label_types.get(name), column=name
+    )
+    return [
+        labels[token]
+        for token in support
+        if token in labels and not is_reserved_action_label(labels[token])
+    ]
+
+
+def resolve_action_ids(interface, name, field):
+    """Resolve physical labels through the fitted codec, or raw IDs without a codec."""
+    ids = field.fitted_action_ids(name, interface)
+    if ids is None:
+        ids = list(field.values)
+        if SPECIAL_TOKEN_ID_VALUES.intersection(ids):
+            raise ValueError(f"{name}: reserved tokens cannot be policy actions")
+    support = set(interface.target_decoder_ids[name])
+    if not ids or any(not isinstance(i, int) or i not in support for i in ids):
+        raise ValueError(f"{name}: action is absent from decoder support")
+    return ids
 
 
 def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBinding:
@@ -30,6 +67,12 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
     for name, field in actions.items():
         if name not in interface.target_columns:
             raise ValueError(f"{name}: policy action is not a model target")
+        if name in interface.static_target_columns:
+            raise ValueError(f"{name}: static_readout targets cannot be policy actions")
+        if name in interface.prediction_links:
+            raise ValueError(
+                f"{name}: a real policy action requires a prediction in target units"
+            )
         if field.scale == "model" and name not in interface.prediction_distributions:
             raise ValueError(
                 f"{name}: scale: model requires a model prediction_distributions entry"
@@ -37,23 +80,17 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         if field.type != interface.target_column_types[name]:
             raise ValueError(f"{name}: action type differs from the model")
         if field.type == "categorical" and not field.values:
-            inverse = inverse_id_map(
-                interface.id_maps.get(name, {}),
-                interface.categorical_label_types.get(name),
-                storage.cardinality_config.get(name, {}).get("hashing"),
-            )
-            decoder_ids = interface.target_decoder_ids[name]
-            labels = [inverse[i] for i in decoder_ids if i in inverse]
-            # A partial string codec has no domain label for its unused slots.
-            # Numeric codecs can also execute a decoder ID as an integer action.
-            if not any(isinstance(label, str) for label in labels):
-                labels = [inverse.get(i, i) for i in decoder_ids]
+            labels = _action_labels(interface, name)
+            if not labels:
+                raise ValueError(f"{name}: no action labels are in decoder support")
             actions[name] = type(field).model_validate(
                 {
                     **field.model_dump(),
                     "values": labels,
                 }
             )
+        if field.type == "categorical":
+            resolve_action_ids(interface, name, actions[name])
     static = [
         item.key
         for item in schema.inputs
@@ -79,9 +116,15 @@ def bind_policy(execution, interface_name, binding=None) -> ResolvedPolicyBindin
         context_length=execution.options.context_length,
         interface_name=interface_name,
     )
-    for column in binding.previous_action_inputs:
+    for column, action in binding.previous_action_inputs.items():
         if column not in temporal:
             raise ValueError(f"{column}: previous action binding is not a model input")
+        if (column in interface.categorical_columns) != (
+            actions[action].type == "categorical"
+        ):
+            raise ValueError(f"{column}: feedback type differs from action {action!r}")
+        if column != action:
+            actions[action].fitted_action_ids(column, interface)
     resolved = ResolvedPolicyBinding.model_validate(values)
     interface.policy = resolved.task_binding
     return resolved

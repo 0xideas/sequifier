@@ -10,18 +10,21 @@ import time
 import warnings
 from collections import deque
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import count, groupby
 from pathlib import Path
 from typing import Any, Union
 
+import numpy as np
 import optuna
 import torch._dynamo
 import yaml
 from loguru import logger
 from optuna.trial import TrialState
 
+from sequifier.config.composition import load_composed_yaml_config
 from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
@@ -41,12 +44,16 @@ from sequifier.planning.ownership import (  # noqa: E402
     output_directory,
     published,
 )
-from sequifier.training.metrics import validate_metrics_csv_header  # noqa: E402
+from sequifier.training.metrics import (  # noqa: E402
+    SOURCE_EVALUATION_PREFIX,
+    validate_metrics_csv_header,
+)
 
 _search_config: ContextVar[str | None] = ContextVar("search_config", default=None)
 
 _DUPLICATE_OF_USER_ATTR = "sequifier_duplicate_of"
 _MAX_CONSECUTIVE_DUPLICATE_PROPOSALS = 1000
+_TRAINED_STATES = (TrialState.COMPLETE, TrialState.PRUNED)
 
 
 @dataclass(frozen=True)
@@ -142,6 +149,9 @@ class TrialEvaluations:
                     continue
                 if row["phase"] != self.phase.name:
                     continue
+                # Only the pooled policy observation participates in model selection.
+                if row["evaluation_kind"].startswith(SOURCE_EVALUATION_PREFIX):
+                    continue
                 if self.supervised and (
                     row["dataset"] != self.monitor.dataset
                     or row["part"] != self.monitor.part
@@ -178,10 +188,13 @@ class TrialEvaluations:
 
 
 @beartype
-def create_sampler(config: Any) -> optuna.samplers.BaseSampler:
+def create_sampler(config: Any, *, proposal: int = 0) -> optuna.samplers.BaseSampler:
     strategy = config.method
     sampler_seed = config.sampler_seed
     if strategy == "random":
+        if sampler_seed is not None:
+            stream = np.random.SeedSequence([sampler_seed, proposal])
+            sampler_seed = stream.generate_state(1).item()
         return optuna.samplers.RandomSampler(seed=sampler_seed)
     if strategy == "grid":
         try:
@@ -203,6 +216,24 @@ def set_pdeathsig():
     if sys.platform.startswith("linux"):
         libc = ctypes.CDLL("libc.so.6")
         libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG = 1
+
+
+def _trial_inference_command(config_path: Path, model_path: Path) -> list[str]:
+    """Keep default model-scoped paths and isolate explicit destinations per trial."""
+    command = [
+        "sequifier",
+        "infer",
+        str(config_path),
+        f"--model-paths={model_path.absolute()}",
+    ]
+    values = load_composed_yaml_config(str(config_path))
+    rollout = values.get("rollout")
+    output = (rollout if rollout is not None else values).get("output") or {}
+    if path := output.get("manifest_path" if rollout is not None else "path"):
+        base = Path(path)
+        destination = base.with_name(f"{base.stem}-{model_path.stem}{base.suffix}")
+        command.append(f"--output-path={destination}")
+    return command
 
 
 @beartype
@@ -355,25 +386,11 @@ def objective(
         if selected_metric is None or not math.isfinite(selected_metric):
             raise ValueError("Search requires a finite final phase selection metric")
     model_path = Path(config.run.project_root) / report["model_path"]
-    evaluation_id = os.path.splitext(os.path.basename(model_path))[0]
+    evaluation_id = model_path.stem
 
-    if config.evaluation_inference_config_path:
-        inference_model_path = os.path.relpath(model_path, config.run.project_root)
-        evaluation_inference_config_path = config.evaluation_inference_config_path
-        if not os.path.isabs(evaluation_inference_config_path) and not os.path.exists(
-            evaluation_inference_config_path
-        ):
-            evaluation_inference_config_path = os.path.join(
-                config.run.project_root,
-                evaluation_inference_config_path,
-            )
+    if inference_path := config.evaluation_inference_path:
         subprocess.run(
-            [
-                "sequifier",
-                "infer",
-                evaluation_inference_config_path,
-                f"--model-paths={inference_model_path}",
-            ],
+            _trial_inference_command(inference_path, model_path),
             check=True,
             env={**os.environ, SEARCH_CONFIG_ENV: search} if search else None,
         )
@@ -400,33 +417,35 @@ def objective(
                 f"Evaluation JSON not found at expected path: {eval_json_path}"
             )
 
-        with open(eval_json_path, "r") as f:
-            eval_results = json.load(f)
-            eval_results_keys = set(eval_results)
-            evaluation_metrics = set(config.evaluation_metrics)
-            missing_metrics = evaluation_metrics.difference(eval_results_keys)
-            excess_metrics = eval_results_keys.difference(evaluation_metrics)
-            if missing_metrics:
-                raise InputError(
-                    f"Missing evaluation metrics in {eval_json_path}: {brief(sorted(missing_metrics))}. "
-                    f"Available ({len(eval_results)}): {brief(eval_results) or 'none'}"
-                )
-            if len(excess_metrics):
-                warnings.warn(
-                    f"Some metrics output by the script are not used in hyperparameter optimization: {brief(sorted(excess_metrics))}"
-                )
-
-        metrics = []
-        for metric in config.evaluation_metrics:
-            value = eval_results[metric]
-            metrics.append(float("nan") if value is None else float(value))
-
-        if len(metrics) == 1:
-            return metrics[0]
-        else:
-            return tuple(metrics)
+        return _read_evaluation_metrics(eval_json_path, config.evaluation_metrics)
 
     return selected_metric
+
+
+def _read_evaluation_metrics(path: Path, names: list[str]) -> float | tuple[float, ...]:
+    with path.open() as file:
+        results = json.load(file)
+    if missing := set(names) - results.keys():
+        raise InputError(
+            f"Missing evaluation metrics in {path}: {brief(sorted(missing))}. "
+            f"Available ({len(results)}): {brief(results) or 'none'}"
+        )
+    if extra := results.keys() - set(names):
+        warnings.warn(
+            "Some metrics output by the script are not used in hyperparameter "
+            f"optimization: {brief(sorted(extra))}"
+        )
+
+    scores = []
+    for name in names:
+        value = results[name]
+        score = float(value) if value is not None else math.nan
+        if not math.isfinite(score):
+            raise InputError(
+                f"Evaluation metric {name!r} in {path} must be finite, got {value!r}"
+            )
+        scores.append(score)
+    return scores[0] if len(scores) == 1 else tuple(scores)
 
 
 @beartype
@@ -444,8 +463,7 @@ def _parameter_signature(params: dict[str, Any]) -> str:
 def _trained_parameter_signatures(study: optuna.Study) -> dict[str, int]:
     """Map trained parameter sets to the first trial that used each set."""
     signatures: dict[str, int] = {}
-    trained_states = (TrialState.COMPLETE, TrialState.PRUNED)
-    for trial in study.get_trials(deepcopy=False, states=trained_states):
+    for trial in study.get_trials(deepcopy=False, states=_TRAINED_STATES):
         signatures.setdefault(_parameter_signature(trial.params), trial.number)
     return signatures
 
@@ -462,9 +480,67 @@ def _trial_counts(study: optuna.Study) -> tuple[int, int]:
             continue
         # A failed or interrupted evaluation can leave a published model and YAML.
         next_run += 1
-        if trial.state in (TrialState.COMPLETE, TrialState.PRUNED):
+        if trial.state in _TRAINED_STATES:
             trained += 1
     return trained, next_run
+
+
+class _ResumedGridSampler(optuna.samplers.BaseSampler):
+    """Let Optuna explore only the grid points still missing a result."""
+
+    def __init__(self, study):
+        # BruteForceSampler considers failed attempts visited and can stop
+        # early on interrupted ones. Keep those attempts in the real study
+        # for run numbering, pruning and artifact history.
+        self.visited = optuna.create_study(
+            directions=study.directions, sampler=study.sampler
+        )
+        self.visited.add_trials(
+            study.get_trials(deepcopy=False, states=_TRAINED_STATES)
+        )
+        # BruteForceSampler looks up and excludes the active trial by number.
+        # Reserve one running slot for sequential proposals in this filtered
+        # study. Finished results are appended separately by record_result.
+        self.active_number = self.visited.ask().number
+
+    def infer_relative_search_space(self, study, trial):
+        return {}
+
+    def sample_relative(self, study, trial, search_space):
+        return {}
+
+    def sample_independent(self, study, trial, param_name, param_distribution):
+        proposal = copy(trial)
+        proposal.number = self.active_number
+        return self.visited.sampler.sample_independent(
+            self.visited, proposal, param_name, param_distribution
+        )
+
+    def record_result(self, study, trial):
+        if trial.state in _TRAINED_STATES:
+            self.visited.add_trial(trial)
+
+
+@beartype
+def _optimize_grid(study: optuna.Study, config: Any) -> None:
+    grid_size = config.trials if config.trials is not None else config.grid_size()
+    visited = len(_trained_parameter_signatures(study))
+    if visited >= grid_size:
+        return
+
+    _, run_index = _trial_counts(study)
+    run_indices = count(run_index)
+    callbacks = []
+    if run_index > visited:
+        resumed = _ResumedGridSampler(study)
+        study.sampler = resumed
+        callbacks.append(resumed.record_result)
+
+    @beartype
+    def grid_objective(trial: optuna.Trial):
+        return objective(trial, next(run_indices), config)
+
+    study.optimize(grid_objective, n_trials=grid_size - visited, callbacks=callbacks)
 
 
 @beartype
@@ -483,7 +559,14 @@ def _optimize_distinct_trials(study: optuna.Study, config: Any, trials: int) -> 
         )
         return
 
+    # Each seeded random proposal has its own stream. Failed attempts and
+    # duplicates must advance it too, even when they consume no run number.
+    seeded_random = config.method == "random" and config.sampler_seed is not None
+    proposal = len(study.get_trials(deepcopy=False)) if seeded_random else 0
     while accepted_trials < trials:
+        if seeded_random:
+            study.sampler = create_sampler(config, proposal=proposal)
+            proposal += 1
         trial = study.ask()
         try:
             run_config = config.sample_trial(trial, run_index)
@@ -597,24 +680,12 @@ def _run_study(config, storage_path):
 
     _bind_study_objective(study, config.objective_identity)
 
-    trials = config.trials
-    if trials is None and config.method != "grid":
-        raise ValueError("trials must be specified for hyperparameter search.")
-
     if config.method == "grid":
-        accepted_trials, run_index = _trial_counts(study)
-        remaining_trials = None if trials is None else max(0, trials - accepted_trials)
-        run_indices = count(run_index)
-
-        @beartype
-        def grid_objective(trial: optuna.Trial):
-            return objective(trial, next(run_indices), config)
-
-        if remaining_trials is None or remaining_trials > 0:
-            study.optimize(grid_objective, n_trials=remaining_trials)
+        _optimize_grid(study, config)
     else:
-        assert trials is not None
-        _optimize_distinct_trials(study, config, trials)
+        if config.trials is None:
+            raise ValueError("trials must be specified for hyperparameter search.")
+        _optimize_distinct_trials(study, config, config.trials)
 
     if not study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,)):
         logger.info("Study finished without a completed trial.")

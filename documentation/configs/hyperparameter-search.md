@@ -11,11 +11,37 @@ monitor value and optimization direction by default. See
 sequifier hyperparameter-search configs/hyperparameter-search.yaml
 ```
 
-## Minimal search configuration
+## First search with the generated project
+
+After `sequifier preprocess` in the [CPU quickstart](../workflows.md), save the following as
+`configs/hyperparameter-search.yaml`. The scaffold supplies the base
+`configs/train.yaml`. This search runs one trial for one epoch.
+
+```yaml
+base_config_path: train.yaml
+run: {study_name: pilot}
+method: random
+trials: 1
+parameters:
+  phases:
+    fit:
+      budget: {epochs: 1}
+      batch_size: {$choices: [16, 32]}
+```
+
+Run `sequifier hyperparameter-search`. The single validation source in `fit`
+provides the loss to minimize. With multiple evaluation sources, set an explicit
+monitor. Increase `trials` to 2 to try both batch sizes. The budget counts
+completed or pruned trials across invocations.
+
+## Larger search spaces
 
 Every search starts from a canonical training config named by
 `base_config_path`. The `parameters` tree describes fixed replacements and
-search spaces using the same paths as the training schema.
+search spaces using the same paths as the training schema. The following
+example needs prepared windows wide enough for a context of 128 plus the
+target offset, and a backbone with matching capacity. The scaffold's
+49-item windows are too short.
 
 ```yaml
 base_config_path: train.yaml
@@ -71,9 +97,11 @@ canonical `SequifierConfig` before training begins, so unknown paths, invalid
 references, incompatible component types, and cross-field violations fail with
 their canonical validation paths.
 
-`model_name` and `project_root` cannot appear in `parameters`. Generated model
-names use `[study_name]-run-[index]`, and `run.project_root` is controlled by the
-search run field.
+Search owns `run.model_name`, `run.study_name`, `run.project_root` and
+`run.outputs.model_path`. Setting any of these in `parameters` is an error,
+including inside a replacement or variant. Generated model names use
+`[study_name]-run-[index]`. A model output path in the base training config
+is ignored so each trial publishes under its own name.
 
 ## Policy and mixed plans
 
@@ -109,21 +137,39 @@ parameters:
 
 Intermediate values come from the final phase. Policy trials report at phase-local
 iteration numbers, so changing the length of an earlier phase does not shift the
-pruner’s comparison points. Unavailable evaluations, such as a return with no
+pruner’s comparison points. For offline policy phases with multiple evaluation
+sources, pruning uses the same pooled metric as model selection. Individual
+source metrics remain available in the full validation table.
+Unavailable evaluations, such as a return with no
 completed episodes, supply no intermediate value. The default objective requires
 a finite selected metric in the run manifest’s final phase summary. The phase’s `best` or `last`
 handoff determines which actor and score are selected.
 
-All trials using the default objective must select the same metric and evaluation
-source. Online trials use the same evaluation seeds, step and time limits, and
+All trials using the default objective must use the same final algorithm,
+monitor, evaluation source and model selection settings. Search also compares
+the settings that define the score after applying each trial's overrides.
+
+- Supervised scoring fixes the monitored dataset's loss criteria, target and
+  class weights, learning objective, window stride, generation steps, prediction
+  view and target offset. Earlier phases and training-only datasets may use
+  different losses.
+- Dataset-based scores keep the same target columns, prediction length,
+  target encoding and declared normalization. Model width, depth and context
+  length remain searchable.
+- Policy scoring fixes the policy binding. Imitation learning also fixes the
+  loss and evaluation lookback. DPO fixes `beta`, the reference configuration
+  and the episode sources behind both branches of evaluation pairs. For a
+  generated partition, this includes every manifest used to form the split.
+
+Online trials use the same evaluation seeds, step and time limits, and
 action selection. A GRPO score monitor also fixes the reward scale. Generated
 evaluation partitions require the same numeric run seed across trials because
 that seed determines the held-out episodes or preference pairs.
+
 Search drivers for the same study run serially and share its total trial budget.
-Resuming a study checks its recorded objective identity. Use a new study
-name for a different objective or for an older study whose trials predate this
-record. Policy trials have ten minutes to checkpoint after a pruning request
-before the search terminates the worker.
+Resuming a study requires the same objective and scoring settings. Use a new
+study name to change them. Policy trials have ten minutes to checkpoint after
+a pruning request before the search terminates the worker.
 
 Collection output manifests and their part directories are scoped to each trial.
 Later phases can consume those outputs through the base plan’s `type: rollout`
@@ -147,6 +193,12 @@ have these forms:
 Bare lists, unprefixed operators, and bare numeric distribution mappings are
 rejected. `$` is reserved for search operators; their meaning does not depend on
 the base value's type.
+
+Each sampled field must have at least two possible values. Use a scalar or
+`$fixed` for constants. Search checks each choice and each range endpoint
+against the other fields' baseline values. It rejects alternatives that produce
+identical trial configs, including variants masked by sibling overrides, and
+parameters in phases that the plan never selects.
 
 Integer ranges default to `step: 1`. Grid search requires a `step` for float
 ranges because an unstepped float interval is infinite. Logarithmic integer
@@ -218,7 +270,7 @@ parameters:
 | `run.study_name` | `str` | Yes | - | Study name and generated-run prefix. |
 | `method` | `bayesian`, `random`, or `grid` | No | `bayesian` | Optuna TPE, random, or exhaustive finite-grid sampling. |
 | `trials` | `int` | Except grid | - | Target total number of completed or pruned runs in the persisted study. |
-| `sampler_seed` | `int` or `null` | No | `null` | Sampler seed. Training seeds belong in canonical `parameters`. |
+| `sampler_seed` | `int`, `random` or `null` | No | `null` | Sampler seed. Training uses the base run seed unless overridden in `parameters.run.reproducibility.seed`. |
 | `prune_trials` | `bool` | No | `true` | Enables cooperative pruning. Distributed pruning remains experimental. |
 | `pruning_warmup_epochs` | `int` or `null` | No | `null` | Completed epochs before pruning a supervised or imitation learning objective phase. |
 | `pruning_warmup_batches` | `int` or `null` | No | `null` | Global training steps before pruning a supervised objective phase. |
@@ -228,12 +280,19 @@ parameters:
 | `evaluation_script_path` | `str` or `null` | With metrics | `null` | Script invoked with the selected model's evaluation ID. |
 | `evaluation_inference_config_path` | `str` or `null` | No | `null` | Inference config run before the custom evaluation script. |
 
-For grid search, omitting `trials` runs the complete finite grid. If it is
-provided, it must exactly equal the grid size. For Bayesian and random search,
-`trials` is a target total across invocations of the persisted study. If an
-identical completed or pruned parameter set is proposed again, it is recorded
-as a failed duplicate and does not consume a generated run number or count
-toward the target.
+For grid search, omitting `trials` runs the complete finite grid. If provided,
+it must exactly equal the grid size. Rerunning the same study skips combinations
+that already completed or were pruned. Failed or interrupted combinations remain
+eligible. Once every combination has a result, rerunning starts no new trials.
+
+For Bayesian and random search, `trials` is a target total across invocations
+of the persisted study. If the sampler proposes a completed or pruned parameter
+set again, Sequifier records a failed duplicate. It does not consume a generated
+run number or count toward the target.
+
+With `method: random` and a fixed `sampler_seed`, each proposal has a
+deterministic random stream. Resuming the study continues at the next
+proposal, including failed attempts and duplicates in the count.
 
 If evaluation fails after training, rerun the search with the same study name.
 The failed attempt keeps its run number, model, and generated config. The next
@@ -244,7 +303,10 @@ attempt gets a new number, and the failed attempt does not count toward `trials`
 A custom evaluation script scores the published model with the metrics and
 directions you specify. Multi-objective studies record a Pareto front.
 Intermediate pruning uses the training monitor for a single objective with
-a matching direction.
+a matching direction. When that monitor drives pruning, its scoring settings
+must also stay fixed, including the numeric run seed for generated evaluation
+partitions. To tune a training loss that would change the monitored
+score, use a consistent external metric and set `prune_trials: false`.
 
 ```yaml
 evaluation_metrics:
@@ -257,12 +319,20 @@ evaluation_inference_config_path: configs/infer-validation.yaml
 evaluation_script_path: scripts/evaluate.py
 ```
 
+Relative paths for the inference config and evaluation script resolve under
+the search's `run.project_root`. Each trial passes the published model's absolute
+path to inference. Default table destinations already include the model name.
+For an explicit `output.path` or `rollout.output.manifest_path`, search appends
+the evaluation ID to the filename stem. With ID `study-run-0`, a table path of
+`reports/scores.csv` produces `reports/scores-study-run-0/scores-study-run-0-part-000.csv`.
+
 The evaluation script receives the exported model's evaluation ID, formatted
 as the filename stem of the run manifest’s `model_path`, as its only
 argument. It must write
 `outputs/evaluations/[evaluation-id].json` under `project_root`, containing all
-configured metric names. Extra metrics are allowed but produce a warning and
-are ignored by the optimization.
+configured metric names. Every requested score must be finite. A null, NaN,
+or infinite score fails the trial. The optimizer warns about extra metrics
+and ignores them.
 
 ## CLI and outputs
 
@@ -274,8 +344,16 @@ be present.
 The search writes each sampled config to `configs/<study>/<trial>.yaml`.
 Replaying it with `sequifier train` uses the same `logs/<study>/<trial>/`
 directory, published model under `models/<study>/`, and checkpoints under
-`checkpoints/<study>/<trial>/`. See [training artifacts](../training/artifacts.md)
+`checkpoints/<study>/<trial>/`. An explicit `run.recovery.resume.checkpoint_path`
+keeps its original location as a recovery input. The checkpoint must be
+compatible with the trial. See [training artifacts](../training/artifacts.md)
 for individual filenames. The Optuna database and lock live at
 `state/optuna/<study>.db` and `state/optuna/<study>.db.lock`.
+
+Trials using the same `model.backbone.repository.backbone_id` share the
+project's latest backbone revision. To start each trial from the same
+pretrained weights, use `load_policy: required` and `publish: false` and
+keep the repository unchanged during the search. Omit `repository` for
+independent initialization.
 
 Each scored Optuna trial records its training publication ID in the `sequifier_training_publication` user attribute.

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import cast
 
 import torch
 from torch import Tensor
@@ -10,9 +11,10 @@ from sequifier.config.policy_config import ActionFieldConfig
 from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.action_record import action_record_layout
-from sequifier.io.actions import decode_action_value, inactive_action, real_action_dtype
+from sequifier.io.actions import decode_action_value, inactive_action
 from sequifier.io.policy_materialization import feedback_ids
 from sequifier.io.preprocessing import normalize_input_values, normalize_values
+from sequifier.io.tensors import transfer_tensor
 from sequifier.io.values import DomainValue
 from sequifier.model.decoders import AutoregressiveTransformerDecoderBranch
 
@@ -75,9 +77,14 @@ class ActionExecutionPlan:
                     tuple(name for name in targets if name in group) for group in groups
                 )
 
+        self.dependencies = dependencies
         resolved = set()
         self.groups = []
-        for group in groups:
+        for index, group in enumerate(groups):
+            # Each horizontal group consumes the previous group's feedback.
+            if index:
+                for name in group:
+                    dependencies[name].update(self.feedback[index - 1].values())
             pending = [name for name in actor.config.action_order if name in group]
             order = []
             while pending:
@@ -117,19 +124,11 @@ class ActionExecutionPlan:
                 support = tuple(
                     decoder_indices[i] for i in actor.action_decoder_ids(name)
                 )
-                if spec.active_when and spec.inactive_value not in spec.values:
-                    raise ValueError(
-                        f"{name}: inactive categorical value must be executable"
-                    )
 
             activity = {}
             for predecessor, labels in spec.active_when.items():
                 parent = actions[predecessor]
                 if parent.type == "categorical":
-                    if any(label not in parent.values for label in labels):
-                        raise ValueError(
-                            f"{name}: activity condition uses an unknown category"
-                        )
                     labels = [parent.values.index(label) for label in labels]
                 activity[predecessor] = tuple(labels)
             self.fields[name] = ActionField(
@@ -199,13 +198,12 @@ class ActionExecutionPlan:
                         f"Horizontal policy group {index} needs action feedback for "
                         f"{column!r} before later actions can be selected"
                     )
-                action = actions[name]
-                if (action.type == "categorical") != (
-                    column in actor.interface.categorical_columns
-                ):
+                if actor.interface.generation_inputs.get(column) == "observed_history":
                     raise ValueError(
-                        f"{column}: feedback type differs from action {name!r}"
+                        f"Horizontal policy group {index} needs {column!r} for action "
+                        "feedback. Remove its observed_history setting."
                     )
+                action = actions[name]
                 if action.type == "categorical":
                     self.feedback_ids[column] = feedback_ids(
                         actor.interface,
@@ -220,21 +218,20 @@ class ActionExecutionPlan:
             for targets in horizontal.target_groups[: last + 1]
         ]
 
-    def group_inputs(self, index, decision, interface, statistics):
+    def group_inputs(self, index, decision: ActionDecision, interface, statistics):
         """Encode executed values exactly as the next policy history will."""
         result = {}
         for column, action in self.feedback[index].items():
             value = decision.values[action]
+            dtype = interface.column_data_types[column]
             if column in self.feedback_ids:
                 ids = torch.tensor(self.feedback_ids[column], device=value.device)
                 value = ids[value.long()]
-            else:
-                dtype = interface.column_data_types[column]
-                if column in statistics:
-                    value = normalize_input_values(value, statistics[column], dtype)
-                else:
-                    value = value.to(PANDAS_TO_TORCH_TYPES[dtype])
-            result[column] = value
+            elif column in statistics:
+                value = cast(
+                    Tensor, normalize_input_values(value, statistics[column], dtype)
+                )
+            result[column] = value.to(PANDAS_TO_TORCH_TYPES[dtype])
         return result
 
     def from_record(self, actions: Mapping[str, Tensor]) -> ActionDecision:
@@ -266,7 +263,6 @@ class ActionExecutionPlan:
         self,
         decoder,
         context,
-        valid,
         statistics,
         decision: ActionDecision,
         support,
@@ -293,7 +289,7 @@ class ActionExecutionPlan:
                 teacher = self._teacher(
                     decision.values.get(previous),
                     support.get(previous),
-                    valid,
+                    context,
                     statistics.get(previous),
                 )
                 prefix = branch.append_prefix(prefixes[branch_name], previous, teacher)
@@ -301,14 +297,15 @@ class ActionExecutionPlan:
             yield name, branch.decode_prefix(prefix, (name,))[name]
 
     @staticmethod
-    def _teacher(value, support, valid, stats):
+    def _teacher(value, support, context, stats):
         if value is None:
             dtype = torch.long if support is not None else torch.float32
-            return valid.new_zeros(valid.shape, dtype=dtype)
+            return context.new_zeros(context.shape[:1], dtype=dtype)
         if support is not None:
-            return support[value.long()].masked_fill(~valid, 0)
+            # Keep the executed prefix even when the selected history slot is padding.
+            return support[value.long()].to(context.device)
         teacher = normalize_values(value, stats) if stats is not None else value
-        return teacher.float().expand(valid.shape[0])
+        return transfer_tensor(teacher, context.device).expand(context.shape[0])
 
     def indices(self, device):
         # The shared network can move independently of its policy view.
@@ -331,7 +328,7 @@ class ActionExecutionPlan:
                     device=device,
                     dtype=torch.long
                     if self.fields[parent].spec.type == "categorical"
-                    else real_action_dtype(device),
+                    else torch.float64,
                 )
                 for parent, values in field.activity.items()
             }

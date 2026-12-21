@@ -1,7 +1,11 @@
 """Compatibility and weight copying for the model's decision-history path."""
 
 from sequifier.diagnostics import InputError, field_diff
-from sequifier.model.execution import ModelExecution
+from sequifier.model.execution import (
+    ModelExecution,
+    component_contract,
+    feature_layout_contract,
+)
 from sequifier.model.execution_schema import ExecutionSchema
 
 _HISTORY_COMPONENTS = (
@@ -13,21 +17,6 @@ _HISTORY_COMPONENTS = (
 )
 
 
-def _ingestion_contract(ingestion):
-    values = ingestion.model_dump(exclude={"initialization", "initialization_seed"})
-    if ingestion.type == "composite":
-        values["branches"] = [
-            (name, _ingestion_contract(branch))
-            for name, branch in ingestion.branches.items()
-        ]
-    elif ingestion.type == "horizontal":
-        values["groups"] = [
-            group if isinstance(group, list) else _ingestion_contract(group)
-            for group in ingestion.groups
-        ]
-    return values
-
-
 def _history_contract(config, interface_name):
     execution = ModelExecution.from_config(config)
     if interface_name not in execution.interfaces:
@@ -36,6 +25,7 @@ def _history_contract(config, interface_name):
     settings = execution.options
     static = interface.static_conditioning
     columns = interface.input_columns + (static.columns if static else [])
+    statistics = interface.active_statistics
     return {
         "backbone.architecture": execution.backbone.architecture,
         "layer_type_dtypes": settings.layer_type_dtypes,
@@ -45,9 +35,18 @@ def _history_contract(config, interface_name):
             interface, settings.context_length
         ).inputs,
         "input_columns": interface.input_columns,
-        "ingestion": _ingestion_contract(interface.ingestion),
+        "ingestion": component_contract(
+            interface.ingestion.model_dump(), include_initialization=False
+        ),
+        "observed_history": {
+            name
+            for name, mode in interface.generation_inputs.items()
+            if mode == "observed_history"
+        },
         "static_conditioning": static,
-        "feature_layout": interface.feature_layout,
+        "feature_layout": feature_layout_contract(interface.feature_layout.model_dump())
+        if interface.feature_layout is not None
+        else None,
         "depth_layouts": interface.depth_layouts.compatibility_signature(columns),
         "image_sources": {
             name: item.compatibility_signature()
@@ -58,17 +57,19 @@ def _history_contract(config, interface_name):
         else None,
         "preconditioning_image_encoder": interface.preconditioning_image_encoder,
         "normalize_real_columns": interface.normalize_real_columns,
+        **execution.interface_storage[interface_name].raw_input_contract(columns),
         "special_token_ids": interface.special_token_ids,
         "input_metadata": {
             column: {
                 "column_data_types": interface.column_data_types.get(column),
+                "categorical_label_types": interface.categorical_label_types.get(
+                    column
+                ),
                 "n_classes": interface.n_classes.get(column),
                 "id_maps": interface.id_maps.get(column),
                 "discretization_config": interface.discretization_config.get(column),
                 "categorical_hashing": interface.categorical_hashing.get(column),
-                "selected_columns_statistics": interface.selected_columns_statistics.get(
-                    column
-                ),
+                "selected_columns_statistics": statistics.get(column),
             }
             for column in columns
         },

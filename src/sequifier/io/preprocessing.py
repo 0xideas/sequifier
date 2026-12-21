@@ -10,8 +10,9 @@ import polars as pl
 import torch
 
 from sequifier.config.discretization import DiscretizationRule
-from sequifier.helpers import polars_dtype_from_name
+from sequifier.helpers import PANDAS_TO_TORCH_TYPES, polars_dtype_from_name
 from sequifier.io.categorical import CategoricalCodec, validate_category_values
+from sequifier.io.tensors import transfer_tensor
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
@@ -108,47 +109,41 @@ def normalization_statistics(statistics: Mapping) -> dict[str, dict[str, float]]
     return result
 
 
+def working_precision(values):
+    """Keep offsets and small deviations in the same precision as fitted moments."""
+    if isinstance(values, torch.Tensor):
+        if values.device.type == "mps":
+            values = values.cpu()
+        return values.double()
+    if isinstance(values, (pl.Expr, pl.Series)):
+        return values.cast(pl.Float64)
+    if isinstance(values, (float, int)):
+        return float(values)
+    return np.asarray(values, dtype=np.float64)
+
+
 def normalize_values(values, statistics):
     """Standardize scalar, NumPy, Torch, or Polars values with fixed statistics."""
-    return (values - statistics["mean"]) / (statistics["std"] + NORMALIZATION_EPSILON)
+    reciprocal = 1.0 / (statistics["std"] + NORMALIZATION_EPSILON)
+    return (working_precision(values) - statistics["mean"]) * reciprocal
 
 
 def denormalize_values(values, statistics):
+    values = working_precision(values)
     return values * (statistics["std"] + NORMALIZATION_EPSILON) + statistics["mean"]
 
 
 def normalize_input_values(
     values, statistics: Mapping[str, float], column_type: str | None
 ):
-    """Use the same floating-point operations for prepared and online values."""
-    precision = (column_type or "").lower()
-    reciprocal = 1.0 / (statistics["std"] + NORMALIZATION_EPSILON)
+    """Center and scale in Float64, rounding only the final model input."""
+    precision = (column_type or "Float64").lower()
+    result = normalize_values(values, statistics)
     if isinstance(values, torch.Tensor):
-        dtype = {"float16": torch.float16, "float32": torch.float32}.get(
-            precision, torch.float64
-        )
-        values = values.to(dtype)
-        if dtype == torch.float16:
-            values = values.float()
-        return ((values - statistics["mean"]) * reciprocal).to(dtype)
-    if isinstance(values, pl.Expr):
-        dtype = {"float16": pl.Float16, "float32": pl.Float32}.get(
-            precision, pl.Float64
-        )
-        arithmetic = pl.Float32 if precision == "float16" else dtype
-        values = values.cast(dtype).cast(arithmetic)
-        return (
-            (values - pl.lit(statistics["mean"], dtype=arithmetic))
-            * pl.lit(reciprocal, dtype=arithmetic)
-        ).cast(dtype)
-    if precision == "float16":
-        values = np.asarray(values, dtype=np.float16).astype(np.float32)
-        result = (values - np.float32(statistics["mean"])) * np.float32(reciprocal)
-        return result.astype(np.float16)
-    dtype = np.float32 if precision == "float32" else np.float64
-    return (np.asarray(values, dtype=dtype) - dtype(statistics["mean"])) * dtype(
-        reciprocal
-    )
+        return transfer_tensor(result, values.device, PANDAS_TO_TORCH_TYPES[precision])
+    if isinstance(values, (pl.Expr, pl.Series)):
+        return cast(pl.Expr | pl.Series, result).cast(polars_dtype_from_name(precision))
+    return np.asarray(result, dtype=precision)
 
 
 @dataclass(frozen=True)

@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 
 from sequifier.config.policy_train_config import SequenceSourceConfig
+from sequifier.io.actions import validate_episode_actions
 from sequifier.io.episode_cache import EpisodeCache
-from sequifier.io.policy_window import action_index
 from sequifier.io.sequence import SequenceEpisode
 from sequifier.trajectory.importers import source_episodes
 from sequifier.trajectory.sequence_output import sequence_coordinate
@@ -16,7 +16,7 @@ def _load(source) -> SequenceEpisode:
     if isinstance(source, SequenceEpisode):
         return type(source).model_validate(source.model_dump())
     if isinstance(source, TableEpisodeReference):
-        return source.load(compact_media=True)
+        return source.load(for_training=True)
     return source.load()
 
 
@@ -47,10 +47,7 @@ def episode_metadata(episode, config):
         raise ValueError(
             "sequence observations/static inputs do not match the policy schema"
         )
-    for value in episode.actions:
-        action_index(value, config)
-    if episode.previous_action is not None:
-        action_index(episode.previous_action, config)
+    validate_episode_actions(episode, config)
     length = len(episode.actions)
     eligible, exclusion = length, None
     if config.return_conditioned:

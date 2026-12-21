@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional, cast
 
@@ -18,6 +18,7 @@ from sequifier.model.decoder_features import (
 )
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.encoder_stack import TransformerEncoderStack
+from sequifier.model.generation import feedback_value
 from sequifier.model.hash_codec import CategoricalHashCodec
 from sequifier.model.tracing import TraceContext
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
@@ -51,7 +52,27 @@ class HashTargetHead(nn.Module):
         )
 
 
-class TargetDecoderBranch(nn.Module):
+class _TargetHeads(nn.Module):
+    """Project a decoder's hidden state into categorical scores or real values."""
+
+    output_layers: ModuleDict
+    target_column_types: dict[str, str]
+
+    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
+        layer = self.output_layers[target]
+        if isinstance(layer, HashTargetHead):
+            return layer(hidden)
+        value = layer(cast_floating_to_module_dtype(hidden, layer))
+        if self.target_column_types[target] == "real" and value.dtype == torch.float64:
+            return value
+        return value.float()
+
+    @conditional_beartype
+    def target_dtype(self, target_column: str) -> torch.dtype:
+        return next(self.output_layers[target_column].parameters()).dtype
+
+
+class TargetDecoderBranch(_TargetHeads):
     @beartype
     def __init__(
         self,
@@ -162,16 +183,6 @@ class TargetDecoderBranch(nn.Module):
     def decode_targets(self, x: Tensor, targets: tuple[str, ...]) -> dict[str, Tensor]:
         hidden = self._project_hidden(x)
         return {target: self._project_target(target, hidden) for target in targets}
-
-    def _project_target(self, target_column: str, hidden: Tensor) -> Tensor:
-        output_layer = self.output_layers[target_column]
-        if isinstance(output_layer, HashTargetHead):
-            return output_layer(hidden)
-        return output_layer(cast_floating_to_module_dtype(hidden, output_layer)).float()
-
-    @conditional_beartype
-    def target_dtype(self, target_column: str) -> torch.dtype:
-        return next(self.output_layers[target_column].parameters()).dtype
 
     @conditional_beartype
     def hidden_weight_parameters(self) -> Iterator[nn.Parameter]:
@@ -307,7 +318,7 @@ class FeatureDecoderBranch(TargetDecoderBranch):
         return outputs
 
 
-class AutoregressiveTransformerDecoderBranch(nn.Module):
+class AutoregressiveTransformerDecoderBranch(_TargetHeads):
     """An ordered, causal decoder over targets at one temporal position."""
 
     @beartype
@@ -323,10 +334,12 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         shared_categorical_target_groups: list[list[str]],
         tie_input_output_embeddings: bool,
         hash_codecs: dict[str, CategoricalHashCodec] | None = None,
+        prediction_links: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.target_columns = target_columns
         self.target_column_types = target_column_types
+        self.prediction_links = prediction_links or {}
         self.hash_codecs = hash_codecs or {}
         self.input_dim = input_dim
         self.hidden_dims: list[int] = []
@@ -375,6 +388,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
 
         self.value_embeddings = ModuleDict()
         self.output_layers = ModuleDict()
+        self._tied_targets: list[str] = []
         shared_embeddings: dict[int, nn.Embedding] = {}
         shared_outputs: dict[int, nn.Linear] = {}
         self._lookup_buffer_names: dict[str, str] = {}
@@ -417,6 +431,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                             f"Missing tied value embedding for target {target!r}."
                         )
                     output.weight = embedding.weight
+                    self._tied_targets.append(target)
                 buffer_name = f"global_to_decoder_{target_index}"
                 self.register_buffer(
                     buffer_name,
@@ -445,6 +460,13 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             causal_mask.view(1, 1, sequence_length, sequence_length),
             persistent=False,
         )
+
+    def _apply(self, fn, recurse=True):
+        # Device moves can replace a Parameter separately under each owner.
+        super()._apply(fn, recurse=recurse)
+        for target in self._tied_targets:
+            self.output_layers[target].weight = self.value_embeddings[target].weight
+        return self
 
     def _add_positions(self, sequence: Tensor) -> Tensor:
         if self.position_embedding is None:
@@ -490,12 +512,6 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             )
         decoder_ids = decoder_ids.masked_fill(~effective_valid_mask, 0).clamp_min(0)
         return cast(nn.Embedding, module)(decoder_ids)
-
-    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
-        layer = self.output_layers[target]
-        if isinstance(layer, HashTargetHead):
-            return layer(hidden)
-        return layer(cast_floating_to_module_dtype(hidden, layer)).float()
 
     def _initial_slots(self, context: Tensor) -> tuple[Tensor, Tensor]:
         projected = self.context_projection(
@@ -640,10 +656,15 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                     f"Teacher target {target!r} cannot align to decoded shape "
                     f"{(batch, time)} from {tuple(values.shape)}."
                 )
-            embedded = self._embed_value(target, values, valid_mask).reshape(
-                batch * time, 1, self.width
-            )
-            shifted.append(embedded)
+            valid = valid_mask
+            hidden = teacher_targets.get(f"target_observation_mask:{target}")
+            if hidden is not None:
+                hidden = hidden[:, -time:]
+                valid = ~hidden if valid is None else valid & ~hidden
+            embedded = self._embed_value(target, values, valid)
+            if hidden is not None:
+                embedded = embedded.masked_fill(hidden.unsqueeze(-1), 0)
+            shifted.append(embedded.reshape(batch * time, 1, self.width))
         sequence = torch.cat(shifted, dim=1)
         if trace is not None:
             shaped = trace.emit(
@@ -726,7 +747,9 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                 generated = (
                     logits.argmax(dim=-1)
                     if self.target_column_types[target] == "categorical"
-                    else logits.squeeze(-1)
+                    else feedback_value(
+                        logits.squeeze(-1), self.prediction_links.get(target)
+                    )
                 )
                 sequence = self.append_prefix(sequence, target, generated)
         return outputs
@@ -795,7 +818,7 @@ class TargetDecoding(nn.Module):
     @conditional_beartype
     def target_dtype(self, target_column: str) -> torch.dtype:
         branch = cast(
-            TargetDecoderBranch,
+            _TargetHeads,
             self.branches[self.target_to_branch[target_column]],
         )
         return branch.target_dtype(target_column)
@@ -1069,6 +1092,7 @@ def build_target_decoding(
                     branch_config.shared_categorical_target_groups
                 ),
                 tie_input_output_embeddings=(branch_config.tie_input_output_embeddings),
+                prediction_links=hparams.prediction_links,
                 hash_codecs={
                     target: hash_codecs[target]
                     for target in branch.target_columns

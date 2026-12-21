@@ -22,13 +22,31 @@ def encode_action(value, config):
         raise InputError(f"action record lacks fields: {brief(sorted(missing))}")
     result = {}
     for name, field in config.actions.items():
-        item = domain_scalar(value[name], name)
-        if field.type == "categorical":
+        categorical = field.type == "categorical"
+        item = (
+            domain_scalar(value[name], name)
+            if categorical
+            else numeric_scalar(value[name], name)
+        )
+        # Conditions use executed labels, before conversion to decoder-local IDs.
+        active = all(
+            value[parent] in allowed for parent, allowed in field.active_when.items()
+        )
+        if not active:
+            if item != field.inactive_value:
+                raise ValueError(
+                    f"{name}: inactive action must equal {field.inactive_value!r}, "
+                    f"got {item!r}"
+                )
+        elif not categorical and not field.within_bounds(item):
+            raise ValueError(
+                f"{name}: recorded action {item!r} is outside the declared bounds "
+                f"(lower={field.lower}, upper={field.upper})"
+            )
+        if categorical:
             if item not in field.values:
                 raise ValueError(f"{name}: action is outside the executable vocabulary")
             item = field.values.index(item)
-        else:
-            item = numeric_scalar(item, name)
         result[name] = item
     layout = action_record_layout(config)
     if value.keys() - layout.keys:
@@ -51,12 +69,52 @@ def encode_action(value, config):
     return result
 
 
-def real_action_dtype(device):
-    return (
-        torch.float32
-        if device is not None and torch.device(device).type == "mps"
-        else torch.float64
-    )
+def validate_seed_feedback(context, first_action, *, limit, source):
+    """Only the original seed's first observation can represent a reset."""
+    start = max(1, len(context) - limit)
+    for index in range(start, len(context)):
+        if context[index].previous_action is None:
+            raise InputError(
+                f"{source}, context index={index}: missing recorded action feedback"
+            )
+    if context and first_action is None:
+        raise InputError(
+            f"{source}: the first row after seed context requires recorded action feedback"
+        )
+
+
+def validate_episode_actions(episode, config):
+    """Check all recorded actions, including any history preceding the first row."""
+
+    def validate(action, source, position):
+        if action is None:
+            return
+        try:
+            encode_action(action, config)
+        except ValueError as exc:
+            raise InputError(
+                f"Episode {episode.episode_id!r}, {source}={position}: {exc}"
+            ) from exc
+
+    if episode.context and config.uses_incoming_actions:
+        validate_seed_feedback(
+            episode.context,
+            episode.previous_action,
+            limit=config.context_length - 1,
+            source=f"Episode {episode.episode_id!r}",
+        )
+    for index, frame in enumerate(episode.context):
+        validate(frame.previous_action, "context index", index)
+    for position, action in enumerate(episode.incoming_actions, episode.first_position):
+        validate(action, "itemPosition", position)
+
+
+def action_device(device: str | torch.device, *, real: bool) -> torch.device:
+    """Keep entire joint decisions together wherever FP64 replay is supported."""
+    target = torch.device(device)
+    if real and target.type == "mps":
+        return torch.device("cpu")
+    return target
 
 
 def stack_action_fields(values: Mapping[str, torch.Tensor], names: Sequence[str]):
@@ -64,12 +122,27 @@ def stack_action_fields(values: Mapping[str, torch.Tensor], names: Sequence[str]
     return torch.stack([values[name] for name in names], dim=-1)
 
 
+def transfer_actions(actions, device, *, pack=False):
+    """Move recorded actions without casting the real fields or their latents."""
+    target = action_device(
+        device, real=any(v.is_floating_point() for v in actions.values())
+    )
+    if pack and len({v.dtype for v in actions.values()}) == 1:
+        packed = stack_action_fields(actions, tuple(actions))
+        values = packed.to(target, non_blocking=True).unbind(-1)
+        return dict(zip(actions, values, strict=True))
+    return {key: value.to(target, non_blocking=True) for key, value in actions.items()}
+
+
 def action_batch(values, config, *, device=None, encoded=True, omit_missing=False):
     values = list(values)
     if not encoded:
         values = [encode_action(value, config) for value in values]
     result = {}
-    for field in action_record_layout(config).fields:
+    layout = action_record_layout(config)
+    if device is not None:
+        device = action_device(device, real=bool(layout.latents))
+    for field in layout.fields:
         missing = field.missing
         if (
             omit_missing
@@ -82,11 +155,7 @@ def action_batch(values, config, *, device=None, encoded=True, omit_missing=Fals
             if missing is None
             else [value.get(field.key, missing) for value in values]
         )
-        dtype = (
-            torch.long
-            if field.kind in {"categorical", "component"}
-            else real_action_dtype(device)
-        )
+        dtype = torch.float64 if field.kind in {"real", "latent"} else torch.long
         result[field.key] = torch.tensor(entries, dtype=dtype, device=device)
     return result
 

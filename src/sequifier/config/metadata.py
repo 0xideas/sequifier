@@ -28,7 +28,10 @@ from sequifier.helpers import (
     StoredWindowLayout,
     canonicalize_polars_dtype_name,
     is_integer_dtype_name,
+    normalize_path,
 )
+from sequifier.io.categorical import category_maps
+from sequifier.io.values import DomainValue
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
 from sequifier.typechecking import beartype
 
@@ -90,6 +93,22 @@ class FeatureTransforms(ConfigModel):
     )
     normalize_real_columns: bool = True
 
+    def resolve_labels(self, column, labels):
+        """Pair labels with their IDs using the fitted key type."""
+        label_type = self.categorical_label_types.get(column)
+        mapping, _ = category_maps(
+            self.id_maps[column].items(), label_type, column=column
+        )
+        for label in labels:
+            token = mapping.get(label)
+            # Older datasets can lack the type hint for serialized numeric keys.
+            if token is None and not label_type and not isinstance(label, str):
+                token = mapping.get(str(label))
+            yield label, token
+
+    def label_id(self, column: str, label: str | int | float) -> int | None:
+        return next(self.resolve_labels(column, (label,)))[1]
+
     @model_validator(mode="after")
     def validate_discretized_features(self):
         for name, rule in self.discretization_config.items():
@@ -128,8 +147,14 @@ class FeatureMetadata(FeatureTransforms):
     def feature_values(self):
         return {key: getattr(self, key) for key in FeatureMetadata.model_fields}
 
+    @property
+    def active_statistics(self):
+        """Return the statistics used by the current feature transform."""
+        return self.selected_columns_statistics if self.normalize_real_columns else {}
+
     def signature(self):
         values = self.feature_values()
+        values["selected_columns_statistics"] = self.active_statistics
         # JSON dataset snapshots spell numeric labels as strings.
         values["id_maps"] = {
             name: {str(label): code for label, code in mapping.items()}
@@ -239,8 +264,17 @@ class FeatureSelection:
 
 class RawInputMetadata(ConfigModel):
     cardinality_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # Feedback is in action units. None selects the model's zero or mask token.
+    feedback_initial_values: dict[str, DomainValue | None] = Field(default_factory=dict)
     raw_mask_column: str | None = None
     time_alignment_column: str | None = None
+
+    def resolve_mask_column(self, requested: str | None) -> str | None:
+        if self.raw_mask_column and requested not in (None, self.raw_mask_column):
+            raise InputError(
+                "mask_column differs from the original preprocessing metadata"
+            )
+        return requested or self.raw_mask_column
 
     def raw_input_contract(self, columns):
         return {
@@ -248,6 +282,11 @@ class RawInputMetadata(ConfigModel):
                 name: self.cardinality_config[name]
                 for name in columns
                 if name in self.cardinality_config
+            },
+            "feedback_initial_values": {
+                name: self.feedback_initial_values[name]
+                for name in columns
+                if name in self.feedback_initial_values
             },
             "raw_mask_column": self.raw_mask_column,
             "time_alignment_column": self.time_alignment_column,
@@ -277,6 +316,8 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 "tensor_payload_version": dataset_tensor_version(kind),
                 **values,
             }
+            if actions := values.get("provenance", {}).get("action_columns"):
+                values["arrival_action_columns"] = list(actions.values())
         return values
 
     tensor_payload_kind: TensorPayloadKind
@@ -285,6 +326,12 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     split_paths: list[str] = Field(default_factory=list)
     split_index: int | None = Field(default=None, ge=0)
     static_columns: list[str] = Field(default_factory=list)
+    # Temporal fields retained on a row whose observations were discarded.
+    mask_exempt_columns: list[str] = Field(default_factory=list)
+    # Row zero supplies history only, even when a seed provides an action.
+    arrival_action_columns: list[str] = Field(default_factory=list)
+    # Derived from indexed provenance. The episode reader still uses physical names.
+    recorded_action_columns: dict[str, str] = Field(default_factory=dict, exclude=True)
     static_features_path: str | None = None
     indexed_views: list[str] = Field(default_factory=list)
     indexed_inline_media: bool = False
@@ -301,6 +348,45 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
     window_lengths: list[int] | None = None
     max_target_offset: int = Field(default=1, ge=0)
 
+    def for_policy_targets(self, selection: FeatureSelection, overrides=None):
+        """Bind fitted action transforms to the actor's logical target names."""
+        columns = self.recorded_action_columns | (overrides or {})
+        aliases = {
+            name: column
+            for name, column in columns.items()
+            if name != column
+            and name in selection.targets
+            and column in self.column_data_types
+            # A shared input/target already has its own fitted feedback vocabulary.
+            and not (name in selection.inputs and name in self.column_data_types)
+        }
+        if not aliases:
+            return self
+
+        # Read all fields from the original maps so permutations cannot overwrite
+        # another action's codec or leave statistics attached to a categorical ID.
+        def rekey(mapping):
+            return {k: v for k, v in mapping.items() if k not in aliases} | {
+                name: mapping[column]
+                for name, column in aliases.items()
+                if column in mapping
+            }
+
+        return self.model_copy(
+            update={
+                key: rekey(getattr(self, key))
+                for key in (
+                    "column_data_types",
+                    "categorical_label_types",
+                    "n_classes",
+                    "id_maps",
+                    "selected_columns_statistics",
+                    "discretization_config",
+                    "cardinality_config",
+                )
+            }
+        )
+
     def named_split_index(self, name):
         names = self.split_names
         if name not in names:
@@ -308,6 +394,14 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 f"Unknown metadata split {name!r}. Available splits: {brief(names) or 'none'}"
             )
         return names.index(name)
+
+    def split_index_for_path(self, path: str, project_root: str) -> int | None:
+        """Match a stored split independently of how its path was spelled."""
+        selected = Path(normalize_path(path, project_root)).resolve()
+        for index, candidate in enumerate(self.split_paths):
+            if Path(normalize_path(candidate, project_root)).resolve() == selected:
+                return index
+        return None
 
     @model_validator(mode="after")
     def validate_layout_metadata(self, info: ValidationInfo):
@@ -398,6 +492,10 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
                 values.pop(field, None)
         if not self.indexed_column_aliases:
             values.pop("indexed_column_aliases", None)
+        if not self.mask_exempt_columns:
+            values.pop("mask_exempt_columns", None)
+        if not self.arrival_action_columns:
+            values.pop("arrival_action_columns", None)
         return values
 
     def feature_contract(self, columns, image_names, use_prefix, *, raw_inputs=False):
@@ -428,6 +526,16 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
             self.width_for_split(index),
             self.max_target_offset,
         )
+
+    def indexed_layout(self, index, window_view) -> StoredWindowLayout:
+        """Indexed windows can grow to fit the requested context and horizon."""
+        from sequifier.io.window_placement import PredictionAlignment
+
+        offset = max(self.max_target_offset, window_view.target_offset)
+        width = window_view.context_length + offset
+        if alignment := PredictionAlignment.for_split(self, index):
+            width = alignment.required_width(window_view.context_length, offset)
+        return StoredWindowLayout(max(width, self.width_for_split(index)), offset)
 
     @field_validator("special_token_ids")
     @classmethod
@@ -476,6 +584,9 @@ def indexed_metadata(manifest, path):
         ContractVersions.INDEXED_SEQUENCES,
     )
     values = deepcopy(manifest["metadata"])
+    if actions := manifest.get("provenance", {}).get("action_columns"):
+        values["arrival_action_columns"] = list(actions.values())
+        values["recorded_action_columns"] = actions
     values.update(indexed_split_fields(manifest["splits"], path))
     return values
 

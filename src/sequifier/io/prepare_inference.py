@@ -4,26 +4,49 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 import polars as pl
 
 from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.image_config import bind_image_paths, image_columns
-from sequifier.config.metadata import load_dataset_metadata
+from sequifier.config.metadata import (
+    dataset_tensor_kind,
+    dataset_tensor_version,
+    load_dataset_metadata,
+)
 from sequifier.config.preprocess_config import PreprocessorModel
 from sequifier.diagnostics import InputError, brief
+from sequifier.io.action_record import RecordedActions
+from sequifier.io.feature_fitting import (
+    action_label_types,
+    csv_label_schema,
+    encoded_real_actions,
+    preserve_executed_actions,
+    retain_raw_columns,
+)
 from sequifier.io.indexed_sequences import (
     IndexedSequenceWriter,
     IndexedView,
     is_indexed_view,
 )
 from sequifier.io.media_preparation import MediaBinding
+from sequifier.trajectory.row_layout import ACTION_METADATA
+
+
+def raw_file_format(path: Path) -> Literal["csv", "parquet", "sequence"]:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return "sequence"
+    if suffix == ".csv":
+        return "csv"
+    if suffix == ".parquet":
+        return "parquet"
+    raise ValueError(f"Cannot infer the format of {path}. Specify read_format.")
 
 
 def is_sequence_input(path, read_format):
-    return path.is_file() and (
-        read_format == "sequence" or path.suffix.lower() == ".json"
-    )
+    return path.is_file() and (read_format or raw_file_format(path)) == "sequence"
 
 
 def prediction_static_fields(config, metadata, *, recorded=False):
@@ -58,7 +81,7 @@ def preparation_metadata(config):
 
     root = Path(config.run.project_root).resolve()
     if getattr(config, "metadata_config_path", None):
-        return load_dataset_metadata(str(root / config.metadata_config_path)), ()
+        return load_dataset_metadata(str(root / config.metadata_config_path)), (), None
     path = root / config.model_path
     model = ResolvedInferenceModel.load(
         str(path), interface_name=config.model_interface, task=None
@@ -87,12 +110,22 @@ def preparation_metadata(config):
                 ],
             }
         )
-    return metadata, (path, *model.external_files)
+    actions = interface.policy.actions if interface.policy is not None else None
+    return metadata, (path, *model.external_files), actions
 
 
 def build_inference_dataset(config):
     root = Path(config.run.project_root).resolve()
-    metadata, _ = preparation_metadata(config)
+    metadata, _, actions = preparation_metadata(config)
+    if actions and not config.action_columns:
+        # Without a policy mapping the view may serve forecasts. Only explicit
+        # passthrough columns should bypass the ordinary feature transforms.
+        actions = {
+            name: action
+            for name, action in actions.items()
+            if name in config.passthrough_columns
+            or name not in metadata.column_data_types
+        }
     return _prepare_inference(
         config,
         metadata=metadata,
@@ -103,7 +136,7 @@ def build_inference_dataset(config):
         num_workers=config.run.execution.data_loading.num_workers,
         required_columns=(),
         passthrough_columns=config.passthrough_columns,
-        optional_passthrough=(),
+        actions=actions,
     )
 
 
@@ -117,18 +150,18 @@ def _prepare_inference(
     read_format,
     required_columns,
     passthrough_columns,
-    optional_passthrough,
+    actions=None,
     num_workers=1,
     sequence_table=None,
     transient=False,
+    raw_seed=False,
 ):
     from sequifier.preprocess import Preprocessor, _folder_input_files
     from sequifier.trajectory.tables import scan_static, scan_tables
 
-    persisted_mask = metadata.raw_mask_column
-    if persisted_mask is not None and config.mask_column not in (None, persisted_mask):
-        raise ValueError("mask_column differs from the original preprocessing metadata")
-    mask_column = config.mask_column or persisted_mask
+    mask_column = metadata.resolve_mask_column(config.mask_column)
+    if read_format is None and raw_path.is_file():
+        read_format = raw_file_format(raw_path)
     if sequence_table is None and is_sequence_input(raw_path, read_format):
         from sequifier.trajectory.sequence_output import supervised_manifest_input
 
@@ -150,15 +183,15 @@ def _prepare_inference(
                 read_format="parquet",
                 required_columns=required_columns,
                 passthrough_columns=passthrough_columns,
-                optional_passthrough=optional_passthrough,
+                actions=actions,
                 num_workers=num_workers,
                 sequence_table=table,
                 transient=transient,
+                raw_seed=raw_seed,
                 metadata=metadata,
             )
-    read_format = read_format or raw_path.suffix.lower().lstrip(".")
     if read_format not in {"csv", "parquet"}:
-        raise ValueError("Fresh raw folders require read_format: csv or parquet")
+        raise ValueError("Fresh raw tables require read_format: csv or parquet")
     configured_static = (
         root / config.static_data_path if config.static_data_path else None
     )
@@ -209,26 +242,67 @@ def _prepare_inference(
         schemas = [scan(file).collect_schema() for file in files]
     available = set.intersection(*(set(schema.names()) for schema in schemas))
     required_columns = set(required_columns)
+    raw_columns = (
+        frozenset(required_columns.union(static_columns)) if raw_seed else frozenset()
+    )
     missing = required_columns - available
     missing |= {"sequenceId", "itemPosition"} - available
     if missing:
         raise InputError(
             f"Fresh data is missing model columns: {brief(sorted(missing))}"
         )
-    optional = set(optional_passthrough)
+    # Recorded actions are nullable at reset even for actors without feedback.
+    aliases = getattr(config, "action_columns", {})
+    recorded = (manifest or {}).get("action_columns", {})
+    if aliases:
+        if not actions and not recorded:
+            if unknown := aliases.keys() - metadata.column_data_types.keys():
+                raise InputError(f"Unknown policy actions: {brief(sorted(unknown))}")
+        columns = RecordedActions.resolve_columns(
+            (actions or recorded or aliases).keys(),
+            aliases,
+            recorded,
+            mask_column=mask_column,
+        )
+        optional = set(columns.values())
+    else:
+        optional = {recorded.get(name, name) for name in actions or ()}
+    # A manifest can put a known action in a different physical column. Keep
+    # commands without a model transform in their original representation.
+    optional.update(set(recorded.values()) - metadata.column_data_types.keys())
+    # Bind arrival roles once, even when values use the ordinary feature transform.
+    bound = recorded or RecordedActions.fitted_columns(
+        metadata.arrival_action_columns, aliases
+    )
+    arrival_columns = set(bound.values()) | (optional - required_columns)
+    flag = INCOMING_ACTION_PRESENT
+    if flag not in metadata.column_data_types and (
+        arrival_columns or metadata.feedback_initial_values or passthrough_columns
+    ):
+        optional.add(flag)
     for schema in schemas:
-        if partial := (optional & set(schema.names())) - available:
+        if partial := ({*optional, flag} & set(schema.names())) - available:
             raise InputError(
                 f"Auxiliary columns must occur in every input file: {brief(sorted(partial))}"
             )
-    passthrough = set(passthrough_columns) | ((optional & available) - required_columns)
-    if manifest is not None:
-        action_mapping = manifest.get("action_columns", {})
-        passthrough.update(
-            physical
-            for name, physical in action_mapping.items()
-            if name in optional and physical not in required_columns
-        )
+    passthrough = set(passthrough_columns)
+    fitted_columns = [
+        column
+        for column, dtype in metadata.column_data_types.items()
+        if column in available
+        and column not in passthrough
+        and column not in metadata.static_columns
+        and not dtype.lower().startswith(("date", "datetime"))
+    ]
+    # Keep fitted real features in model units. Their executed values travel
+    # separately under the producer's action names, including explicit aliases.
+    executed_actions = encoded_real_actions(
+        bound, fitted_columns, metadata.column_data_types
+    )
+    auxiliary = ((optional & available) - required_columns) | set(aliases.values())
+    passthrough.update(auxiliary - set(executed_actions.values()))
+    if recorded and ACTION_METADATA in available:
+        passthrough.add(ACTION_METADATA)
     if conflicts := passthrough & required_columns:
         raise InputError(
             f"Raw auxiliary columns also used as model inputs: {brief(sorted(conflicts))}"
@@ -237,22 +311,8 @@ def _prepare_inference(
         raise InputError(
             f"Fresh data is missing auxiliary columns: {brief(sorted(missing))}"
         )
-    temporal_columns = [
-        column
-        for column in metadata.column_data_types
-        if column in available
-        and column not in passthrough
-        and column not in metadata.static_columns
-        and not metadata.column_data_types[column]
-        .lower()
-        .startswith(("date", "datetime"))
-    ]
+    temporal_columns = [name for name in fitted_columns if name not in passthrough]
     if manifest is not None:
-        if (
-            set(manifest["action_columns"].values()).intersection(temporal_columns)
-            and INCOMING_ACTION_PRESENT not in temporal_columns
-        ):
-            passthrough.add(INCOMING_ACTION_PRESENT)
         mask_column = manifest.get("mask_column") or mask_column
     if mask_column and mask_column not in available:
         raise ValueError(
@@ -278,6 +338,10 @@ def _prepare_inference(
         )
         inline_media = bool(media_columns <= available and prefix_available)
     sequence_provenance = dict((manifest or {}).get("provenance", {}))
+    if aliases:
+        # A prediction request may supply only a subset of aliases. Keep them
+        # separate from the complete action mapping of a recorded trajectory.
+        sequence_provenance["action_aliases"] = aliases
     if manifest is not None:
         sequence_provenance["action_columns"] = {
             name: physical
@@ -302,6 +366,8 @@ def _prepare_inference(
             mask_column,
             inline_media,
             static_columns=static_columns,
+            raw_columns=raw_columns,
+            executed_actions=executed_actions,
             recorded_manifest=recorded_manifest,
             sequence_provenance=sequence_provenance,
             transient=transient,
@@ -349,14 +415,54 @@ def _prepare_inference(
         )
         options.indexed_passthrough = sorted(passthrough)
         options._published_directory = getattr(config, "_published_directory", None)
-        metadata = metadata.model_copy(update={"static_columns": static_columns})
+        overrides = {
+            "static_columns": static_columns,
+            "arrival_action_columns": sorted(arrival_columns & available),
+        }
+        if (actions or aliases) and read_format == "csv":
+            # A model supplies declared action labels. Exported metadata carries
+            # their fitted types under the logical names.
+            labels = metadata.categorical_label_types
+            physical_labels = {
+                column: labels[name]
+                for name, column in aliases.items()
+                if name in labels
+            }
+            physical_labels.update(action_label_types(actions or {}, aliases))
+            overrides["categorical_label_types"] = labels | physical_labels
+        metadata = metadata.model_copy(update=overrides)
         if static_path and static_columns:
             options.static_data_path = str(static_path)
         preprocessor = Preprocessor(options, input_files=files)
         preprocessor.arrivals = arrivals
         preprocessor.arrival_manifest = recorded_manifest
-        preprocessor.prepare_prediction(writer, sequence_provenance, metadata)
+        preprocessor.prepare_prediction(
+            writer, sequence_provenance, metadata, raw_columns=raw_columns
+        )
     return writer.prediction_view()
+
+
+def _seed_observations(context, metadata, categories):
+    """Encode fitted tokens before Polars can coerce mixed strings and numeric labels."""
+    from sequifier.io.policy_materialization import encode_value
+
+    codecs = {}
+    records = []
+    for step in context:
+        row = step.observation.copy()
+        for name in categories & row.keys():
+            value = row[name]
+            if step.masked or value is None:
+                row[name] = None
+                continue
+            labels = value if isinstance(value, list) else [value]
+            if name in metadata.cardinality_config and "[mask]" in labels:
+                raise ValueError(f"{name}: reserved categorical value '[mask]'")
+            row[name] = encode_value(
+                value, name, metadata, force_raw=True, codecs=codecs, storage=metadata
+            )
+        records.append(row)
+    return pl.DataFrame(records)
 
 
 def encode_seed_context(payload, metadata, observations):
@@ -366,7 +472,8 @@ def encode_seed_context(payload, metadata, observations):
     context = CONTEXT_RECORDS.validate_json(payload)
     if not context:
         return payload
-    rows = pl.DataFrame([step.observation for step in context])
+    categories = metadata.id_maps.keys() & observations
+    rows = _seed_observations(context, metadata, categories)
     active = [
         name
         for name in observations
@@ -374,7 +481,9 @@ def encode_seed_context(payload, metadata, observations):
     ]
     if not active:
         return payload
-    encoded, fitted = _encode_recorded_features(rows, active, metadata)
+    encoded, fitted = _encode_recorded_features(
+        rows, active, metadata, encoded_categories=categories
+    )
     encoded = _mask_features(
         encoded,
         active,
@@ -390,21 +499,26 @@ def encode_seed_context(payload, metadata, observations):
     ).decode()
 
 
-def _encode_recorded_features(rows, columns, metadata):
+def _encode_recorded_features(rows, columns, metadata, *, encoded_categories=()):
     from sequifier.io.feature_fitting import FittedColumns
     from sequifier.io.policy_preprocessing import _encoded_observation
+    from sequifier.io.preprocessing import FittedFeatureTransform
 
     layouts = metadata.depth_layouts
     fitted = FittedColumns.from_metadata(columns, dict(metadata))
+    rows = fitted.fill_initial_feedback(rows)
 
     def encode(name):
         dtype = rows.schema[name]
-        transform = fitted.column_transform(
-            name,
-            dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
-            metadata.normalize_real_columns,
-            metadata.cardinality_config,
-        )
+        if name in encoded_categories:
+            transform = FittedFeatureTransform(fitted.col_types[name], None, None)
+        else:
+            transform = fitted.column_transform(
+                name,
+                dtype.inner if isinstance(dtype, (pl.List, pl.Array)) else dtype,
+                metadata.normalize_real_columns,
+                metadata.cardinality_config,
+            )
         if dtype == pl.Null:
             output = transform.output_dtype
             return pl.lit(
@@ -426,6 +540,8 @@ def _prepare_structured_rollout(
     inline_media,
     *,
     static_columns,
+    raw_columns,
+    executed_actions,
     recorded_manifest=None,
     sequence_provenance=None,
     transient=False,
@@ -464,21 +580,33 @@ def _prepare_structured_rollout(
     if required_static:
         if static_path is None:
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
-        source = scan_static((Path(static_path),), recorded_manifest)
+        source = scan_static(
+            (Path(static_path),),
+            recorded_manifest,
+            csv_schema=csv_label_schema(
+                metadata.categorical_label_types, metadata.discretization_config
+            ),
+        )
         if set(required_static) - set(source.collect_schema().names()):
             raise ValueError(f"Rollout lacks static input columns: {required_static}")
         static = source.select("sequenceId", *required_static).collect()
         static = select_static_rows(static, table.ranges)
-        static, _ = _encode_recorded_features(static, static_columns, metadata)
+        encoded, fitted = _encode_recorded_features(static, static_columns, metadata)
+        fitted.validate_stored_reals(encoded)
+        static = retain_raw_columns(encoded, static, raw_columns)
+    actions = set((sequence_provenance or {}).get("action_columns", {}).values())
+    actions.update(metadata.arrival_action_columns)
+    actions.update(metadata.feedback_initial_values)
+    actions.update(metadata.mask_exempt_columns)
+    actions.discard(INCOMING_ACTION_PRESENT)
+    retained = {INCOMING_ACTION_PRESENT, *actions}.intersection(columns)
     with IndexedSequenceWriter(destination, transient=transient) as writer:
         if static is not None:
             writer.add_static(static)
         for sequence in table.ranges:
             rows = projection.apply(table.load(sequence)).select(selected)
+            rows = preserve_executed_actions(rows, executed_actions)
             encoded, fitted = _encode_recorded_features(rows, columns, metadata)
-            actions = set(
-                (sequence_provenance or {}).get("action_columns", {}).values()
-            )
             if actions:
                 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 
@@ -488,21 +616,16 @@ def _prepare_structured_rollout(
                     )
                     for name in actions.intersection(columns)
                 )
-            writer.add(
-                _mask_features(
-                    encoded,
-                    [
-                        name
-                        for name in columns
-                        if name not in actions and name != INCOMING_ACTION_PRESENT
-                    ],
-                    fitted,
-                    layouts,
-                    masked=pl.col(mask_column) if mask_column else pl.lit(False),
-                ),
-                {},
+            encoded = _mask_features(
+                encoded,
+                [name for name in columns if name not in retained],
+                fitted,
+                layouts,
+                masked=pl.col(mask_column) if mask_column else pl.lit(False),
             )
+            writer.add(retain_raw_columns(encoded, rows, raw_columns), {})
         prefix = metadata.preconditioning_image
+        kind = dataset_tensor_kind(layouts)
         writer.publish(
             {
                 **dict(metadata),
@@ -514,15 +637,18 @@ def _prepare_structured_rollout(
                 "split_column": None,
                 "split_values": None,
                 "indexed_curriculum_columns": [],
-                "indexed_passthrough": sorted(passthrough),
+                "indexed_passthrough": sorted(passthrough | raw_columns),
                 "indexed_derived_features": [],
                 "indexed_column_aliases": {},
                 "depth_layouts": layouts,
+                "tensor_payload_kind": kind,
+                "tensor_payload_version": dataset_tensor_version(kind),
                 "static_columns": static_columns,
                 "static_features_path": "static.parquet"
                 if static is not None
                 else None,
                 "raw_mask_column": mask_column,
+                "mask_exempt_columns": sorted(retained) if mask_column else [],
                 **MediaBinding(metadata.image_sources, prefix).metadata(inline=True),
             },
             feature_columns=columns,
@@ -534,9 +660,16 @@ def _prepare_structured_rollout(
 
 def resolve_inference_view(config):
     path = Path(config.project_root) / config.data_path if config.data_path else None
+    if config.input_layout == "raw":
+        table = (
+            path is not None
+            and path.is_file()
+            and config.read_format in ("csv", "parquet")
+        )
+        if path is None or (not table and is_indexed_view(path)):
+            raise ValueError("Raw inference requires a fresh input.path")
+        return None
     view = IndexedView.load(path) if is_indexed_view(path) else None
-    if config.input_layout == "raw" and (view is not None or path is None):
-        raise ValueError("Raw inference requires a fresh input.path")
     if config.input_layout == "indexed" and path is not None and view is None:
         raise ValueError("Indexed inference requires an indexed split manifest")
     if view is not None:
@@ -546,7 +679,7 @@ def resolve_inference_view(config):
 
 @contextmanager
 def fresh_view_from_raw(
-    config, *, required_columns=(), passthrough_columns=(), optional_passthrough=()
+    config, *, required_columns=(), passthrough_columns=(), actions=None, raw_seed=False
 ):
     root = Path(config.project_root).resolve()
     raw_path = root / config.data_path
@@ -558,12 +691,11 @@ def fresh_view_from_raw(
             destination=Path(temporary) / "dataset",
             transient=True,
             metadata=config.dataset_metadata,
-            read_format=config.read_format
-            if raw_path.is_dir() or config.read_format == "sequence"
-            else None,
+            read_format=config.read_format,
             required_columns=required_columns,
             passthrough_columns=passthrough_columns,
-            optional_passthrough=optional_passthrough,
+            actions=actions,
+            raw_seed=raw_seed,
         )
 
 
@@ -577,7 +709,7 @@ def export_policy_metadata(config):
 def write_policy_metadata(config):
     """Export the frozen contract of a policy trained before explicit preparation."""
     root = Path(config.run.project_root)
-    metadata, _ = preparation_metadata(config)
+    metadata, _, _ = preparation_metadata(config)
     output = root / config.output_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", encoding="utf-8") as stream:

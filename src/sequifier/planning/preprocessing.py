@@ -81,8 +81,6 @@ def input_files(config, project, binding):
     from sequifier.preprocess import Preprocessor, _folder_input_files
 
     root = Path(config.run.project_root)
-    if isinstance(config, ExportMetadataConfig):
-        return list(preparation_metadata(config)[1])
     files = []
     uses_static = True
     if isinstance(config, (PreparePolicyConfig, SequenceImportConfig)):
@@ -90,16 +88,19 @@ def input_files(config, project, binding):
         if config.initialize_from:
             files.append(root / config.initialize_from)
     else:
-        source = Path(config.preprocessing_data_path)
-        if isinstance(config, PrepareInferenceConfig):
-            source = root / source
-        sequence = is_sequence_input(source, config.read_format)
-        if isinstance(config, PrepareInferenceConfig):
-            metadata, model_files = preparation_metadata(config)
+        if isinstance(config, (PrepareInferenceConfig, ExportMetadataConfig)):
+            metadata, model_files, _ = preparation_metadata(config)
             files.extend(model_files)
+            if isinstance(config, ExportMetadataConfig):
+                return files
+            source = root / config.preprocessing_data_path
+            sequence = is_sequence_input(source, config.read_format)
             uses_static = bool(
                 prediction_static_fields(config, metadata, recorded=sequence)
             )
+        else:
+            source = Path(config.preprocessing_data_path)
+            sequence = is_sequence_input(source, config.read_format)
         if sequence:
             from sequifier.config.policy_train_config import SequenceSourceConfig
 
@@ -192,12 +193,17 @@ def directory_members(path):
 def settings_for(config, project, authored=None):
     indexed = isinstance(config, PreprocessorModel) and config.storage == "indexed"
     effective = config.model_dump(mode="json")
+    runtime = []
+    if (
+        isinstance(config, (PreprocessorModel, PreparePolicyConfig))
+        and config.inherits_normalization
+    ):
+        del effective["normalize_real_columns"]
     if indexed:
         for field in (
             "write_format",
             "merge_output",
             "batches_per_file",
-            "allow_sequence_splitting",
             "process_by_file",
         ):
             del effective[field]
@@ -214,7 +220,6 @@ def settings_for(config, project, authored=None):
         authored.setdefault("run", {}).setdefault("reproducibility", {})["seed"] = (
             "random"
         )
-    runtime = []
     if isinstance(config, (PreparePolicyConfig, PrepareInferenceConfig)) or indexed:
         del effective["run"]["execution"]["data_loading"]["num_workers"]
     elif isinstance(config, PreprocessorModel) and not config.num_workers:
@@ -461,7 +466,7 @@ def reconcile(
         if saved and binding != saved["selection"] and decision.action == "skip":
             decision = Decision(
                 "prepare",
-                "source membership or shard order changed",
+                "source selection changed",
                 warnings=decision.warnings,
             )
         if preview and lineage:

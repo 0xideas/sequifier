@@ -4,6 +4,7 @@ from collections.abc import Iterable, Set
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cached_property
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
@@ -38,6 +39,30 @@ def _module_paths(alias: str) -> frozenset[str]:
     return frozenset(paths)
 
 
+def _branch_path(name: str) -> tuple[str, ...]:
+    return tuple(
+        part for parent, part in pairwise(name.split(".")) if parent == "branches"
+    )
+
+
+def parameter_component(name: str) -> ParameterComponent:
+    parts = _unwrapped(name).split(".")
+    root = parts[0]
+    route_component = parts[2] if root == "interfaces" and len(parts) > 2 else root
+    if route_component in {
+        "ingestion",
+        "ingestion_adapter",
+        "static_condition_encoder",
+        "preconditioning_image_encoder",
+        "prefix_projection",
+        "action_embedding",
+    }:
+        return "ingestion"
+    if route_component in {"decoder", "prediction_scales", "head"}:
+        return "decoder"
+    return "backbone"
+
+
 @dataclass(frozen=True)
 class ParameterDescriptor:
     parameter_id: str
@@ -58,40 +83,34 @@ class ParameterDescriptor:
         return tuple(_module_paths(alias) for alias in self.aliases)
 
     def in_scope(self, selector: ParameterSelector) -> bool:
-        if selector.exclude_modules:
-            excluded = [
-                not paths.isdisjoint(selector.exclude_modules)
-                for paths in self.module_paths
-            ]
-            if any(excluded):
-                if not all(excluded):
-                    raise ValueError(
-                        f"conflicting selector exclusions for shared parameter {self.parameter_id}"
-                    )
-                return False
-        return (
-            (selector.component is None or selector.component == self.component)
-            and (
-                selector.parameter_kind is None
-                or selector.parameter_kind == self.parameter_kind
-            )
-            and (selector.ndim is None or selector.ndim == len(self.shape))
-            and (
-                not selector.branch_path
-                or tuple(selector.branch_path)
-                == self.branch_path[: len(selector.branch_path)]
-            )
-            and (
-                not selector.module
-                or any(selector.module in paths for paths in self.module_paths)
-            )
-            and (
-                not selector.interface
-                or any(
-                    f"interfaces.{selector.interface}" in paths
-                    for paths in self.module_paths
-                )
-            )
+        """Evaluate all structural conditions on the same path to the parameter."""
+        if selector.parameter_kind and selector.parameter_kind != self.parameter_kind:
+            return False
+        if selector.ndim is not None and selector.ndim != len(self.shape):
+            return False
+        branch = tuple(selector.branch_path or ())
+        matches = [
+            (not selector.component or selector.component == parameter_component(alias))
+            and (not branch or branch == _branch_path(alias)[: len(branch)])
+            and (not selector.module or selector.module in paths)
+            and (not selector.interface or f"interfaces.{selector.interface}" in paths)
+            and paths.isdisjoint(selector.exclude_modules)
+            for alias, paths in zip(self.aliases, self.module_paths, strict=True)
+        ]
+        if not any(matches):
+            return False
+        if all(matches):
+            return True
+        # A semantic filter can select only the branch's private parameters.
+        if selector.semantic_groups and not self.matching_patterns(
+            selector.semantic_groups
+        ):
+            return False
+        if self.matching_patterns(selector.exclude_semantic_groups):
+            return True  # Count the matching exclusion during pattern validation.
+        raise InputError(
+            f"Selector matches only some aliases of shared parameter "
+            f"{self.parameter_id!r}: {brief(self.aliases)}"
         )
 
     def matching_patterns(self, patterns: Iterable[str]) -> set[str]:
@@ -112,40 +131,34 @@ class ParameterCatalog:
         for batch in semantic_batches(model):
             for parameter in batch.parameters:
                 if parameter is not None:
-                    roles.setdefault(id(parameter), {}).setdefault(
-                        batch.group, batch.kind
-                    )
+                    roles.setdefault(parameter, {}).setdefault(batch.group, batch.kind)
 
         depth_parameters = {
-            id(parameter)
+            parameter
             for module in model.modules()
             if isinstance(module, DepthTransformerIngestion)
             for parameter in module.parameters()
         }
-        aliases_by_identity: dict[int, list[str]] = {}
-        parameter_by_identity: dict[int, nn.Parameter] = {}
+        aliases_by_parameter: dict[nn.Parameter, list[str]] = {}
         for name, parameter in model.named_parameters(remove_duplicate=False):
-            identity = id(parameter)
-            parameter_by_identity[identity] = parameter
+            names = aliases_by_parameter.setdefault(parameter, [])
             canonical = canonical_parameter_name(name)
-            if canonical not in aliases_by_identity.setdefault(identity, []):
-                aliases_by_identity[identity].append(canonical)
+            if canonical not in names:
+                names.append(canonical)
 
         descriptors: list[ParameterDescriptor] = []
         parameters: dict[str, nn.Parameter] = {}
         aliases: dict[str, str] = {}
-        for identity, names in aliases_by_identity.items():
-            parameter = parameter_by_identity[identity]
+        for parameter, names in aliases_by_parameter.items():
             canonical_name = names[0]
-            component = self._component(canonical_name)
             parameter_id = canonical_name
-            groups = roles[identity]
+            groups = roles[parameter]
             primary = next(iter(groups))
             descriptor = ParameterDescriptor(
                 parameter_id=parameter_id,
                 canonical_name=canonical_name,
                 aliases=tuple(names),
-                component=component,
+                component=parameter_component(canonical_name),
                 semantic_group=primary,
                 semantic_aliases=tuple(sorted(groups)),
                 parameter_kind=self._kind(canonical_name)
@@ -157,12 +170,8 @@ class ParameterCatalog:
                 else tuple(parameter.shape),
                 dtype=parameter.dtype,
                 shared_parameter_id=parameter_id if len(names) > 1 else None,
-                depth_parameter=bool(identity in depth_parameters),
-                branch_path=tuple(
-                    part
-                    for i, part in enumerate(canonical_name.split("."))
-                    if i and canonical_name.split(".")[i - 1] == "branches"
-                ),
+                depth_parameter=parameter in depth_parameters,
+                branch_path=_branch_path(canonical_name),
             )
             descriptors.append(descriptor)
             parameters[parameter_id] = parameter
@@ -171,7 +180,7 @@ class ParameterCatalog:
         self._descriptors = tuple(descriptors)
         self._parameters = parameters
         self._aliases = aliases
-        self._ids = {id(parameter): key for key, parameter in parameters.items()}
+        self._ids = {parameter: key for key, parameter in parameters.items()}
         module_names = (
             canonical_parameter_name(name)
             for name, _ in model.named_modules(remove_duplicate=False)
@@ -179,24 +188,6 @@ class ParameterCatalog:
         self._modules = {
             spelling for name in module_names for spelling in (name, _unwrapped(name))
         }
-
-    @staticmethod
-    @beartype
-    def _component(name: str) -> ParameterComponent:
-        parts = _unwrapped(name).split(".")
-        root = parts[0]
-        route_component = parts[2] if root == "interfaces" and len(parts) > 2 else root
-        if route_component in {
-            "ingestion",
-            "ingestion_adapter",
-            "static_condition_encoder",
-            "preconditioning_image_encoder",
-            "prefix_projection",
-        }:
-            return "ingestion"
-        if route_component in {"decoder", "prediction_scales"}:
-            return "decoder"
-        return "backbone"
 
     @staticmethod
     @beartype
@@ -242,7 +233,7 @@ class ParameterCatalog:
 
     def parameter_ids(self, parameters: Iterable[nn.Parameter]) -> set[str]:
         try:
-            return {self._ids[id(parameter)] for parameter in parameters}
+            return {self._ids[parameter] for parameter in parameters}
         except KeyError as error:
             raise ValueError(
                 "Parameter is outside the model parameter catalog"

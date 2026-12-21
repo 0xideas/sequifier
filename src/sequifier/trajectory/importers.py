@@ -1,6 +1,5 @@
 """Episode readers for resolved tables, indexed splits, and committed sequences."""
 
-from sequifier.config.column_names import INCOMING_ACTION_PRESENT
 from sequifier.config.policy_inputs import PolicyEpisodeSpec
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.io.sequence import ContextObservation
@@ -11,12 +10,11 @@ from sequifier.trajectory.tables import table_episodes
 def trajectory_seed_context(seed, execution):
     seed_actions = seed.valid_actions
     seed_returns = execution.get("seed_returns") or [None] * len(seed_actions)
+    columns = seed.observation_columns
     context = tuple(
         ContextObservation(
             observation={
-                name: values[i - len(seed_actions)]
-                for name, values in seed.observations.items()
-                if name != INCOMING_ACTION_PRESENT
+                name: seed.observations[name][i - len(seed_actions)] for name in columns
             },
             masked=seed.observation_mask[i - len(seed_actions)],
             previous_action=action,
@@ -40,10 +38,7 @@ def source_episodes(
     resolved: ResolvedSequenceSource = (
         resolve_source(source) if isinstance(source, SequenceSourceConfig) else source
     )
-    source_config = resolved.declaration
-    policy.validate_source_units(source_config.units)
-    provenance = (resolved.manifest or {}).get("provenance", {})
-    policy.validate_source_units(provenance.get("policy_binding", {}).get("units"))
+    policy.validate_source_units(resolved.declaration.units)
     return table_episodes(
         resolved,
         policy,

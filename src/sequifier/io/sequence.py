@@ -168,6 +168,8 @@ class SequenceEpisode(BaseModel):
     episode_id: str = Field(min_length=1)
     context: tuple[ContextObservation, ...] = ()
     first_position: StrictInt = Field(default=0, ge=0)
+    # Original episode position corresponding to itemPosition zero after import.
+    episode_offset: StrictInt = Field(default=0, ge=0)
     observations: dict[str, MediaColumn | tuple[JsonValue, ...]] = Field(min_length=1)
     observation_masks: tuple[StrictBool, ...] = ()
     incoming_actions: tuple[dict[str, DomainValue] | None, ...]
@@ -202,7 +204,7 @@ class SequenceEpisode(BaseModel):
             raise ValueError("N actions require N + 1 observations and masks")
         if set(self.observations) & set(self.static_inputs):
             raise ValueError("static and temporal features must be disjoint")
-        if (self.first_position and self.previous_action is None) or any(
+        if (self.episode_position and self.previous_action is None) or any(
             action is None for action in self.incoming_actions[1:]
         ):
             raise ValueError("Only a reset row may omit its incoming action")
@@ -232,7 +234,12 @@ class SequenceEpisode(BaseModel):
 
     @property
     def starts_episode(self):
-        return self.first_position == 0 and self.previous_action is None
+        return self.episode_position == 0 and self.previous_action is None
+
+    @property
+    def episode_position(self) -> int:
+        """Position of the first observation on the original episode timeline."""
+        return self.episode_offset + self.first_position
 
     @property
     def positions(self):
@@ -258,14 +265,24 @@ class SequenceEpisode(BaseModel):
     def observation(self, index: int) -> dict:
         return {column: values[index] for column, values in self.observations.items()}
 
+    def initial_context(self, context_length: int) -> tuple[ContextObservation, ...]:
+        """History that fits alongside the first decision's current observation."""
+        return self.context[1 - context_length :] if context_length > 1 else ()
+
+    def remaining_horizon(self, finite_horizon: int | None) -> int | None:
+        # A seeded continuation at position zero has no known episode offset.
+        if finite_horizon is None:
+            return None
+        if self.episode_position == 0 and not self.starts_episode:
+            return None
+        return finite_horizon - self.episode_position
+
     def return_length(self, finite_horizon: int | None) -> int | None:
         if self.transitions is None or self.transitions.rewards is None:
             return None
         length = len(self.actions)
-        if finite_horizon is not None and (
-            self.starts_episode or self.first_position > 0
-        ):
-            remaining = finite_horizon - self.first_position
+        remaining = self.remaining_horizon(finite_horizon)
+        if remaining is not None:
             if remaining <= 0:
                 return None
             if length >= remaining:
@@ -285,7 +302,10 @@ class ProjectedEpisode(SequenceEpisode):
 CONTEXT_RECORDS = TypeAdapter(tuple[ContextObservation, ...])
 
 
-def seed_metadata(context):
-    return {
-        "context": CONTEXT_RECORDS.dump_json(context).decode() if context else None,
-    }
+def seed_metadata(context, *, episode_offset=0):
+    seed = {}
+    if context:
+        seed["context"] = CONTEXT_RECORDS.dump_json(context).decode()
+    if episode_offset:
+        seed["episode_offset"] = episode_offset
+    return seed

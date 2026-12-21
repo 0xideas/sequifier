@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import torch
@@ -10,12 +11,13 @@ from torch import Tensor, nn
 
 from sequifier.config.policy_config import ResolvedPolicyBinding
 from sequifier.io.batch import SequifierInputs
-from sequifier.io.policy_window import checked_policy_features
+from sequifier.io.policy_materialization import PolicyInputEncoder
 from sequifier.io.preprocessing import normalization_statistics
 from sequifier.io.tensors import TensorChecks
 from sequifier.model.execution import ModelExecution
 from sequifier.model.prediction_distribution import PredictionScales
 from sequifier.rl.action_plan import ActionDecision, ActionExecutionPlan
+from sequifier.rl.attachment import resolve_action_ids
 from sequifier.rl.joint_distribution import JointActionDistribution
 
 if TYPE_CHECKING:
@@ -38,17 +40,25 @@ class ExecutablePolicy(nn.Module):
     def units(self) -> dict[str, str]:
         return self.config.units
 
+    @cached_property
+    def input_encoder(self):
+        return PolicyInputEncoder(self.config)
+
     def model_inputs(
         self, inputs: SequifierInputs, *, input_encoding=None
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
-        """Encode raw named histories without mutating stored data or masks."""
+        """Encode raw real values and fitted categorical IDs without mutating inputs.
+
+        ModelEncodedPolicyInputs and explicit input_encoding="model" tensors
+        already carry normalized, masked features in the model's vocabulary.
+        """
         checks = TensorChecks()
         self.validate_inputs(inputs, checks=checks)
-        features = checked_policy_features(
-            inputs, self.interface, input_encoding=input_encoding, input_checks=checks
+        encoded = self.input_encoder.encode(
+            inputs, input_encoding=input_encoding, checks=checks
         )
         checks.validate()
-        return features, inputs.metadata
+        return encoded.inputs, encoded.metadata
 
     def validate_inputs(
         self, inputs: SequifierInputs, *, checks: TensorChecks | None = None
@@ -142,34 +152,7 @@ class Policy(ExecutablePolicy):
             route.prediction_scales.to(self.device)
 
     def action_decoder_ids(self, name):
-        field = self.config.actions[name]
-        mapping = self.interface.id_maps.get(name, {})
-        support = set(self.interface.target_decoder_ids.get(name, ()))
-        ids = []
-        for label in field.values:
-            key = (
-                label
-                if isinstance(label, (str, int))
-                else int(label)
-                if label.is_integer()
-                else str(label)
-            )
-            global_id = mapping.get(key, mapping.get(str(label), mapping.get(str(key))))
-            if global_id is None:
-                if isinstance(label, int) and label in support:
-                    global_id = label
-                else:
-                    raise ValueError(
-                        f"{name}: action label {label!r} is absent from the model codec"
-                    )
-            if global_id not in support:
-                raise ValueError(f"{name}: action is absent from decoder support")
-            ids.append(global_id)
-        if not ids or len(ids) != len(set(ids)):
-            raise ValueError(
-                f"{name}: categorical actions need distinct executable decoder IDs"
-            )
-        return ids
+        return resolve_action_ids(self.interface, name, self.config.actions[name])
 
     def set_normalization_statistics(
         self, statistics: Mapping[str, Mapping[str, float]]
@@ -179,6 +162,8 @@ class Policy(ExecutablePolicy):
             if self.interface.normalize_real_columns
             else {name: dict(values) for name, values in statistics.items()}
         )
+        # The encoder also caches feedback reset values in model units.
+        self.__dict__.pop("input_encoder", None)
 
     def forward(self, inputs: SequifierInputs) -> Tensor | dict[str, Tensor]:
         return self.prepared_logits(*self.model_inputs(inputs))
@@ -203,7 +188,7 @@ class Policy(ExecutablePolicy):
         )
 
     def predict_actions(self, inputs, deterministic, generator, *, probabilities):
-        distribution = self.distribution(inputs, input_encoding="model")
+        distribution = self.distribution(inputs)
         if probabilities:
             selected = distribution.select_and_score(
                 deterministic, generator, include_probabilities=True

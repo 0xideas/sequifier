@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,7 +32,7 @@ class InferenceExecutionConfig(ConfigModel):
     model_paths: list[str] = Field(min_length=1, max_length=1)
     shard_size: int | None = Field(default=None, gt=0)
     model_interface: str | None = None
-    read_format: str = "parquet"
+    read_format: Literal["csv", "parquet", "pt", "sequence"] = "parquet"
     write_format: str = "csv"
     output_path: str | None = None
     split: str | None = None
@@ -46,15 +47,18 @@ class InferenceExecutionConfig(ConfigModel):
         task: Any
         rollout: Any
 
-    @field_validator("read_format")
-    @classmethod
-    def validate_read_format(cls, v: str) -> str:
-        if v not in ["csv", "parquet", "pt", "sequence"]:
-            raise ValueError(
-                "Currently only 'csv', 'parquet', 'pt' and 'sequence' are supported for "
-                "inference input"
-            )
-        return v
+    def model_post_init(self, context: Any) -> None:
+        if (
+            self.input_layout == "raw"
+            and self.data_path
+            and "read_format" not in self.model_fields_set
+        ):
+            from sequifier.config.metadata import indexed_reference
+            from sequifier.io.prepare_inference import raw_file_format
+
+            path, _ = indexed_reference(Path(self.project_root) / self.data_path)
+            if not path.is_dir():
+                self.read_format = raw_file_format(path)
 
     @field_validator("mask_column")
     @classmethod
@@ -108,7 +112,15 @@ class InferenceExecutionConfig(ConfigModel):
 
     @model_validator(mode="after")
     def validate_resources(self):
-        if self.run.execution.parallel and self.rollout is not None:
+        parallel = self.run.execution.parallel
+        if self.model_paths[0].lower().endswith(".onnx"):
+            devices = parallel.devices if parallel else [self.device]
+            for device in devices:
+                if not re.fullmatch(r"(?:cpu|cuda)(?::[0-9]+)?", device):
+                    raise ValueError(
+                        f"ONNX inference requires CPU or CUDA, got {device!r}"
+                    )
+        if parallel and self.rollout is not None:
             raise ValueError("parallel inference requires offline inputs")
         rollout = self.rollout
         if rollout is not None:
@@ -207,26 +219,6 @@ def inference_image_store(config, metadata, indexed=None):
     return ImageStore(sources, prefix, config.project_root)
 
 
-def resolve_inference_model(values, *, interface_name, task):
-    """Apply task-specific interface selection before resolving portable execution."""
-    from sequifier.artifacts.model_config import model_execution_from_model_config
-
-    interfaces = values.get("interfaces")
-    if (
-        interface_name is None
-        and task != "forecast"
-        and isinstance(interfaces, dict)
-        and len(interfaces) > 1
-        and any(
-            interface.get("policy") is not None for interface in interfaces.values()
-        )
-    ):
-        raise ValueError(
-            "Select model_interface for a multi-interface artifact with a policy binding"
-        )
-    return model_execution_from_model_config(values, interface_name=interface_name)
-
-
 @dataclass(frozen=True)
 class ResolvedInferenceModel:
     path: str
@@ -239,6 +231,7 @@ class ResolvedInferenceModel:
     @classmethod
     def load(cls, path, *, interface_name, task):
         from sequifier.artifacts.model_artifact import read_execution_artifact
+        from sequifier.artifacts.model_config import model_execution_from_model_config
 
         artifact = schema = None
         external_files = ()
@@ -315,7 +308,7 @@ class ResolvedInferenceModel:
                 interface_name = policy["interface"]
         else:
             raise ValueError(f"Unsupported inference model format: {path}")
-        execution, interface_name = resolve_inference_model(
-            values, interface_name=interface_name, task=task
+        execution, interface_name = model_execution_from_model_config(
+            values, interface_name=interface_name
         )
         return cls(path, execution, interface_name, artifact, schema, external_files)
