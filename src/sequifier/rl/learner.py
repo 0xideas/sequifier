@@ -563,7 +563,7 @@ def execute_policy(
                 and publication.following_phase is None
             ),
         )
-        with compiled_policies(
+        with context.resources, compiled_policies(
             config.parent.run.execution.policy_compile_mode, actor, reference
         ):
             execution = BUILTIN_ALGORITHMS[phase.algorithm].runtime(context)

@@ -365,8 +365,8 @@ units. Temporal images and depth slots are unavailable. Recorded incoming
 actions, their presence indicators and per-sequence labels remain available.
 BERT draws corruption spans only where a target is available.
 
-When reusing fitted action columns, `incomingActionPresent` takes precedence
-over placeholder values in the raw table. At a reset (`0` or `false`),
+When reusing fitted action or feedback columns, `incomingActionPresent` takes
+precedence over placeholder values in the raw table. At a reset (`0` or `false`),
 Sequifier applies the fitted feature transform to the configured
 `feedback.<column>.initial` value. Without an initial value, real inputs
 receive zero in model units and categorical inputs receive the mask token.
@@ -376,8 +376,9 @@ can supply an action at position zero as feedback, but that position never
 contributes an action target.
 
 These rules apply to materialized windows and indexed data, even when
-`selected_columns` omits the flag. For repeated depth rows, use the same
-flag on every row of an item.
+`selected_columns` keeps only a dedicated feedback column and omits the
+recorded action and the flag. For repeated depth rows, use the same flag
+on every row of an item.
 
 All storage formats preserve the mask. Materialized CSV and Parquet windows
 store it as an `__observation_mask` row, and PT windows store a boolean tensor.

@@ -1592,8 +1592,9 @@ class Preprocessor:
             raise InputError(
                 f"Temporal inputs include frozen static columns: {brief(sorted(overlap))}"
             )
-        retained = data_columns + self.config.indexed_passthrough
-        actions = self.arrival_actions.intersection(retained)
+        retained = {*data_columns, *self.config.indexed_passthrough}
+        actions = self.arrival_actions & retained
+        feedback = self.feedback_columns & retained
         executed = {}
         # A supervised manifest projection already captured the commands before
         # fitting. Frozen tables and raw predictions enter here in input units.
@@ -1611,7 +1612,7 @@ class Preprocessor:
             categorical=self.config.categorical_columns,
             real=self.config.real_columns,
             action_columns=actions,
-            require_arrivals=bool(actions) and not self.output.prediction,
+            require_arrivals=bool(feedback) and not self.output.prediction,
             executed_actions=executed,
             raw_columns=self.raw_prediction_columns,
         )

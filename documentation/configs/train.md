@@ -1091,9 +1091,13 @@ parameters start with fresh state at the current learning rate. Use `reset` to
 freeze additional parameters. Policy continuation requires the same interface
 and freeze selections and does not support OneCycleLR.
 
-Native checkpoints restore the active lifecycle in either mode. Supervised
-`model_selection.handoff: best` requires an evaluation monitor and selects the preceding phase’s
-best weights before starting the next phase; its monitor state is phase-local.
+Native checkpoints restore training state in either mode. For supervised phases,
+`model_selection.handoff: best` requires an evaluation monitor. With the default
+`model_selection.scope: compatible_phases`, the best weights carry over across
+consecutive [compatible phases](#canonical-training-settings), even when the
+optimizer resets.
+Use `model_selection.scope: phase` to consider only the current phase's weights.
+Stopping patience resets at each phase boundary.
 
 Supervised `scheduler_step_on: epoch` advances once after a completed phase epoch;
 ReduceLROnPlateau receives the configured evaluation monitor at that boundary
@@ -1454,6 +1458,11 @@ backbone call independently of policy scoring batches. Valid frames are gathered
 one microbatch at a time. This bounds transient backbone memory for frozen
 encoders; trainable encoders still retain activations for backward. ONNX export
 uses the unsplit encoder path.
+
+During imitation learning, a microbatch with no valid frames for an encoder
+leaves its accumulated gradients unchanged. If the entire update has no valid
+frames for that encoder, the optimizer skips its parameters, including weight
+decay.
 
 `phases.<name>.collection.image_feature_cache_bytes` defaults to `0` (disabled).
 A positive value opts frozen image encoders into GRPO phase-scoped feature caching

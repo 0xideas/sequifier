@@ -24,7 +24,6 @@ from sequifier.rl.grpo_update import update_grpo
 from sequifier.rl.run_state import PhaseContext, PhaseSession, require_equal
 from sequifier.rl.sequence_output import CollectedSequences
 from sequifier.runtime.resource_accounting import allocation
-from sequifier.training.sharded_images import allow_empty_image_batches
 
 
 def validate_grpo_adapter(adapter, phase, exact):
@@ -146,9 +145,6 @@ def run_grpo_phase(context: PhaseContext[GRPOPhaseConfig, None]):
                 )
 
         session.restore_random()
-        # Multi-rank FSDP already connects empty frames across ranks.
-        if not session.rounds.sharded or strategy.world_size == 1:
-            resources.enter_context(allow_empty_image_batches(actor))
         # Register cleanup before collection or evaluation can fail. Both
         # optimizations are disabled for configurations that omit their opt-ins.
         resources.enter_context(

@@ -94,7 +94,8 @@ class LocalStrategy:
         return value
 
     def clip_gradients(self, network, limit):
-        return nn.utils.clip_grad_norm_(network.parameters(), limit)
+        # With no gradients (e.g. all frames masked), PyTorch returns a CPU zero.
+        return nn.utils.clip_grad_norm_(network.parameters(), limit).to(self.device)
 
     def prepare_frozen(self, network):
         return PreparedNetwork(network, network)
