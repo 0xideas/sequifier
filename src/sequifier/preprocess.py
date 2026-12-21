@@ -1594,6 +1594,8 @@ class Preprocessor:
             )
         retained = {*data_columns, *self.config.indexed_passthrough}
         actions = self.arrival_actions & retained
+        if actions:
+            self.window_plan = replace(self.window_plan, arrivals=True)
         feedback = self.feedback_columns & retained
         executed = {}
         # A supervised manifest projection already captured the commands before

@@ -255,7 +255,7 @@ class TrainingEngine:
                 backbone_parent_revision_id=run.state.backbone_parent_revision_id,
                 **outputs,
             ),
-            run.config,
+            run.request,
         )
 
     def _phase_artifacts(self, run, phase):

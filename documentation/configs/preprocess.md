@@ -60,6 +60,12 @@ Install `sequifier[csv]` to write materialized CSV windows. This extra
 provides the `csvstack` command used to merge worker outputs. Reading CSV
 inputs and writing CSV predictions do not require the extra.
 
+For flat CSV or Parquet inputs, a sequence can span files. Within each file,
+the `itemPosition` values for a given `sequenceId` must form one contiguous
+range after sorting. The ranges must join without gaps or overlaps. For
+example, positions `0, 1` in one file and `2, 3` in another are valid.
+Splitting the same sequence into `0, 2` and `1, 3` fails validation.
+
 Sequifier reads CSV `sequenceName` and `groupId` values as text. For example,
 `001` stays distinct from `1` even when every label in a file contains only
 digits. A shared `groupId` keeps sequences in the same `between_sequence`
@@ -340,9 +346,12 @@ model with `target_offset: 1`, the embedding labeled as row N represents the
 context before row N; it does not include row N's value. Embeddings from other
 splits retain their input-position labels.
 
-Distributed splits retain isolated, evenly spread windows and use the scalar
-preprocessing `window_stride`. The same placement rules apply to depth-layout
-PT output.
+Distributed splits spread windows evenly using the preprocessing `window_stride`.
+They normally keep each split's history separate. For recorded sequences and
+tables that retain a fitted arrival action, a window can include preceding rows
+from the same sequence. This lets the first action in the split use the
+observation immediately before it. Only targets inside the split contribute to
+the loss. The same placement rules apply to depth-layout PT output.
 
 ### 4\. Performance & System
 

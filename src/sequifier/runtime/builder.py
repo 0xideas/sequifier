@@ -26,6 +26,7 @@ from sequifier.artifacts.run_checkpoint import (
     select_run_checkpoint,
 )
 from sequifier.config.optimizer_config import OptimizerPlan
+from sequifier.config.train_config import ResolvedSequifierConfig
 from sequifier.evaluation.service import EvaluationService
 from sequifier.integration.callbacks import IntegrationManager
 from sequifier.model.factory import build_transformer_network, compile_unique_layers
@@ -68,7 +69,8 @@ def _permanently_frozen(plans, datasets):
 
 @dataclass
 class TrainingRun:
-    config: Any
+    request: ResolvedSequifierConfig
+    config: ResolvedSequifierConfig
     plan: SupervisedRunPlan
     network: Any
     callable_network: Any
@@ -509,6 +511,7 @@ class RunBuilder:
         )
         loss_service = LossService()
         run = TrainingRun(
+            request=group_data.request,
             config=config,
             plan=plan,
             network=network,

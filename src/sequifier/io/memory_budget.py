@@ -345,24 +345,13 @@ def plan_data_loading(config: Any) -> DataLoadingBudget:
         part = dataset.parts[part_name]
         path = part.split_paths[split]
         strides = (phase.learning.window_stride for phase, _ in schedule)
-        selected = dataset_part_view(
+        view = dataset_part_view(
             config,
             name,
             part_name,
             batch_size=max(size for _, size in schedule),
             window_stride=min((s for s in strides if s is not None), default=None),
         )
-        normalized = normalize_path(path, config.project_root)
-        splits = [
-            normalize_path(item, config.project_root)
-            for item in part.metadata.split_paths
-        ]
-        layout = (
-            part.metadata.layout_for_split(splits.index(normalized))
-            if normalized in splits
-            else selected.storage_layout
-        )
-        view = replace(selected, storage_layout=layout)
         mixed = (
             split == "training"
             and Readouts.for_parts(view.interface, dataset.parts).mixed

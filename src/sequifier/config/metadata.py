@@ -527,6 +527,16 @@ class DatasetMetadata(FeatureMetadata, RawInputMetadata):
             self.max_target_offset,
         )
 
+    def indexed_layout(self, index, window_view) -> StoredWindowLayout:
+        """Indexed windows can grow to fit the requested context and horizon."""
+        from sequifier.io.window_placement import PredictionAlignment
+
+        offset = max(self.max_target_offset, window_view.target_offset)
+        width = window_view.context_length + offset
+        if alignment := PredictionAlignment.for_split(self, index):
+            width = alignment.required_width(window_view.context_length, offset)
+        return StoredWindowLayout(max(width, self.width_for_split(index)), offset)
+
     @field_validator("special_token_ids")
     @classmethod
     @beartype

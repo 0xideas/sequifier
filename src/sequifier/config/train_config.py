@@ -462,6 +462,7 @@ class ResolvedDatasetPart(ConfigModel):
     split_paths: dict[Literal["training", "validation"], str]
     read_format: Literal["csv", "parquet", "pt"] = "parquet"
     storage_form: Literal["file", "folder", "indexed"]
+    storage_layout: StoredWindowLayout
     file_order: Literal["shuffled", "name"] = "shuffled"
 
 
@@ -993,6 +994,15 @@ def ordered_parts(dataset_name, parts, roles_by_part):
     return sorted(parts, key=role_order)
 
 
+def supervised_interface_input(parts):
+    """The first role-ordered part supplies the default metadata and layout."""
+    first = next(iter(parts.values()))
+    storage = ResolvedInterfaceStorage.from_metadata(
+        first.metadata, first.storage_layout
+    )
+    return first.metadata, storage
+
+
 @beartype
 def resolve_supervised_datasets(
     config,
@@ -1022,8 +1032,6 @@ def resolve_supervised_datasets(
         declared = declarations.get(interface_name)
         expected_signature = declared.window_contract() if declared else None
         expected_form = None
-        first_metadata = None
-        first_layout: StoredWindowLayout | None = None
 
         parts = sources.view_parts[dataset_name]
         for part_name in ordered_parts(dataset_name, parts, roles_by_part):
@@ -1048,7 +1056,9 @@ def resolve_supervised_datasets(
                 if record.indexed is not None
                 else prepared_split_form(Path(path))
             )
+            indexed = record.indexed
             if form == "indexed" and roles:
+                indexed = indexed or sources.indexed_view(Path(path).resolve())
                 derived = set(part_metadata.indexed_derived_features).intersection(
                     interface_spec.feature_selection.columns
                 )
@@ -1077,16 +1087,17 @@ def resolve_supervised_datasets(
                 )
             # Keep unused views for later phases, but only scheduled splits
             # need to accommodate this model's context and prediction horizon.
+            index = (
+                int(indexed.view["view"])
+                if indexed is not None
+                else part_metadata.named_split_index(record.split)
+            )
+            layout = (
+                part_metadata.indexed_layout(index, view)
+                if form == "indexed"
+                else part_metadata.layout_for_split(index)
+            )
             if roles:
-                if form == "indexed":
-                    indexed = record.indexed or sources.indexed_view(
-                        Path(path).resolve()
-                    )
-                    index = int(indexed.view["view"])
-                    layout = indexed.layout(view)
-                else:
-                    index = part_metadata.named_split_index(record.split)
-                    layout = part_metadata.layout_for_split(index)
                 horizon = horizons_by_part.get((dataset_name, part_name))
                 try:
                     resolve_window_sampling_plan(layout, view, None, horizon)
@@ -1099,9 +1110,6 @@ def resolve_supervised_datasets(
                     alignment.validate_decoder(
                         view, interface_spec.decoder.prediction_length, ref
                     )
-                if first_layout is None:
-                    first_metadata = part_metadata
-                    first_layout = layout
             resolved_parts[part_name] = ResolvedDatasetPart(
                 name=part_name,
                 read_format=part_spec.read_format
@@ -1115,6 +1123,7 @@ def resolve_supervised_datasets(
                 view_path=path,
                 split_paths=paths,
                 storage_form=form,
+                storage_layout=layout,
                 file_order=part_spec.file_order
                 if isinstance(part_spec, DatasetPartSpecModel)
                 else "shuffled",
@@ -1122,13 +1131,11 @@ def resolve_supervised_datasets(
 
         if not resolved_parts:
             continue
-        assert first_metadata is not None
-        assert first_layout is not None
-        storage = ResolvedInterfaceStorage.from_metadata(first_metadata, first_layout)
+        first_metadata, storage = supervised_interface_input(resolved_parts)
         _, prior_storage = inputs_by_interface.setdefault(
             interface_name, (first_metadata, storage)
         )
-        if prior_storage.storage_layout != first_layout:
+        if prior_storage.storage_layout != storage.storage_layout:
             raise ValueError(
                 f"Datasets sharing interface {interface_name!r} require compatible storage layouts"
             )
@@ -1476,7 +1483,7 @@ def dataset_part_view(
         data_loading=config.run.execution.supervised_settings.data_loading,
         static_features_path=part.metadata.static_features_path,
         tensor_payload_version=part.metadata.tensor_payload_version,
-        storage_layout=config.dataset_storage(dataset_name).storage_layout,
+        storage_layout=part.storage_layout,
         batch_size=batch_size,
         interface=interface,
         project_root=config.project_root,

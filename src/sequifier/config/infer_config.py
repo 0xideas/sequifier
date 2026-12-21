@@ -722,9 +722,16 @@ def _resolve_inference_config(
     if config.context_length is None or config.training_objective is None:
         raise ValueError("Inference requires context_length and training_objective")
 
-    fresh = config.input_layout == "raw" or (
-        indexed_view is not None and indexed_view.view["view"] == "predict"
-    )
+    fresh = _metadata_layout(config, indexed_view) == "raw"
+    check_alignment = "prediction_alignment_steps" in config.model_fields_set
+    if fresh and check_alignment:
+        raise InputError(
+            "assertions.prediction_alignment_steps requires stored windows or an indexed split"
+        )
+    if not fresh and config.fresh_prediction_positions is not None:
+        raise InputError(
+            "input.fresh_prediction_positions requires raw input or a prepared #predict view"
+        )
     available_column_data_types = config.column_data_types or metadata.column_data_types
     input_columns = (
         [
@@ -797,8 +804,7 @@ def _resolve_inference_config(
             selection,
         )
     if (
-        not fresh
-        and "prediction_alignment_steps" in config.model_fields_set
+        check_alignment
         and config.prediction_alignment_steps
         != placement_metadata.prediction_alignment_steps
     ):

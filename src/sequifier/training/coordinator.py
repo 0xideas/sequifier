@@ -290,7 +290,7 @@ def validate_learning_resume(config, state, settings, budgets, *, extension=0):
 
 
 def _run_learning_plan(
-    config,
+    request,
     prepared,
     environment,
     *,
@@ -299,10 +299,10 @@ def _run_learning_plan(
 ):
     from sequifier.training.distributed_strategy import on_writer, strategy_for
 
-    strategy = strategy_for(environment, config.run.execution.distribution_settings)
+    strategy = strategy_for(environment, request.run.execution.distribution_settings)
     writer = strategy.rank == 0
-    resume = config.run.recovery.resume or ResumeConfig()
-    checkpoint = checkpoint_path(config)
+    resume = request.run.recovery.resume or ResumeConfig()
+    checkpoint = checkpoint_path(request)
     state = {
         "dependencies": {},
         "deferred_dependencies": {},
@@ -314,16 +314,16 @@ def _run_learning_plan(
     }
     envelope = None
     selected_checkpoint = select_run_checkpoint(
-        checkpoint_path(config, for_read=True), resume
+        checkpoint_path(request, for_read=True), resume
     )
     resuming = selected_checkpoint is not None
     extension = 0
     if selected_checkpoint is not None:
-        envelope = load_checkpoint_for_plan(selected_checkpoint, config.project_root)
-        extension = extension_size(config, envelope)
+        envelope = load_checkpoint_for_plan(selected_checkpoint, request.project_root)
+        extension = extension_size(request, envelope)
     # Compare completed prefixes only after resolving loader-derived schedules.
     config, groups, phases, budgets = compile_learning_plan(
-        config, prepared, envelope=envelope
+        request, prepared, envelope=envelope
     )
     if envelope is not None:
         state = (
@@ -714,7 +714,7 @@ def _run_learning_plan(
             ),
             resource_accounting=prepared.accounting.snapshot(),
         )
-        publish_run_report(manifest_report, config)
+        publish_run_report(manifest_report, request)
         return manifest_report
 
     manifest_report = on_writer(strategy, publish_final)

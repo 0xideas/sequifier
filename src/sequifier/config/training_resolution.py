@@ -495,8 +495,10 @@ def phase_interface(config, phase, *, interfaces=None):
     return name
 
 
-def _inferred_metadata(config, name, binding, settings):
-    """Identity numeric inputs and explicitly declared categorical action codecs."""
+def _inferred_metadata(config, name, binding, settings, *, fit_observations=False):
+    """Use identity transforms for real columns unless declared or fitted offline."""
+    from sequifier.config.policy_inputs import observation_columns
+
     interface = config.model.interfaces[name]
     static = (
         interface.static_conditioning.columns if interface.static_conditioning else []
@@ -521,6 +523,11 @@ def _inferred_metadata(config, name, binding, settings):
         if normalization and normalization.source == "statistics"
         else {}
     )
+    real_columns = columns - counts.keys() - cardinality.keys()
+    if fit_observations and normalization is None:
+        real_columns.difference_update(
+            observation_columns(interface.input_columns, binding), static
+        )
     return DatasetMetadata.model_validate(
         dict(
             window_length=settings.context_length + max(1, settings.target_offset),
@@ -540,14 +547,7 @@ def _inferred_metadata(config, name, binding, settings):
             },
             selected_columns_statistics={
                 column: statistics.get(column, {"mean": 0.0, "std": 1.0})
-                for column in columns
-                if column not in counts
-                and column not in cardinality
-                and (
-                    normalization is not None
-                    or column not in inputs
-                    or column in binding.feedback
-                )
+                for column in real_columns
             },
         )
     )
@@ -627,7 +627,12 @@ def _fit_input_metadata(
         ),
         None,
     )
-    if phase is None or phase.source_kind == "none":
+    offline = phase is not None and phase.source_kind != "none"
+    if metadata is None:
+        metadata = _inferred_metadata(
+            config, name, binding, settings, fit_observations=offline
+        )
+    if phase is None or not offline:
         missing = metadata.cardinality_config.keys() - metadata.id_maps.keys()
         if missing:
             raise InputError(
@@ -1071,10 +1076,6 @@ def resolve_training_run(
                     source.interface_storage[name],
                     training,
                 )
-            if value is None:
-                if binding is None:
-                    raise ValueError(f"{name}: model interface requires metadata")
-                value = _inferred_metadata(config, name, binding, training)
             if binding is not None and name != history_interface:
                 value = _fit_input_metadata(
                     config,
@@ -1085,6 +1086,8 @@ def resolve_training_run(
                     prepared_inputs,
                     training,
                 )
+            elif value is None:
+                raise ValueError(f"{name}: model interface requires metadata")
             interface = _resolve_interface(
                 name, spec, value, window_view, prediction_links=prediction_links[name]
             )
@@ -1096,14 +1099,7 @@ def resolve_training_run(
             # Fitting or an explicit declaration must agree with the encoded supervised data.
             features = _part_features(dataset_metadata, spec)
             _assert_compatible(interface.signature(), features.signature(), name)
-        storage[name] = selected_storage.model_copy(
-            update=portable_settings(
-                selected_storage.model_dump(
-                    include={"split_paths", "static_features_path"}
-                ),
-                project,
-            )
-        )
+        storage[name] = selected_storage.portable(project)
         if interface.image_sources:
             interface = interface.model_copy(
                 update={

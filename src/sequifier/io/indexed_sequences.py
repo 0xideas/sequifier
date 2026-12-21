@@ -29,7 +29,7 @@ from sequifier.config.metadata import (
 )
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief
-from sequifier.helpers import PANDAS_TO_TORCH_TYPES, StoredWindowLayout
+from sequifier.helpers import PANDAS_TO_TORCH_TYPES
 from sequifier.io.action_record import RecordedActions
 from sequifier.io.parquet_rows import ParquetRows
 from sequifier.io.preprocessing import normalization_statistics
@@ -716,10 +716,6 @@ class IndexedView:
     def split_bounds(self):
         return {sequence: (low, high) for sequence, low, high in self.view["ranges"]}
 
-    @property
-    def has_arrival_rows(self):
-        return bool(self.dataset.get("provenance", {}).get("action_columns"))
-
     def window_range(self, sequence, low, high, width=None):
         metadata = self._metadata
         split = int(self.view["view"])
@@ -731,7 +727,7 @@ class IndexedView:
             width,
             getattr(metadata, "window_stride", None) or width,
             PredictionAlignment.for_split(metadata, split),
-            self.has_arrival_rows,
+            arrivals=bool(metadata.arrival_action_columns),
         )
 
     def policy_history_start(self, sequence, low, context_length):
@@ -749,15 +745,7 @@ class IndexedView:
             yield start, stop
 
     def layout(self, window_view):
-        metadata = self._metadata
-        index = int(self.view["view"])
-        base = metadata.layout_for_split(index)
-        offset = max(base.max_target_offset, window_view.target_offset)
-        width = window_view.context_length + offset
-        alignment = PredictionAlignment.for_split(metadata, index)
-        if alignment:
-            width = alignment.required_width(window_view.context_length, offset)
-        return StoredWindowLayout(max(width, base.window_length), offset)
+        return self._metadata.indexed_layout(int(self.view["view"]), window_view)
 
     def prediction_entries(self, context, offset, stride, right_edge, forecast):
         """Build prediction coordinates for a dataset without training splits."""

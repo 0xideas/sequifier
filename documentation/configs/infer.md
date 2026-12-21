@@ -201,8 +201,10 @@ targets. Other numeric columns from the same dataset remain usable normally.
 
 `input.window_stride` optionally evaluates several model windows inside each
 stored preprocessing row. `null` uses the legacy right-aligned view.
-For stored inputs, `assertions.prediction_alignment_steps` can verify the alignment recorded for the dataset. For aligned splits, it sets the number of consecutive
-prediction groups evaluated per stored window. Aligned inference requires
+Only stored windows and indexed splits accept `assertions.prediction_alignment_steps`.
+It verifies the alignment recorded for the dataset. On aligned splits, the
+recorded value determines how many consecutive prediction groups Sequifier
+evaluates per stored window. Aligned inference requires
 `input.window_stride: null` and a window width of at least `context_length +
 target_offset + (prediction_alignment_steps - 1) × prediction_length`.
 Indexed inputs widen their windows to fit the model. Materialized windows
@@ -618,6 +620,7 @@ For a single raw file, `input.read_format` takes precedence over the suffix.
 When omitted, `.csv`, `.parquet` and `.json` select CSV, Parquet and a sequence
 manifest respectively. For a folder of raw files, set `input.read_format`
 to their source format.
+Only raw inputs and prepared `#predict` views accept `input.fresh_prediction_positions`.
 Fresh forward forecasts default to the right edge of each sequence. Set
 `input.fresh_prediction_positions: observed` to select predictions within the supplied
 data. Supply prior items when a new batch contains only a sequence fragment.

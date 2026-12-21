@@ -349,6 +349,12 @@ class ResolvedInterfaceStorage(RawInputMetadata):
         else:
             resolve_window_view(layout, view)
 
+    def portable(self, project):
+        from sequifier.planning.settings import portable_settings
+
+        paths = self.model_dump(include={"split_paths", "static_features_path"})
+        return self.model_copy(update=portable_settings(paths, project))
+
     @classmethod
     def from_metadata(
         cls, metadata: DatasetMetadata, layout: StoredWindowLayout | None = None

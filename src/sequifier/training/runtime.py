@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from itertools import islice
 from typing import Any, Literal, TypeVar
 
@@ -106,12 +106,6 @@ class PartLoaderFactory:
             if self.config.run.execution.supervised_settings.distribution.distributed:
                 raise ValueError(
                     "Distributed training is not supported with single-file parts"
-                )
-            index = part.metadata.split_index_for_path(path, self.config.project_root)
-            if index is not None:
-                dataset_config = replace(
-                    dataset_config,
-                    storage_layout=part.metadata.layout_for_split(index),
                 )
             dataset = SequifierDatasetFromFile(path, dataset_config, shuffle=shuffle)
         else:
@@ -526,15 +520,17 @@ def _validate_sources(plan, parts):
 
 @dataclass(frozen=True)
 class PreparedSupervisedGroup:
+    request: ResolvedSequifierConfig
     config: ResolvedSequifierConfig
     plan: SupervisedRunPlan
     parts: dict[str, dict[str, DatasetPartRuntime]]
 
     @classmethod
-    def compile(cls, config: ResolvedSequifierConfig, *, validate_sources=False):
+    def compile(cls, request: ResolvedSequifierConfig, *, validate_sources=False):
         from sequifier.training.scheduler_budgets import resolve_scheduler_budgets
 
-        config = config.model_copy()
+        # Completion uses the original request. Checkpoints need the compiled schedule.
+        config = request.model_copy()
         checking_publication = run_manifest_path(config).is_file()
         with logger.contextualize(training_preflight=checking_publication):
             plan = SupervisedRunPlan.from_config(config)
@@ -543,7 +539,7 @@ class PreparedSupervisedGroup:
                 _validate_sources(plan, parts)
             plan = resolve_scheduler_budgets(plan, config, parts)
         config.training_plan = list(plan.phases)
-        return cls(config, plan, parts)
+        return cls(request, config, plan, parts)
 
 
 def build_dataset_runtimes(
