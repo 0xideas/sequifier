@@ -10,6 +10,7 @@ import time
 import warnings
 from collections import deque
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import count, groupby
@@ -497,6 +498,10 @@ class _ResumedGridSampler(optuna.samplers.BaseSampler):
         self.visited.add_trials(
             study.get_trials(deepcopy=False, states=_TRAINED_STATES)
         )
+        # BruteForceSampler looks up and excludes the active trial by number.
+        # Reserve one running slot for sequential proposals in this filtered
+        # study. Finished results are appended separately by record_result.
+        self.active_number = self.visited.ask().number
 
     def infer_relative_search_space(self, study, trial):
         return {}
@@ -505,8 +510,10 @@ class _ResumedGridSampler(optuna.samplers.BaseSampler):
         return {}
 
     def sample_independent(self, study, trial, param_name, param_distribution):
+        proposal = copy(trial)
+        proposal.number = self.active_number
         return self.visited.sampler.sample_independent(
-            self.visited, trial, param_name, param_distribution
+            self.visited, proposal, param_name, param_distribution
         )
 
     def record_result(self, study, trial):
