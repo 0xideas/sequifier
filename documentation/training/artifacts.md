@@ -25,6 +25,12 @@ only one file. Every configured graph uses the same rule, for example
 `weather.exports/weather-last-prediction-main.onnx`. The manifest maps
 equivalent roles to the same files.
 
+When `model.backbone.repository` is configured, the project stores the
+latest pointer and immutable revisions in `backbones/<backbone_id>/`.
+All runs using that ID share the repository, including runs in different
+studies. Both `train --replace` and `purge` preserve it, so a new run can
+still load a revision published by a replaced or purged producer.
+
 When replacing or retiring a graph directory, Sequifier checks that the previous
 run report for the same configuration and model path lists every graph and
 external tensor file. Unrelated entries and symlinks block replacement. A

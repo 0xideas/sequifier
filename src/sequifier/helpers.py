@@ -610,9 +610,7 @@ def try_catch_excess_keys(
     config_path: str, PydanticClass: Any, config_values: dict[Any, Any]
 ):
     try:
-        return PydanticClass(
-            **{k: v for k, v in config_values.items() if k != "skip_metadata"}
-        )
+        return PydanticClass(**config_values)
     except ValidationError as e:
         # Filter the errors to find only the "extra fields"
         extra_fields = [

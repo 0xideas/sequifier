@@ -245,7 +245,8 @@ def completed_request(run, identity, *, preview, replace=False, lineage=None):
             config_path = str(Path(run.project_root) / identity["config_path"])
             if preview:
                 print(
-                    f"Would replace outputs owned by {config_path} and train '{run.model_name}', preserving checkpoint history."
+                    f"Would replace outputs owned by {config_path} and train '{run.model_name}', "
+                    "preserving checkpoint history and shared backbone repositories."
                 )
                 return True
             purge(config_path, project_root=run.project_root, replacement=True)
@@ -741,7 +742,14 @@ def preview_new_training(authored):
 
 
 def fresh_plan(config, reason, warnings=()):
-    start = config.initialize_from or "initial weights"
+    if config.initialize_from:
+        start = config.initialize_from
+    elif repository := config.model.backbone.repository:
+        start = f"the latest revision of backbone {repository.backbone_id!r}"
+        if repository.load_policy == "if_exists":
+            start += " or initial weights if the repository is empty"
+    else:
+        start = "initial weights"
     return TrainingPlan(
         Decision(
             "train", reason, (f"Start from {start}", *phase_budget(config)), warnings

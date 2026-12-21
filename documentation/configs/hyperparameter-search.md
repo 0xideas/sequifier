@@ -324,4 +324,10 @@ compatible with the trial. See [training artifacts](../training/artifacts.md)
 for individual filenames. The Optuna database and lock live at
 `state/optuna/<study>.db` and `state/optuna/<study>.db.lock`.
 
+Trials using the same `model.backbone.repository.backbone_id` share the
+project's latest backbone revision. To start each trial from the same
+pretrained weights, use `load_policy: required` and `publish: false` and
+keep the repository unchanged during the search. Omit `repository` for
+independent initialization.
+
 Each scored Optuna trial records its training publication ID in the `sequifier_training_publication` user attribute.

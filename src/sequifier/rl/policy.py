@@ -162,6 +162,8 @@ class Policy(ExecutablePolicy):
             if self.interface.normalize_real_columns
             else {name: dict(values) for name, values in statistics.items()}
         )
+        # The encoder also caches feedback reset values in model units.
+        self.__dict__.pop("input_encoder", None)
 
     def forward(self, inputs: SequifierInputs) -> Tensor | dict[str, Tensor]:
         return self.prepared_logits(*self.model_inputs(inputs))

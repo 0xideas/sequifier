@@ -1285,7 +1285,7 @@ def _inline_metadata(
 def load_training_request(
     config_path: str,
     args_config: dict[str, Any],
-    skip_metadata: bool,
+    skip_metadata: bool = False,
     *,
     input_paths: list[str] | None = None,
 ):
@@ -1293,13 +1293,11 @@ def load_training_request(
     from sequifier.helpers import try_catch_excess_keys
 
     raw = load_composed_yaml_config(config_path, input_paths=input_paths)
-    args = {
-        key: value
-        for key, value in args_config.items()
-        if key != "skip_metadata" and value is not None
-    }
+    args = {key: value for key, value in args_config.items() if value is not None}
     metadata_inline_values = {
-        key: args.pop(key) for key in list(args) if key in _INLINE_METADATA_KEYS
+        key: args.pop(key)
+        for key in list(args)
+        if skip_metadata and key in _INLINE_METADATA_KEYS
     }
     from sequifier.config.command_ownership import apply_run_overrides
 
@@ -1352,7 +1350,7 @@ def load_train_config_with_source(
     return resolve_training_request(authored, metadata_by_part, skip_metadata)
 
 
-def resolve_training_request(authored, metadata_by_part, skip_metadata):
+def resolve_training_request(authored, metadata_by_part, skip_metadata=False):
     from sequifier.config.training_resolution import resolve_training_run
 
     resolved = resolve_training_run(

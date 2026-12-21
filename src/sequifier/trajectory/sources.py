@@ -67,19 +67,23 @@ class ResolvedSequenceSource:
             source.get("provenance") or getattr(self.metadata, "provenance", None) or {}
         )
 
+    @property
+    def recorded_action_columns(self):
+        recorded = (self.manifest or {}).get("action_columns")
+        return recorded or self.source_provenance.get("action_columns")
+
     def action_mapping(self, policy):
-        manifest = self.manifest or {}
-        recorded = manifest.get("action_columns") or self.source_provenance.get(
-            "action_columns"
-        )
         mask_column = (
-            manifest.get("mask_column")
+            (self.manifest or {}).get("mask_column")
             or self.declaration.mask_column
             or (self.metadata and self.metadata.raw_mask_column)
             or policy.raw_mask_column
         )
         return RecordedActions(
-            policy, self.declaration.action_columns, recorded, mask_column=mask_column
+            policy,
+            self.declaration.action_columns,
+            self.recorded_action_columns,
+            mask_column=mask_column,
         )
 
     def provenance(self):

@@ -555,8 +555,9 @@ cardinality_config:
 `0` and is separate from the preprocessing `run.reproducibility.seed`. Hashing is stable
 for strings, booleans, and integers. Multiple values can land in the same
 bucket, so their original identities cannot be recovered from preprocessed
-data; decoded bucket values appear as `[hash_bucket:k]`. Null values retain the
-reserved `[unknown]` ID.
+data. Decoded bucket values appear as `[hash_bucket:k]`. Preprocessing rejects
+nulls in visible observations. Hidden categorical observations receive
+`[mask]` and do not contribute to the frequency counts.
 
 By default, frequencies and retained values are fitted on split 0. Set
 `normalize_on_all_data: true` to fit them on all data. For temporal features,
@@ -823,6 +824,11 @@ targets. Masked observations remain excluded. A new categorical mapping for
 Use `selected_columns` to choose temporal features, `static_data_path` and
 the static column roles for per-sequence features, and `curriculum_column` to
 retain curriculum positions on supervised windows read from the same store.
+When inferring observations from `selected_columns`, Sequifier excludes the
+physical action columns, feedback fields and `incomingActionPresent`. For
+example, with `source.action_columns: {speed: speed_command}`, `speed` can
+be a measured observation while `speed_command` holds the recorded action.
+
 `column_data_types` accepts `Float16`, `Float32`, and `Float64` for real policy features and integer dtypes for categorical IDs. Real features retain their input precision by default. Integer-valued features declared real use `Float64`. A supplied dtype must agree with the
 original dtype when reusing frozen preprocessing metadata. With `initialize_from`,
 action columns, feedback columns and `incomingActionPresent` inherit their

@@ -924,9 +924,6 @@ def resolve_training_run(
     sequences, preferences = (
         sources.policy_sources(phases, prepared_inputs) if has_policy else ({}, {})
     )
-    from sequifier.io.output_paths import rollout_directory
-
-    rollout_root = rollout_directory(config.run)
     policy_data = PolicyDataSettings(
         project_root=str(root),
         sources=sequences,
@@ -1150,7 +1147,7 @@ def resolve_training_run(
         run=config.run,
         execution=execution,
         backbone_repository_path=(
-            str(rollout_root / "backbones" / repository.backbone_id)
+            str(root / "backbones" / repository.backbone_id)
             if (repository := execution.backbone.repository)
             else None
         ),

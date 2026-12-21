@@ -660,10 +660,11 @@ directly predicts values in target units.
 Every part of a dataset must resolve to the same schema, categorical semantics,
 normalization contract, per-split window widths, alignment settings, and
 file/folder storage form. Training validates the model view against each
-selected training or evaluation split width. A source
-named `events` iterates all parts in declaration order; `events.increment`
-iterates only that part. Only parts selected by `evaluation.sources` require a
-validation split.
+selected training or evaluation split width. A source selects a view using
+`dataset.view`, such as `events.train`. A prepared dataset's split views
+include all parts in declaration order by default. To select a subset,
+declare a view with `split` and `parts`. Only parts selected by
+`evaluation.sources` require a validation split.
 
 ### Categorical multi-hash embeddings and targets
 
@@ -1285,9 +1286,11 @@ Fragments use the same named paths as the entry file. Components use only
 `{name, arguments}`; constructor arguments must be nested under `arguments`.
 Initialization methods use mappings such as `{method: zeros}`.
 
-The training command accepts `--model-name`, `--seed`, and `--skip-metadata` as
-configuration overrides. Dataset paths, columns, metadata paths, and device
-selection must use their canonical YAML locations.
+Training accepts `--model-name` and `--seed` as scalar overrides and
+`--run`, `--plan`, and `--phases` as YAML overrides. Both `train` and
+`plan train` resolve prepared metadata from the configured sources.
+Python callers can supply inline metadata to `load_train_config` with
+`skip_metadata=True`.
 
 ## Artifacts
 
@@ -1296,7 +1299,9 @@ checkpoint envelopes, reports, logging and collection schemas across algorithms.
 
 Every run publishes one canonical PT for the final phase’s selected weights.
 It supports both ordinary inference and embeddings. If the run publishes a
-backbone revision, that revision uses the same weights.
+backbone revision, that revision uses the same weights. See
+[reusing a backbone](../supervised-policy-learning.md#reuse-a-backbone-with-new-inputs-and-targets)
+for the project-wide `model.backbone.repository` settings.
 
 The last executed phase's `model_selection.handoff` chooses `best` or `last`.
 The other selection is exported automatically if it exists and has a different

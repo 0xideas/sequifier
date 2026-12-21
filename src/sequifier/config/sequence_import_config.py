@@ -19,8 +19,10 @@ from sequifier.config.policy_config import (
     PolicyConfigBase,
     ResolvedPolicyBinding,
 )
+from sequifier.config.policy_inputs import observation_columns
 from sequifier.config.policy_train_config import SequenceSourceConfig
 from sequifier.config.splits import SequencePreprocessingSettings
+from sequifier.io.action_record import RecordedActions
 
 CommandRun = TypeVar("CommandRun", bound=CommandRunSettings)
 
@@ -268,17 +270,24 @@ class PreparePolicyConfig(
             )
         observations = columns.observations
         if self.selected_columns is not None:
-            manifest = (source or self.resolved_source()).manifest or {}
+            source = source or self.resolved_source()
+            manifest = source.manifest or {}
             known = observations or manifest.get("observation_columns", [])
-            observations = (
-                [name for name in self.selected_columns if name in known]
-                if known
-                else [
-                    name
-                    for name in self.selected_columns
-                    if name not in self.policy_binding.actions
+            if known:
+                observations = [name for name in self.selected_columns if name in known]
+            else:
+                # An aliased action can share its logical name with an observation.
+                actions = RecordedActions.resolve_columns(
+                    self.policy_binding.actions.keys(),
+                    source.declaration.action_columns,
+                    source.recorded_action_columns,
+                )
+                selected = observation_columns(
+                    self.selected_columns, self.policy_binding
+                )
+                observations = [
+                    name for name in selected if name not in actions.values()
                 ]
-            )
         source_config = self.source.model_copy(
             update={
                 "columns": columns.model_copy(

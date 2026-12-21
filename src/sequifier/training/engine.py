@@ -125,7 +125,7 @@ def _training_batches(run, batches, scheduler, accumulation_batches):
             yield from mixed_group()
         if (
             accumulation_batches == 1
-            or len(readouts_for(run.datasets.resolve(batch.dataset)).groups) == 1
+            or not readouts_for(run.datasets.resolve(batch.dataset)).mixed
         ):
             yield batch, None, None
             continue

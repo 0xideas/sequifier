@@ -60,7 +60,7 @@ def train(
 
     config_files = []
     authored, metadata, request = load_training_request(
-        config_path, args_config, args.skip_metadata, input_paths=config_files
+        config_path, args_config, input_paths=config_files
     )
     identity = command_identity(authored, metadata, request)
     from sequifier.planning.artifacts import ProjectFiles
@@ -100,14 +100,9 @@ def train(
             authored = SequifierConfig.model_validate(
                 bind_request_seed(request, 0 if seed is None else seed)
             )
-        config = resolve_training_request(
-            authored, metadata, args.skip_metadata
-        ).resolved
+        config = resolve_training_request(authored, metadata).resolved
         if random_request is not None:
-            config._random_seed_inputs = (
-                random_request,
-                metadata if args.skip_metadata else None,
-            )
+            config._random_seed_inputs = (random_request, None)
         config._command_identity = identity
         if preview:
             if lineage:

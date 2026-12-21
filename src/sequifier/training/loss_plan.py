@@ -12,6 +12,9 @@ from sequifier.io.preprocessing import NORMALIZATION_EPSILON
 from sequifier.model.prediction_distribution import RealPredictionDistribution
 from sequifier.training.criteria import unreduced_criterion
 
+# These objectives determine label availability during batch preparation.
+PREPARED_MASK_OBJECTIVES = {"bert", "next_occurrence", "final_value"}
+
 
 @dataclass(frozen=True)
 class Readouts:
@@ -22,9 +25,12 @@ class Readouts:
 
     @classmethod
     def for_dataset(cls, dataset):
-        interface = dataset.interface
-        static = frozenset(getattr(interface, "static_target_columns", ()))
         parts = getattr(getattr(dataset, "config", None), "parts", {})
+        return cls.for_parts(dataset.interface, parts)
+
+    @classmethod
+    def for_parts(cls, interface, parts):
+        static = frozenset(getattr(interface, "static_target_columns", ()))
         # A recorded action has a separate reset mask even without a sensor mask.
         retained = []
         for part in parts.values():
@@ -43,6 +49,10 @@ class Readouts:
         if static:
             groups.append(tuple(n for n in interface.target_columns if n in static))
         return cls(tuple(groups), static)
+
+    @property
+    def mixed(self) -> bool:
+        return len(self.groups) > 1
 
     @cached_property
     def indices(self):

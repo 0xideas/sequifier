@@ -25,14 +25,23 @@ batches. It is not an operating-system limit on total process RSS: model,
 optimizer, activation, interpreter and third-party allocator memory require
 additional headroom. Multiple ranks each have their own budget.
 
-Preflight uses decoded sizes rather than compressed file sizes and reserves
-conversion/concatenation and worker/prefetch headroom. The largest applicable
-phase batching/view requirements are considered before loading data. Actual
-resident dataset storage is checked against the plan after construction, and
-streamed shards are checked against their working allowance before gathering. An
-over-budget plan raises `MemoryError` with required/available sizes and remedies;
-it does not silently change an authored eager/lazy choice. Use lazy folders,
-smaller shards, fewer workers, smaller batches or a larger budget as appropriate.
+Preflight estimates decoded sizes and reserves space for conversion,
+concatenation and prefetching. Each loader uses the smallest window stride
+and largest batch payload among the phases that use that part and split.
+The payload estimate pairs each phase's batch size with its target horizon.
+
+When targets have different validity masks, training buffers up to
+`accumulation_batches` microbatches to count labels before backpropagation.
+This includes mixed temporal and static targets, as well as targets with
+different observation or action reset masks. Each rank reserves space for
+one such group across all loaders, including any batches prepared together
+on the CPU. Validation and training with a single shared mask stream batches.
+
+Sequifier checks resident dataset storage after construction and checks
+streamed shards before gathering. An over-budget plan raises `MemoryError`
+with required and available sizes. To reduce memory use, choose lazy folders,
+smaller shards or batches, fewer workers, or fewer accumulation batches for
+mixed targets.
 
 Lazy folders gather at most a microbatch at a time, including when view expansion
 produces many logical examples from one stored chunk. Chunk loading remains
@@ -96,6 +105,3 @@ unsupported nondeterministic operations and configures CUDA workspace policy
 before seeding. False disables Torch's deterministic-algorithm requirement,
 including after an earlier deterministic run in the same process. Seeds and
 intentional stochastic action selection remain independent controls.
-
-No tests have been written or run for this change, as requested. Runtime/device
-and memory-estimation validation remains pending.

@@ -106,8 +106,10 @@ fields. Hiding an observation leaves its incoming action available.
 When replaying a rollout, a policy that uses action feedback or
 `incomingActionPresent` needs the recorded incoming action for each retained
 observation after the reset. This includes the first table row when saved
-seed observations precede it. Observation-only policies can reuse seed
-history without recorded actions.
+seed observations precede it. For table predictions, observation-only policies
+ignore recorded actions in both the table and saved seed history. A policy
+that needs only `incomingActionPresent` can use the presence flag without
+the command values.
 
 Offline training can use a prepared split directly when the model shares
 its fitted vocabulary. Visible observation and static inputs can contain

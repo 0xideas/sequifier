@@ -1,8 +1,6 @@
-import contextlib
 import json
 import uuid
 from collections import Counter
-from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -13,9 +11,8 @@ from torch import Tensor, nn
 
 from sequifier.contract_versions import ContractVersions, require_contract_version
 from sequifier.diagnostics import InputError, brief, field_diff
-from sequifier.io.atomic import atomic_save, write_json_atomic
+from sequifier.io.atomic import atomic_save, file_lock, write_json_atomic
 from sequifier.planning.artifacts import setting_difference
-from sequifier.planning.ownership import output_directory, published
 from sequifier.typechecking import beartype
 
 ARTIFACT_TYPE = "sequifier_backbone"
@@ -217,20 +214,6 @@ def _new_revision_id() -> str:
     return f"{timestamp}-{uuid.uuid4().hex[:12]}"
 
 
-@contextlib.contextmanager
-def _publication_lock(repository_path: Path) -> Iterator[None]:
-    """Serialize the parent check and publication across processes on POSIX."""
-    import fcntl
-
-    # Keep the lock file: unlinking it can let writers lock different inodes.
-    with (repository_path / ".publish.lock").open("a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
-
-
 def _publication_result(directory, parent_revision_id):
     return {
         "success": True,
@@ -322,9 +305,10 @@ def _publish_state(
 
     repository_path = Path(directory)
     revisions_path = repository_path / "revisions"
-    output_directory(revisions_path)
 
-    with _publication_lock(repository_path):
+    # The project owns the revision chain. Replacing or purging a producer
+    # must leave its revisions available to other runs.
+    with file_lock(repository_path / ".publish.lock"):
         pointer = latest_pointer(repository_path)
         current_revision_id = pointer["revision_id"] if pointer else None
         # Only the checkpoint's own earlier handoffs can advance its parent.
@@ -362,11 +346,10 @@ def _publish_state(
         _validate_dtypes(state)
         revision_id = _new_revision_id()
         revision_path = revisions_path / revision_id
-        revision_path.mkdir(exist_ok=False)
-        published([revision_path])
+        revision_path.mkdir(parents=True)
         weights_path = revision_path / "weights.pt"
         state_dict = {key: value.detach().cpu().clone() for key, value in state.items()}
-        atomic_save(weights_path, state_dict)
+        atomic_save(weights_path, state_dict, track=False)
 
         architecture = canonical_architecture(backbone_config.architecture)
         manifest = {
@@ -379,12 +362,13 @@ def _publish_state(
             "source_run_id": source_run_id,
             **selection,
         }
-        write_json_atomic(revision_path / "manifest.json", manifest)
+        write_json_atomic(revision_path / "manifest.json", manifest, track=False)
         write_json_atomic(
             repository_path / "latest.json",
             {
                 "revision_id": revision_id,
                 "parent_revision_id": parent_revision_id,
             },
+            track=False,
         )
         return _publication_result(revision_path, parent_revision_id)

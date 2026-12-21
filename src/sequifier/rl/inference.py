@@ -492,7 +492,9 @@ def policy_row_key(data, spec):
     return key
 
 
-def _stored_context_frames(payload, row, static, spec, budget, limit, first_action):
+def _stored_context_frames(
+    payload, row, static, spec, budget, limit, first_action, *, include_commands
+):
     context = CONTEXT_RECORDS.validate_json(payload)
     if spec.uses_incoming_actions:
         validate_seed_feedback(
@@ -505,12 +507,16 @@ def _stored_context_frames(payload, row, static, spec, budget, limit, first_acti
     for i, step in enumerate(islice(reversed(context), limit), 1):
         if budget is not None:
             budget = step.return_before(budget, spec.returns.gamma)
+        previous_action = None
+        if step.previous_action is not None:
+            if include_commands:
+                previous_action = encode_action(step.previous_action, spec)
+            elif spec.uses_incoming_actions:
+                previous_action = {}
         frames.append(
             PolicyFrame(
                 tuple(step.observation.items()),
-                encode_action(step.previous_action, spec)
-                if step.previous_action is not None
-                else None,
+                previous_action,
                 tuple(static.items()),
                 str(row["sequenceId"]),
                 row["itemPosition"] - i,
@@ -523,24 +529,22 @@ def _stored_context_frames(payload, row, static, spec, budget, limit, first_acti
 
 def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
     offset = 0
+    rollout = config.rollout
     for data, context, info in frames:
         action_columns, mask_column, seed_context, decoder = info
         recorded_actions = any(name in data.columns for name in action_columns.values())
         use_actions = spec.uses_incoming_actions or (
-            config.rollout is not None
+            rollout is not None
             and (recorded_actions or INCOMING_ACTION_PRESENT in data.columns)
         )
         presence_only = (
-            config.rollout is None
+            rollout is None
             and spec.uses_incoming_actions
             and not spec.previous_action_inputs
             and not recorded_actions
         )
-        if (
-            use_actions
-            and not presence_only
-            and set(action_columns) != set(spec.actions)
-        ):
+        need_commands = use_actions and not presence_only
+        if need_commands and set(action_columns) != set(spec.actions):
             raise ValueError("Incoming action mapping must cover every policy action")
         indexed = data.with_row_index(row_key, offset=offset)
         offset += len(data)
@@ -554,7 +558,6 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
             if context is not None:
                 prefix_length = max(0, prefix_length - len(context))
             if seed_index is not None:
-                rollout = config.rollout
                 assert rollout is not None
                 selected = group.filter(pl.col(row_key) == seed_index)
                 if selected.is_empty():
@@ -585,7 +588,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                         else position > 0
                     )
                     previous_action = {} if present else None
-                elif use_actions:
+                elif need_commands:
                     recorded = decoder.incoming(row, action_columns, spec.actions)
                     if recorded is not None:
                         previous_action = encode_action(recorded, spec)
@@ -595,7 +598,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                     )
                 masked = bool(row.get(mask_column, False))
                 budget = desired_return(config, spec, row, decoder, masked)
-                if config.rollout is not None:
+                if rollout is not None:
                     current = seed_index is not None and row[row_key] == seed_index
                     observation = {
                         name: decoder.value(row, name, masked=masked, concrete=current)
@@ -618,6 +621,7 @@ def _decision_histories(frames, spec, config, row_key, *, seed_index=None):
                             budget,
                             prefix_length,
                             previous_action,
+                            include_commands=rollout is not None or need_commands,
                         )
                     )
                 history.append(

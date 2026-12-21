@@ -34,7 +34,10 @@ labels and their scalar type. For example, a target with integer labels `0` and
 The policy accepts decoder IDs directly only when the target has no fitted map.
 Selecting a subset of the decoder is reported as an adaptation.
 
-Real `scale` explicitly selects `model` or `{fixed: ...}` in physical units.
+For each real action, set `scale` to `model` or `{fixed: ...}`. The scale is
+the Gaussian standard deviation before any bound transform. For bounded
+actions this is in latent units, so a fixed scale can produce different
+spreads in physical units near the centre and near a bound.
 Learned scales belong to the interface's `prediction_distributions`, where
 `scale` declares `initial`, `trainable`, `min`, and `max`. `lower`/`upper` use bijections;
 `atoms` assigns exact point masses (positive probabilities summing to less than one).
@@ -44,10 +47,11 @@ earlier action fields; inactive fields use `inactive_value` with zero likelihood
 
 ### Reuse a backbone with new inputs and targets
 
-Backbone repositories live under the run’s rollout directory at
-`backbones/<backbone_id>/`. Runs sharing that directory can reuse a revision
-by configuring the same backbone ID and architecture. In the downstream model, declare the ingestion, decoder, and
-policy binding for the new task. For example, add this under `model.backbone`:
+Backbone repositories live at `backbones/<backbone_id>/` under
+`run.project_root`. To start a new task from the latest revision, choose a
+new `run.model_name` and keep the producer’s backbone ID and architecture.
+Declare the ingestion, decoder, and policy binding for the new task.
+For example, add the following under `model.backbone`.
 
 ```yaml
 repository:
@@ -60,6 +64,11 @@ Use `if_exists` for the first producer to allow an empty repository. A fresh
 run with `required` fails if the revision is missing. The run loads the backbone
 weights and initializes its own interfaces. An explicit `initialize_from` takes
 precedence. PPO and IQL retain their phase-level `history_initialization` setting.
+
+The repository is shared across models and studies in the same project.
+Replacing or purging a run leaves the revision history and latest pointer
+intact. To train from scratch, omit `repository` or choose a new ID with
+`load_policy: if_exists`.
 
 Policy and mixed plans pin the starting revision. Later phases receive the
 selected model from the preceding phase, and recovery uses the checkpoint even

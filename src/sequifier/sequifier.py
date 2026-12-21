@@ -146,8 +146,7 @@ def setup_parser() -> ArgumentParser:
         help="Space-separated list of input columns (e.g. --input-columns col1 col2)",
     )
 
-    for subparser in [parser_train, parser_hyperparameter_search]:
-        subparser.add_argument("--skip-metadata", action="store_true")
+    parser_hyperparameter_search.add_argument("--skip-metadata", action="store_true")
 
     parser_preprocess.add_argument(
         "--selected-columns",

@@ -14,7 +14,12 @@ from sequifier.diagnostics import brief
 from sequifier.io.batch import SequifierBatch
 from sequifier.io.tensors import transfer_tensor
 from sequifier.model.network import ComposableTransformerNetwork, ModelOutput
-from sequifier.training.loss_plan import LossPlan, LossRows, readouts_for
+from sequifier.training.loss_plan import (
+    PREPARED_MASK_OBJECTIVES,
+    LossPlan,
+    LossRows,
+    readouts_for,
+)
 from sequifier.training.runtime import DatasetRuntime
 
 
@@ -196,7 +201,7 @@ class LossService:
         pending: deque[SequifierBatch | PreparedBatch] = deque()
         counts = []
         for batch in batches:
-            if dataset.objective.name in {"bert", "next_occurrence", "final_value"}:
+            if dataset.objective.name in PREPARED_MASK_OBJECTIVES:
                 # The objective selects valid positions during preparation.
                 prepared = self.prepare_batch(batch, dataset, device)
                 pending.append(prepared)
