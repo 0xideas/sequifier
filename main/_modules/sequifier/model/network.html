@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/model/network.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.model.network - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.model.network - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -297,13 +298,27 @@
           <h1>Source code for sequifier.model.network</h1><div class="highlight"><pre>
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">cast</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">nn</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.depth_layout</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepthLayoutRegistryModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.backbone</span><span class="w"> </span><span class="kn">import</span> <span class="n">TransformerBackbone</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.decoder_features</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepthReadout</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.decoders</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">AutoregressiveTransformerDecoderBranch</span><span class="p">,</span>
+    <span class="n">FeatureDecoderBranch</span><span class="p">,</span>
+    <span class="n">TargetDecoderBranch</span><span class="p">,</span>
+    <span class="n">TargetDecoding</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.dtypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">cast_floating_to_module_dtype</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.generation</span><span class="w"> </span><span class="kn">import</span> <span class="n">HISTORY_MEMORY</span><span class="p">,</span> <span class="n">feedback_value</span><span class="p">,</span> <span class="n">held_seed_values</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.horizontal</span><span class="w"> </span><span class="kn">import</span> <span class="n">HorizontalLayout</span><span class="p">,</span> <span class="n">group_state</span><span class="p">,</span> <span class="n">predict_groups</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.prediction_distribution</span><span class="w"> </span><span class="kn">import</span> <span class="n">PredictionScales</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.tracing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">CaptureRequest</span><span class="p">,</span>
     <span class="n">ForwardContext</span><span class="p">,</span>
@@ -320,7 +335,13 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ModelOutput</span><span class="p">:</span>
     <span class="n">logits</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]</span>
     <span class="n">prediction_positions</span><span class="p">:</span> <span class="nb">slice</span> <span class="o">|</span> <span class="n">Tensor</span>
-    <span class="n">auxiliary_logits</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span></div>
+    <span class="n">auxiliary_logits</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]]</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
+    <span class="n">prediction_scales</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
+    <span class="n">regularization</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
+
+
+<span class="c1"># Let DDP handle returned tensors that the current objective does not use.</span>
+<span class="n">torch</span><span class="o">.</span><span class="n">export</span><span class="o">.</span><span class="n">register_dataclass</span><span class="p">(</span><span class="n">ModelOutput</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="EncodeRequest"><a class="viewcode-back" href="../../../api.html#sequifier.api.EncodeRequest">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -341,6 +362,12 @@
     <span class="n">apply_final_norm</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></div>
 
 
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">GenerationRequest</span><span class="p">:</span>
+    <span class="n">steps</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">decoder_ids</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]</span>
+
+
 <div class="viewcode-block" id="TracedModelOutput"><a class="viewcode-back" href="../../../api.html#sequifier.api.TracedModelOutput">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">TracedModelOutput</span><span class="p">:</span>
     <span class="n">output</span><span class="p">:</span> <span class="n">ModelOutput</span>
@@ -348,7 +375,7 @@
 
 
 <div class="viewcode-block" id="ModelInterfaceModule"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">ModelInterfaceModule</span><span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""One named ingestion/adapter/decoder route around the shared backbone."""</span>
+<span class="w">    </span><span class="sd">"""One named ingestion route, optionally with a prediction decoder."""</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -356,32 +383,93 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">ingestion</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
         <span class="n">ingestion_adapter</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
-        <span class="n">decoder</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
+        <span class="n">decoder</span><span class="p">:</span> <span class="n">TargetDecoding</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">decoder_input_width</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">decoding_support</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">prediction_length</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
         <span class="n">target_columns</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
         <span class="n">target_column_types</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">],</span>
         <span class="n">static_condition_encoder</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preconditioning_image_encoder</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">prefix_projection</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">depth_layouts</span><span class="p">:</span> <span class="n">DepthLayoutRegistryModel</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">input_columns</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
+        <span class="n">input_n_classes</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">generation_inputs</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">prediction_links</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">image_views</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
+        <span class="n">horizontal</span><span class="p">:</span> <span class="n">HorizontalLayout</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">decoding_support</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"decoding_support must be positive."</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">horizontal</span> <span class="o">=</span> <span class="n">horizontal</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">group_count</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">horizontal</span><span class="o">.</span><span class="n">groups</span><span class="p">)</span> <span class="k">if</span> <span class="n">horizontal</span> <span class="k">else</span> <span class="mi">1</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">tail</span> <span class="o">=</span> <span class="n">horizontal</span><span class="o">.</span><span class="n">tail</span> <span class="k">if</span> <span class="n">horizontal</span> <span class="k">else</span> <span class="mi">0</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ingestion</span> <span class="o">=</span> <span class="n">ingestion</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ingestion_adapter</span> <span class="o">=</span> <span class="n">ingestion_adapter</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">decoder</span> <span class="o">=</span> <span class="n">decoder</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">prediction_scales</span><span class="p">:</span> <span class="n">PredictionScales</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span> <span class="o">=</span> <span class="n">depth_layouts</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">prediction_links</span> <span class="o">=</span> <span class="n">prediction_links</span> <span class="ow">or</span> <span class="p">{}</span>
+        <span class="n">behaviors</span> <span class="o">=</span> <span class="n">generation_inputs</span> <span class="ow">or</span> <span class="p">{}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">held_inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+            <span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">mode</span> <span class="ow">in</span> <span class="n">behaviors</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"hold_last"</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">observed_inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+            <span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">mode</span> <span class="ow">in</span> <span class="n">behaviors</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"observed_history"</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">feedback_inputs</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+            <span class="n">name</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">input_columns</span>
+            <span class="k">if</span> <span class="n">behaviors</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="s2">"prediction"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"prediction"</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">image_views</span> <span class="o">=</span> <span class="n">image_views</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">input_columns</span> <span class="o">=</span> <span class="n">input_columns</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">input_n_classes</span> <span class="o">=</span> <span class="n">input_n_classes</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">decoder_input_width</span> <span class="o">=</span> <span class="n">decoder_input_width</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">decoding_support</span> <span class="o">=</span> <span class="n">decoding_support</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">prediction_length</span> <span class="o">=</span> <span class="n">prediction_length</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">target_columns</span> <span class="o">=</span> <span class="n">target_columns</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">target_column_types</span> <span class="o">=</span> <span class="n">target_column_types</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">static_condition_encoder</span> <span class="o">=</span> <span class="n">static_condition_encoder</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">preconditioning_image_encoder</span> <span class="o">=</span> <span class="n">preconditioning_image_encoder</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">prefix_projection</span> <span class="o">=</span> <span class="n">prefix_projection</span>
+
+<div class="viewcode-block" id="ModelInterfaceModule.require_decoder"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.require_decoder">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">require_decoder</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">TargetDecoding</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">decoder</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"This model interface has no prediction decoder."</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">decoder</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.prediction_scale"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.prediction_scale">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prediction_scale</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_scales</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">target</span><span class="si">}</span><span class="s2">: scale: model requires a prediction_distributions entry"</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_scales</span><span class="o">.</span><span class="n">scale</span><span class="p">(</span><span class="n">target</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.prefix"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.prefix">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prefix</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">parts</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_condition_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_condition_encoder</span><span class="p">(</span><span class="n">features</span><span class="p">)</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">preconditioning_image_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">parts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">preconditioning_image_encoder</span><span class="p">(</span><span class="n">features</span><span class="p">[</span><span class="s2">"__preconditioning_image"</span><span class="p">])</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">parts</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">combined</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">parts</span><span class="p">,</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">prefix_projection</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">combined</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">prefix_projection</span><span class="p">(</span>
+                <span class="n">cast_floating_to_module_dtype</span><span class="p">(</span><span class="n">combined</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">prefix_projection</span><span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">combined</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="ModelInterfaceModule.ingest"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.ingest">[docs]</a>    <span class="nd">@conditional_beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">ingest</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span> <span class="n">metadata</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">layouts</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"depth_layouts"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">layouts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">layouts</span>
             <span class="ow">and</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">compiler</span><span class="o">.</span><span class="n">is_compiling</span><span class="p">()</span>
@@ -400,9 +488,44 @@
                 <span class="n">n_classes</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">input_n_classes</span><span class="p">,</span>
                 <span class="n">attention_valid_mask</span><span class="o">=</span><span class="n">metadata</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"attention_valid_mask"</span><span class="p">),</span>
             <span class="p">)</span>
-        <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingestion</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">adapt</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ingestion</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">))</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.adapt"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.adapt">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">adapt</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">hidden</span><span class="p">):</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingestion_adapter</span><span class="p">(</span>
             <span class="n">cast_floating_to_module_dtype</span><span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingestion_adapter</span><span class="p">)</span>
+        <span class="p">)</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.ingest_partition"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.ingest_partition">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">ingest_partition</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">observed</span><span class="p">:</span> <span class="nb">bool</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Run the existing ingestion on one disjoint group of temporal inputs."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+            <span class="c1"># Exclude complete channels, including positions and projection biases.</span>
+            <span class="c1"># Merge the disjoint D-wide blocks before applying the shared adapter.</span>
+            <span class="n">exclude</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">input_columns</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">image_views</span>
+                <span class="k">if</span> <span class="p">(</span><span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">observed_inputs</span><span class="p">)</span> <span class="o">!=</span> <span class="n">observed</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingestion</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="n">exclude</span><span class="p">)</span>
+        <span class="n">features</span> <span class="o">=</span> <span class="n">features</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="n">metadata</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">input_columns</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">observed_inputs</span><span class="p">)</span> <span class="o">!=</span> <span class="n">observed</span><span class="p">:</span>
+                <span class="n">features</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">features</span><span class="p">[</span><span class="n">name</span><span class="p">])</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">image_views</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">observed_inputs</span><span class="p">)</span> <span class="o">!=</span> <span class="n">observed</span><span class="p">:</span>
+                <span class="n">metadata</span><span class="p">[</span><span class="sa">f</span><span class="s2">"__skip_image:</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">]</span> <span class="o">=</span> <span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">]</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingest</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.observed_memory"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.observed_memory">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">observed_memory</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">):</span>
+        <span class="n">tokens</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ingest_partition</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">observed</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">valid</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">token_mask</span><span class="p">(</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">])</span>
+        <span class="k">return</span> <span class="n">tokens</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span><span class="o">~</span><span class="n">valid</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="ModelInterfaceModule.token_mask"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.token_mask">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">token_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">valid</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">valid</span><span class="o">.</span><span class="n">repeat_interleave</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">group_count</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">horizontal</span>
+            <span class="k">else</span> <span class="n">valid</span>
         <span class="p">)</span></div>
 
 <div class="viewcode-block" id="ModelInterfaceModule.decoder_input"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelInterfaceModule.decoder_input">[docs]</a>    <span class="nd">@conditional_beartype</span>
@@ -457,6 +580,10 @@
         <span class="n">teacher_valid_mask</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">trace</span><span class="p">:</span> <span class="n">TraceContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]]]:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Horizontal predictions require the original group history. Call the network with features and metadata."</span>
+            <span class="p">)</span>
         <span class="n">decoder_input</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">decoder_input</span><span class="p">(</span><span class="n">representation</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">teacher_targets</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">decoded_length</span> <span class="o">=</span> <span class="n">decoder_input</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
@@ -482,7 +609,7 @@
                 <span class="n">axes</span><span class="o">=</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="s2">"time"</span><span class="p">,</span> <span class="s2">"channel"</span><span class="p">),</span>
                 <span class="n">width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">decoder_input_width</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="n">decoded</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">decoder</span><span class="p">(</span>
+        <span class="n">decoded</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">require_decoder</span><span class="p">()(</span>
             <span class="n">decoder_input</span><span class="p">,</span>
             <span class="n">teacher_targets</span><span class="o">=</span><span class="n">teacher_targets</span><span class="p">,</span>
             <span class="n">teacher_valid_mask</span><span class="o">=</span><span class="n">teacher_valid_mask</span><span class="p">,</span>
@@ -492,8 +619,18 @@
         <span class="n">targets</span> <span class="o">=</span> <span class="n">request</span><span class="o">.</span><span class="n">target_columns</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_columns</span>
         <span class="n">unknown</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">targets</span><span class="p">)</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">target_columns</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown decoder target columns: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Unknown decoder target columns: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">))</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
         <span class="n">outputs</span> <span class="o">=</span> <span class="p">{</span><span class="n">target</span><span class="p">:</span> <span class="n">decoded</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="n">target</span><span class="p">]</span> <span class="k">for</span> <span class="n">target</span> <span class="ow">in</span> <span class="n">targets</span><span class="p">}</span>
+        <span class="k">if</span> <span class="n">request</span><span class="o">.</span><span class="n">target_columns</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">outputs</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
+                <span class="p">{</span>
+                    <span class="n">k</span><span class="p">:</span> <span class="n">v</span>
+                    <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">decoded</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="n">k</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"depth_occupancy:"</span><span class="p">)</span>
+                <span class="p">}</span>
+            <span class="p">)</span>
         <span class="n">auxiliary</span> <span class="o">=</span> <span class="p">{</span>
             <span class="n">target</span><span class="p">:</span> <span class="n">decoded</span><span class="p">[</span><span class="mi">1</span><span class="p">][</span><span class="n">target</span><span class="p">]</span> <span class="k">for</span> <span class="n">target</span> <span class="ow">in</span> <span class="n">targets</span> <span class="k">if</span> <span class="n">target</span> <span class="ow">in</span> <span class="n">decoded</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
         <span class="p">}</span>
@@ -501,7 +638,7 @@
             <span class="n">outputs</span> <span class="o">=</span> <span class="p">{</span>
                 <span class="n">target</span><span class="p">:</span> <span class="p">(</span>
                     <span class="n">torch</span><span class="o">.</span><span class="n">log_softmax</span><span class="p">(</span><span class="n">output</span><span class="o">.</span><span class="n">float</span><span class="p">(),</span> <span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_column_types</span><span class="p">[</span><span class="n">target</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"categorical"</span>
+                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_column_types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">target</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"categorical"</span>
                     <span class="k">else</span> <span class="n">output</span>
                 <span class="p">)</span>
                 <span class="k">for</span> <span class="n">target</span><span class="p">,</span> <span class="n">output</span> <span class="ow">in</span> <span class="n">outputs</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
@@ -516,7 +653,7 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
-        <span class="n">backbone</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
+        <span class="n">backbone</span><span class="p">:</span> <span class="n">TransformerBackbone</span><span class="p">,</span>
         <span class="n">interfaces</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ModelInterfaceModule</span><span class="p">],</span>
         <span class="n">attention_mask_policy</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">attention_mask_policy_with_prefix</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
@@ -539,8 +676,8 @@
 
     <span class="nd">@property</span>
     <span class="nd">@conditional_beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">dim_model</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">dim_model</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">model_dim</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">)</span>
 
     <span class="nd">@property</span>
     <span class="nd">@conditional_beartype</span>
@@ -564,19 +701,18 @@
 <span class="w">        </span><span class="sd">"""Return decoder regularization through an explicit model contract."""</span>
 
         <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
-        <span class="n">regularization</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="p">,</span> <span class="s2">"regularization_loss"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">callable</span><span class="p">(</span><span class="n">regularization</span><span class="p">):</span>
-            <span class="n">parameter</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="n">device</span> <span class="o">=</span> <span class="n">parameter</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">parameter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">regularization</span><span class="p">()</span></div>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">decoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">regularization_loss</span><span class="p">()</span>
+        <span class="n">parameter</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">device</span> <span class="o">=</span> <span class="n">parameter</span><span class="o">.</span><span class="n">device</span> <span class="k">if</span> <span class="n">parameter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">((),</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.structural_metadata"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.structural_metadata">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">structural_metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]:</span>
         <span class="k">return</span> <span class="p">{</span>
             <span class="s2">"state_dict_prefixes"</span><span class="p">:</span> <span class="p">(</span><span class="s2">"backbone."</span><span class="p">,</span> <span class="s2">"interfaces."</span><span class="p">),</span>
             <span class="s2">"interfaces"</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">interfaces</span><span class="p">),</span>
             <span class="s2">"context_length"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">context_length</span><span class="p">,</span>
-            <span class="s2">"dim_model"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim_model</span><span class="p">,</span>
+            <span class="s2">"model_dim"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span>
         <span class="p">}</span></div>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.trace_catalog_for"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.trace_catalog_for">[docs]</a>    <span class="nd">@conditional_beartype</span>
@@ -584,25 +720,59 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">TraceSite</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
         <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
+        <span class="n">decoder</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">require_decoder</span><span class="p">()</span>
         <span class="n">branch_counts</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">name</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">branch</span><span class="o">.</span><span class="n">hidden_dims</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">branch</span> <span class="ow">in</span> <span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">branches</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="n">name</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span>
+                <span class="n">cast</span><span class="p">(</span>
+                    <span class="n">TargetDecoderBranch</span> <span class="o">|</span> <span class="n">AutoregressiveTransformerDecoderBranch</span><span class="p">,</span> <span class="n">branch</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">hidden_dims</span>
+            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">branch</span> <span class="ow">in</span> <span class="n">decoder</span><span class="o">.</span><span class="n">branches</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
         <span class="p">}</span>
-        <span class="n">first_attention</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">attn</span>
+        <span class="n">architecture</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">architecture</span>
         <span class="n">sites</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span>
             <span class="n">trace_sites</span><span class="p">(</span>
                 <span class="n">num_layers</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">),</span>
-                <span class="n">model_width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">dim_model</span><span class="p">,</span>
-                <span class="n">attention_width</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">first_attention</span><span class="o">.</span><span class="n">head_dim</span><span class="p">),</span>
+                <span class="n">model_width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span>
+                <span class="n">attention_width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dim</span> <span class="o">//</span> <span class="n">architecture</span><span class="o">.</span><span class="n">attention</span><span class="o">.</span><span class="n">num_heads</span><span class="p">,</span>
                 <span class="n">decoder_input_width</span><span class="o">=</span><span class="n">route</span><span class="o">.</span><span class="n">decoder_input_width</span><span class="p">,</span>
                 <span class="n">decoder_branches</span><span class="o">=</span><span class="n">branch_counts</span><span class="p">,</span>
-                <span class="n">target_branches</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">target_to_branch</span><span class="p">),</span>
+                <span class="n">target_branches</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">decoder</span><span class="o">.</span><span class="n">target_to_branch</span><span class="p">),</span>
+                <span class="n">depth_targets</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span>
+                    <span class="n">target</span>
+                    <span class="k">for</span> <span class="n">branch</span> <span class="ow">in</span> <span class="n">decoder</span><span class="o">.</span><span class="n">branches</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">branch</span><span class="p">,</span> <span class="n">FeatureDecoderBranch</span><span class="p">)</span>
+                    <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">branch</span><span class="o">.</span><span class="n">readout</span><span class="p">,</span> <span class="n">DepthReadout</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">target</span> <span class="ow">in</span> <span class="n">branch</span><span class="o">.</span><span class="n">target_columns</span>
+                <span class="p">),</span>
             <span class="p">)</span>
         <span class="p">)</span>
-        <span class="k">for</span> <span class="n">branch_name</span><span class="p">,</span> <span class="n">branch</span> <span class="ow">in</span> <span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">branches</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="n">describe</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">branch</span><span class="p">,</span> <span class="s2">"trace_sites"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-            <span class="k">if</span> <span class="nb">callable</span><span class="p">(</span><span class="n">describe</span><span class="p">):</span>
-                <span class="n">sites</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">cast</span><span class="p">(</span><span class="nb">tuple</span><span class="p">[</span><span class="n">TraceSite</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="n">describe</span><span class="p">(</span><span class="n">branch_name</span><span class="p">)))</span>
+        <span class="k">for</span> <span class="n">branch_name</span><span class="p">,</span> <span class="n">branch</span> <span class="ow">in</span> <span class="n">decoder</span><span class="o">.</span><span class="n">branches</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">branch</span><span class="p">,</span> <span class="n">AutoregressiveTransformerDecoderBranch</span><span class="p">):</span>
+                <span class="n">sites</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">branch</span><span class="o">.</span><span class="n">trace_sites</span><span class="p">(</span><span class="n">branch_name</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+            <span class="n">base_sites</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">sites</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">targets</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="o">.</span><span class="n">target_groups</span><span class="p">):</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">targets</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="n">prefixes</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"decoder.branch.</span><span class="si">{</span><span class="n">decoder</span><span class="o">.</span><span class="n">target_to_branch</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="si">}</span><span class="s2">."</span>
+                    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">targets</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">site</span> <span class="ow">in</span> <span class="n">base_sites</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">site</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="n">prefixes</span><span class="p">):</span>
+                        <span class="k">if</span> <span class="p">(</span>
+                            <span class="s2">".logits."</span> <span class="ow">in</span> <span class="n">site</span><span class="o">.</span><span class="n">name</span>
+                            <span class="ow">and</span> <span class="n">site</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">".logits."</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">targets</span>
+                        <span class="p">):</span>
+                            <span class="k">continue</span>
+                    <span class="k">elif</span> <span class="n">site</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="s2">"decoder.input"</span> <span class="ow">and</span> <span class="p">(</span>
+                        <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="o">.</span><span class="n">bert</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">site</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"backbone."</span><span class="p">)</span>
+                    <span class="p">):</span>
+                        <span class="k">continue</span>
+                    <span class="n">sites</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                        <span class="n">TraceSite</span><span class="p">(</span><span class="sa">f</span><span class="s2">"group.</span><span class="si">{</span><span class="n">index</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">site</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">site</span><span class="o">.</span><span class="n">axes</span><span class="p">,</span> <span class="n">site</span><span class="o">.</span><span class="n">width</span><span class="p">)</span>
+                    <span class="p">)</span>
         <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">sites</span><span class="p">)</span></div>
 
     <span class="nd">@property</span>
@@ -622,13 +792,19 @@
 
     <span class="nd">@conditional_beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_build_attention_mask</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">prefix</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">valid_mask</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+        <span class="n">prefix</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">length</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
         <span class="n">batch_size</span><span class="p">,</span> <span class="n">context_length</span> <span class="o">=</span> <span class="n">valid_mask</span><span class="o">.</span><span class="n">shape</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">onnx</span><span class="o">.</span><span class="n">is_in_onnx_export</span><span class="p">()</span> <span class="ow">and</span> <span class="n">context_length</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">context_length</span><span class="p">:</span>
+        <span class="n">expected</span> <span class="o">=</span> <span class="n">length</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">context_length</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">onnx</span><span class="o">.</span><span class="n">is_in_onnx_export</span><span class="p">()</span> <span class="ow">and</span> <span class="n">context_length</span> <span class="o">!=</span> <span class="n">expected</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"valid_mask sequence length (</span><span class="si">{</span><span class="n">context_length</span><span class="si">}</span><span class="s2">) must match "</span>
-                <span class="sa">f</span><span class="s2">"model sequence length (</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">context_length</span><span class="si">}</span><span class="s2">)."</span>
+                <span class="sa">f</span><span class="s2">"model sequence length (</span><span class="si">{</span><span class="n">expected</span><span class="si">}</span><span class="s2">)."</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">prefix</span><span class="p">:</span>
             <span class="n">valid_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
@@ -640,8 +816,10 @@
             <span class="k">if</span> <span class="n">prefix</span>
             <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">attention_mask_policy</span>
         <span class="p">)</span>
-        <span class="n">base_mask</span> <span class="o">=</span> <span class="n">policy</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">view</span><span class="p">(</span>
-            <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">total_length</span><span class="p">,</span> <span class="n">total_length</span>
+        <span class="n">base_mask</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">policy</span><span class="p">[:</span><span class="n">total_length</span><span class="p">,</span> <span class="p">:</span><span class="n">total_length</span><span class="p">]</span>
+            <span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+            <span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">total_length</span><span class="p">,</span> <span class="n">total_length</span><span class="p">)</span>
         <span class="p">)</span>
         <span class="n">padding_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span>
             <span class="n">batch_size</span><span class="p">,</span>
@@ -652,7 +830,49 @@
             <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">base_mask</span> <span class="o">+</span> <span class="n">padding_mask</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span>
-            <span class="p">(</span><span class="o">~</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">bool</span><span class="p">())[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:],</span> <span class="n">torch</span><span class="o">.</span><span class="n">finfo</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">min</span>
+            <span class="p">(</span><span class="o">~</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">bool</span><span class="p">())[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="p">:],</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"-inf"</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_history_inputs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">route</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">trace</span><span class="p">):</span>
+        <span class="n">valid_mask</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">token_mask</span><span class="p">(</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">]</span><span class="o">.</span><span class="n">bool</span><span class="p">())</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">observed_inputs</span><span class="p">:</span>
+            <span class="n">memory</span> <span class="o">=</span> <span class="n">metadata</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">HISTORY_MEMORY</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">memory</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">memory</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">observed_memory</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
+            <span class="n">rolling</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">ingest_partition</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">observed</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="n">hidden</span> <span class="o">=</span> <span class="n">rolling</span> <span class="o">+</span> <span class="n">memory</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">rolling</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+                <span class="n">hidden</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">adapt</span><span class="p">(</span><span class="n">hidden</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">hidden</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">ingest</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">hidden</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Ingestion must produce [batch, time, channel], got "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">onnx</span><span class="o">.</span><span class="n">is_in_onnx_export</span><span class="p">()</span> <span class="ow">and</span> <span class="n">valid_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Invalid attention_valid_mask shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2"> "</span>
+                <span class="sa">f</span><span class="s2">"for ingestion output </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span><span class="p">:</span>
+            <span class="n">hidden</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span><span class="p">))</span>
+            <span class="n">valid_mask</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">functional</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">valid_mask</span><span class="p">,</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">trace</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">hidden</span> <span class="o">=</span> <span class="n">trace</span><span class="o">.</span><span class="n">emit</span><span class="p">(</span>
+                <span class="s2">"ingestion.output"</span><span class="p">,</span>
+                <span class="n">hidden</span><span class="p">,</span>
+                <span class="n">axes</span><span class="o">=</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="s2">"time"</span><span class="p">,</span> <span class="s2">"channel"</span><span class="p">),</span>
+                <span class="n">width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">input_dim</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">route</span><span class="o">.</span><span class="n">prefix</span><span class="p">(</span><span class="n">features</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_attention</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">route</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">prefix</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_attention_mask</span><span class="p">(</span>
+            <span class="n">valid_mask</span><span class="p">,</span>
+            <span class="n">hidden</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
+            <span class="n">prefix</span><span class="o">=</span><span class="n">prefix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">length</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">context_length</span> <span class="o">*</span> <span class="n">route</span><span class="o">.</span><span class="n">group_count</span> <span class="o">+</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span><span class="p">,</span>
         <span class="p">)</span>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.backbone_inputs"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.backbone_inputs">[docs]</a>    <span class="nd">@conditional_beartype</span>
@@ -665,35 +885,32 @@
         <span class="n">trace</span><span class="p">:</span> <span class="n">TraceContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]:</span>
         <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
-        <span class="n">valid_mask</span> <span class="o">=</span> <span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">]</span><span class="o">.</span><span class="n">bool</span><span class="p">()</span>
-        <span class="n">hidden</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">ingest</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">hidden</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Ingestion must produce [batch, time, channel], got "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">onnx</span><span class="o">.</span><span class="n">is_in_onnx_export</span><span class="p">()</span> <span class="ow">and</span> <span class="n">valid_mask</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">[:</span><span class="mi">2</span><span class="p">]:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Invalid attention_valid_mask shape </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">valid_mask</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2"> "</span>
-                <span class="sa">f</span><span class="s2">"for ingestion output </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">hidden</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">trace</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">hidden</span> <span class="o">=</span> <span class="n">trace</span><span class="o">.</span><span class="n">emit</span><span class="p">(</span>
-                <span class="s2">"ingestion.output"</span><span class="p">,</span>
-                <span class="n">hidden</span><span class="p">,</span>
-                <span class="n">axes</span><span class="o">=</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="s2">"time"</span><span class="p">,</span> <span class="s2">"channel"</span><span class="p">),</span>
-                <span class="n">width</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">input_dim</span><span class="p">,</span>
-            <span class="p">)</span>
+        <span class="n">hidden</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">prefix</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_history_inputs</span><span class="p">(</span>
+            <span class="n">route</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">trace</span>
+        <span class="p">)</span>
         <span class="n">hidden</span> <span class="o">=</span> <span class="n">hidden</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span><span class="o">~</span><span class="n">valid_mask</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">)</span>
-        <span class="n">prefix</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">route</span><span class="o">.</span><span class="n">static_condition_encoder</span><span class="p">(</span><span class="n">features</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">static_condition_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">hidden</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_attention</span><span class="p">(</span><span class="n">route</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">prefix</span><span class="p">),</span>
+            <span class="n">valid_mask</span><span class="p">,</span>
+            <span class="n">prefix</span><span class="p">,</span>
+        <span class="p">)</span></div>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_encode_tokens</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">route</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">prefix</span><span class="p">,</span> <span class="n">trace</span><span class="p">):</span>
+        <span class="n">attention</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_attention</span><span class="p">(</span><span class="n">route</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">prefix</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">)</span>
             <span class="k">else</span> <span class="kc">None</span>
         <span class="p">)</span>
-        <span class="n">attention_mask</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_attention_mask</span><span class="p">(</span>
-            <span class="n">valid_mask</span><span class="p">,</span> <span class="n">hidden</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">prefix</span><span class="o">=</span><span class="n">prefix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="p">(</span>
+            <span class="n">hidden</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span><span class="o">~</span><span class="n">valid</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">),</span>
+            <span class="n">attention</span><span class="p">,</span>
+            <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span>
+            <span class="n">prefix</span><span class="o">=</span><span class="n">prefix</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">attention_mask</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">prefix</span></div>
+        <span class="k">if</span> <span class="n">prefix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">hidden</span> <span class="o">=</span> <span class="n">hidden</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span>
+        <span class="k">return</span> <span class="n">hidden</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span><span class="o">~</span><span class="n">valid</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">)</span>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.encode"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.encode">[docs]</a>    <span class="nd">@conditional_beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">encode</span><span class="p">(</span>
@@ -703,14 +920,17 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">trace</span><span class="p">:</span> <span class="n">TraceContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserve_groups</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
-        <span class="n">hidden</span><span class="p">,</span> <span class="n">attention_mask</span><span class="p">,</span> <span class="n">valid_mask</span><span class="p">,</span> <span class="n">prefix</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backbone_inputs</span><span class="p">(</span>
-            <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
-        <span class="p">)</span>
-        <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backbone</span><span class="p">(</span><span class="n">hidden</span><span class="p">,</span> <span class="n">attention_mask</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span> <span class="n">prefix</span><span class="o">=</span><span class="n">prefix</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">prefix</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">hidden</span> <span class="o">=</span> <span class="n">hidden</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span>
-        <span class="k">return</span> <span class="n">hidden</span><span class="o">.</span><span class="n">masked_fill</span><span class="p">(</span><span class="o">~</span><span class="n">valid_mask</span><span class="p">[:,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">)</span></div>
+        <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
+        <span class="n">hidden</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">prefix</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_history_inputs</span><span class="p">(</span><span class="n">route</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">trace</span><span class="p">)</span>
+        <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_encode_tokens</span><span class="p">(</span><span class="n">route</span><span class="p">,</span> <span class="n">hidden</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">prefix</span><span class="p">,</span> <span class="n">trace</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">preserve_groups</span><span class="p">:</span>
+                <span class="c1"># Exclude the placeholder tokens for the next action prefix.</span>
+                <span class="k">return</span> <span class="n">hidden</span><span class="p">[:,</span> <span class="p">:</span> <span class="n">hidden</span><span class="o">.</span><span class="n">size</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span> <span class="o">-</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span><span class="p">]</span>
+            <span class="k">return</span> <span class="n">hidden</span><span class="p">[:,</span> <span class="n">route</span><span class="o">.</span><span class="n">group_count</span> <span class="o">-</span> <span class="mi">1</span> <span class="p">::</span> <span class="n">route</span><span class="o">.</span><span class="n">group_count</span><span class="p">]</span>
+        <span class="k">return</span> <span class="n">hidden</span></div>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.decode_representation"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.decode_representation">[docs]</a>    <span class="nd">@conditional_beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">decode_representation</span><span class="p">(</span>
@@ -726,10 +946,10 @@
         <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">onnx</span><span class="o">.</span><span class="n">is_in_onnx_export</span><span class="p">()</span>
-            <span class="ow">and</span> <span class="n">representation</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim_model</span>
+            <span class="ow">and</span> <span class="n">representation</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_dim</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Representation width must be </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">dim_model</span><span class="si">}</span><span class="s2">, got "</span>
+                <span class="sa">f</span><span class="s2">"Representation width must be </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dim</span><span class="si">}</span><span class="s2">, got "</span>
                 <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">representation</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">}</span><span class="s2">."</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">request</span><span class="o">.</span><span class="n">apply_final_norm</span><span class="p">:</span>
@@ -744,6 +964,90 @@
             <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span>
         <span class="p">)</span></div>
 
+<div class="viewcode-block" id="ComposableTransformerNetwork.group_contexts"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.group_contexts">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">group_contexts</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">interface_name</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">steps</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Start independent policy decisions from complete, unlabelled histories."""</span>
+        <span class="n">state</span> <span class="o">=</span> <span class="n">group_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="p">,</span> <span class="n">rows</span><span class="p">,</span> <span class="n">steps</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">context</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="ComposableTransformerNetwork.advance_group"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.advance_group">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">advance_group</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">,</span> <span class="n">group_index</span><span class="p">,</span> <span class="n">values</span><span class="p">):</span>
+        <span class="n">state</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">group_index</span><span class="p">,</span> <span class="n">values</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">state</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">context</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">group_index</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span></div>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_generate</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">route</span><span class="p">:</span> <span class="n">ModelInterfaceModule</span><span class="p">,</span>
+        <span class="n">features</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
+        <span class="n">metadata</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span>
+        <span class="n">generation</span><span class="p">:</span> <span class="n">GenerationRequest</span><span class="p">,</span>
+        <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">trace</span><span class="p">:</span> <span class="n">TraceContext</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">...</span><span class="p">]]]:</span>
+<span class="w">        </span><span class="sd">"""Decode the right edge and feed it into the next context, retaining gradients."""</span>
+        <span class="n">request</span> <span class="o">=</span> <span class="n">DecodeRequest</span><span class="p">(</span><span class="n">positions</span><span class="o">=</span><span class="nb">slice</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">observed_inputs</span><span class="p">:</span>
+            <span class="n">metadata</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="o">**</span><span class="n">metadata</span><span class="p">,</span>
+                <span class="n">HISTORY_MEMORY</span><span class="p">:</span> <span class="n">route</span><span class="o">.</span><span class="n">observed_memory</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">),</span>
+            <span class="p">}</span>
+        <span class="n">held</span><span class="p">,</span> <span class="n">held_masks</span> <span class="o">=</span> <span class="n">held_seed_values</span><span class="p">(</span><span class="n">route</span><span class="o">.</span><span class="n">held_inputs</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
+        <span class="n">outputs</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">auxiliary</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">generation</span><span class="o">.</span><span class="n">steps</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span><span class="p">:</span>
+                <span class="n">logits</span><span class="p">,</span> <span class="n">components</span> <span class="o">=</span> <span class="n">predict_groups</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="p">,</span> <span class="n">count</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
+                <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">hidden</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span>
+                    <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
+                <span class="p">)</span>
+                <span class="n">logits</span><span class="p">,</span> <span class="n">components</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">decode_with_auxiliary</span><span class="p">(</span>
+                    <span class="n">hidden</span><span class="p">,</span> <span class="n">request</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
+                <span class="p">)</span>
+            <span class="n">outputs</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">logits</span><span class="p">)</span>
+            <span class="n">auxiliary</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">components</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">step</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">==</span> <span class="n">generation</span><span class="o">.</span><span class="n">steps</span><span class="p">:</span>
+                <span class="k">break</span>
+
+            <span class="n">features</span> <span class="o">=</span> <span class="n">features</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="n">next_values</span> <span class="o">=</span> <span class="n">held</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">route</span><span class="o">.</span><span class="n">feedback_inputs</span><span class="p">:</span>
+                <span class="n">value</span> <span class="o">=</span> <span class="n">logits</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="n">generated</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">generation</span><span class="o">.</span><span class="n">decoder_ids</span><span class="p">[</span><span class="n">name</span><span class="p">][</span><span class="n">value</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="n">dim</span><span class="o">=-</span><span class="mi">1</span><span class="p">)]</span>
+                    <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">generation</span><span class="o">.</span><span class="n">decoder_ids</span>
+                    <span class="k">else</span> <span class="n">feedback_value</span><span class="p">(</span>
+                        <span class="n">value</span><span class="o">.</span><span class="n">squeeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">route</span><span class="o">.</span><span class="n">prediction_links</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+                <span class="n">next_values</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">generated</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">generated</span> <span class="ow">in</span> <span class="n">next_values</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">history</span> <span class="o">=</span> <span class="n">features</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+                <span class="n">features</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
+                    <span class="p">(</span><span class="n">history</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:],</span> <span class="n">generated</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">history</span><span class="o">.</span><span class="n">dtype</span><span class="p">)),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
+                <span class="p">)</span>
+            <span class="n">metadata</span> <span class="o">=</span> <span class="n">metadata</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">held_masks</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">metadata</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">((</span><span class="n">metadata</span><span class="p">[</span><span class="n">name</span><span class="p">][:,</span> <span class="mi">1</span><span class="p">:],</span> <span class="n">value</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">mask</span> <span class="o">=</span> <span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">]</span>
+            <span class="n">metadata</span><span class="p">[</span><span class="s2">"attention_valid_mask"</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">mask</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:],</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">mask</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">:])),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span>
+            <span class="p">)</span>
+
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="p">{</span>
+                <span class="n">name</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">([</span><span class="n">step</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="n">outputs</span><span class="p">],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">outputs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="p">},</span>
+            <span class="p">{</span>
+                <span class="n">name</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">(</span>
+                    <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">parts</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">parts</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">step</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">step</span> <span class="ow">in</span> <span class="n">auxiliary</span><span class="p">))</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">auxiliary</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="p">},</span>
+        <span class="p">)</span>
+
 <div class="viewcode-block" id="ComposableTransformerNetwork.forward"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.forward">[docs]</a>    <span class="nd">@conditional_beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -754,25 +1058,63 @@
         <span class="n">teacher_valid_mask</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">trace</span><span class="p">:</span> <span class="n">TraceContext</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">include_regularization</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">generation</span><span class="p">:</span> <span class="n">GenerationRequest</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">prediction_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">independent_targets</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModelOutput</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">trace</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">trace</span> <span class="o">=</span> <span class="n">active_trace_context</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">trace</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">trace</span><span class="o">.</span><span class="n">forward_context</span><span class="o">.</span><span class="n">metadata</span><span class="p">:</span>
             <span class="n">trace</span><span class="o">.</span><span class="n">forward_context</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">metadata</span><span class="p">)</span>
         <span class="n">route</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
-        <span class="n">representation</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span>
-            <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
-        <span class="p">)</span>
-        <span class="n">logits</span><span class="p">,</span> <span class="n">auxiliary_logits</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">decode_with_auxiliary</span><span class="p">(</span>
-            <span class="n">representation</span><span class="p">,</span>
-            <span class="n">teacher_targets</span><span class="o">=</span><span class="n">teacher_targets</span><span class="p">,</span>
-            <span class="n">teacher_valid_mask</span><span class="o">=</span><span class="n">teacher_valid_mask</span><span class="p">,</span>
-            <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">horizontal</span> <span class="ow">and</span> <span class="n">generation</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">count</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">route</span><span class="o">.</span><span class="n">prediction_length</span>
+                <span class="k">if</span> <span class="n">prediction_only</span>
+                <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">context_length</span> <span class="o">-</span> <span class="n">route</span><span class="o">.</span><span class="n">decoding_support</span> <span class="o">+</span> <span class="mi">1</span>
+            <span class="p">)</span>
+            <span class="n">logits</span><span class="p">,</span> <span class="n">auxiliary_logits</span> <span class="o">=</span> <span class="n">predict_groups</span><span class="p">(</span>
+                <span class="bp">self</span><span class="p">,</span>
+                <span class="n">features</span><span class="p">,</span>
+                <span class="n">metadata</span><span class="p">,</span>
+                <span class="n">interface_name</span><span class="p">,</span>
+                <span class="n">count</span><span class="o">=</span><span class="n">count</span><span class="p">,</span>
+                <span class="n">teacher_targets</span><span class="o">=</span><span class="n">teacher_targets</span><span class="p">,</span>
+                <span class="n">teacher_valid_mask</span><span class="o">=</span><span class="n">teacher_valid_mask</span><span class="p">,</span>
+                <span class="n">independent_targets</span><span class="o">=</span><span class="n">independent_targets</span><span class="p">,</span>
+                <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">positions</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="o">-</span><span class="n">route</span><span class="o">.</span><span class="n">prediction_length</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">generation</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">representation</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span>
+                <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span> <span class="n">trace</span><span class="o">=</span><span class="n">trace</span>
+            <span class="p">)</span>
+            <span class="n">logits</span><span class="p">,</span> <span class="n">auxiliary_logits</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">decode_with_auxiliary</span><span class="p">(</span>
+                <span class="n">representation</span><span class="p">,</span>
+                <span class="n">teacher_targets</span><span class="o">=</span><span class="n">teacher_targets</span><span class="p">,</span>
+                <span class="n">teacher_valid_mask</span><span class="o">=</span><span class="n">teacher_valid_mask</span><span class="p">,</span>
+                <span class="n">trace</span><span class="o">=</span><span class="n">trace</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">positions</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="o">-</span><span class="n">route</span><span class="o">.</span><span class="n">prediction_length</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">logits</span><span class="p">,</span> <span class="n">auxiliary_logits</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_generate</span><span class="p">(</span>
+                <span class="n">route</span><span class="p">,</span> <span class="n">features</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">generation</span><span class="p">,</span> <span class="n">interface_name</span><span class="p">,</span> <span class="n">trace</span>
+            <span class="p">)</span>
+            <span class="n">positions</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">ModelOutput</span><span class="p">(</span>
             <span class="n">logits</span><span class="o">=</span><span class="n">logits</span><span class="p">,</span>
-            <span class="n">prediction_positions</span><span class="o">=</span><span class="nb">slice</span><span class="p">(</span><span class="o">-</span><span class="n">route</span><span class="o">.</span><span class="n">prediction_length</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+            <span class="n">prediction_positions</span><span class="o">=</span><span class="n">positions</span><span class="p">,</span>
             <span class="n">auxiliary_logits</span><span class="o">=</span><span class="n">auxiliary_logits</span><span class="p">,</span>
+            <span class="n">regularization</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">regularization_loss</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">include_regularization</span>
+            <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="n">prediction_scales</span><span class="o">=</span><span class="p">{</span>
+                <span class="n">target</span><span class="p">:</span> <span class="n">route</span><span class="o">.</span><span class="n">prediction_scale</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">target</span> <span class="ow">in</span> <span class="n">route</span><span class="o">.</span><span class="n">prediction_scales</span><span class="o">.</span><span class="n">log_scales</span>
+            <span class="p">}</span>
+            <span class="k">if</span> <span class="n">route</span><span class="o">.</span><span class="n">prediction_scales</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="k">else</span> <span class="p">{},</span>
         <span class="p">)</span></div>
 
 <div class="viewcode-block" id="ComposableTransformerNetwork.trace"><a class="viewcode-back" href="../../../api.html#sequifier.api.ComposableTransformerNetwork.trace">[docs]</a>    <span class="nd">@conditional_beartype</span>
@@ -789,7 +1131,7 @@
         <span class="n">requested</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">request</span><span class="o">.</span><span class="n">sites</span><span class="p">)</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="n">binding</span><span class="o">.</span><span class="n">site</span> <span class="k">for</span> <span class="n">binding</span> <span class="ow">in</span> <span class="n">interventions</span><span class="p">)</span>
         <span class="n">unknown</span> <span class="o">=</span> <span class="n">requested</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">available</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown trace sites: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown trace sites: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">))</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
         <span class="n">context</span> <span class="o">=</span> <span class="n">TraceContext</span><span class="p">(</span>
             <span class="n">request</span><span class="p">,</span>
             <span class="n">interventions</span><span class="o">=</span><span class="n">interventions</span><span class="p">,</span>
@@ -829,7 +1171,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/hyperparameter_search.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.hyperparameter_search - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.hyperparameter_search - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -298,73 +299,211 @@
 <span></span><span class="kn">import</span><span class="w"> </span><span class="nn">csv</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">ctypes</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">signal</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">deque</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">contextvars</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContextVar</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">copy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">datetime</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">itertools</span><span class="w"> </span><span class="kn">import</span> <span class="n">count</span><span class="p">,</span> <span class="n">groupby</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Union</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">optuna</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch._dynamo</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">yaml</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">loguru</span><span class="w"> </span><span class="kn">import</span> <span class="n">logger</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">optuna.trial</span><span class="w"> </span><span class="kn">import</span> <span class="n">TrialState</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.composition</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_composed_yaml_config</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
 
 <span class="n">torch</span><span class="o">.</span><span class="n">_dynamo</span><span class="o">.</span><span class="n">config</span><span class="o">.</span><span class="n">suppress_errors</span> <span class="o">=</span> <span class="kc">True</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.hyperparameter_search_config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: E402</span>
     <span class="n">load_hyperparameter_search_config</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.helpers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: E402</span>
-    <span class="n">get_best_model_path</span><span class="p">,</span>
-    <span class="n">get_last_training_batch_timedelta</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.atomic</span><span class="w"> </span><span class="kn">import</span> <span class="n">file_lock</span>  <span class="c1"># noqa: E402</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.yaml</span><span class="w"> </span><span class="kn">import</span> <span class="n">TrainModelDumper</span>  <span class="c1"># noqa: E402</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.logging_paths</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: E402</span>
-    <span class="n">dataset_artifact_prefix</span><span class="p">,</span>
+    <span class="n">artifact_directory</span><span class="p">,</span>
     <span class="n">model_log_directory</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.training.metrics</span><span class="w"> </span><span class="kn">import</span> <span class="n">VALIDATION_FIELDS</span>  <span class="c1"># noqa: E402</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">SEARCH_CONFIG_ENV</span><span class="p">,</span> <span class="n">current_receipt</span>  <span class="c1"># noqa: E402</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.ownership</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: E402</span>
+    <span class="n">capture_outputs</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="p">,</span>
+    <span class="n">published</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.training.metrics</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>  <span class="c1"># noqa: E402</span>
+    <span class="n">SOURCE_EVALUATION_PREFIX</span><span class="p">,</span>
+    <span class="n">validate_metrics_csv_header</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">_search_config</span><span class="p">:</span> <span class="n">ContextVar</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="n">ContextVar</span><span class="p">(</span><span class="s2">"search_config"</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 
 <span class="n">_DUPLICATE_OF_USER_ATTR</span> <span class="o">=</span> <span class="s2">"sequifier_duplicate_of"</span>
 <span class="n">_MAX_CONSECUTIVE_DUPLICATE_PROPOSALS</span> <span class="o">=</span> <span class="mi">1000</span>
+<span class="n">_TRAINED_STATES</span> <span class="o">=</span> <span class="p">(</span><span class="n">TrialState</span><span class="o">.</span><span class="n">COMPLETE</span><span class="p">,</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">PRUNED</span><span class="p">)</span>
+
+
+<div class="viewcode-block" id="TrialObservation"><a class="viewcode-back" href="../../api.html#sequifier.hyperparameter_search.TrialObservation">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">TrialObservation</span><span class="p">:</span>
+    <span class="n">value</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">step</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">completed_epochs</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">training_table</span><span class="p">:</span> <span class="n">Path</span>
+    <span class="n">session_id</span><span class="p">:</span> <span class="nb">str</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">pruning_timeout</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">phase</span><span class="p">):</span>
+        <span class="c1"># A policy update can include a full rollout before the next checkpoint.</span>
+        <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">!=</span> <span class="s2">"supervised"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="mf">600.0</span>
+        <span class="n">times</span> <span class="o">=</span> <span class="n">deque</span><span class="p">(</span><span class="n">maxlen</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">training_table</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">,</span> <span class="n">newline</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
+                <span class="n">reader</span> <span class="o">=</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="n">line</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">file</span> <span class="k">if</span> <span class="n">line</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">))</span>
+                <span class="n">validate_metrics_csv_header</span><span class="p">(</span><span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">training_table</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">reader</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="p">(</span>
+                        <span class="n">row</span><span class="p">[</span><span class="s2">"session_id"</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">session_id</span>
+                        <span class="ow">or</span> <span class="n">row</span><span class="p">[</span><span class="s2">"phase"</span><span class="p">]</span> <span class="o">!=</span> <span class="n">phase</span><span class="o">.</span><span class="n">name</span>
+                    <span class="p">):</span>
+                        <span class="k">continue</span>
+                    <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"metric"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"loss"</span> <span class="ow">and</span> <span class="n">row</span><span class="p">[</span><span class="s2">"target"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"__total__"</span><span class="p">:</span>
+                        <span class="n">timestamp</span> <span class="o">=</span> <span class="n">row</span><span class="p">[</span><span class="s2">"timestamp_utc"</span><span class="p">]</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"Z"</span><span class="p">,</span> <span class="s2">"+00:00"</span><span class="p">)</span>
+                        <span class="n">times</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">datetime</span><span class="o">.</span><span class="n">fromisoformat</span><span class="p">(</span><span class="n">timestamp</span><span class="p">))</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+                <span class="k">return</span> <span class="mi">30</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">times</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">total_seconds</span><span class="p">()</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+            <span class="k">pass</span>
+        <span class="k">return</span> <span class="mf">60.0</span></div>
+
+
+<div class="viewcode-block" id="TrialEvaluations"><a class="viewcode-back" href="../../api.html#sequifier.hyperparameter_search.TrialEvaluations">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">TrialEvaluations</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Follow the objective phase in its run validation table."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">run_config</span><span class="p">,</span> <span class="n">root</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">phase</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">ordered_phases</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="o">.</span><span class="n">monitor</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">supervised</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"supervised"</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">direction</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span><span class="o">.</span><span class="n">direction</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span> <span class="k">else</span> <span class="s2">"min"</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">model_name</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">study_name</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">study_name</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">log_directory</span> <span class="o">=</span> <span class="n">model_log_directory</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">study_name</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">paths</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">log_directory</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">-validation-full.csv"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">seen</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">completed_epochs</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">positions</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">Path</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">bytes</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_lines</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stream</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+        <span class="c1"># Only advance past complete lines. Save the last line so recovery can</span>
+        <span class="c1"># truncate and rewrite a table between polls without losing new rows.</span>
+        <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="nb">iter</span><span class="p">(</span><span class="n">stream</span><span class="o">.</span><span class="n">readline</span><span class="p">,</span> <span class="sa">b</span><span class="s2">""</span><span class="p">):</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">line</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">):</span>
+                <span class="k">break</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">positions</span><span class="p">[</span><span class="n">path</span><span class="p">]</span> <span class="o">=</span> <span class="n">stream</span><span class="o">.</span><span class="n">tell</span><span class="p">(),</span> <span class="n">line</span>
+            <span class="k">yield</span> <span class="n">line</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="s2">"utf-8"</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">rows</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">paths</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">path</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
+                <span class="k">continue</span>
+            <span class="k">with</span> <span class="n">path</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">stream</span><span class="p">:</span>
+                <span class="n">header</span> <span class="o">=</span> <span class="n">stream</span><span class="o">.</span><span class="n">readline</span><span class="p">()</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">header</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="sa">b</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">):</span>
+                    <span class="k">continue</span>
+                <span class="n">names</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">csv</span><span class="o">.</span><span class="n">reader</span><span class="p">([</span><span class="n">header</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="s2">"utf-8"</span><span class="p">)]))</span>
+                <span class="n">validate_metrics_csv_header</span><span class="p">(</span><span class="n">names</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">path</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">positions</span><span class="p">:</span>
+                    <span class="n">offset</span><span class="p">,</span> <span class="n">previous</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">positions</span><span class="p">[</span><span class="n">path</span><span class="p">]</span>
+                    <span class="n">stream</span><span class="o">.</span><span class="n">seek</span><span class="p">(</span><span class="n">offset</span> <span class="o">-</span> <span class="nb">len</span><span class="p">(</span><span class="n">previous</span><span class="p">))</span>
+                    <span class="k">if</span> <span class="n">stream</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">previous</span><span class="p">))</span> <span class="o">!=</span> <span class="n">previous</span><span class="p">:</span>
+                        <span class="n">stream</span><span class="o">.</span><span class="n">seek</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">header</span><span class="p">))</span>
+                <span class="n">prefix</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">removesuffix</span><span class="p">(</span><span class="s2">"-validation-full.csv"</span><span class="p">)</span>
+                <span class="n">training_table</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">with_name</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">prefix</span><span class="si">}</span><span class="s2">-training-full.csv"</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_lines</span><span class="p">(</span><span class="n">stream</span><span class="p">,</span> <span class="n">path</span><span class="p">),</span> <span class="n">fieldnames</span><span class="o">=</span><span class="n">names</span><span class="p">):</span>
+                    <span class="k">if</span> <span class="kc">None</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">row</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+                        <span class="k">yield</span> <span class="p">{</span><span class="o">**</span><span class="n">row</span><span class="p">,</span> <span class="s2">"training_table"</span><span class="p">:</span> <span class="n">training_table</span><span class="p">}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">observations</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">for</span> <span class="n">evaluation_id</span><span class="p">,</span> <span class="n">rows</span> <span class="ow">in</span> <span class="n">groupby</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">rows</span><span class="p">(),</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">row</span><span class="p">:</span> <span class="n">row</span><span class="p">[</span><span class="s2">"evaluation_id"</span><span class="p">]</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">evaluation_id</span> <span class="ow">or</span> <span class="n">evaluation_id</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">seen</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">selected</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"algorithm"</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"phase"</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">name</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="c1"># Only the pooled policy observation participates in model selection.</span>
+                <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"evaluation_kind"</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="n">SOURCE_EVALUATION_PREFIX</span><span class="p">):</span>
+                    <span class="k">continue</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">supervised</span> <span class="ow">and</span> <span class="p">(</span>
+                    <span class="n">row</span><span class="p">[</span><span class="s2">"dataset"</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span><span class="o">.</span><span class="n">dataset</span>
+                    <span class="ow">or</span> <span class="n">row</span><span class="p">[</span><span class="s2">"part"</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span><span class="o">.</span><span class="n">part</span>
+                <span class="p">):</span>
+                    <span class="k">continue</span>
+                <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"metric"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"epochs_completed"</span> <span class="ow">and</span> <span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">supervised</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"policy_imitation"</span>
+                <span class="p">):</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">completed_epochs</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
+                        <span class="bp">self</span><span class="o">.</span><span class="n">completed_epochs</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">"value"</span><span class="p">]))</span>
+                    <span class="p">)</span>
+                <span class="k">if</span> <span class="p">(</span>
+                    <span class="n">row</span><span class="p">[</span><span class="s2">"metric"</span><span class="p">]</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">monitor</span><span class="o">.</span><span class="n">metric</span>
+                    <span class="ow">and</span> <span class="n">row</span><span class="p">[</span><span class="s2">"target"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"__total__"</span>
+                    <span class="ow">and</span> <span class="n">row</span><span class="p">[</span><span class="s2">"is_primary"</span><span class="p">]</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="o">==</span> <span class="s2">"true"</span>
+                <span class="p">):</span>
+                    <span class="n">selected</span> <span class="o">=</span> <span class="n">row</span>
+            <span class="k">if</span> <span class="n">selected</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">selected</span><span class="p">[</span><span class="s2">"value"</span><span class="p">]:</span>
+                <span class="k">continue</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">evaluation_id</span><span class="p">)</span>
+            <span class="n">value</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">selected</span><span class="p">[</span><span class="s2">"value"</span><span class="p">])</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="n">step</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
+                <span class="n">selected</span><span class="p">[</span><span class="s2">"global_step"</span><span class="p">]</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">supervised</span> <span class="k">else</span> <span class="n">selected</span><span class="p">[</span><span class="s2">"iteration"</span><span class="p">]</span>
+            <span class="p">)</span>
+            <span class="k">yield</span> <span class="n">TrialObservation</span><span class="p">(</span>
+                <span class="n">value</span><span class="p">,</span>
+                <span class="n">step</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">completed_epochs</span><span class="p">,</span>
+                <span class="n">selected</span><span class="p">[</span><span class="s2">"training_table"</span><span class="p">],</span>
+                <span class="n">selected</span><span class="p">[</span><span class="s2">"session_id"</span><span class="p">],</span>
+            <span class="p">)</span></div>
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_monitored_dataset</span><span class="p">(</span><span class="n">run_config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
-    <span class="n">dataset_names</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">run_config</span><span class="o">.</span><span class="n">dataset_training</span><span class="p">)</span>
-    <span class="n">dataset_count</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">dataset_names</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">dataset_count</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="n">dataset_count</span>
-    <span class="n">evaluation</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">run_config</span><span class="p">,</span> <span class="s2">"evaluation"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="n">monitor</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">evaluation</span><span class="p">,</span> <span class="s2">"monitor"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">monitor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"Multi-dataset hyperparameter search requires evaluation.monitor"</span>
-        <span class="p">)</span>
-    <span class="n">dataset_name</span> <span class="o">=</span> <span class="n">monitor</span><span class="o">.</span><span class="n">source</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
-    <span class="k">if</span> <span class="n">dataset_name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">run_config</span><span class="o">.</span><span class="n">dataset_training</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"evaluation.monitor references unknown dataset </span><span class="si">{</span><span class="n">dataset_name</span><span class="si">!r}</span><span class="s2">"</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">dataset_name</span><span class="p">,</span> <span class="n">dataset_count</span>
-
-
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">create_sampler</span><span class="p">(</span><span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">BaseSampler</span><span class="p">:</span>
-    <span class="n">strategy</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="s2">"method"</span><span class="p">,</span> <span class="s2">"bayesian"</span><span class="p">)</span>
-    <span class="n">global_seed</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="s2">"global_seed"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">strategy</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"sample"</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">RandomSampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="n">global_seed</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">create_sampler</span><span class="p">(</span><span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">proposal</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">BaseSampler</span><span class="p">:</span>
+    <span class="n">strategy</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">method</span>
+    <span class="n">sampler_seed</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">sampler_seed</span>
+    <span class="k">if</span> <span class="n">strategy</span> <span class="o">==</span> <span class="s2">"random"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">sampler_seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">stream</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">SeedSequence</span><span class="p">([</span><span class="n">sampler_seed</span><span class="p">,</span> <span class="n">proposal</span><span class="p">])</span>
+            <span class="n">sampler_seed</span> <span class="o">=</span> <span class="n">stream</span><span class="o">.</span><span class="n">generate_state</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">RandomSampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="n">sampler_seed</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">strategy</span> <span class="o">==</span> <span class="s2">"grid"</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="p">,</span> <span class="s2">"BruteForceSampler"</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">BruteForceSampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="n">global_seed</span><span class="p">)</span>
-        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"Grid search requires Optuna &gt;= 3.1 for BruteForceSampler."</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">optuna.samplers</span><span class="w"> </span><span class="kn">import</span> <span class="n">BruteForceSampler</span>
+        <span class="k">except</span> <span class="ne">ImportError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"Grid search requires Optuna &gt;= 3.1 for BruteForceSampler."</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+        <span class="k">return</span> <span class="n">BruteForceSampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="n">sampler_seed</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">TPESampler</span><span class="p">(</span>
-        <span class="n">seed</span><span class="o">=</span><span class="n">global_seed</span><span class="p">,</span>
+        <span class="n">seed</span><span class="o">=</span><span class="n">sampler_seed</span><span class="p">,</span>
         <span class="n">multivariate</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="p">)</span>
 
@@ -377,239 +516,234 @@
         <span class="n">libc</span><span class="o">.</span><span class="n">prctl</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGTERM</span><span class="p">)</span>  <span class="c1"># PR_SET_PDEATHSIG = 1</span></div>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_trial_inference_command</span><span class="p">(</span><span class="n">config_path</span><span class="p">:</span> <span class="n">Path</span><span class="p">,</span> <span class="n">model_path</span><span class="p">:</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Keep default model-scoped paths and isolate explicit destinations per trial."""</span>
+    <span class="n">command</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="s2">"sequifier"</span><span class="p">,</span>
+        <span class="s2">"infer"</span><span class="p">,</span>
+        <span class="nb">str</span><span class="p">(</span><span class="n">config_path</span><span class="p">),</span>
+        <span class="sa">f</span><span class="s2">"--model-paths=</span><span class="si">{</span><span class="n">model_path</span><span class="o">.</span><span class="n">absolute</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+    <span class="p">]</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">config_path</span><span class="p">))</span>
+    <span class="n">rollout</span> <span class="o">=</span> <span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"rollout"</span><span class="p">)</span>
+    <span class="n">output</span> <span class="o">=</span> <span class="p">(</span><span class="n">rollout</span> <span class="k">if</span> <span class="n">rollout</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">values</span><span class="p">)</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"output"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">{}</span>
+    <span class="k">if</span> <span class="n">path</span> <span class="o">:=</span> <span class="n">output</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"manifest_path"</span> <span class="k">if</span> <span class="n">rollout</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"path"</span><span class="p">):</span>
+        <span class="n">base</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="n">destination</span> <span class="o">=</span> <span class="n">base</span><span class="o">.</span><span class="n">with_name</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">base</span><span class="o">.</span><span class="n">stem</span><span class="si">}</span><span class="s2">-</span><span class="si">{</span><span class="n">model_path</span><span class="o">.</span><span class="n">stem</span><span class="si">}{</span><span class="n">base</span><span class="o">.</span><span class="n">suffix</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">command</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="sa">f</span><span class="s2">"--output-path=</span><span class="si">{</span><span class="n">destination</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">command</span>
+
+
 <div class="viewcode-block" id="objective"><a class="viewcode-back" href="../../api.html#sequifier.hyperparameter_search.objective">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">objective</span><span class="p">(</span>
-    <span class="n">trial</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Trial</span><span class="p">,</span> <span class="n">accepted_trials</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">run_config</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">trial</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Trial</span><span class="p">,</span> <span class="n">run_index</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">run_config</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""Run one Optuna trial through the CLI trainer and validation metrics."""</span>
     <span class="k">if</span> <span class="n">run_config</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">run_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">sample_trial</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">accepted_trials</span><span class="p">)</span>
-    <span class="n">run_name</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">model_name</span>
-    <span class="n">monitored_dataset</span><span class="p">,</span> <span class="n">dataset_count</span> <span class="o">=</span> <span class="n">_monitored_dataset</span><span class="p">(</span><span class="n">run_config</span><span class="p">)</span>
+        <span class="n">run_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">sample_trial</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">run_index</span><span class="p">)</span>
+    <span class="n">run_name</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">model_name</span>
+    <span class="n">evaluations</span> <span class="o">=</span> <span class="n">TrialEvaluations</span><span class="p">(</span><span class="n">run_config</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
 
-    <span class="n">config_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-        <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">model_config_write_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">run_name</span><span class="si">}</span><span class="s2">.yaml"</span>
+    <span class="n">config_path</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">artifact_directory</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="s2">"configs"</span><span class="p">,</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">study_name</span><span class="p">)</span>
+        <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">run_name</span><span class="si">}</span><span class="s2">.yaml"</span>
     <span class="p">)</span>
-    <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">dirname</span><span class="p">(</span><span class="n">config_path</span><span class="p">),</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">output_directory</span><span class="p">(</span><span class="n">config_path</span><span class="o">.</span><span class="n">parent</span><span class="p">)</span>
 
+    <span class="n">final_phase</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">ordered_phases</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">and</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">monitor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"Search requires a final phase evaluation monitor or a custom evaluation script"</span>
+        <span class="p">)</span>
+    <span class="n">expected_direction</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="ow">or</span> <span class="p">[</span><span class="n">evaluations</span><span class="o">.</span><span class="n">direction</span><span class="p">]</span>
+    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="ow">not</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script_path</span>
+        <span class="ow">and</span> <span class="n">expected_direction</span> <span class="o">!=</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">direction</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"search direction must match the final phase evaluation monitor"</span>
+        <span class="p">)</span>
+    <span class="n">serialized</span> <span class="o">=</span> <span class="n">run_config</span><span class="o">.</span><span class="n">trial_config_values</span><span class="p">()</span>
     <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
         <span class="n">yaml</span><span class="o">.</span><span class="n">dump</span><span class="p">(</span>
-            <span class="n">run_config</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"python"</span><span class="p">),</span>
+            <span class="n">serialized</span><span class="p">,</span>
             <span class="n">f</span><span class="p">,</span>
             <span class="n">Dumper</span><span class="o">=</span><span class="n">TrainModelDumper</span><span class="p">,</span>
             <span class="n">sort_keys</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="n">log_dir</span> <span class="o">=</span> <span class="n">model_log_directory</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="n">run_name</span><span class="p">)</span>
-    <span class="n">log_dir</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">validation_path</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="nb">str</span><span class="p">(</span>
-            <span class="n">dataset_artifact_prefix</span><span class="p">(</span>
-                <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span>
-                <span class="n">run_name</span><span class="p">,</span>
-                <span class="n">dataset_name</span><span class="o">=</span><span class="n">monitored_dataset</span><span class="p">,</span>
-                <span class="n">dataset_count</span><span class="o">=</span><span class="n">dataset_count</span><span class="p">,</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-        <span class="o">+</span> <span class="s2">"-validation-full.csv"</span>
+    <span class="n">published</span><span class="p">([</span><span class="n">config_path</span><span class="p">])</span>
+
+    <span class="n">log_dir</span> <span class="o">=</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">log_directory</span>
+    <span class="n">output_directory</span><span class="p">(</span><span class="n">log_dir</span><span class="p">)</span>
+    <span class="n">prune_path</span> <span class="o">=</span> <span class="p">(</span><span class="n">log_dir</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">run_name</span><span class="si">}</span><span class="s2">.prune"</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+    <span class="n">prune_path</span><span class="o">.</span><span class="n">unlink</span><span class="p">(</span><span class="n">missing_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">single_objective</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">or</span> <span class="p">())</span> <span class="o">&lt;=</span> <span class="mi">1</span>
+    <span class="c1"># A custom score can use a different direction from the training monitor.</span>
+    <span class="n">report_intermediate</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">single_objective</span>
+        <span class="ow">and</span> <span class="n">expected_direction</span> <span class="o">==</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">direction</span>
+        <span class="ow">and</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">monitor</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
     <span class="p">)</span>
-    <span class="n">prune_path</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">log_dir</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">run_name</span><span class="si">}</span><span class="s2">.prune"</span><span class="p">)</span>
-    <span class="n">consumed_evaluation_ids</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">validation_path</span><span class="p">):</span>
-        <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">validation_path</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">,</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">,</span> <span class="n">newline</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
-            <span class="n">reader</span> <span class="o">=</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="n">file</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span> <span class="o">!=</span> <span class="n">VALIDATION_FIELDS</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Unexpected validation metrics schema in </span><span class="si">{</span><span class="n">validation_path</span><span class="si">}</span><span class="s2">: "</span>
-                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span><span class="si">!r}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="n">consumed_evaluation_ids</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
-                <span class="n">row</span><span class="p">[</span><span class="s2">"evaluation_id"</span><span class="p">]</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">reader</span> <span class="k">if</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"evaluation_id"</span><span class="p">)</span>
-            <span class="p">)</span>
+    <span class="k">if</span> <span class="n">report_intermediate</span><span class="p">:</span>
+        <span class="n">evaluations</span><span class="o">.</span><span class="n">seen</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">"evaluation_id"</span><span class="p">]</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">rows</span><span class="p">())</span>
 
     <span class="n">env</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
-    <span class="n">env</span><span class="p">[</span><span class="s2">"SEQUIFIER_HYPERPARAMETER_SEARCH_RUN"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span>
-    <span class="n">cmd</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"sequifier"</span><span class="p">,</span> <span class="s2">"train"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"--config-path=</span><span class="si">{</span><span class="n">config_path</span><span class="si">}</span><span class="s2">"</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">search</span> <span class="o">:=</span> <span class="n">_search_config</span><span class="o">.</span><span class="n">get</span><span class="p">():</span>
+        <span class="n">env</span><span class="p">[</span><span class="n">SEARCH_CONFIG_ENV</span><span class="p">]</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">search</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">report_intermediate</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">prune_trials</span><span class="p">:</span>
+        <span class="n">env</span><span class="p">[</span><span class="s2">"SEQUIFIER_HYPERPARAMETER_SEARCH_RUN"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span>
+        <span class="n">env</span><span class="p">[</span><span class="s2">"SEQUIFIER_SEARCH_PRUNE_PATH"</span><span class="p">]</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">prune_path</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">env</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"SEQUIFIER_HYPERPARAMETER_SEARCH_RUN"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">cmd</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"sequifier"</span><span class="p">,</span> <span class="s2">"train"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">config_path</span><span class="p">)]</span>
     <span class="n">process</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">Popen</span><span class="p">(</span>
         <span class="n">cmd</span><span class="p">,</span>
         <span class="n">env</span><span class="o">=</span><span class="n">env</span><span class="p">,</span>
+        <span class="n">start_new_session</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"posix"</span><span class="p">,</span>
         <span class="n">preexec_fn</span><span class="o">=</span><span class="n">set_pdeathsig</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">platform</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"linux"</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span>
 
-    <span class="n">best_val_loss</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">)</span>
-    <span class="n">completed_epochs</span> <span class="o">=</span> <span class="mi">0</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">consume_metrics</span><span class="p">(</span>
-        <span class="n">best_val_loss</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">completed_epochs</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Read complete validation rows; report/prune single-objective trials."""</span>
-        <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">validation_path</span><span class="p">):</span>
-            <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">validation_path</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">,</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">,</span> <span class="n">newline</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
-                <span class="n">reader</span> <span class="o">=</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="n">file</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span> <span class="o">!=</span> <span class="n">VALIDATION_FIELDS</span><span class="p">:</span>
-                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                        <span class="sa">f</span><span class="s2">"Unexpected validation metrics schema in "</span>
-                        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">validation_path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span><span class="si">!r}</span><span class="s2">"</span>
-                    <span class="p">)</span>
-                <span class="k">for</span> <span class="n">data</span> <span class="ow">in</span> <span class="n">reader</span><span class="p">:</span>
-                    <span class="n">evaluation_id</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"evaluation_id"</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="p">(</span>
-                        <span class="ow">not</span> <span class="n">evaluation_id</span>
-                        <span class="ow">or</span> <span class="n">evaluation_id</span> <span class="ow">in</span> <span class="n">consumed_evaluation_ids</span>
-                        <span class="ow">or</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"metric"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"loss"</span>
-                        <span class="ow">or</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"target"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"__total__"</span>
-                        <span class="ow">or</span> <span class="ow">not</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"value"</span><span class="p">)</span>
-                        <span class="ow">or</span> <span class="ow">not</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"global_step"</span><span class="p">)</span>
-                        <span class="ow">or</span> <span class="ow">not</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"epoch"</span><span class="p">)</span>
-                    <span class="p">):</span>
-                        <span class="k">continue</span>
-
-                    <span class="n">val_loss</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="s2">"value"</span><span class="p">])</span>
-                    <span class="n">global_step</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="s2">"global_step"</span><span class="p">])</span>
-                    <span class="n">metric_epoch</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="s2">"epoch"</span><span class="p">])</span>
-                    <span class="k">if</span> <span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"evaluation_kind"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"epoch_end"</span><span class="p">:</span>
-                        <span class="n">completed_epochs</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">completed_epochs</span><span class="p">,</span> <span class="n">metric_epoch</span><span class="p">)</span>
-
-                    <span class="n">is_multi_objective</span> <span class="o">=</span> <span class="p">(</span>
-                        <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                        <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span>
-                    <span class="p">)</span>
-                    <span class="k">if</span> <span class="ow">not</span> <span class="n">is_multi_objective</span><span class="p">:</span>
-                        <span class="n">trial</span><span class="o">.</span><span class="n">report</span><span class="p">(</span><span class="n">val_loss</span><span class="p">,</span> <span class="n">global_step</span><span class="p">)</span>
-                        <span class="n">best_val_loss</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">best_val_loss</span><span class="p">,</span> <span class="n">val_loss</span><span class="p">)</span>
-
-                        <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_batches</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                            <span class="n">warmup_complete</span> <span class="o">=</span> <span class="p">(</span>
-                                <span class="n">global_step</span> <span class="o">&gt;=</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_batches</span>
-                            <span class="p">)</span>
-                        <span class="k">else</span><span class="p">:</span>
-                            <span class="n">pruning_warmup_epochs</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span> <span class="ow">or</span> <span class="mi">0</span>
-                            <span class="n">warmup_complete</span> <span class="o">=</span> <span class="n">completed_epochs</span> <span class="o">&gt;=</span> <span class="n">pruning_warmup_epochs</span>
-                        <span class="k">if</span> <span class="p">(</span>
-                            <span class="n">config</span><span class="o">.</span><span class="n">prune_trials</span>
-                            <span class="ow">and</span> <span class="n">warmup_complete</span>
-                            <span class="ow">and</span> <span class="n">trial</span><span class="o">.</span><span class="n">should_prune</span><span class="p">()</span>
-                        <span class="p">):</span>
-                            <span class="nb">open</span><span class="p">(</span><span class="n">prune_path</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
-                            <span class="k">try</span><span class="p">:</span>
-                                <span class="k">try</span><span class="p">:</span>
-                                    <span class="n">timedelta</span> <span class="o">=</span> <span class="n">get_last_training_batch_timedelta</span><span class="p">(</span>
-                                        <span class="n">run_name</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">project_root</span>
-                                    <span class="p">)</span>
-                                    <span class="n">timeout_val</span> <span class="o">=</span> <span class="p">(</span><span class="n">timedelta</span> <span class="o">*</span> <span class="mi">2</span><span class="p">)</span> <span class="o">+</span> <span class="mi">30</span>
-                                <span class="k">except</span> <span class="p">(</span><span class="ne">ValueError</span><span class="p">,</span> <span class="ne">FileNotFoundError</span><span class="p">):</span>
-                                    <span class="n">timeout_val</span> <span class="o">=</span> <span class="mf">60.0</span>
-
-                                <span class="n">process</span><span class="o">.</span><span class="n">wait</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="n">timeout_val</span><span class="p">)</span>
-                            <span class="k">except</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">TimeoutExpired</span><span class="p">:</span>
-                                <span class="n">process</span><span class="o">.</span><span class="n">kill</span><span class="p">()</span>
-                            <span class="k">raise</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">()</span>
-                    <span class="n">consumed_evaluation_ids</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">evaluation_id</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">best_val_loss</span><span class="p">,</span> <span class="n">completed_epochs</span>
-
-    <span class="k">while</span> <span class="n">process</span><span class="o">.</span><span class="n">poll</span><span class="p">()</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">best_val_loss</span><span class="p">,</span> <span class="n">completed_epochs</span> <span class="o">=</span> <span class="n">consume_metrics</span><span class="p">(</span>
-            <span class="n">best_val_loss</span><span class="p">,</span> <span class="n">completed_epochs</span>
-        <span class="p">)</span>
-        <span class="n">time</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
-
-    <span class="n">best_val_loss</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">consume_metrics</span><span class="p">(</span><span class="n">best_val_loss</span><span class="p">,</span> <span class="n">completed_epochs</span><span class="p">)</span>
-
-    <span class="n">exit_code</span> <span class="o">=</span> <span class="n">process</span><span class="o">.</span><span class="n">returncode</span>
-    <span class="k">if</span> <span class="n">exit_code</span> <span class="o">==</span> <span class="mi">143</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">prune_path</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">kill_training</span><span class="p">():</span>
+        <span class="c1"># Include locally spawned training ranks and environment workers.</span>
+        <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">name</span> <span class="o">==</span> <span class="s2">"posix"</span><span class="p">:</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">killpg</span><span class="p">(</span><span class="n">process</span><span class="o">.</span><span class="n">pid</span><span class="p">,</span> <span class="n">signal</span><span class="o">.</span><span class="n">SIGKILL</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">ProcessLookupError</span><span class="p">:</span>
+                <span class="k">pass</span>
         <span class="k">else</span><span class="p">:</span>
+            <span class="n">process</span><span class="o">.</span><span class="n">kill</span><span class="p">()</span>
+        <span class="n">process</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">consume_metrics</span><span class="p">(</span><span class="o">*</span><span class="p">,</span> <span class="n">running</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">report_intermediate</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">for</span> <span class="n">observation</span> <span class="ow">in</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">observations</span><span class="p">():</span>
+            <span class="n">trial</span><span class="o">.</span><span class="n">report</span><span class="p">(</span><span class="n">observation</span><span class="o">.</span><span class="n">value</span><span class="p">,</span> <span class="n">observation</span><span class="o">.</span><span class="n">step</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">running</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">config</span><span class="o">.</span><span class="n">prune_trials</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">ready</span> <span class="o">=</span> <span class="n">observation</span><span class="o">.</span><span class="n">completed_epochs</span> <span class="o">&gt;=</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">warmup</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_batches</span>
+                    <span class="k">if</span> <span class="n">evaluations</span><span class="o">.</span><span class="n">supervised</span>
+                    <span class="k">else</span> <span class="n">config</span><span class="o">.</span><span class="n">pruning_warmup_iterations</span>
+                <span class="p">)</span>
+                <span class="n">ready</span> <span class="o">=</span> <span class="n">observation</span><span class="o">.</span><span class="n">step</span> <span class="o">&gt;=</span> <span class="p">(</span><span class="n">warmup</span> <span class="ow">or</span> <span class="mi">0</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">ready</span> <span class="ow">and</span> <span class="n">trial</span><span class="o">.</span><span class="n">should_prune</span><span class="p">():</span>
+                <span class="n">prune_path</span><span class="o">.</span><span class="n">touch</span><span class="p">()</span>
+                <span class="k">try</span><span class="p">:</span>
+                    <span class="n">exit_code</span> <span class="o">=</span> <span class="n">process</span><span class="o">.</span><span class="n">wait</span><span class="p">(</span>
+                        <span class="n">timeout</span><span class="o">=</span><span class="n">observation</span><span class="o">.</span><span class="n">pruning_timeout</span><span class="p">(</span><span class="n">evaluations</span><span class="o">.</span><span class="n">phase</span><span class="p">)</span>
+                    <span class="p">)</span>
+                <span class="k">except</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">TimeoutExpired</span><span class="p">:</span>
+                    <span class="n">kill_training</span><span class="p">()</span>
+                    <span class="k">raise</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">()</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
+                <span class="k">if</span> <span class="n">exit_code</span> <span class="o">==</span> <span class="mi">143</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">()</span>
+                <span class="c1"># Training may already have finished, or failed independently.</span>
+                <span class="k">return</span>
+
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">while</span> <span class="n">process</span><span class="o">.</span><span class="n">poll</span><span class="p">()</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">consume_metrics</span><span class="p">(</span><span class="n">running</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="n">time</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
+        <span class="n">consume_metrics</span><span class="p">(</span><span class="n">running</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">exit_code</span> <span class="o">=</span> <span class="n">process</span><span class="o">.</span><span class="n">returncode</span>
+        <span class="k">if</span> <span class="n">exit_code</span> <span class="o">==</span> <span class="mi">143</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">prune_path</span><span class="o">.</span><span class="n">exists</span><span class="p">():</span>
+                <span class="k">raise</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">()</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"Trial pre-empted externally by cluster (SIGTERM). Exit code: </span><span class="si">{</span><span class="n">exit_code</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
-    <span class="k">elif</span> <span class="n">exit_code</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Training failed with exit code </span><span class="si">{</span><span class="n">exit_code</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">exit_code</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Training failed with exit code </span><span class="si">{</span><span class="n">exit_code</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">process</span><span class="o">.</span><span class="n">poll</span><span class="p">()</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">kill_training</span><span class="p">()</span>
+        <span class="n">prune_path</span><span class="o">.</span><span class="n">unlink</span><span class="p">(</span><span class="n">missing_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
-    <span class="n">model_type</span> <span class="o">=</span> <span class="s2">"onnx"</span> <span class="k">if</span> <span class="n">run_config</span><span class="o">.</span><span class="n">export_onnx</span> <span class="k">else</span> <span class="s2">"pt"</span>
-    <span class="n">model_path</span><span class="p">,</span> <span class="n">_last_epoch</span> <span class="o">=</span> <span class="n">get_best_model_path</span><span class="p">(</span>
-        <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span>
-        <span class="n">run_name</span><span class="p">,</span>
-        <span class="n">model_type</span><span class="p">,</span>
-        <span class="n">dataset_name</span><span class="o">=</span><span class="p">(</span><span class="n">monitored_dataset</span> <span class="k">if</span> <span class="n">model_type</span> <span class="o">==</span> <span class="s2">"onnx"</span> <span class="k">else</span> <span class="kc">None</span><span class="p">),</span>
-        <span class="n">dataset_count</span><span class="o">=</span><span class="p">(</span><span class="n">dataset_count</span> <span class="k">if</span> <span class="n">model_type</span> <span class="o">==</span> <span class="s2">"onnx"</span> <span class="k">else</span> <span class="mi">1</span><span class="p">),</span>
-    <span class="p">)</span>
-    <span class="n">evaluation_id</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">splitext</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">model_path</span><span class="p">))[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.output_paths</span><span class="w"> </span><span class="kn">import</span> <span class="n">run_manifest_path</span>
 
-    <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_inference_config</span><span class="p">:</span>
-        <span class="n">evaluation_inference_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_inference_config</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isabs</span><span class="p">(</span><span class="n">evaluation_inference_config</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span>
-            <span class="n">evaluation_inference_config</span>
-        <span class="p">):</span>
-            <span class="n">evaluation_inference_config</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span>
-                <span class="n">evaluation_inference_config</span><span class="p">,</span>
-            <span class="p">)</span>
+    <span class="n">receipt</span> <span class="o">=</span> <span class="n">run_manifest_path</span><span class="p">(</span><span class="n">run_config</span><span class="o">.</span><span class="n">run</span><span class="p">)</span>
+    <span class="n">report</span> <span class="o">=</span> <span class="n">current_receipt</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="n">receipt</span><span class="p">,</span> <span class="s2">"train"</span><span class="p">,</span> <span class="n">recover</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">report</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">report</span><span class="p">[</span><span class="s2">"status"</span><span class="p">]</span> <span class="o">!=</span> <span class="s2">"complete"</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Missing completed training receipt for trial: </span><span class="si">{</span><span class="n">receipt</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">trial</span><span class="o">.</span><span class="n">set_user_attr</span><span class="p">(</span><span class="s2">"sequifier_training_publication"</span><span class="p">,</span> <span class="n">report</span><span class="p">[</span><span class="s2">"publication"</span><span class="p">])</span>
+    <span class="n">phases</span> <span class="o">=</span> <span class="n">report</span><span class="p">[</span><span class="s2">"phases"</span><span class="p">]</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">phases</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Training completed without a selected phase"</span><span class="p">)</span>
+    <span class="n">final_report</span> <span class="o">=</span> <span class="n">phases</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">selected_metric</span> <span class="o">=</span> <span class="n">final_report</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"selected_metric"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">final_report</span><span class="p">[</span><span class="s2">"name"</span><span class="p">]</span> <span class="o">!=</span> <span class="n">final_phase</span><span class="o">.</span><span class="n">name</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Search plan stopped before its objective phase"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">selected_metric</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">selected_metric</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Search requires a finite final phase selection metric"</span><span class="p">)</span>
+    <span class="n">model_path</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span> <span class="o">/</span> <span class="n">report</span><span class="p">[</span><span class="s2">"model_path"</span><span class="p">]</span>
+    <span class="n">evaluation_id</span> <span class="o">=</span> <span class="n">model_path</span><span class="o">.</span><span class="n">stem</span>
+
+    <span class="k">if</span> <span class="n">inference_path</span> <span class="o">:=</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_inference_path</span><span class="p">:</span>
         <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
-            <span class="p">[</span>
-                <span class="s2">"sequifier"</span><span class="p">,</span>
-                <span class="s2">"infer"</span><span class="p">,</span>
-                <span class="sa">f</span><span class="s2">"--config-path=</span><span class="si">{</span><span class="n">evaluation_inference_config</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-                <span class="sa">f</span><span class="s2">"--model-path=</span><span class="si">{</span><span class="n">model_path</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-            <span class="p">],</span>
+            <span class="n">_trial_inference_command</span><span class="p">(</span><span class="n">inference_path</span><span class="p">,</span> <span class="n">model_path</span><span class="p">),</span>
             <span class="n">check</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">env</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">,</span> <span class="n">SEARCH_CONFIG_ENV</span><span class="p">:</span> <span class="n">search</span><span class="p">}</span> <span class="k">if</span> <span class="n">search</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">:</span>
-        <span class="n">eval_script_path</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script</span>
+    <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">:</span>
+        <span class="n">eval_script_path</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_script_path</span>
         <span class="n">cmd</span> <span class="o">=</span> <span class="p">[</span><span class="n">sys</span><span class="o">.</span><span class="n">executable</span><span class="p">,</span> <span class="n">eval_script_path</span><span class="p">,</span> <span class="n">evaluation_id</span><span class="p">]</span>
 
-        <span class="n">eval_process</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
-            <span class="n">cmd</span><span class="p">,</span> <span class="n">capture_output</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">text</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cwd</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">project_root</span>
+        <span class="n">eval_json_path</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span>
+            <span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="s2">"outputs"</span><span class="p">,</span> <span class="s2">"evaluations"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">evaluation_id</span><span class="si">}</span><span class="s2">.json"</span>
         <span class="p">)</span>
+        <span class="k">with</span> <span class="n">capture_outputs</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="n">search</span><span class="p">,</span> <span class="p">[</span><span class="n">eval_json_path</span><span class="p">]):</span>
+            <span class="n">eval_process</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
+                <span class="n">cmd</span><span class="p">,</span> <span class="n">capture_output</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">text</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cwd</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span>
+            <span class="p">)</span>
 
         <span class="k">if</span> <span class="n">eval_process</span><span class="o">.</span><span class="n">returncode</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"Evaluation script failed (exit code </span><span class="si">{</span><span class="n">eval_process</span><span class="o">.</span><span class="n">returncode</span><span class="si">}</span><span class="s2">):</span><span class="se">\n</span><span class="si">{</span><span class="n">eval_process</span><span class="o">.</span><span class="n">stderr</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
 
-        <span class="n">eval_json_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-            <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span>
-            <span class="s2">"outputs"</span><span class="p">,</span>
-            <span class="s2">"evaluations"</span><span class="p">,</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">evaluation_id</span><span class="si">}</span><span class="s2">.json"</span><span class="p">,</span>
-        <span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">eval_json_path</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"Evaluation JSON not found at expected path: </span><span class="si">{</span><span class="n">eval_json_path</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
 
-        <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">eval_json_path</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
-            <span class="n">eval_results</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">f</span><span class="p">)</span>
-            <span class="n">eval_results_keys</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">eval_results</span><span class="o">.</span><span class="n">keys</span><span class="p">()))</span>
-            <span class="n">evaluation_metrics</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">)</span>
-            <span class="n">missing_metrics</span> <span class="o">=</span> <span class="n">evaluation_metrics</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">eval_results_keys</span><span class="p">)</span>
-            <span class="n">excess_metrics</span> <span class="o">=</span> <span class="n">eval_results_keys</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">evaluation_metrics</span><span class="p">)</span>
-            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">missing_metrics</span><span class="p">):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Some of the configured evaluation metrics are not in the script output: </span><span class="si">{</span><span class="n">missing_metrics</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">excess_metrics</span><span class="p">):</span>
-                <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Some metrics output by the script are not used in hyperparameter optimization: </span><span class="si">{</span><span class="n">excess_metrics</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
+        <span class="k">return</span> <span class="n">_read_evaluation_metrics</span><span class="p">(</span><span class="n">eval_json_path</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">)</span>
 
-        <span class="n">metrics</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">for</span> <span class="n">metric</span> <span class="ow">in</span> <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">metric</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">eval_results</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Metric '</span><span class="si">{</span><span class="n">metric</span><span class="si">}</span><span class="s2">' missing in </span><span class="si">{</span><span class="n">eval_json_path</span><span class="si">}</span><span class="s2">. Found keys: </span><span class="si">{</span><span class="nb">list</span><span class="p">(</span><span class="n">eval_results</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="n">value</span> <span class="o">=</span> <span class="n">eval_results</span><span class="p">[</span><span class="n">metric</span><span class="p">]</span>
-            <span class="n">metrics</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">)</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">selected_metric</span></div>
 
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">metrics</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">metrics</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">metrics</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">best_val_loss</span></div>
+<span class="k">def</span><span class="w"> </span><span class="nf">_read_evaluation_metrics</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">Path</span><span class="p">,</span> <span class="n">names</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">with</span> <span class="n">path</span><span class="o">.</span><span class="n">open</span><span class="p">()</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
+        <span class="n">results</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">file</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">missing</span> <span class="o">:=</span> <span class="nb">set</span><span class="p">(</span><span class="n">names</span><span class="p">)</span> <span class="o">-</span> <span class="n">results</span><span class="o">.</span><span class="n">keys</span><span class="p">():</span>
+        <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Missing evaluation metrics in </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing</span><span class="p">))</span><span class="si">}</span><span class="s2">. "</span>
+            <span class="sa">f</span><span class="s2">"Available (</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">results</span><span class="p">)</span><span class="si">}</span><span class="s2">): </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="n">results</span><span class="p">)</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="s1">'none'</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">extra</span> <span class="o">:=</span> <span class="n">results</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="n">names</span><span class="p">):</span>
+        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+            <span class="s2">"Some metrics output by the script are not used in hyperparameter "</span>
+            <span class="sa">f</span><span class="s2">"optimization: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">extra</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+
+    <span class="n">scores</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">:</span>
+        <span class="n">value</span> <span class="o">=</span> <span class="n">results</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+        <span class="n">score</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">math</span><span class="o">.</span><span class="n">nan</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">score</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Evaluation metric </span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> in </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2"> must be finite, got </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">"</span>
+            <span class="p">)</span>
+        <span class="n">scores</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">score</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">scores</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">scores</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span> <span class="k">else</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">scores</span><span class="p">)</span>
 
 
 <span class="nd">@beartype</span>
@@ -627,28 +761,91 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_trained_parameter_signatures</span><span class="p">(</span><span class="n">study</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Study</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Map trained parameter sets to the first trial that used each set."""</span>
     <span class="n">signatures</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="n">trained_states</span> <span class="o">=</span> <span class="p">(</span><span class="n">TrialState</span><span class="o">.</span><span class="n">COMPLETE</span><span class="p">,</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">PRUNED</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">trial</span> <span class="ow">in</span> <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">states</span><span class="o">=</span><span class="n">trained_states</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">trial</span> <span class="ow">in</span> <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">states</span><span class="o">=</span><span class="n">_TRAINED_STATES</span><span class="p">):</span>
         <span class="n">signatures</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">_parameter_signature</span><span class="p">(</span><span class="n">trial</span><span class="o">.</span><span class="n">params</span><span class="p">),</span> <span class="n">trial</span><span class="o">.</span><span class="n">number</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">signatures</span>
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_trained_trial_count</span><span class="p">(</span><span class="n">study</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Study</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Count completed and pruned trials that consumed a training run."""</span>
-    <span class="k">return</span> <span class="nb">len</span><span class="p">(</span>
-        <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span>
-            <span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-            <span class="n">states</span><span class="o">=</span><span class="p">(</span><span class="n">TrialState</span><span class="o">.</span><span class="n">COMPLETE</span><span class="p">,</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">PRUNED</span><span class="p">),</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_trial_counts</span><span class="p">(</span><span class="n">study</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Study</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Return the consumed trial budget and the next free run index."""</span>
+    <span class="n">trained</span> <span class="o">=</span> <span class="n">next_run</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">trial</span> <span class="ow">in</span> <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">trial</span><span class="o">.</span><span class="n">state</span> <span class="o">==</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">WAITING</span>
+            <span class="ow">or</span> <span class="n">_DUPLICATE_OF_USER_ATTR</span> <span class="ow">in</span> <span class="n">trial</span><span class="o">.</span><span class="n">user_attrs</span>
+        <span class="p">):</span>
+            <span class="k">continue</span>
+        <span class="c1"># A failed or interrupted evaluation can leave a published model and YAML.</span>
+        <span class="n">next_run</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">if</span> <span class="n">trial</span><span class="o">.</span><span class="n">state</span> <span class="ow">in</span> <span class="n">_TRAINED_STATES</span><span class="p">:</span>
+            <span class="n">trained</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="k">return</span> <span class="n">trained</span><span class="p">,</span> <span class="n">next_run</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_ResumedGridSampler</span><span class="p">(</span><span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">BaseSampler</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Let Optuna explore only the grid points still missing a result."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">study</span><span class="p">):</span>
+        <span class="c1"># BruteForceSampler considers failed attempts visited and can stop</span>
+        <span class="c1"># early on interrupted ones. Keep those attempts in the real study</span>
+        <span class="c1"># for run numbering, pruning and artifact history.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">visited</span> <span class="o">=</span> <span class="n">optuna</span><span class="o">.</span><span class="n">create_study</span><span class="p">(</span>
+            <span class="n">directions</span><span class="o">=</span><span class="n">study</span><span class="o">.</span><span class="n">directions</span><span class="p">,</span> <span class="n">sampler</span><span class="o">=</span><span class="n">study</span><span class="o">.</span><span class="n">sampler</span>
         <span class="p">)</span>
-    <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">visited</span><span class="o">.</span><span class="n">add_trials</span><span class="p">(</span>
+            <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">states</span><span class="o">=</span><span class="n">_TRAINED_STATES</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="c1"># BruteForceSampler looks up and excludes the active trial by number.</span>
+        <span class="c1"># Reserve one running slot for sequential proposals in this filtered</span>
+        <span class="c1"># study. Finished results are appended separately by record_result.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">active_number</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">visited</span><span class="o">.</span><span class="n">ask</span><span class="p">()</span><span class="o">.</span><span class="n">number</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">infer_relative_search_space</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">study</span><span class="p">,</span> <span class="n">trial</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">{}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample_relative</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">study</span><span class="p">,</span> <span class="n">trial</span><span class="p">,</span> <span class="n">search_space</span><span class="p">):</span>
+        <span class="k">return</span> <span class="p">{}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample_independent</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">study</span><span class="p">,</span> <span class="n">trial</span><span class="p">,</span> <span class="n">param_name</span><span class="p">,</span> <span class="n">param_distribution</span><span class="p">):</span>
+        <span class="n">proposal</span> <span class="o">=</span> <span class="n">copy</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
+        <span class="n">proposal</span><span class="o">.</span><span class="n">number</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">active_number</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">visited</span><span class="o">.</span><span class="n">sampler</span><span class="o">.</span><span class="n">sample_independent</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">visited</span><span class="p">,</span> <span class="n">proposal</span><span class="p">,</span> <span class="n">param_name</span><span class="p">,</span> <span class="n">param_distribution</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">record_result</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">study</span><span class="p">,</span> <span class="n">trial</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">trial</span><span class="o">.</span><span class="n">state</span> <span class="ow">in</span> <span class="n">_TRAINED_STATES</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">visited</span><span class="o">.</span><span class="n">add_trial</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
+
+
+<span class="nd">@beartype</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_optimize_grid</span><span class="p">(</span><span class="n">study</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Study</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">grid_size</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">trials</span> <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">trials</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">config</span><span class="o">.</span><span class="n">grid_size</span><span class="p">()</span>
+    <span class="n">visited</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">_trained_parameter_signatures</span><span class="p">(</span><span class="n">study</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">visited</span> <span class="o">&gt;=</span> <span class="n">grid_size</span><span class="p">:</span>
+        <span class="k">return</span>
+
+    <span class="n">_</span><span class="p">,</span> <span class="n">run_index</span> <span class="o">=</span> <span class="n">_trial_counts</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
+    <span class="n">run_indices</span> <span class="o">=</span> <span class="n">count</span><span class="p">(</span><span class="n">run_index</span><span class="p">)</span>
+    <span class="n">callbacks</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">if</span> <span class="n">run_index</span> <span class="o">&gt;</span> <span class="n">visited</span><span class="p">:</span>
+        <span class="n">resumed</span> <span class="o">=</span> <span class="n">_ResumedGridSampler</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
+        <span class="n">study</span><span class="o">.</span><span class="n">sampler</span> <span class="o">=</span> <span class="n">resumed</span>
+        <span class="n">callbacks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">resumed</span><span class="o">.</span><span class="n">record_result</span><span class="p">)</span>
+
+    <span class="nd">@beartype</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">grid_objective</span><span class="p">(</span><span class="n">trial</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Trial</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">objective</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">run_indices</span><span class="p">),</span> <span class="n">config</span><span class="p">)</span>
+
+    <span class="n">study</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">grid_objective</span><span class="p">,</span> <span class="n">n_trials</span><span class="o">=</span><span class="n">grid_size</span> <span class="o">-</span> <span class="n">visited</span><span class="p">,</span> <span class="n">callbacks</span><span class="o">=</span><span class="n">callbacks</span><span class="p">)</span>
 
 
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_optimize_distinct_trials</span><span class="p">(</span><span class="n">study</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Study</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">trials</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Train novel configurations until the study contains ``trials`` runs."""</span>
     <span class="n">trained_signatures</span> <span class="o">=</span> <span class="n">_trained_parameter_signatures</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
-    <span class="n">accepted_trials</span> <span class="o">=</span> <span class="n">_trained_trial_count</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
+    <span class="n">accepted_trials</span><span class="p">,</span> <span class="n">run_index</span> <span class="o">=</span> <span class="n">_trial_counts</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
     <span class="n">consecutive_duplicates</span> <span class="o">=</span> <span class="mi">0</span>
 
     <span class="k">if</span> <span class="n">accepted_trials</span> <span class="o">&gt;=</span> <span class="n">trials</span><span class="p">:</span>
@@ -660,10 +857,17 @@
         <span class="p">)</span>
         <span class="k">return</span>
 
+    <span class="c1"># Each seeded random proposal has its own stream. Failed attempts and</span>
+    <span class="c1"># duplicates must advance it too, even when they consume no run number.</span>
+    <span class="n">seeded_random</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">method</span> <span class="o">==</span> <span class="s2">"random"</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">sampler_seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+    <span class="n">proposal</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span> <span class="k">if</span> <span class="n">seeded_random</span> <span class="k">else</span> <span class="mi">0</span>
     <span class="k">while</span> <span class="n">accepted_trials</span> <span class="o">&lt;</span> <span class="n">trials</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">seeded_random</span><span class="p">:</span>
+            <span class="n">study</span><span class="o">.</span><span class="n">sampler</span> <span class="o">=</span> <span class="n">create_sampler</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">proposal</span><span class="o">=</span><span class="n">proposal</span><span class="p">)</span>
+            <span class="n">proposal</span> <span class="o">+=</span> <span class="mi">1</span>
         <span class="n">trial</span> <span class="o">=</span> <span class="n">study</span><span class="o">.</span><span class="n">ask</span><span class="p">()</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="n">run_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">sample_trial</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">accepted_trials</span><span class="p">)</span>
+            <span class="n">run_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">sample_trial</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">run_index</span><span class="p">)</span>
         <span class="k">except</span> <span class="p">(</span><span class="ne">Exception</span><span class="p">,</span> <span class="ne">KeyboardInterrupt</span><span class="p">):</span>
             <span class="n">study</span><span class="o">.</span><span class="n">tell</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">state</span><span class="o">=</span><span class="n">TrialState</span><span class="o">.</span><span class="n">FAIL</span><span class="p">)</span>
             <span class="k">raise</span>
@@ -690,7 +894,7 @@
 
         <span class="n">consecutive_duplicates</span> <span class="o">=</span> <span class="mi">0</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="n">value</span> <span class="o">=</span> <span class="n">objective</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">accepted_trials</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">run_config</span><span class="o">=</span><span class="n">run_config</span><span class="p">)</span>
+            <span class="n">value</span> <span class="o">=</span> <span class="n">objective</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">run_index</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">run_config</span><span class="o">=</span><span class="n">run_config</span><span class="p">)</span>
         <span class="k">except</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">:</span>
             <span class="n">study</span><span class="o">.</span><span class="n">tell</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">state</span><span class="o">=</span><span class="n">TrialState</span><span class="o">.</span><span class="n">PRUNED</span><span class="p">)</span>
         <span class="k">except</span> <span class="p">(</span><span class="ne">Exception</span><span class="p">,</span> <span class="ne">KeyboardInterrupt</span><span class="p">):</span>
@@ -701,6 +905,36 @@
 
         <span class="n">trained_signatures</span><span class="p">[</span><span class="n">signature</span><span class="p">]</span> <span class="o">=</span> <span class="n">trial</span><span class="o">.</span><span class="n">number</span>
         <span class="n">accepted_trials</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="n">run_index</span> <span class="o">+=</span> <span class="mi">1</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_bind_study_objective</span><span class="p">(</span><span class="n">study</span><span class="p">,</span> <span class="n">identity</span><span class="p">):</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.artifacts</span><span class="w"> </span><span class="kn">import</span> <span class="n">setting_difference</span>
+
+    <span class="n">key</span> <span class="o">=</span> <span class="s2">"sequifier_objective"</span>
+    <span class="n">stored</span> <span class="o">=</span> <span class="n">study</span><span class="o">.</span><span class="n">user_attrs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">stored</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span>
+            <span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="n">states</span><span class="o">=</span><span class="p">(</span><span class="n">TrialState</span><span class="o">.</span><span class="n">COMPLETE</span><span class="p">,</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">PRUNED</span><span class="p">,</span> <span class="n">TrialState</span><span class="o">.</span><span class="n">RUNNING</span><span class="p">),</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"The persisted study has trials without a recorded objective identity. Use a new study name."</span>
+            <span class="p">)</span>
+        <span class="n">study</span><span class="o">.</span><span class="n">set_user_attr</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">identity</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">diff</span> <span class="o">:=</span> <span class="n">setting_difference</span><span class="p">(</span><span class="n">stored</span><span class="p">,</span> <span class="n">identity</span><span class="p">,</span> <span class="n">ordered</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"The persisted study uses a different objective metric or evaluation source: </span><span class="si">{</span><span class="n">diff</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">study_storage_path</span><span class="p">(</span><span class="n">config</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">Path</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+        <span class="o">/</span> <span class="s2">"state"</span>
+        <span class="o">/</span> <span class="s2">"optuna"</span>
+        <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">study_name</span><span class="si">}</span><span class="s2">.db"</span>
+    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="hyperparameter_search"><a class="viewcode-back" href="../../api.html#sequifier.hyperparameter_search.hyperparameter_search">[docs]</a><span class="nd">@beartype</span>
@@ -708,66 +942,52 @@
 <span class="w">    </span><span class="sd">"""Load config, create Optuna study, and optimize trials."""</span>
     <span class="n">config</span> <span class="o">=</span> <span class="n">load_hyperparameter_search_config</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">skip_metadata</span><span class="p">)</span>
 
-    <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="s2">"state"</span><span class="p">,</span> <span class="s2">"optuna"</span><span class="p">),</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">root</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+    <span class="n">storage</span> <span class="o">=</span> <span class="n">study_storage_path</span><span class="p">(</span><span class="n">config</span><span class="p">)</span>
+    <span class="n">lock</span> <span class="o">=</span> <span class="n">storage</span><span class="o">.</span><span class="n">with_suffix</span><span class="p">(</span><span class="s2">".db.lock"</span><span class="p">)</span>
+    <span class="n">config_path</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="n">config_path</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">())</span>
+    <span class="n">token</span> <span class="o">=</span> <span class="n">_search_config</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">config_path</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">capture_outputs</span><span class="p">(</span><span class="n">root</span><span class="p">,</span> <span class="n">config_path</span><span class="p">,</span> <span class="p">[</span><span class="n">storage</span><span class="p">],</span> <span class="n">lock</span><span class="o">=</span><span class="n">file_lock</span><span class="p">(</span><span class="n">lock</span><span class="p">)):</span>
+            <span class="n">_run_study</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">storage</span><span class="p">))</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="n">_search_config</span><span class="o">.</span><span class="n">reset</span><span class="p">(</span><span class="n">token</span><span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_run_study</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">storage_path</span><span class="p">):</span>
     <span class="n">sampler</span> <span class="o">=</span> <span class="n">create_sampler</span><span class="p">(</span><span class="n">config</span><span class="p">)</span>
-
-    <span class="n">storage_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-        <span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="s2">"state"</span><span class="p">,</span> <span class="s2">"optuna"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">config</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">.db"</span>
-    <span class="p">)</span>
-
     <span class="n">is_multivariate</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span>
     <span class="p">)</span>
 
-    <span class="k">if</span> <span class="n">is_multivariate</span><span class="p">:</span>
-        <span class="n">study</span> <span class="o">=</span> <span class="n">optuna</span><span class="o">.</span><span class="n">create_study</span><span class="p">(</span>
-            <span class="n">study_name</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-            <span class="n">directions</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span><span class="p">,</span>
-            <span class="n">sampler</span><span class="o">=</span><span class="n">sampler</span><span class="p">,</span>
-            <span class="n">storage</span><span class="o">=</span><span class="sa">f</span><span class="s2">"sqlite:///</span><span class="si">{</span><span class="n">storage_path</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-            <span class="n">load_if_exists</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">direction</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span>
-                <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
-            <span class="p">)</span>
-            <span class="k">else</span> <span class="s2">"minimize"</span>
-        <span class="p">)</span>
-        <span class="n">study</span> <span class="o">=</span> <span class="n">optuna</span><span class="o">.</span><span class="n">create_study</span><span class="p">(</span>
-            <span class="n">study_name</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-            <span class="n">direction</span><span class="o">=</span><span class="n">direction</span><span class="p">,</span>
-            <span class="n">sampler</span><span class="o">=</span><span class="n">sampler</span><span class="p">,</span>
-            <span class="n">storage</span><span class="o">=</span><span class="sa">f</span><span class="s2">"sqlite:///</span><span class="si">{</span><span class="n">storage_path</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
-            <span class="n">load_if_exists</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">directions</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="s2">"minimize"</span> <span class="k">if</span> <span class="n">direction</span> <span class="o">==</span> <span class="s2">"min"</span> <span class="k">else</span> <span class="s2">"maximize"</span>
+        <span class="k">for</span> <span class="n">direction</span> <span class="ow">in</span> <span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="ow">or</span> <span class="p">[</span><span class="s2">"min"</span><span class="p">])</span>
+    <span class="p">]</span>
+    <span class="n">study</span> <span class="o">=</span> <span class="n">optuna</span><span class="o">.</span><span class="n">create_study</span><span class="p">(</span>
+        <span class="n">study_name</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">study_name</span><span class="p">,</span>
+        <span class="n">directions</span><span class="o">=</span><span class="n">directions</span><span class="p">,</span>
+        <span class="n">sampler</span><span class="o">=</span><span class="n">sampler</span><span class="p">,</span>
+        <span class="n">storage</span><span class="o">=</span><span class="sa">f</span><span class="s2">"sqlite:///</span><span class="si">{</span><span class="n">storage_path</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+        <span class="n">load_if_exists</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="p">[</span><span class="n">direction</span><span class="o">.</span><span class="n">name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="k">for</span> <span class="n">direction</span> <span class="ow">in</span> <span class="n">study</span><span class="o">.</span><span class="n">directions</span><span class="p">]</span> <span class="o">!=</span> <span class="n">directions</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"The persisted study has different objective directions from this search"</span>
         <span class="p">)</span>
 
-    <span class="n">trials</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">trials</span>
-    <span class="k">if</span> <span class="n">trials</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">method</span> <span class="o">!=</span> <span class="s2">"grid"</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"trials must be specified for hyperparameter search."</span><span class="p">)</span>
+    <span class="n">_bind_study_objective</span><span class="p">(</span><span class="n">study</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">objective_identity</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">method</span> <span class="o">==</span> <span class="s2">"grid"</span><span class="p">:</span>
-        <span class="n">accepted_trials</span> <span class="o">=</span> <span class="n">_trained_trial_count</span><span class="p">(</span><span class="n">study</span><span class="p">)</span>
-        <span class="n">remaining_trials</span> <span class="o">=</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">trials</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">trials</span> <span class="o">-</span> <span class="n">accepted_trials</span><span class="p">)</span>
-
-        <span class="nd">@beartype</span>
-        <span class="k">def</span><span class="w"> </span><span class="nf">grid_objective</span><span class="p">(</span><span class="n">trial</span><span class="p">:</span> <span class="n">optuna</span><span class="o">.</span><span class="n">Trial</span><span class="p">):</span>
-            <span class="k">nonlocal</span> <span class="n">accepted_trials</span>
-            <span class="k">try</span><span class="p">:</span>
-                <span class="n">value</span> <span class="o">=</span> <span class="n">objective</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">accepted_trials</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
-            <span class="k">except</span> <span class="n">optuna</span><span class="o">.</span><span class="n">TrialPruned</span><span class="p">:</span>
-                <span class="n">accepted_trials</span> <span class="o">+=</span> <span class="mi">1</span>
-                <span class="k">raise</span>
-            <span class="n">accepted_trials</span> <span class="o">+=</span> <span class="mi">1</span>
-            <span class="k">return</span> <span class="n">value</span>
-
-        <span class="k">if</span> <span class="n">remaining_trials</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">remaining_trials</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">study</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">grid_objective</span><span class="p">,</span> <span class="n">n_trials</span><span class="o">=</span><span class="n">remaining_trials</span><span class="p">)</span>
+        <span class="n">_optimize_grid</span><span class="p">(</span><span class="n">study</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="k">assert</span> <span class="n">trials</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="n">_optimize_distinct_trials</span><span class="p">(</span><span class="n">study</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">trials</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">trials</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"trials must be specified for hyperparameter search."</span><span class="p">)</span>
+        <span class="n">_optimize_distinct_trials</span><span class="p">(</span><span class="n">study</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">trials</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">study</span><span class="o">.</span><span class="n">get_trials</span><span class="p">(</span><span class="n">deepcopy</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">states</span><span class="o">=</span><span class="p">(</span><span class="n">TrialState</span><span class="o">.</span><span class="n">COMPLETE</span><span class="p">,)):</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Study finished without a completed trial."</span><span class="p">)</span>
+        <span class="k">return</span>
 
     <span class="k">if</span> <span class="n">is_multivariate</span><span class="p">:</span>
         <span class="nb">print</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">Best trials (Pareto front):"</span><span class="p">)</span>
@@ -782,7 +1002,7 @@
         <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  Value: </span><span class="si">{</span><span class="n">trial</span><span class="o">.</span><span class="n">value</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="nb">print</span><span class="p">(</span><span class="s2">"  Params: "</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">trial</span><span class="o">.</span><span class="n">params</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"    </span><span class="si">{</span><span class="n">key</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">value</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span></div>
+            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"    </span><span class="si">{</span><span class="n">key</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">value</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 </pre></div>
         </article>
       </div>
@@ -815,7 +1035,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../_static/doctools.js?v=888ff710"></script>
     <script src="../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

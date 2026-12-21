@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/optimizers/plan.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.optimizers.plan - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.optimizers.plan - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -299,15 +300,18 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">fnmatch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fnmatchcase</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Iterable</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">nn</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">torch_optimizer</span><span class="w"> </span><span class="kn">import</span> <span class="n">AdamP</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.optimizer_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">OptimizerPlan</span><span class="p">,</span> <span class="n">OptimizerSelector</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterCatalog</span><span class="p">,</span> <span class="n">ParameterDescriptor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.optimizer_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">OptimizerPlan</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">field_diff</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterCatalog</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.optimizers.ademamix</span><span class="w"> </span><span class="kn">import</span> <span class="n">AdEMAMix</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.optimizers.optimizers</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_optimizer_class</span>
 
 
@@ -320,24 +324,6 @@
     <span class="n">arguments</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_matches</span><span class="p">(</span><span class="n">descriptor</span><span class="p">:</span> <span class="n">ParameterDescriptor</span><span class="p">,</span> <span class="n">selector</span><span class="p">:</span> <span class="n">OptimizerSelector</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-    <span class="k">return</span> <span class="p">(</span>
-        <span class="p">(</span>
-            <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-                <span class="n">fnmatchcase</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">semantic_group</span><span class="p">,</span> <span class="n">pattern</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">pattern</span> <span class="ow">in</span> <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-        <span class="ow">and</span> <span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">component</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">component</span> <span class="o">==</span> <span class="n">selector</span><span class="o">.</span><span class="n">component</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="p">(</span>
-            <span class="n">selector</span><span class="o">.</span><span class="n">parameter_kind</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="ow">or</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_kind</span> <span class="o">==</span> <span class="n">selector</span><span class="o">.</span><span class="n">parameter_kind</span>
-        <span class="p">)</span>
-        <span class="ow">and</span> <span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">ndim</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">==</span> <span class="n">selector</span><span class="o">.</span><span class="n">ndim</span><span class="p">)</span>
-    <span class="p">)</span>
-
-
 <div class="viewcode-block" id="route_optimizer_parameters"><a class="viewcode-back" href="../../../api.html#sequifier.optimizers.plan.route_optimizer_parameters">[docs]</a><span class="k">def</span><span class="w"> </span><span class="nf">route_optimizer_parameters</span><span class="p">(</span>
     <span class="n">plan</span><span class="p">:</span> <span class="n">OptimizerPlan</span><span class="p">,</span>
     <span class="n">catalog</span><span class="p">:</span> <span class="n">ParameterCatalog</span><span class="p">,</span>
@@ -345,37 +331,24 @@
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">RoutedOptimizerGroup</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Assign every supplied trainable parameter once, rejecting ambiguous routes."""</span>
 
-    <span class="n">supplied</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="nb">id</span><span class="p">(</span><span class="n">parameter</span><span class="p">):</span> <span class="n">parameter</span> <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">parameters</span> <span class="k">if</span> <span class="n">parameter</span><span class="o">.</span><span class="n">requires_grad</span>
-    <span class="p">}</span>
+    <span class="n">supplied</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">parameter_ids</span><span class="p">(</span><span class="n">p</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">parameters</span> <span class="k">if</span> <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">)</span>
     <span class="n">grouped</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{</span><span class="n">group</span><span class="o">.</span><span class="n">id</span><span class="p">:</span> <span class="p">[]</span> <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span><span class="p">}</span>
-    <span class="n">seen</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-    <span class="n">explicit</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
-    <span class="n">fallback</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">routes</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]:</span>
+        <span class="k">assert</span> <span class="n">group</span><span class="o">.</span><span class="n">select</span> <span class="o">!=</span> <span class="s2">"otherwise"</span>
+        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">catalog</span><span class="o">.</span><span class="n">matching_ids</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">select</span><span class="p">,</span> <span class="n">supplied</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">routes</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Parameter </span><span class="si">{</span><span class="n">key</span><span class="si">!r}</span><span class="s2"> matches multiple optimizer groups: </span><span class="si">{</span><span class="n">routes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="si">!r}</span><span class="s2">, </span><span class="si">{</span><span class="n">group</span><span class="o">.</span><span class="n">id</span><span class="si">!r}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="n">routes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">group</span><span class="o">.</span><span class="n">id</span>
 
+    <span class="n">fallback</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">id</span>
     <span class="k">for</span> <span class="n">descriptor</span> <span class="ow">in</span> <span class="n">catalog</span><span class="o">.</span><span class="n">descriptors</span><span class="p">():</span>
-        <span class="n">parameter</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">parameter</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span><span class="p">)</span>
-        <span class="n">identity</span> <span class="o">=</span> <span class="nb">id</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">identity</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">supplied</span> <span class="ow">or</span> <span class="n">identity</span> <span class="ow">in</span> <span class="n">seen</span><span class="p">:</span>
-            <span class="k">continue</span>
-        <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">identity</span><span class="p">)</span>
-        <span class="n">matches</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">group</span><span class="o">.</span><span class="n">id</span>
-            <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">explicit</span>
-            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">select</span><span class="p">,</span> <span class="n">OptimizerSelector</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="n">_matches</span><span class="p">(</span><span class="n">descriptor</span><span class="p">,</span> <span class="n">group</span><span class="o">.</span><span class="n">select</span><span class="p">)</span>
-        <span class="p">]</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">matches</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Parameter </span><span class="si">{</span><span class="n">descriptor</span><span class="o">.</span><span class="n">canonical_name</span><span class="si">!r}</span><span class="s2"> matches multiple optimizer "</span>
-                <span class="sa">f</span><span class="s2">"groups: </span><span class="si">{</span><span class="n">matches</span><span class="si">!r}</span><span class="s2">."</span>
-            <span class="p">)</span>
-        <span class="n">grouped</span><span class="p">[</span><span class="n">matches</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">matches</span> <span class="k">else</span> <span class="n">fallback</span><span class="o">.</span><span class="n">id</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span>
+        <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">supplied</span><span class="p">:</span>
+            <span class="n">grouped</span><span class="p">[</span><span class="n">routes</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">fallback</span><span class="p">)]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">catalog</span><span class="o">.</span><span class="n">parameter</span><span class="p">(</span><span class="n">key</span><span class="p">))</span>
 
-    <span class="k">if</span> <span class="n">seen</span> <span class="o">!=</span> <span class="nb">set</span><span class="p">(</span><span class="n">supplied</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"The parameter catalog did not cover all trainable optimizer parameters."</span>
-        <span class="p">)</span>
     <span class="n">empty</span> <span class="o">=</span> <span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">id</span> <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">plan</span><span class="o">.</span><span class="n">groups</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">grouped</span><span class="p">[</span><span class="n">group</span><span class="o">.</span><span class="n">id</span><span class="p">]]</span>
     <span class="k">if</span> <span class="n">empty</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Optimizer groups have no trainable parameters: </span><span class="si">{</span><span class="n">empty</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
@@ -408,10 +381,6 @@
         <span class="n">exposed_groups</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">groups</span><span class="p">:</span>
             <span class="n">optimizer_class</span> <span class="o">=</span> <span class="n">get_optimizer_class</span><span class="p">(</span><span class="n">group</span><span class="o">.</span><span class="n">optimizer_name</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">optimizer_class</span> <span class="ow">is</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">LBFGS</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"LBFGS requires closure-based steps and cannot be routed."</span>
-                <span class="p">)</span>
             <span class="n">child</span> <span class="o">=</span> <span class="n">optimizer_class</span><span class="p">(</span>
                 <span class="p">[{</span><span class="s2">"params"</span><span class="p">:</span> <span class="n">group</span><span class="o">.</span><span class="n">parameters</span><span class="p">,</span> <span class="s2">"group_id"</span><span class="p">:</span> <span class="n">group</span><span class="o">.</span><span class="n">id</span><span class="p">}],</span>
                 <span class="n">lr</span><span class="o">=</span><span class="n">group</span><span class="o">.</span><span class="n">learning_rate</span><span class="p">,</span>
@@ -440,14 +409,76 @@
         <span class="p">]</span>
         <span class="n">current_ids</span> <span class="o">=</span> <span class="p">[</span><span class="n">group</span><span class="p">[</span><span class="s2">"group_id"</span><span class="p">]</span> <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">param_groups</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">saved_ids</span> <span class="o">!=</span> <span class="n">current_ids</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
                 <span class="s2">"Checkpoint optimizer groups do not match the current plan: "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">saved_ids</span><span class="si">!r}</span><span class="s2"> != </span><span class="si">{</span><span class="n">current_ids</span><span class="si">!r}</span><span class="s2">."</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">field_diff</span><span class="p">(</span><span class="n">current_ids</span><span class="p">,</span><span class="w"> </span><span class="n">saved_ids</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">state_dict</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">child</span><span class="p">,</span> <span class="n">group</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_children</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">param_groups</span><span class="p">):</span>
             <span class="n">child</span><span class="o">.</span><span class="n">param_groups</span> <span class="o">=</span> <span class="p">[</span><span class="n">group</span><span class="p">]</span>
             <span class="n">child</span><span class="o">.</span><span class="n">state</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">state</span></div></div>
+
+
+<span class="c1"># These optimizers add epsilon in parameter precision unless the step is</span>
+<span class="c1"># fused. Match implementations, since third-party optimizers can share names</span>
+<span class="c1"># with PyTorch optimizers while using FP32 internally.</span>
+<span class="n">_PARAMETER_PRECISION_EPS</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Adadelta</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Adagrad</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Adam</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">AdamW</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Adamax</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">NAdam</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">RAdam</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">RMSprop</span><span class="p">,</span>
+    <span class="n">AdamP</span><span class="p">,</span>
+    <span class="n">AdEMAMix</span><span class="p">,</span>
+<span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">validate_optimizer_precision</span><span class="p">(</span>
+    <span class="n">optimizer</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Optimizer</span><span class="p">,</span>
+    <span class="n">trainable</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Prevent zero-gradient FP16 rows from receiving a 0/0 update."""</span>
+    <span class="n">children</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">optimizer</span><span class="o">.</span><span class="n">_children</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">optimizer</span><span class="p">,</span> <span class="n">CompositeOptimizer</span><span class="p">)</span>
+        <span class="k">else</span> <span class="p">(</span><span class="n">optimizer</span><span class="p">,)</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">child</span> <span class="ow">in</span> <span class="n">children</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">child</span><span class="p">,</span> <span class="n">_PARAMETER_PRECISION_EPS</span><span class="p">):</span>
+            <span class="k">continue</span>
+        <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="n">child</span><span class="o">.</span><span class="n">param_groups</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span>
+                <span class="n">p</span><span class="o">.</span><span class="n">dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">float16</span>
+                <span class="ow">and</span> <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span>
+                <span class="ow">and</span> <span class="p">(</span><span class="n">trainable</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">trainable</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">group</span><span class="p">[</span><span class="s2">"params"</span><span class="p">]</span>
+            <span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="n">dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span> <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"fused"</span><span class="p">)</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">float16</span>
+            <span class="n">eps</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">group</span><span class="p">[</span><span class="s2">"eps"</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">child</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">optim</span><span class="o">.</span><span class="n">Adagrad</span><span class="p">)</span> <span class="ow">and</span> <span class="n">eps</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="c1"># Adagrad's accumulator never decreases. A positive starting</span>
+                <span class="c1"># value in parameter precision already prevents a zero divisor.</span>
+                <span class="n">initial</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
+                    <span class="n">group</span><span class="p">[</span><span class="s2">"initial_accumulator_value"</span><span class="p">],</span>
+                    <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span>
+                    <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">,</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
+                <span class="k">if</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">initial</span><span class="p">)</span> <span class="ow">and</span> <span class="n">initial</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+                    <span class="k">continue</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">eps</span><span class="p">)</span> <span class="ow">or</span> <span class="n">eps</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="n">name</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="n">child</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span>
+                <span class="k">if</span> <span class="s2">"group_id"</span> <span class="ow">in</span> <span class="n">group</span><span class="p">:</span>
+                    <span class="n">name</span> <span class="o">+=</span> <span class="sa">f</span><span class="s2">" group </span><span class="si">{</span><span class="n">group</span><span class="p">[</span><span class="s1">'group_id'</span><span class="p">]</span><span class="si">!r}</span><span class="s2">"</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> with trainable float16 parameters requires a finite, "</span>
+                    <span class="sa">f</span><span class="s2">"positive eps in </span><span class="si">{</span><span class="n">dtype</span><span class="si">}</span><span class="s2">. Got eps=</span><span class="si">{</span><span class="n">group</span><span class="p">[</span><span class="s1">'eps'</span><span class="p">]</span><span class="si">!r}</span><span class="s2">. "</span>
+                    <span class="s2">"Set optimizer.arguments.eps to a representable value "</span>
+                    <span class="s2">"(for example 1e-4) or use higher-precision parameters."</span>
+                <span class="p">)</span>
 </pre></div>
         </article>
       </div>
@@ -480,7 +511,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

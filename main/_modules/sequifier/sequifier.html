@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/sequifier.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.sequifier - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.sequifier - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -295,12 +296,15 @@
         </div>
         <article role="main" id="furo-main-content">
           <h1>Source code for sequifier.sequifier</h1><div class="highlight"><pre>
-<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">argparse</span><span class="w"> </span><span class="kn">import</span> <span class="n">ArgumentParser</span>
+<span></span><span class="kn">from</span><span class="w"> </span><span class="nn">argparse</span><span class="w"> </span><span class="kn">import</span> <span class="n">SUPPRESS</span><span class="p">,</span> <span class="n">ArgumentParser</span><span class="p">,</span> <span class="n">ArgumentTypeError</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">yaml</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">ValidationError</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.docs</span><span class="w"> </span><span class="kn">import</span> <span class="n">docs</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">validation_message</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.docs</span><span class="w"> </span><span class="kn">import</span> <span class="n">GUIDES</span><span class="p">,</span> <span class="n">docs</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.hyperparameter_search</span><span class="w"> </span><span class="kn">import</span> <span class="n">hyperparameter_search</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.infer</span><span class="w"> </span><span class="kn">import</span> <span class="n">infer</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.make</span><span class="w"> </span><span class="kn">import</span> <span class="n">make</span>
@@ -310,6 +314,29 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.visualize_training</span><span class="w"> </span><span class="kn">import</span> <span class="n">visualize_training</span>
 
 
+<div class="viewcode-block" id="ConfigArgumentParser"><a class="viewcode-back" href="../../api.html#sequifier.sequifier.ConfigArgumentParser">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">ConfigArgumentParser</span><span class="p">(</span><span class="n">ArgumentParser</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Parse only explicitly declared command options."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+        <span class="n">kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"allow_abbrev"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">parse_seed</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">value</span> <span class="o">==</span> <span class="s2">"random"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">value</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="n">ArgumentTypeError</span><span class="p">(</span><span class="s2">"seed must be an integer or random"</span><span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">parse_boolean</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">value</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"true"</span><span class="p">,</span> <span class="s2">"false"</span><span class="p">}:</span>
+        <span class="k">raise</span> <span class="n">ArgumentTypeError</span><span class="p">(</span><span class="s2">"boolean overrides must be true or false"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">value</span> <span class="o">==</span> <span class="s2">"true"</span>
+
+
 <div class="viewcode-block" id="build_args_config"><a class="viewcode-back" href="../../api.html#sequifier.sequifier.build_args_config">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">build_args_config</span><span class="p">(</span><span class="n">args</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Build config overrides from parsed CLI args."""</span>
@@ -317,15 +344,19 @@
     <span class="n">args_config</span> <span class="o">=</span> <span class="p">{</span>
         <span class="n">k</span><span class="p">:</span> <span class="n">v</span>
         <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="nb">vars</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">v</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">k</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"randomize"</span><span class="p">,</span> <span class="s2">"command"</span><span class="p">,</span> <span class="s2">"config_path"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">v</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">k</span>
+        <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span>
+            <span class="s2">"command"</span><span class="p">,</span>
+            <span class="s2">"debug"</span><span class="p">,</span>
+            <span class="s2">"config_path"</span><span class="p">,</span>
+            <span class="s2">"plan_command"</span><span class="p">,</span>
+            <span class="s2">"global_scope"</span><span class="p">,</span>
+            <span class="s2">"strict"</span><span class="p">,</span>
+            <span class="s2">"apply_new_defaults"</span><span class="p">,</span>
+            <span class="s2">"replace"</span><span class="p">,</span>
+        <span class="p">]</span>
     <span class="p">}</span>
-    <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"make"</span><span class="p">,</span> <span class="s2">"visualize-training"</span><span class="p">]:</span>
-        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">randomize</span><span class="p">:</span>
-            <span class="n">seed</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">choice</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="mf">1e9</span><span class="p">)))</span>
-            <span class="n">args_config</span><span class="p">[</span><span class="s2">"seed"</span><span class="p">]</span> <span class="o">=</span> <span class="n">seed</span>
-        <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"train"</span><span class="p">,</span> <span class="s2">"infer"</span><span class="p">]</span> <span class="ow">and</span> <span class="n">args</span><span class="o">.</span><span class="n">seed</span><span class="p">:</span>
-            <span class="n">args_config</span><span class="p">[</span><span class="s2">"seed"</span><span class="p">]</span> <span class="o">=</span> <span class="n">args</span><span class="o">.</span><span class="n">seed</span>
-
     <span class="k">if</span> <span class="s2">"selected_columns"</span> <span class="ow">in</span> <span class="n">args_config</span><span class="p">:</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="nb">len</span><span class="p">(</span><span class="n">args_config</span><span class="p">[</span><span class="s2">"selected_columns"</span><span class="p">])</span> <span class="o">==</span> <span class="mi">1</span>
@@ -346,7 +377,10 @@
 <div class="viewcode-block" id="setup_parser"><a class="viewcode-back" href="../../api.html#sequifier.sequifier.setup_parser">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">setup_parser</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="n">ArgumentParser</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build the sequifier CLI parser."""</span>
-    <span class="n">parser</span> <span class="o">=</span> <span class="n">ArgumentParser</span><span class="p">()</span>
+    <span class="n">parser</span> <span class="o">=</span> <span class="n">ConfigArgumentParser</span><span class="p">()</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--debug"</span><span class="p">,</span> <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Show tracebacks for input errors"</span>
+    <span class="p">)</span>
     <span class="n">subparsers</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">add_subparsers</span><span class="p">(</span><span class="n">dest</span><span class="o">=</span><span class="s2">"command"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Available commands"</span><span class="p">)</span>
 
     <span class="n">parser_make</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span><span class="s2">"make"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Set up sequifier project"</span><span class="p">)</span>
@@ -355,70 +389,93 @@
     <span class="n">parser_docs</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
         <span class="s2">"topic"</span><span class="p">,</span>
         <span class="n">nargs</span><span class="o">=</span><span class="s2">"?"</span><span class="p">,</span>
-        <span class="n">choices</span><span class="o">=</span><span class="p">(</span><span class="s2">"train"</span><span class="p">,</span> <span class="s2">"preprocess"</span><span class="p">,</span> <span class="s2">"infer"</span><span class="p">),</span>
-        <span class="n">help</span><span class="o">=</span><span class="s2">"Show documentation for one command (default: all documentation)"</span><span class="p">,</span>
+        <span class="n">choices</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">GUIDES</span><span class="p">),</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Show documentation for one topic (default: all documentation)"</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">parser_preprocess</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
         <span class="s2">"preprocess"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Run the preprocessing step"</span>
     <span class="p">)</span>
-    <span class="n">parser_train</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span><span class="s2">"train"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Run the training step"</span><span class="p">)</span>
+    <span class="n">parser_train</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
+        <span class="s2">"train"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Train supervised models or ordered imitation learning, IQL, PPO, DPO and GRPO policy phases"</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">parser_infer</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span><span class="s2">"infer"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Run the inference step"</span><span class="p">)</span>
-
     <span class="n">parser_hyperparameter_search</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
-        <span class="s2">"hyperparameter-search"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Run hyperparamter search"</span>
+        <span class="s2">"hyperparameter-search"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Run hyperparameter search"</span>
     <span class="p">)</span>
     <span class="n">parser_visualize_training</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
         <span class="s2">"visualize-training"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Visualize training losses"</span>
     <span class="p">)</span>
 
-    <span class="k">for</span> <span class="n">subparser</span> <span class="ow">in</span> <span class="p">[</span>
-        <span class="n">parser_preprocess</span><span class="p">,</span>
-        <span class="n">parser_train</span><span class="p">,</span>
-        <span class="n">parser_infer</span><span class="p">,</span>
-        <span class="n">parser_hyperparameter_search</span><span class="p">,</span>
+    <span class="k">for</span> <span class="n">subparser</span><span class="p">,</span> <span class="n">default_config</span> <span class="ow">in</span> <span class="p">[</span>
+        <span class="p">(</span><span class="n">parser_preprocess</span><span class="p">,</span> <span class="s2">"configs/preprocess.yaml"</span><span class="p">),</span>
+        <span class="p">(</span><span class="n">parser_train</span><span class="p">,</span> <span class="s2">"configs/train.yaml"</span><span class="p">),</span>
+        <span class="p">(</span><span class="n">parser_infer</span><span class="p">,</span> <span class="s2">"configs/infer.yaml"</span><span class="p">),</span>
+        <span class="p">(</span><span class="n">parser_hyperparameter_search</span><span class="p">,</span> <span class="s2">"configs/hyperparameter-search.yaml"</span><span class="p">),</span>
     <span class="p">]:</span>
         <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
-            <span class="s2">"--config-path"</span><span class="p">,</span>
-            <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span>
-            <span class="n">help</span><span class="o">=</span><span class="s2">"File path to config for current processing step"</span><span class="p">,</span>
+            <span class="s2">"config_path"</span><span class="p">,</span>
+            <span class="n">nargs</span><span class="o">=</span><span class="s2">"?"</span><span class="p">,</span>
+            <span class="n">metavar</span><span class="o">=</span><span class="s2">"CONFIG_PATH"</span><span class="p">,</span>
+            <span class="n">default</span><span class="o">=</span><span class="n">default_config</span><span class="p">,</span>
+            <span class="n">help</span><span class="o">=</span><span class="s2">"Path to the config file (default: </span><span class="si">%(default)s</span><span class="s2">)"</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="k">for</span> <span class="n">subparser</span> <span class="ow">in</span> <span class="p">[</span><span class="n">parser_preprocess</span><span class="p">,</span> <span class="n">parser_train</span><span class="p">,</span> <span class="n">parser_infer</span><span class="p">]:</span>
-        <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-r"</span><span class="p">,</span> <span class="s2">"--randomize"</span><span class="p">,</span> <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">)</span>
+        <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+            <span class="s2">"--seed"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">parse_seed</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Integer run seed, or random"</span>
+        <span class="p">)</span>
 
     <span class="n">parser_preprocess</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
-        <span class="s2">"-dp"</span><span class="p">,</span>
-        <span class="s2">"--data-path"</span><span class="p">,</span>
-        <span class="n">dest</span><span class="o">=</span><span class="s2">"preprocessing_data_path"</span><span class="p">,</span>
+        <span class="s2">"--preprocessing-data-path"</span><span class="p">,</span>
         <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-dp"</span><span class="p">,</span> <span class="s2">"--data-path"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
+    <span class="n">parser_preprocess</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--storage"</span><span class="p">,</span> <span class="n">choices</span><span class="o">=</span><span class="p">(</span><span class="s2">"windows"</span><span class="p">,</span> <span class="s2">"indexed"</span><span class="p">))</span>
+    <span class="n">parser_preprocess</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--output-path"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
     <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
-        <span class="s2">"-ic"</span><span class="p">,</span>
+        <span class="s2">"--output-path"</span><span class="p">,</span> <span class="n">help</span><span class="o">=</span><span class="s2">"Override the table output path or rollout manifest path"</span>
+    <span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--data-path"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--input-layout"</span><span class="p">,</span> <span class="n">choices</span><span class="o">=</span><span class="p">[</span><span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"raw"</span><span class="p">,</span> <span class="s2">"indexed"</span><span class="p">])</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
         <span class="s2">"--input-columns"</span><span class="p">,</span>
         <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span>
         <span class="n">nargs</span><span class="o">=</span><span class="s2">"+"</span><span class="p">,</span>
         <span class="n">help</span><span class="o">=</span><span class="s2">"Space-separated list of input columns (e.g. --input-columns col1 col2)"</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-mc"</span><span class="p">,</span> <span class="s2">"--metadata-config-path"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
 
-    <span class="k">for</span> <span class="n">subparser</span> <span class="ow">in</span> <span class="p">[</span><span class="n">parser_train</span><span class="p">,</span> <span class="n">parser_infer</span><span class="p">,</span> <span class="n">parser_hyperparameter_search</span><span class="p">]:</span>
-        <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-sm"</span><span class="p">,</span> <span class="s2">"--skip-metadata"</span><span class="p">,</span> <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">)</span>
+    <span class="n">parser_hyperparameter_search</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--skip-metadata"</span><span class="p">,</span> <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">)</span>
 
     <span class="n">parser_preprocess</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
-        <span class="s2">"-sc"</span><span class="p">,</span>
         <span class="s2">"--selected-columns"</span><span class="p">,</span>
         <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span>
         <span class="n">nargs</span><span class="o">=</span><span class="s2">"+"</span><span class="p">,</span>
         <span class="n">help</span><span class="o">=</span><span class="s2">"Space-separated list of selected columns"</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-mn"</span><span class="p">,</span> <span class="s2">"--model-name"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
-    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-s"</span><span class="p">,</span> <span class="s2">"--seed"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">)</span>
+    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--model-name"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
+    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--replace"</span><span class="p">,</span>
+        <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"If the finished model exists, purge this config's outputs before training"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">subparser</span> <span class="ow">in</span> <span class="p">(</span><span class="n">parser_train</span><span class="p">,</span> <span class="n">parser_infer</span><span class="p">,</span> <span class="n">parser_preprocess</span><span class="p">):</span>
+        <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--run"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">yaml</span><span class="o">.</span><span class="n">safe_load</span><span class="p">)</span>
+    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--plan"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">yaml</span><span class="o">.</span><span class="n">safe_load</span><span class="p">)</span>
+    <span class="n">parser_train</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--phases"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">yaml</span><span class="o">.</span><span class="n">safe_load</span><span class="p">)</span>
 
-    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-mp"</span><span class="p">,</span> <span class="s2">"--model-path"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
-    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"-s"</span><span class="p">,</span> <span class="s2">"--seed"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--model-paths"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span> <span class="n">nargs</span><span class="o">=</span><span class="s2">"+"</span><span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--replace"</span><span class="p">,</span>
+        <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"If inference outputs exist, purge this config's outputs before inference"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--enforce-determinism"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">parse_boolean</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--action-selection"</span><span class="p">,</span> <span class="n">choices</span><span class="o">=</span><span class="p">(</span><span class="s2">"deterministic"</span><span class="p">,</span> <span class="s2">"stochastic"</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--task"</span><span class="p">,</span> <span class="n">choices</span><span class="o">=</span><span class="p">(</span><span class="s2">"forecast"</span><span class="p">,</span> <span class="s2">"policy"</span><span class="p">,</span> <span class="s2">"embedding"</span><span class="p">))</span>
     <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--dataset"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
-    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--part"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
+    <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--view"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
     <span class="n">parser_infer</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--model-interface"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">)</span>
 
     <span class="n">parser_visualize_training</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
@@ -447,7 +504,116 @@
         <span class="n">help</span><span class="o">=</span><span class="s2">"Path to the project root directory."</span><span class="p">,</span>
     <span class="p">)</span>
 
+    <span class="n">purge</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
+        <span class="s2">"purge"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Remove outputs produced by config files"</span><span class="p">,</span>
+        <span class="n">usage</span><span class="o">=</span><span class="s2">"</span><span class="si">%(prog)s</span><span class="s2"> (CONFIG_PATH | --global)"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">scope</span> <span class="o">=</span> <span class="n">purge</span><span class="o">.</span><span class="n">add_mutually_exclusive_group</span><span class="p">(</span><span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">scope</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"config_path"</span><span class="p">,</span>
+        <span class="n">nargs</span><span class="o">=</span><span class="s2">"?"</span><span class="p">,</span>
+        <span class="n">metavar</span><span class="o">=</span><span class="s2">"CONFIG_PATH"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Config whose outputs to remove"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">scope</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--global"</span><span class="p">,</span>
+        <span class="n">dest</span><span class="o">=</span><span class="s2">"global_scope"</span><span class="p">,</span>
+        <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Purge outputs of all existing configs in the project"</span><span class="p">,</span>
+    <span class="p">)</span>
+
+    <span class="n">plan</span> <span class="o">=</span> <span class="n">subparsers</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span>
+        <span class="s2">"plan"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Summarize project state or preview a stage"</span><span class="p">,</span>
+        <span class="n">description</span><span class="o">=</span><span class="s2">"Summarize configs/ and their upstream work, or select a stage for a detailed preview."</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">queries</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">add_mutually_exclusive_group</span><span class="p">()</span>
+    <span class="n">queries</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--affected-by"</span><span class="p">,</span>
+        <span class="n">metavar</span><span class="o">=</span><span class="s2">"PATH"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Show recorded consumers of a file or directory"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">queries</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--lineage"</span><span class="p">,</span>
+        <span class="n">metavar</span><span class="o">=</span><span class="s2">"PATH"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Show the input versions used to produce an artifact"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">plan</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--publication"</span><span class="p">,</span>
+        <span class="n">metavar</span><span class="o">=</span><span class="s2">"ID"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Select an artifact publication for the query"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">plan</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+        <span class="s2">"--project-root"</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Project directory for the overview or catalog query (default: current directory)"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">command</span> <span class="ow">in</span> <span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">parser_preprocess</span><span class="p">,</span> <span class="n">parser_train</span><span class="p">,</span> <span class="n">parser_infer</span><span class="p">):</span>
+        <span class="n">command</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+            <span class="s2">"--strict"</span><span class="p">,</span>
+            <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+            <span class="n">default</span><span class="o">=</span><span class="n">SUPPRESS</span><span class="p">,</span>
+            <span class="n">help</span><span class="o">=</span><span class="s2">"Compare file metadata. Copies must preserve modification times for strict reuse."</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">command</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+            <span class="s2">"--apply-new-defaults"</span><span class="p">,</span>
+            <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+            <span class="n">default</span><span class="o">=</span><span class="n">SUPPRESS</span><span class="p">,</span>
+            <span class="n">help</span><span class="o">=</span><span class="s2">"Rerun when the installed Sequifier version derives different effective settings."</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="n">steps</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">add_subparsers</span><span class="p">(</span><span class="n">dest</span><span class="o">=</span><span class="s2">"plan_command"</span><span class="p">)</span>
+    <span class="n">plan_parsers</span> <span class="o">=</span> <span class="p">[</span><span class="n">plan</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">parent</span> <span class="ow">in</span> <span class="p">(</span>
+        <span class="p">(</span><span class="s2">"preprocess"</span><span class="p">,</span> <span class="n">parser_preprocess</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"train"</span><span class="p">,</span> <span class="n">parser_train</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">"infer"</span><span class="p">,</span> <span class="n">parser_infer</span><span class="p">),</span>
+    <span class="p">):</span>
+        <span class="n">plan_parsers</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">steps</span><span class="o">.</span><span class="n">add_parser</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">parents</span><span class="o">=</span><span class="p">[</span><span class="n">parent</span><span class="p">],</span> <span class="n">add_help</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">subparser</span> <span class="ow">in</span> <span class="n">plan_parsers</span><span class="p">:</span>
+        <span class="n">subparser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+            <span class="s2">"--global"</span><span class="p">,</span>
+            <span class="n">dest</span><span class="o">=</span><span class="s2">"global_scope"</span><span class="p">,</span>
+            <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span><span class="p">,</span>
+            <span class="n">default</span><span class="o">=</span><span class="n">SUPPRESS</span><span class="p">,</span>
+            <span class="n">help</span><span class="o">=</span><span class="s2">"Preview producing commands recursively and report downstream reruns"</span><span class="p">,</span>
+        <span class="p">)</span>
+
     <span class="k">return</span> <span class="n">parser</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">preview_global_plan</span><span class="p">(</span><span class="n">parser</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">commands</span><span class="p">):</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.global_plan</span><span class="w"> </span><span class="kn">import</span> <span class="n">GlobalPlan</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">preview</span><span class="p">(</span><span class="n">command</span><span class="p">,</span> <span class="n">config_path</span><span class="p">,</span> <span class="n">step</span><span class="p">):</span>
+        <span class="n">prior</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">([</span><span class="s2">"plan"</span><span class="p">,</span> <span class="n">command</span><span class="p">,</span> <span class="n">config_path</span><span class="p">])</span>
+        <span class="c1"># Each stage has its own config and accepts a subset of the CLI overrides.</span>
+        <span class="n">shared</span> <span class="o">=</span> <span class="nb">vars</span><span class="p">(</span><span class="n">prior</span><span class="p">)</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">&amp;</span> <span class="nb">vars</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">command</span> <span class="o">!=</span> <span class="n">args</span><span class="o">.</span><span class="n">plan_command</span><span class="p">:</span>
+            <span class="c1"># Preprocessing and inference own separate destinations.</span>
+            <span class="n">shared</span><span class="o">.</span><span class="n">discard</span><span class="p">(</span><span class="s2">"output_path"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">shared</span> <span class="o">-</span> <span class="p">{</span><span class="s2">"plan_command"</span><span class="p">,</span> <span class="s2">"config_path"</span><span class="p">,</span> <span class="s2">"project_root"</span><span class="p">}:</span>
+            <span class="nb">setattr</span><span class="p">(</span><span class="n">prior</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span>
+        <span class="n">commands</span><span class="p">[</span><span class="n">command</span><span class="p">](</span><span class="n">prior</span><span class="p">,</span> <span class="n">build_args_config</span><span class="p">(</span><span class="n">prior</span><span class="p">),</span> <span class="n">preview</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">lineage</span><span class="o">=</span><span class="n">step</span><span class="p">)</span>
+
+    <span class="n">overview</span> <span class="o">=</span> <span class="n">args</span><span class="o">.</span><span class="n">plan_command</span> <span class="ow">is</span> <span class="kc">None</span>
+    <span class="n">plan</span> <span class="o">=</span> <span class="n">GlobalPlan</span><span class="p">(</span><span class="n">preview</span><span class="p">,</span> <span class="n">overview</span><span class="o">=</span><span class="n">overview</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">overview</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.overview</span><span class="w"> </span><span class="kn">import</span> <span class="n">show_overview</span>
+
+            <span class="n">root</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">project_root</span> <span class="ow">or</span> <span class="s2">"."</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">root</span> <span class="o">/</span> <span class="s2">"configs"</span><span class="p">)</span><span class="o">.</span><span class="n">is_dir</span><span class="p">():</span>
+                <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"No configs directory in </span><span class="si">{</span><span class="n">root</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">show_overview</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">root</span><span class="p">):</span>
+                <span class="n">parser</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">plan</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">plan_command</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">config_path</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+            <span class="k">raise</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">plan</span><span class="o">.</span><span class="n">blocked</span><span class="p">:</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
 
 <div class="viewcode-block" id="main"><a class="viewcode-back" href="../../api.html#sequifier.sequifier.main">[docs]</a><span class="nd">@beartype</span>
@@ -457,6 +623,55 @@
 <span class="sd">    """</span>
     <span class="n">parser</span> <span class="o">=</span> <span class="n">setup_parser</span><span class="p">()</span>
     <span class="n">args</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">()</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">run_command</span><span class="p">(</span><span class="n">parser</span><span class="p">,</span> <span class="n">args</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="n">InputError</span><span class="p">,</span> <span class="n">ValidationError</span><span class="p">,</span> <span class="ne">FileNotFoundError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+            <span class="k">raise</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">command</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">run_command</span><span class="p">(</span><span class="n">parser</span><span class="p">,</span> <span class="n">args</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"purge"</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.purge</span><span class="w"> </span><span class="kn">import</span> <span class="n">purge</span>
+
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">count</span> <span class="o">=</span> <span class="n">purge</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">config_path</span><span class="p">)</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+                <span class="k">raise</span>
+            <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">))</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Removed </span><span class="si">{</span><span class="n">count</span><span class="si">}</span><span class="s2"> artifact</span><span class="si">{</span><span class="s1">'s'</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="s1">''</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
+        <span class="k">return</span>
+
+    <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"plan"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">publication</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">lineage</span> <span class="ow">or</span> <span class="n">args</span><span class="o">.</span><span class="n">affected_by</span><span class="p">):</span>
+            <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"--publication requires --lineage or --affected-by"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">plan_command</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">affected_by</span> <span class="ow">or</span> <span class="n">args</span><span class="o">.</span><span class="n">lineage</span><span class="p">):</span>
+            <span class="k">if</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="s2">"global_scope"</span><span class="p">,</span> <span class="kc">False</span><span class="p">):</span>
+                <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"--global requires a plan subcommand"</span><span class="p">)</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.dependencies</span><span class="w"> </span><span class="kn">import</span> <span class="n">DependencyIndex</span>
+
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">index</span> <span class="o">=</span> <span class="n">DependencyIndex</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">project_root</span> <span class="ow">or</span> <span class="s2">"."</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">lineage</span><span class="p">:</span>
+                    <span class="n">index</span><span class="o">.</span><span class="n">lineage</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">lineage</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">publication</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">index</span><span class="o">.</span><span class="n">show</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">affected_by</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">publication</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+                    <span class="k">raise</span>
+                <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">))</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">plan_command</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="n">args</span><span class="o">.</span><span class="n">lineage</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">args</span><span class="o">.</span><span class="n">affected_by</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">args</span><span class="o">.</span><span class="n">project_root</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">):</span>
+            <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span>
+                <span class="s2">"use plan {preprocess,train,infer} or plan {--affected-by,--lineage} PATH [--project-root ROOT]"</span>
+            <span class="p">)</span>
 
     <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"docs"</span><span class="p">:</span>
         <span class="n">docs</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">topic</span><span class="p">)</span>
@@ -465,18 +680,37 @@
     <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">!=</span> <span class="s2">"hyperparameter-search"</span><span class="p">:</span>
         <span class="n">args_config</span> <span class="o">=</span> <span class="n">build_args_config</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
 
-        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"make"</span><span class="p">:</span>
+        <span class="n">stage</span> <span class="o">=</span> <span class="n">args</span><span class="o">.</span><span class="n">plan_command</span> <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"plan"</span> <span class="k">else</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span>
+        <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"plan"</span> <span class="ow">or</span> <span class="n">stage</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"preprocess"</span><span class="p">,</span> <span class="s2">"train"</span><span class="p">,</span> <span class="s2">"infer"</span><span class="p">}:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.artifacts</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+                <span class="n">Comparison</span><span class="p">,</span>
+                <span class="n">FinishedOutputExistsError</span><span class="p">,</span>
+                <span class="n">comparing</span><span class="p">,</span>
+            <span class="p">)</span>
+
+            <span class="n">options</span> <span class="o">=</span> <span class="n">Comparison</span><span class="p">(</span>
+                <span class="nb">getattr</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="s2">"strict"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
+                <span class="nb">getattr</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="s2">"apply_new_defaults"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
+            <span class="p">)</span>
+            <span class="n">commands</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"preprocess"</span><span class="p">:</span> <span class="n">preprocess</span><span class="p">,</span> <span class="s2">"train"</span><span class="p">:</span> <span class="n">train</span><span class="p">,</span> <span class="s2">"infer"</span><span class="p">:</span> <span class="n">infer</span><span class="p">}</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">with</span> <span class="n">comparing</span><span class="p">(</span><span class="n">options</span><span class="p">):</span>
+                    <span class="k">if</span> <span class="n">stage</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="p">(</span>
+                        <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"plan"</span> <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="s2">"global_scope"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
+                    <span class="p">):</span>
+                        <span class="n">preview_global_plan</span><span class="p">(</span><span class="n">parser</span><span class="p">,</span> <span class="n">args</span><span class="p">,</span> <span class="n">commands</span><span class="p">)</span>
+                        <span class="k">return</span>
+                    <span class="n">commands</span><span class="p">[</span><span class="n">stage</span><span class="p">](</span><span class="n">args</span><span class="p">,</span> <span class="n">args_config</span><span class="p">,</span> <span class="n">preview</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"plan"</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">FinishedOutputExistsError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+                    <span class="k">raise</span>
+                <span class="n">parser</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"make"</span><span class="p">:</span>
             <span class="n">make</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"preprocess"</span><span class="p">:</span>
-            <span class="n">preprocess</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">args_config</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"train"</span><span class="p">:</span>
-            <span class="n">train</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">args_config</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"infer"</span><span class="p">:</span>
-            <span class="n">infer</span><span class="p">(</span><span class="n">args</span><span class="p">,</span> <span class="n">args_config</span><span class="p">)</span>
         <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"visualize-training"</span><span class="p">:</span>
             <span class="n">visualize_training</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">args</span><span class="o">.</span><span class="n">command</span> <span class="o">==</span> <span class="s2">"hyperparameter-search"</span><span class="p">:</span>
-        <span class="n">hyperparameter_search</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">config_path</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">skip_metadata</span><span class="p">)</span></div>
+        <span class="n">hyperparameter_search</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">config_path</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">skip_metadata</span><span class="p">)</span>
 
 
 <span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
@@ -513,7 +747,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../_static/doctools.js?v=888ff710"></script>
     <script src="../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -1,0 +1,707 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Configuration ownership" href="ownership.html"><link rel="prev" title="Hyperparameter Search Command Guide" href="hyperparameter-search.html">
+        <link rel="canonical" href="https://www.sequifier.com/guides/naming.html">
+
+    <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
+        <title>Configuration naming reference - sequifier v4.0.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
+<li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://github.com/0xideas/sequifier/releases">Release notes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
+</ul>
+
+</div>
+<div class="sidebar-tree">
+  <p class="caption" role="heading">
+    <span class="caption-text">Versions</span>
+  </p>
+  <ul>
+      <li><a href="naming.html">main</a></li>
+      <li><a href="../../v0.8.0.10/index.html">v0.8.0.10</a></li>
+      <li><a href="../../v0.8.0.7/index.html">v0.8.0.7</a></li>
+      <li><a href="../../v0.8.0.8/index.html">v0.8.0.8</a></li>
+      <li><a href="../../v0.8.0.9/index.html">v0.8.0.9</a></li>
+      <li><a href="../../v0.8.1.0/index.html">v0.8.1.0</a></li>
+      <li><a href="../../v0.9.0.0/index.html">v0.9.0.0</a></li>
+      <li><a href="../../v0.9.0.1/index.html">v0.9.0.1</a></li>
+      <li><a href="../../v0.9.0.2/index.html">v0.9.0.2</a></li>
+      <li><a href="../../v0.9.0.3/index.html">v0.9.0.3</a></li>
+      <li><a href="../../v0.9.0.4/index.html">v0.9.0.4</a></li>
+      <li><a href="../../v0.9.1.0/index.html">v0.9.1.0</a></li>
+      <li><a href="../../v1.0.0.0/index.html">v1.0.0.0</a></li>
+      <li><a href="../../v1.0.0.1/index.html">v1.0.0.1</a></li>
+      <li><a href="../../v1.0.0.2/index.html">v1.0.0.2</a></li>
+      <li><a href="../../v1.0.0.3/index.html">v1.0.0.3</a></li>
+      <li><a href="../../v1.0.0.4/index.html">v1.0.0.4</a></li>
+      <li><a href="../../v1.0.0.5/index.html">v1.0.0.5</a></li>
+      <li><a href="../../v1.0.0.6/index.html">v1.0.0.6</a></li>
+      <li><a href="../../v1.1.0.0/index.html">v1.1.0.0</a></li>
+      <li><a href="../../v1.1.0.1/index.html">v1.1.0.1</a></li>
+      <li><a href="../../v1.1.0.2/index.html">v1.1.0.2</a></li>
+      <li><a href="../../v1.1.0.4/index.html">v1.1.0.4</a></li>
+      <li><a href="../../v1.1.0.5/index.html">v1.1.0.5</a></li>
+      <li><a href="../../v1.1.0.6/index.html">v1.1.0.6</a></li>
+      <li><a href="../../v1.1.1.0/index.html">v1.1.1.0</a></li>
+      <li><a href="../../v1.1.1.1/index.html">v1.1.1.1</a></li>
+      <li><a href="../../v1.1.1.2/index.html">v1.1.1.2</a></li>
+      <li><a href="../../v1.1.1.3/index.html">v1.1.1.3</a></li>
+      <li><a href="../../v1.1.1.4/index.html">v1.1.1.4</a></li>
+      <li><a href="../../v1.1.2.0/index.html">v1.1.2.0</a></li>
+      <li><a href="../../v1.1.2.1/index.html">v1.1.2.1</a></li>
+      <li><a href="../../v1.1.2.2/index.html">v1.1.2.2</a></li>
+      <li><a href="../../v1.2.0.0/index.html">v1.2.0.0</a></li>
+      <li><a href="../../v2.0.0.0/index.html">v2.0.0.0</a></li>
+      <li><a href="../../v2.1.0.0/index.html">v2.1.0.0</a></li>
+      <li><a href="../../v2.2.0.0/index.html">v2.2.0.0</a></li>
+      <li><a href="../../v3.0.0.0/index.html">v3.0.0.0</a></li>
+      <li><a href="../../v3.1.0.0/index.html">v3.1.0.0</a></li>
+      <li><a href="../../v3.1.1.0/index.html">v3.1.1.0</a></li>
+      <li><a href="../../v3.1.2.0/index.html">v3.1.2.0</a></li>
+  </ul>
+</div>
+</div>
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/guides/naming.rst.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="configuration-naming-reference">
+<h1>Configuration naming reference<a class="headerlink" href="#configuration-naming-reference" title="Permalink to this heading">¶</a></h1>
+<p>Sequifier accepts one canonical spelling and location for each authored setting.
+See <a class="reference internal" href="ownership.html"><span class="std std-doc">configuration ownership</span></a> for the supported locations.</p>
+<section id="named-structures-and-fixed-shapes">
+<h2>Named structures and fixed shapes<a class="headerlink" href="#named-structures-and-fixed-shapes" title="Permalink to this heading">¶</a></h2>
+<p>Training uses named <code class="docutils literal notranslate"><span class="pre">model.interfaces</span></code>, <code class="docutils literal notranslate"><span class="pre">datasets</span></code>, <code class="docutils literal notranslate"><span class="pre">policy_bindings</span></code>,
+<code class="docutils literal notranslate"><span class="pre">environments</span></code> and <code class="docutils literal notranslate"><span class="pre">phases</span></code>. The <code class="docutils literal notranslate"><span class="pre">plan</span></code> lists phase names. A phase source
+selects a <code class="docutils literal notranslate"><span class="pre">dataset.view</span></code>. Supervised evaluation declares <code class="docutils literal notranslate"><span class="pre">sources</span></code> and an
+optional <code class="docutils literal notranslate"><span class="pre">monitor</span></code>. Optimizers and schedulers use <code class="docutils literal notranslate"><span class="pre">{name,</span> <span class="pre">arguments}</span></code>.</p>
+<p>The names <code class="docutils literal notranslate"><span class="pre">dependencies</span></code>, <code class="docutils literal notranslate"><span class="pre">data_identity</span></code> and <code class="docutils literal notranslate"><span class="pre">deferred_dependencies</span></code> are reserved
+for checkpoint inventories. Choose other names for datasets and views. If a
+metadata split has a reserved name, declare an explicit view with a different name.</p>
+<p>Preprocessing declares a width and a fraction or cutoff for each named split.
+The generated metadata records those names alongside physical split paths.</p>
+</section>
+<section id="dimensions-counts-and-selection">
+<h2>Dimensions, counts, and selection<a class="headerlink" href="#dimensions-counts-and-selection" title="Permalink to this heading">¶</a></h2>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">model_dim</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">feed_forward.hidden_dim</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">num_heads</span></code> / <code class="docutils literal notranslate"><span class="pre">num_kv_heads</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">total_embedding_dim</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">position_encoding_scope</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">post_conv_normalization</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">frame_pooling</span></code> / <code class="docutils literal notranslate"><span class="pre">image_frame_pooling</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pooling</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">support_length</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">decoder_support_length</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_depth_length</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_concat_tensors</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.execution.supervised.data_loading.num_workers</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">selection_weight</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">batches_per_selection</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">model_dim</span></code>, <code class="docutils literal notranslate"><span class="pre">hidden_dim</span></code>, <code class="docutils literal notranslate"><span class="pre">output_dim</span></code>, <code class="docutils literal notranslate"><span class="pre">cell_dim</span></code>, <code class="docutils literal notranslate"><span class="pre">hidden_dims</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">feature_embedding_dims</span></code> describe different representation widths.
+<code class="docutils literal notranslate"><span class="pre">total_embedding_dim</span></code> allocates aggregate static feature width. <code class="docutils literal notranslate"><span class="pre">context_length</span></code>
+is temporal model input length; <code class="docutils literal notranslate"><span class="pre">max_context_length</span></code> is backbone capacity;
+<code class="docutils literal notranslate"><span class="pre">max_depth_length</span></code> is child-collection capacity. <code class="docutils literal notranslate"><span class="pre">support_length</span></code> counts temporal
+representations consumed by a decoder; <code class="docutils literal notranslate"><span class="pre">prediction_length</span></code> counts decoded positions.</p>
+<p><code class="docutils literal notranslate"><span class="pre">run.execution.supervised.max_concat_tensors</span></code> limits the number of feature tensors joined in
+one operation. It defaults to 12 and must be at least 2.</p>
+<p>In an interleaved supervised phase, <code class="docutils literal notranslate"><span class="pre">batches_per_selection</span></code> limits the
+microbatches taken in one turn. With <code class="docutils literal notranslate"><span class="pre">selection:</span> <span class="pre">weighted_random</span></code>, a source’s
+<code class="docutils literal notranslate"><span class="pre">selection_weight</span></code> changes how often it is chosen until all sources run out.
+With <a class="reference internal" href="train.html#proportional-source-mixing"><span class="std std-ref"><code class="docutils literal notranslate"><span class="pre">selection:</span> <span class="pre">proportional</span></code></span></a>, the
+weight sets its share of the epoch’s microbatches. Class and loss weights
+control loss scaling independently.</p>
+</section>
+<section id="training-clocks-and-optimization">
+<h2>Training clocks and optimization<a class="headerlink" href="#training-clocks-and-optimization" title="Permalink to this heading">¶</a></h2>
+<p>A batch is one forward/backward microbatch. An optimizer step applies gradients
+for a role. An iteration is a complete policy transaction: imitation learning, IQL, and
+DPO perform one optimizer step per role; PPO and GRPO may perform several.
+An epoch is one pass through the applicable data, except in proportional
+supervised phases where it lasts <code class="docutils literal notranslate"><span class="pre">budget.batches_per_epoch</span></code> microbatches.
+Environment steps count transitions and generation steps count temporal
+autoregressive output steps.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">accumulation_batches</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">batch_size</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">budget.epochs</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">budget.batches_per_epoch</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">budget.iterations</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">collection.groups_per_iteration</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">collection.env_steps_per_iteration</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation.cadence.epochs</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation.cadence.iterations</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.latest.epochs</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.latest.iterations</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.latest.batches</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.latest.minutes</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.keep.epochs</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.keep.batches</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">checkpoints.keep.iterations</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">log_interval_batches</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">stopping.patience</span></code> (evaluation observations)</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">scheduler_step_on:</span> <span class="pre">optimizer_step</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">gradient_clip_norm</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">value_clip_delta</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">old_policy_target_kl</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">reference_kl_coefficient</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_advantage_weight</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Budgets use <code class="docutils literal notranslate"><span class="pre">budget.epochs</span></code>, <code class="docutils literal notranslate"><span class="pre">budget.iterations</span></code>, <code class="docutils literal notranslate"><span class="pre">budget.env_steps</span></code> or
+<code class="docutils literal notranslate"><span class="pre">budget.groups</span></code>. GRPO can also set <code class="docutils literal notranslate"><span class="pre">budget.max_env_steps</span></code>.
+<code class="docutils literal notranslate"><span class="pre">batch_size</span></code> always describes a microbatch; its elements are examples,
+transitions, preference pairs, or trajectories depending on the algorithm.</p>
+<p>Keep optimizer roles <code class="docutils literal notranslate"><span class="pre">model</span></code>, <code class="docutils literal notranslate"><span class="pre">actor</span></code>, <code class="docutils literal notranslate"><span class="pre">value</span></code>, and <code class="docutils literal notranslate"><span class="pre">critic</span></code>. Third-party
+constructor names and arguments remain unchanged under <code class="docutils literal notranslate"><span class="pre">arguments</span></code>.
+<code class="docutils literal notranslate"><span class="pre">learning_rate</span></code> is Sequifier-owned; optimizer constructor <code class="docutils literal notranslate"><span class="pre">lr</span></code> is forbidden.
+Scheduler <code class="docutils literal notranslate"><span class="pre">total_steps</span></code> remains an assertion against the resolved scheduler budget.</p>
+</section>
+<section id="freezing-checkpoints-and-direction">
+<h2>Freezing, checkpoints, and direction<a class="headerlink" href="#freezing-checkpoints-and-direction" title="Permalink to this heading">¶</a></h2>
+<p>Freezing now belongs to <code class="docutils literal notranslate"><span class="pre">phase.trainability.roles.&lt;role&gt;</span></code> for all algorithms;
+source-dependent supervised masks use <code class="docutils literal notranslate"><span class="pre">phase.trainability.by_dataset</span></code>.
+<code class="docutils literal notranslate"><span class="pre">freeze</span></code>/<code class="docutils literal notranslate"><span class="pre">freeze_except</span></code> contain catalog selector objects, shared with optimizer
+routing. Explicit module selectors and semantic scopes share the same selection language.</p>
+<p>The run owns <code class="docutils literal notranslate"><span class="pre">recovery.resume</span></code> and <code class="docutils literal notranslate"><span class="pre">recovery.save_final_checkpoint</span></code>. Phase
+checkpoint settings separate <code class="docutils literal notranslate"><span class="pre">checkpoints.latest</span></code> from <code class="docutils literal notranslate"><span class="pre">checkpoints.keep</span></code>.
+Evaluation uses <code class="docutils literal notranslate"><span class="pre">before_phase</span></code>, <code class="docutils literal notranslate"><span class="pre">cadence</span></code> and, for supervised diagnostics,
+<code class="docutils literal notranslate"><span class="pre">interval_batches</span></code> independently of checkpoint timing.
+Handoff is <code class="docutils literal notranslate"><span class="pre">phase.model_selection.handoff</span></code>; source scheduling retains <code class="docutils literal notranslate"><span class="pre">selection</span></code>.
+See <a class="reference internal" href="ownership.html"><span class="std std-doc">ownership</span></a> for the complete structure and stopping units.</p>
+</section>
+<section id="inference-sources-and-seeds">
+<h2>Inference, sources, and seeds<a class="headerlink" href="#inference-sources-and-seeds" title="Permalink to this heading">¶</a></h2>
+<p>Inference selects a task with <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">forecast</span></code>, <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> or
+<code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">embedding</span></code>. <code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code> takes a list. Every request selects exactly one artifact. <code class="docutils literal notranslate"><span class="pre">input</span></code> describes rows or an indexed view. <code class="docutils literal notranslate"><span class="pre">output</span></code> configures
+the table. Forecast and policy requests can select <code class="docutils literal notranslate"><span class="pre">rollout</span></code> for a trajectory.
+Use <code class="docutils literal notranslate"><span class="pre">assertions</span></code> for checks against the artifact contract.</p>
+<p><code class="docutils literal notranslate"><span class="pre">run.reproducibility.seed</span></code> accepts an integer from 0 through 4294967295 or <code class="docutils literal notranslate"><span class="pre">random</span></code>. Random seeds resolve once to an integer
+recorded in the effective configuration. <code class="docutils literal notranslate"><span class="pre">sampler_seed</span></code> controls an independent
+search stream. Initialization and hash seeds stay scoped integer declarations.
+<code class="docutils literal notranslate"><span class="pre">enforce_determinism</span></code>, <code class="docutils literal notranslate"><span class="pre">action_selection</span></code>, and <code class="docutils literal notranslate"><span class="pre">seed</span></code> remain independent controls.</p>
+<p>Forecast rollout selects a window with <code class="docutils literal notranslate"><span class="pre">seed_window_index</span></code>. Policy rollout selects
+a row with <code class="docutils literal notranslate"><span class="pre">seed_row_index</span></code>. Both accept a physical coordinate in <code class="docutils literal notranslate"><span class="pre">rollout.seed</span></code>.
+The model declares its lagged inputs in <code class="docutils literal notranslate"><span class="pre">policy_bindings.&lt;interface&gt;.feedback</span></code>. Sequence tables
+use fixed column names for <a class="reference internal" href="policy-learning.html#offline-data"><span class="std std-ref">recorded actions and transitions</span></a>.
+Policy <code class="docutils literal notranslate"><span class="pre">scale</span></code> can use the model distribution or a fixed value.</p>
+</section>
+<section id="search-expressions">
+<h2>Search expressions<a class="headerlink" href="#search-expressions" title="Permalink to this heading">¶</a></h2>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sampler_seed</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">method:</span> <span class="pre">random</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.study_name</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_script_path</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_inference_config_path</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">$choices</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">$fixed</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">$variants</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">$range:</span> <span class="pre">{low,</span> <span class="pre">high,</span> <span class="pre">step?,</span> <span class="pre">log?,</span> <span class="pre">type?}</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Primitive scalars are fixed replacements; ordinary mappings recursively patch.
+<code class="docutils literal notranslate"><span class="pre">$fixed</span></code> replaces a complete mapping or list. <code class="docutils literal notranslate"><span class="pre">$choices</span></code> samples any complete
+value. <code class="docutils literal notranslate"><span class="pre">$variants</span></code> patches with selected partial mappings and may have sampled
+siblings. Integer list keys patch indexed entries. Bare lists are rejected.
+Search operators reserve <code class="docutils literal notranslate"><span class="pre">$</span></code> and never depend on the base field’s type.</p>
+<p><code class="docutils literal notranslate"><span class="pre">evaluation_metric_directions</span></code> uses <code class="docutils literal notranslate"><span class="pre">min</span></code> and <code class="docutils literal notranslate"><span class="pre">max</span></code>, matching monitor <code class="docutils literal notranslate"><span class="pre">direction</span></code>.
+Training parameter paths are exactly the canonical training paths.</p>
+</section>
+<section id="cardinality-initialization-and-dtype-values">
+<h2>Cardinality, initialization, and dtype values<a class="headerlink" href="#cardinality-initialization-and-dtype-values" title="Permalink to this heading">¶</a></h2>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">num_buckets</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">min_count</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_categories</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">column_data_types</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">xavier_uniform</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">xavier_normal</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">std</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">Float32</span></code>, <code class="docutils literal notranslate"><span class="pre">Int64</span></code>, etc. for numeric storage. Preprocessing normalizes
+case in <code class="docutils literal notranslate"><span class="pre">column_data_types</span></code>, so <code class="docutils literal notranslate"><span class="pre">float32</span></code> also resolves to <code class="docutils literal notranslate"><span class="pre">Float32</span></code>. Compute dtypes remain PyTorch-style <code class="docutils literal notranslate"><span class="pre">float32</span></code>, <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>, etc.
+Standard methods such as <code class="docutils literal notranslate"><span class="pre">zeros</span></code>, <code class="docutils literal notranslate"><span class="pre">ones</span></code>, and <code class="docutils literal notranslate"><span class="pre">constant</span></code> remain separate methods,
+even when some parameterizations are mathematically equivalent.</p>
+<p>Probability types describe their unchanged mathematics:</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Previous type</p></th>
+<th class="head"><p>Canonical type</p></th>
+<th class="head"><p>Definition</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">normal_discretized_floor</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">clipped_rounded_normal_plus_one</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">max(round(Normal(mean,</span> <span class="pre">std)),</span> <span class="pre">0)</span> <span class="pre">+</span> <span class="pre">1</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">log_normal_discretized_floor</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rounded_log_normal_plus_one</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">round(exp(Normal(mean,</span> <span class="pre">std)))</span> <span class="pre">+</span> <span class="pre">1</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">poisson_floor</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">poisson_plus_one</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">Poisson(rate)</span> <span class="pre">+</span> <span class="pre">1</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="cli">
+<h2>CLI<a class="headerlink" href="#cli" title="Permalink to this heading">¶</a></h2>
+<p>Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">COMMAND</span> <span class="pre">--help</span></code> for the supported overrides. Flags use
+hyphens and require the full spelling. Some set nested fields.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Commands</p></th>
+<th class="head"><p>Flag</p></th>
+<th class="head"><p>YAML field</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>preprocess, train, infer</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--seed</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">run.reproducibility.seed</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>preprocess, train, infer</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--run</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">run</span></code> mapping</p></td>
+</tr>
+<tr class="row-even"><td><p>preprocess</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--preprocessing-data-path</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">preprocessing_data_path</span></code> or the operation’s source</p></td>
+</tr>
+<tr class="row-odd"><td><p>train</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-name</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">run.model_name</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>train</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--plan</span></code>, <code class="docutils literal notranslate"><span class="pre">--phases</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">plan</span></code> list and <code class="docutils literal notranslate"><span class="pre">phases</span></code> mapping</p></td>
+</tr>
+<tr class="row-odd"><td><p>infer</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--model-paths</span></code>, <code class="docutils literal notranslate"><span class="pre">--model-interface</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code> and <code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p>infer</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--enforce-determinism</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">run.reproducibility.enforce_determinism</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--seed</span> <span class="pre">random</span></code> to request a random seed. Boolean configuration overrides
+take explicit <code class="docutils literal notranslate"><span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">false</span></code>, including <code class="docutils literal notranslate"><span class="pre">--enforce-determinism</span> <span class="pre">false</span></code>.
+Command switches such as <code class="docutils literal notranslate"><span class="pre">--strict</span></code> and <code class="docutils literal notranslate"><span class="pre">--replace</span></code> take no value.</p>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="ownership.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Configuration ownership</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="hyperparameter-search.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Hyperparameter Search Command Guide</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2025, Leon Luithlen
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Configuration naming reference</a><ul>
+<li><a class="reference internal" href="#named-structures-and-fixed-shapes">Named structures and fixed shapes</a></li>
+<li><a class="reference internal" href="#dimensions-counts-and-selection">Dimensions, counts, and selection</a></li>
+<li><a class="reference internal" href="#training-clocks-and-optimization">Training clocks and optimization</a></li>
+<li><a class="reference internal" href="#freezing-checkpoints-and-direction">Freezing, checkpoints, and direction</a></li>
+<li><a class="reference internal" href="#inference-sources-and-seeds">Inference, sources, and seeds</a></li>
+<li><a class="reference internal" href="#search-expressions">Search expressions</a></li>
+<li><a class="reference internal" href="#cardinality-initialization-and-dtype-values">Cardinality, initialization, and dtype values</a></li>
+<li><a class="reference internal" href="#cli">CLI</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
+    <script src="../_static/doctools.js?v=888ff710"></script>
+    <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    </body>
+</html>

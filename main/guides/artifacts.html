@@ -1,0 +1,762 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Python API" href="../api.html"><link rel="prev" title="Training runtime architecture" href="runtime-architecture.html">
+        <link rel="canonical" href="https://www.sequifier.com/guides/artifacts.html">
+
+    <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
+        <title>Training artifacts - sequifier v4.0.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
+<li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Training artifacts</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://github.com/0xideas/sequifier/releases">Release notes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
+</ul>
+
+</div>
+<div class="sidebar-tree">
+  <p class="caption" role="heading">
+    <span class="caption-text">Versions</span>
+  </p>
+  <ul>
+      <li><a href="artifacts.html">main</a></li>
+      <li><a href="../../v0.8.0.10/index.html">v0.8.0.10</a></li>
+      <li><a href="../../v0.8.0.7/index.html">v0.8.0.7</a></li>
+      <li><a href="../../v0.8.0.8/index.html">v0.8.0.8</a></li>
+      <li><a href="../../v0.8.0.9/index.html">v0.8.0.9</a></li>
+      <li><a href="../../v0.8.1.0/index.html">v0.8.1.0</a></li>
+      <li><a href="../../v0.9.0.0/index.html">v0.9.0.0</a></li>
+      <li><a href="../../v0.9.0.1/index.html">v0.9.0.1</a></li>
+      <li><a href="../../v0.9.0.2/index.html">v0.9.0.2</a></li>
+      <li><a href="../../v0.9.0.3/index.html">v0.9.0.3</a></li>
+      <li><a href="../../v0.9.0.4/index.html">v0.9.0.4</a></li>
+      <li><a href="../../v0.9.1.0/index.html">v0.9.1.0</a></li>
+      <li><a href="../../v1.0.0.0/index.html">v1.0.0.0</a></li>
+      <li><a href="../../v1.0.0.1/index.html">v1.0.0.1</a></li>
+      <li><a href="../../v1.0.0.2/index.html">v1.0.0.2</a></li>
+      <li><a href="../../v1.0.0.3/index.html">v1.0.0.3</a></li>
+      <li><a href="../../v1.0.0.4/index.html">v1.0.0.4</a></li>
+      <li><a href="../../v1.0.0.5/index.html">v1.0.0.5</a></li>
+      <li><a href="../../v1.0.0.6/index.html">v1.0.0.6</a></li>
+      <li><a href="../../v1.1.0.0/index.html">v1.1.0.0</a></li>
+      <li><a href="../../v1.1.0.1/index.html">v1.1.0.1</a></li>
+      <li><a href="../../v1.1.0.2/index.html">v1.1.0.2</a></li>
+      <li><a href="../../v1.1.0.4/index.html">v1.1.0.4</a></li>
+      <li><a href="../../v1.1.0.5/index.html">v1.1.0.5</a></li>
+      <li><a href="../../v1.1.0.6/index.html">v1.1.0.6</a></li>
+      <li><a href="../../v1.1.1.0/index.html">v1.1.1.0</a></li>
+      <li><a href="../../v1.1.1.1/index.html">v1.1.1.1</a></li>
+      <li><a href="../../v1.1.1.2/index.html">v1.1.1.2</a></li>
+      <li><a href="../../v1.1.1.3/index.html">v1.1.1.3</a></li>
+      <li><a href="../../v1.1.1.4/index.html">v1.1.1.4</a></li>
+      <li><a href="../../v1.1.2.0/index.html">v1.1.2.0</a></li>
+      <li><a href="../../v1.1.2.1/index.html">v1.1.2.1</a></li>
+      <li><a href="../../v1.1.2.2/index.html">v1.1.2.2</a></li>
+      <li><a href="../../v1.2.0.0/index.html">v1.2.0.0</a></li>
+      <li><a href="../../v2.0.0.0/index.html">v2.0.0.0</a></li>
+      <li><a href="../../v2.1.0.0/index.html">v2.1.0.0</a></li>
+      <li><a href="../../v2.2.0.0/index.html">v2.2.0.0</a></li>
+      <li><a href="../../v3.0.0.0/index.html">v3.0.0.0</a></li>
+      <li><a href="../../v3.1.0.0/index.html">v3.1.0.0</a></li>
+      <li><a href="../../v3.1.1.0/index.html">v3.1.1.0</a></li>
+      <li><a href="../../v3.1.2.0/index.html">v3.1.2.0</a></li>
+  </ul>
+</div>
+</div>
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/guides/artifacts.rst.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="training-artifacts">
+<h1>Training artifacts<a class="headerlink" href="#training-artifacts" title="Permalink to this heading">¶</a></h1>
+<p>Supervised learning, imitation learning, IQL, PPO, DPO, GRPO and mixed plans use the
+same output, checkpoint, report and scalar metric formats. Sequifier checks
+generated artifact formats when it loads them.</p>
+<section id="configuration-and-layout">
+<h2>Configuration and layout<a class="headerlink" href="#configuration-and-layout" title="Permalink to this heading">¶</a></h2>
+<p>All paths are relative to <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code> unless absolute.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Default</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.outputs.model_path</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">models/&lt;model_name&gt;.pt</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Rolling checkpoint for automatic resume</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;model_name&gt;/&lt;model_name&gt;-latest.pt</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.recovery.resume.checkpoint_path</span></code></p></td>
+<td><p>Unset. Select a specific recovery input with <code class="docutils literal notranslate"><span class="pre">policy:</span> <span class="pre">required</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p>Run manifest</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;model_name&gt;.json</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The final model and recovery checkpoint paths use the <code class="docutils literal notranslate"><span class="pre">.pt</span></code> extension. Each runner
+publishes the canonical model selected by the final executed phase’s
+<code class="docutils literal notranslate"><span class="pre">model_selection.handoff</span></code>. The backbone repository uses that selection too.
+When best and last identify different updates, Sequifier publishes the other
+model beside the selected one. For example, with <code class="docutils literal notranslate"><span class="pre">handoff:</span> <span class="pre">best</span></code>, a selected
+<code class="docutils literal notranslate"><span class="pre">weather.pt</span></code> is accompanied by <code class="docutils literal notranslate"><span class="pre">weather-last.pt</span></code>. With <code class="docutils literal notranslate"><span class="pre">handoff:</span> <span class="pre">last</span></code>, the
+alternative is <code class="docutils literal notranslate"><span class="pre">weather-best.pt</span></code>. A single update or an unavailable best needs
+only one file. Every configured graph uses the same rule, for example
+<code class="docutils literal notranslate"><span class="pre">weather.exports/weather-prediction-main.onnx</span></code> and
+<code class="docutils literal notranslate"><span class="pre">weather.exports/weather-last-prediction-main.onnx</span></code>. The manifest maps
+equivalent roles to the same files.</p>
+<p>When <code class="docutils literal notranslate"><span class="pre">model.backbone.repository</span></code> is configured, the project stores the
+latest pointer and immutable revisions in <code class="docutils literal notranslate"><span class="pre">backbones/&lt;backbone_id&gt;/</span></code>.
+All runs using that ID share the repository, including runs in different
+studies. Both <code class="docutils literal notranslate"><span class="pre">train</span> <span class="pre">--replace</span></code> and <code class="docutils literal notranslate"><span class="pre">purge</span></code> preserve it, so a new run can
+still load a revision published by a replaced or purged producer.</p>
+<p>When replacing or retiring a graph directory, Sequifier checks that the previous
+run report for the same configuration and model path lists every graph and
+external tensor file. Unrelated entries and symlinks block replacement. A
+PT-only update leaves an unrelated graph directory untouched.</p>
+<section id="recovery-and-handoff">
+<h3>Recovery and handoff<a class="headerlink" href="#recovery-and-handoff" title="Permalink to this heading">¶</a></h3>
+<p>All three runners write active progress to <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;-latest.pt</span></code>. At phase completion the checkpoint records the chosen model, its origin phase and transaction, and the runner’s recovery state. With a best handoff, the next phase receives the best weights even when the last optimizer update used different weights. A compatible successor can carry the best candidate even across an optimizer reset. Exact recovery preserves the last update’s optimizer and weights together. A historical best needs only its weights, metric and origin.</p>
+<p>Under <code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;model&gt;/</span></code>, Sequifier uses the following paths. Study trials insert <code class="docutils literal notranslate"><span class="pre">&lt;study&gt;/</span></code> before <code class="docutils literal notranslate"><span class="pre">&lt;model&gt;/</span></code>.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Path</p></th>
+<th class="head"><p>Contents</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">&lt;model&gt;-latest.pt</span></code></p></td>
+<td><p>Rolling recovery point, including the terminal handoff when enabled</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">runs/&lt;run-id&gt;/&lt;phase&gt;/handoff-&lt;session-id&gt;.pt</span></code></p></td>
+<td><p>Completed intermediate phase and its selected executable model</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">runs/&lt;run-id&gt;/&lt;phase&gt;/epoch-000005.pt</span></code></p></td>
+<td><p>Retained supervised epoch 5</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">runs/&lt;run-id&gt;/&lt;phase&gt;/batch-001000.pt</span></code></p></td>
+<td><p>Retained supervised batch 1000</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">runs/&lt;run-id&gt;/&lt;phase&gt;/iteration-000025.pt</span></code></p></td>
+<td><p>Retained policy iteration 25</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The writer serializes each recovery point once. A named checkpoint and the rolling name share the file through a hard link. Subsequent saves atomically replace the rolling name. Replaying a retained position preserves the first snapshot at that name. Each session that completes an intermediate phase gets its own handoff, so older checkpoints can still refer to the handoff they consumed. This layout requires hard-link support in the checkpoint directory.</p>
+<p>By default <code class="docutils literal notranslate"><span class="pre">run.recovery.save_final_checkpoint</span></code> commits the final recovery
+state to the rolling path. Set it to false to publish the portable models
+without an extra recovery save. The manifest then records a null
+<code class="docutils literal notranslate"><span class="pre">checkpoint_path</span></code>, and the final phase points to the main PT. Earlier
+retained checkpoints and handoffs stay resumable. Keep the published PT
+files for re-export if there is no final checkpoint.</p>
+<p>To append work, add new phase names to the end of the completed plan and
+run the original training configuration again. This requires the terminal
+checkpoint. Sequifier preserves that boundary as an intermediate handoff
+before advancing the rolling file. The successor receives the configured
+selection. A compatible optimizer can continue only from a last handoff.
+A stop in the last scheduled phase permits extension. If stopping skipped
+later scheduled phases, start a new run from the selected PT instead.
+A portable PT alone can initialize an independent run with fresh optimizer
+state.</p>
+</section>
+<section id="keeping-specific-updates">
+<h3>Keeping specific updates<a class="headerlink" href="#keeping-specific-updates" title="Permalink to this heading">¶</a></h3>
+<p>Set <code class="docutils literal notranslate"><span class="pre">checkpoints.keep</span></code> on a phase. Positions start at one and reset for each phase. For example, a supervised phase can request these snapshots.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">checkpoints</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">latest</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">epochs</span><span class="p">:</span><span class="w"> </span><span class="nv">2</span><span class="p p-Indicator">,</span><span class="nt"> minutes</span><span class="p">:</span><span class="w"> </span><span class="nv">15</span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">keep</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">epochs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">5</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">10</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">batches</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">1000</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">2500</span><span class="p p-Indicator">]</span>
+</pre></div>
+</div>
+<p>Batches accumulate across epochs in the phase. A retained batch must close an optimizer update under the phase’s batching and accumulation settings. Sequifier validates the requested positions before executing the phase. The epoch snapshot includes end-of-epoch evaluation, scheduler progress and the stopping decision. When a batch ends an epoch, requesting both positions captures the two distinct recovery states. Policy phases use <code class="docutils literal notranslate"><span class="pre">checkpoints.keep.iterations</span></code>, for example <code class="docutils literal notranslate"><span class="pre">[25,</span> <span class="pre">100]</span></code>, to keep completed policy transactions. Early stopping can end a phase before a requested position.</p>
+<p>Select a retained file or an intermediate handoff with <code class="docutils literal notranslate"><span class="pre">run.recovery.resume.checkpoint_path</span></code> and <code class="docutils literal notranslate"><span class="pre">policy:</span> <span class="pre">required</span></code>. Recovery uses the recorded run identity, original training inputs and any committed rollout data. Metric logs remain independent of checkpoints. During training, later saves continue updating the rolling path. Training with <code class="docutils literal notranslate"><span class="pre">--replace</span></code> preserves checkpoint history. A pin during collection or a handoff that can restart a consumer keeps the whole collection, including any parts needed by alternate replays. A pin before the producer starts does not by itself keep that producer’s rows. An explicit <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">purge</span></code> removes owned outputs, including retained checkpoints, while respecting other live users of a collection.</p>
+<p>If publication was interrupted after the final checkpoint, you can select a
+backup of that checkpoint to finish publication. When no training remains,
+Sequifier reads the selected file and leaves the rolling checkpoint untouched.
+The run manifest points to the selected file. Keep it available for later
+re-export or plan extension.</p>
+<p>The run manifest identifies the public model, each phase handoff, dependencies and exports. The project catalog stores the manifest and its publication ID. It can restore a missing manifest at the same path. The terminal checkpoint holds the executable model used to restore a missing public model.</p>
+<p>Logging directories and collection output directories are reserved
+output namespaces. Model, report, checkpoint and manifest files must be distinct
+and cannot overlap reserved namespaces or source data. Validation runs before
+publication, including generated handoff and collection destinations and symlink escapes.</p>
+</section>
+</section>
+<section id="portable-models-and-recovery">
+<h2>Portable models and recovery<a class="headerlink" href="#portable-models-and-recovery" title="Permalink to this heading">¶</a></h2>
+<p>Portable models use the <code class="docutils literal notranslate"><span class="pre">sequifier_model</span></code> artifact type.
+Their execution contract embeds interfaces, codecs, normalization, policy
+bindings and units. Policy execution reads units from the selected interface;
+provenance is not a second source of execution configuration.</p>
+<p>All newly written run checkpoints have the same envelope:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>artifact_type: sequifier_run_checkpoint
+model: &lt;portable model payload, or null before the first model exists&gt;
+recovery_type: supervised | policy | learning
+recovery: &lt;runner-owned recovery state&gt;
+</pre></div>
+</div>
+<p>The recovery payload retains optimizer, scheduler, sampler, RNG, selection and
+algorithm-specific state. Exact recovery validates the runner type as well as
+the required fields and update settings of the selected runner. A completed
+native plan can become the prefix of a mixed plan when you append phases.
+Inference, initialization and analysis use the common embedded <code class="docutils literal notranslate"><span class="pre">model</span></code>, without
+having to parse recovery state or supply training YAML. Loading a checkpoint
+that precedes the first executable model raises an explicit error. A mixed-plan
+envelope embeds the last committed incoming phase model; its recovery payload includes the active native runner state for in-phase progress.</p>
+</section>
+<section id="changing-settings-on-resume">
+<h2>Changing settings on resume<a class="headerlink" href="#changing-settings-on-resume" title="Permalink to this heading">¶</a></h2>
+<p>An exact resume restores weights, optimizer and scheduler state, random state,
+and data-loader progress. The following edits are supported on an active run.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Setting</p></th>
+<th class="head"><p>Resume rule</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Logging intervals, class-share columns, rolling and retained checkpoint schedules, final export formats</p></td>
+<td><p>The new settings govern future publications.</p></td>
+</tr>
+<tr class="row-odd"><td><p>Epoch, iteration, batch and timed saves</p></td>
+<td><p>Scheduling does not force evaluation or change optimizer timing. Supervised integration callbacks retain checkpoint timing because they receive checkpoint events.</p></td>
+</tr>
+<tr class="row-even"><td><p>Evaluation timing</p></td>
+<td><p>May change for observational evaluation. Early stopping, best-model handoff (including a candidate carried into a later phase), and metric-driven scheduling retain their evaluation timing. Changing observational evaluation can change reported metrics and the best metric seen.</p></td>
+</tr>
+<tr class="row-odd"><td><p>Active phase budget</p></td>
+<td><p>May extend an unfinished phase or shorten it to a boundary still ahead of saved progress. The applicable clock is epochs, iterations, environment steps, or groups. A OneCycleLR phase retains its budget. Completed and future phases retain theirs.</p></td>
+</tr>
+<tr class="row-even"><td><p>Loader and cache settings</p></td>
+<td><p>The RAM limit and offline episode cache size may change. The prepared loader treats zero and one worker as one sample partition. Other worker-count changes alter partitioning. Folder datasets retain their eager or streaming mode. Single-file and indexed datasets use the same loader when the RAM-loading flag changes.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The checkpoint records the settings and state needed to validate a requested continuation.</p>
+<p>To change the optimizer, learning rate, batch size, loss, or data intentionally,
+start a separate run with a new model name and set <code class="docutils literal notranslate"><span class="pre">initialize_from</span></code> to a
+compatible saved model or checkpoint. That starts fresh optimizer, scheduler,
+and sampling state and records the initialization source.</p>
+</section>
+<section id="reports-and-discovery">
+<h2>Reports and discovery<a class="headerlink" href="#reports-and-discovery" title="Permalink to this heading">¶</a></h2>
+<p>Standalone runs publish <code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;model_name&gt;.json</span></code>. Study trials publish
+<code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;study&gt;/&lt;trial&gt;.json</span></code>. The manifest identifies the logical run,
+session, status, completion reason, model, checkpoint and exports.</p>
+<p>Each entry in <code class="docutils literal notranslate"><span class="pre">phases</span></code> identifies the phase index, name, algorithm and handoff.
+Its <code class="docutils literal notranslate"><span class="pre">model_path</span></code> locates the selected checkpoint or the final portable model. The entry records the monitor
+and direction, selected metric, <code class="docutils literal notranslate"><span class="pre">selected_phase_index</span></code>, selected transaction,
+final clocks, provenance and stop scope. Ordinary budget completion uses
+<code class="docutils literal notranslate"><span class="pre">completion_reason:</span> <span class="pre">normal_completion</span></code>. Unavailable measurements are null. The Python policy and mixed-run APIs expose
+these same summaries as <code class="docutils literal notranslate"><span class="pre">PhaseResult</span></code> objects in the returned <code class="docutils literal notranslate"><span class="pre">phases</span></code> tuple.</p>
+<p>A policy model carries its run ID, selected handoff, initialization source and
+transfer details. Its embedded execution contract supports inference independently
+of the manifest and logs.</p>
+</section>
+<section id="logging-and-scalar-metrics">
+<h2>Logging and scalar metrics<a class="headerlink" href="#logging-and-scalar-metrics" title="Permalink to this heading">¶</a></h2>
+<p>All phases share one text log per rank. Dataset messages carry a dataset tag.
+Rank zero appends measurements to model-level tables as they arrive. The default
+<code class="docutils literal notranslate"><span class="pre">run.logging.metric_tables:</span> <span class="pre">[full]</span></code> writes <code class="docutils literal notranslate"><span class="pre">*-training-full.csv</span></code> and
+<code class="docutils literal notranslate"><span class="pre">*-validation-full.csv</span></code> on first use. Add <code class="docutils literal notranslate"><span class="pre">condensed</span></code> to request
+<code class="docutils literal notranslate"><span class="pre">*-training.csv</span></code> and <code class="docutils literal notranslate"><span class="pre">*-validation.csv</span></code>, or use <code class="docutils literal notranslate"><span class="pre">[]</span></code> to disable scalar tables.
+Search with built-in scoring or pruning and training visualization need full tables.
+Each row identifies its session, run, dataset, part, phase, algorithm and step
+where applicable. Resuming starts a new session. Steps can recur across sessions.
+Full tables also include UTC timestamps. Named scalar
+observations use <code class="docutils literal notranslate"><span class="pre">metric</span></code>, <code class="docutils literal notranslate"><span class="pre">target</span></code>, <code class="docutils literal notranslate"><span class="pre">value</span></code> and <code class="docutils literal notranslate"><span class="pre">is_primary</span></code>; aggregate observations use <code class="docutils literal notranslate"><span class="pre">target:</span> <span class="pre">__total__</span></code> and action-field observations name their target. Policy rows name the dataset and view in <code class="docutils literal notranslate"><span class="pre">dataset</span></code> and
+<code class="docutils literal notranslate"><span class="pre">part</span></code> when the observation can be attributed to each. Online observations leave
+both empty. Multi-source offline evaluations write each source to the full table and the pooled monitor to both tables. Per-source rows have an evaluation kind prefixed with <code class="docutils literal notranslate"><span class="pre">source_</span></code>. The phase summary records the policy interface in <code class="docutils literal notranslate"><span class="pre">provenance.model_interface</span></code>. Imitation learning rows record the sampler epoch (zero at initial evaluation, then one-based).
+Within a <code class="docutils literal notranslate"><span class="pre">run_id</span></code>, <code class="docutils literal notranslate"><span class="pre">global_step</span></code> advances once per supervised training batch or
+completed policy iteration. It carries across phase transitions, optimizer resets,
+and checkpoint recovery. Metrics from the same training position share a step,
+including an evaluation before the next update. Sparse logging can skip step
+numbers. Phase summaries record the final value in <code class="docutils literal notranslate"><span class="pre">clocks.global_step</span></code>, alongside
+the algorithm’s own training counters.</p>
+<p>Each supervised training window records the batch and global step of its
+dataset’s last batch. Rolling checkpoints, retained checkpoints and epoch ends
+close every open window, even before the logging interval elapses. Windows
+written together can therefore have different steps. On a single-process
+interruption, the session also records observations from any partial update
+that recovery will replay. A target with no valid labels in the
+window has an empty loss cell. The total sums the weighted losses of observed
+targets and stays empty when no positive-weight target has labels. Validation
+requires labels for every positive-weight target.</p>
+<p>Run <code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">tools/extract_validation_losses_to_table.py</span> <span class="pre">&lt;model-validation-full.csv&gt;</span></code>
+to write a sibling <code class="docutils literal notranslate"><span class="pre">-wide.csv</span></code> with one row per evaluation. It keeps the run,
+phase, algorithm, dataset, progress and timing fields. Each recorded metric and
+target has a column. The primary metric, target and value also appear together.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Phase</p></th>
+<th class="head"><p>Validation measures available in the wide table</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Supervised</p></td>
+<td><p>Total and per-target loss and baseline loss, plus accuracy for each categorical target with valid labels</p></td>
+</tr>
+<tr class="row-odd"><td><p>Imitation learning</p></td>
+<td><p>Joint and per-field action loss, categorical accuracy, and persistence loss for regression fields with previous-action inputs</p></td>
+</tr>
+<tr class="row-even"><td><p>IQL</p></td>
+<td><p>Joint and per-field action negative log likelihood, categorical accuracy, Bellman residual, value estimate and minimum Q estimate</p></td>
+</tr>
+<tr class="row-odd"><td><p>DPO</p></td>
+<td><p>Preference accuracy, margin, DPO loss and chosen/rejected sequence lengths</p></td>
+</tr>
+<tr class="row-even"><td><p>PPO and GRPO</p></td>
+<td><p>Completed return and length, return spread and range, censoring, timeouts, success rate when available, and GRPO score when evaluated</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>An evaluation with an unavailable policy monitor retains its diagnostics and
+leaves the primary value empty. An empty metric cell in a mixed run means the
+evaluation has no recorded value for that measure.</p>
+<p>Iteration-budgeted policy phases leave <code class="docutils literal notranslate"><span class="pre">epoch</span></code> empty. Policy plots use the
+committed iteration for progress.</p>
+<p><code class="docutils literal notranslate"><span class="pre">run.logging.log_interval_batches</span></code> controls supervised training observations;
+<code class="docutils literal notranslate"><span class="pre">run.logging.log_interval_iterations</span></code> controls policy training observations and
+defaults to 10. Mixed plans may configure both. Evaluations are written whenever
+the phase evaluation schedule runs, and final policy training progress is always
+written. Policy training losses average all scored items since the previous observation.
+Imitation and IQL count decisions, DPO counts pairs, PPO counts scored decisions across
+optimization passes, and GRPO counts scored trajectories. The full CSV reports the
+window size as <code class="docutils literal notranslate"><span class="pre">window_iterations</span></code>. Each field loss has its own valid-action count.
+Component timings and <code class="docutils literal notranslate"><span class="pre">seconds_per_iteration</span></code> are means per iteration. Other
+iteration diagnostics, including optimizer clocks, describe the last iteration.
+The full tables include the observation count for each offline policy target metric.</p>
+<p>Training rows record the learning rate in force at the final batch or policy
+optimizer update in the window, before the step scheduler advances it.
+Validation rows record the rate at evaluation time. Categorical policy accuracy
+and predicted shares condition on the recorded prefix and exclude inactive
+fields and invalid horizons. Persistence compares a real action with its
+visible previous-action feedback in the configured loss coordinates.</p>
+<p>Supervised, imitation and IQL validation write predicted shares for the categorical
+fields selected in <code class="docutils literal notranslate"><span class="pre">run.logging.class_share_log_columns</span></code>. Keys name model
+interfaces. For example, this requests one field on the <code class="docutils literal notranslate"><span class="pre">controller</span></code> interface.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">logging</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">class_share_log_columns</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">controller</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">action</span><span class="p p-Indicator">]</span>
+</pre></div>
+</div>
+<p>The default is an empty mapping. Omitted interfaces and empty field lists
+disable share collection. The writer creates <code class="docutils literal notranslate"><span class="pre">*-validation-class-shares.csv</span></code>
+on the first selected distribution. Categorical accuracy is measured independently.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">run.logging.rollout_diagnostics:</span> <span class="pre">true</span></code>, online policy runs write <code class="docutils literal notranslate"><span class="pre">*-rollout-diagnostics.csv</span></code> when an event occurs. Each
+row identifies the run, session, phase, algorithm, iteration and global step.
+The <code class="docutils literal notranslate"><span class="pre">event</span></code> column distinguishes collection, evaluation and continuation.
+Its JSON <code class="docutils literal notranslate"><span class="pre">payload</span></code> holds completed PPO episodes, GRPO trajectory lengths,
+cutoffs and group start tokens, evaluation episodes and selection settings, or
+restart details. These events follow the rollout lifecycle even when scalar
+training observations span several iterations.</p>
+<p>Policy rows use <code class="docutils literal notranslate"><span class="pre">iteration</span></code> and <code class="docutils literal notranslate"><span class="pre">iterations_total</span></code>
+for progress. Their batch fields are empty. Supervised training rows use
+<code class="docutils literal notranslate"><span class="pre">seconds_per_batch</span></code>, <code class="docutils literal notranslate"><span class="pre">batch</span></code>, <code class="docutils literal notranslate"><span class="pre">batches_total</span></code> and <code class="docutils literal notranslate"><span class="pre">window_batches</span></code>.
+Validation <code class="docutils literal notranslate"><span class="pre">elapsed_seconds</span></code> measures the
+evaluation itself. Condensed policy tables contain the primary training metric or evaluation monitor and any total baseline loss. Full tables include secondary metrics, numeric
+status flags and non-actor optimizer learning rates. An unavailable evaluation
+monitor is identified in the operational log. Policy iteration clocks count committed updates, even when an iteration
+contains several optimizer steps. Policy visualizations display the actual
+monitor names on a linear scale and do not invent baseline measurements.</p>
+<p>Hyperparameter search reads the selected metric from the final phase summary in the run manifest for
+supervised, policy, and mixed plans. The monitor supplies the default optimization
+direction. Each sampled run has its own training outputs, including any rollout
+collection manifests. See the <a class="reference internal" href="hyperparameter-search.html"><span class="std std-doc">hyperparameter search guide</span></a>.</p>
+</section>
+<section id="inference-and-collection-outputs">
+<h2>Inference and collection outputs<a class="headerlink" href="#inference-and-collection-outputs" title="Permalink to this heading">¶</a></h2>
+<p>Forecast and policy tables contain <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code>, <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> and named
+predictions. For one-step forecasts and policy decisions, history through
+position 7 predicts the target at position 8. BERT predictions use the
+reconstructed item’s position. Embeddings use numbered vector columns and
+label the input position, or the target position on a prediction-aligned split.</p>
+<p>Sequifier chooses forecast and embedding identifiers from the window settings
+before writing any rows. Every part has the same columns, even for short
+sequences where the configured windows never overlap. Rows stay in their
+original order.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Window placement</p></th>
+<th class="head"><p>Identifiers beyond <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Prediction-aligned split or fresh right-edge prediction</p></td>
+<td><p>None</p></td>
+</tr>
+<tr class="row-odd"><td><p>Fresh observed positions</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">subsequenceId</span></code> when a window emits more positions than the stride (default <code class="docutils literal notranslate"><span class="pre">context_length</span></code>)</p></td>
+</tr>
+<tr class="row-even"><td><p>Unaligned prepared split</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">subsequenceId</span></code> when a window emits multiple positions or <code class="docutils literal notranslate"><span class="pre">input.window_stride</span></code> fits multiple model windows inside a stored window</p></td>
+</tr>
+<tr class="row-odd"><td><p>Autoregressive generation from a single prepared CSV or Parquet file</p></td>
+<td><p>No <code class="docutils literal notranslate"><span class="pre">subsequenceId</span></code>, since only the first stored window seeds each sequence</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>For prepared inputs, <code class="docutils literal notranslate"><span class="pre">windowStartOffset</span></code> also identifies the model input start
+within a stored window when multiple starts fit and their stride is shorter
+than the number of emitted positions. This count is <code class="docutils literal notranslate"><span class="pre">generation_steps</span></code> for
+autoregression and <code class="docutils literal notranslate"><span class="pre">prediction_length</span></code> otherwise. Unaligned preprocessing
+can place stored windows just one item apart to cover the end of a sequence.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">output.output_probabilities</span></code> enabled, each categorical target has a
+separate table under
+<code class="docutils literal notranslate"><span class="pre">outputs/predictions/&lt;model&gt;/probabilities/&lt;target&gt;/part-NNN.&lt;format&gt;</span></code>.
+Columns use class labels by default. Forecasts with <code class="docutils literal notranslate"><span class="pre">output.decode_categories:</span> <span class="pre">false</span></code>
+use global category IDs in decoder order. For a categorical policy, sum the logs of
+the selected actions’ conditional probabilities to recover the joint log
+probability. Policies with any real action also write <code class="docutils literal notranslate"><span class="pre">action_log_probability</span></code>
+in the prediction table to include the continuous density terms.</p>
+<p>All table inference routes accept <code class="docutils literal notranslate"><span class="pre">output.path</span></code> for one model. A relative path resolves
+under <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>. An absolute path is used directly. Each prediction or embedding part appends
+<code class="docutils literal notranslate"><span class="pre">-part-NNN</span></code> to the stem inside the result directory. For example, <code class="docutils literal notranslate"><span class="pre">actions.csv</span></code> produces
+<code class="docutils literal notranslate"><span class="pre">actions/actions-part-000.csv</span></code> and subsequent parts as needed. Its probability
+files appear under <code class="docutils literal notranslate"><span class="pre">actions/probabilities/&lt;target&gt;/</span></code>. All tasks stream one file per nonempty table by default. Set <code class="docutils literal notranslate"><span class="pre">output.shard_size</span></code>
+to cap the number of rows per file.
+Every categorical probability part follows its prediction part’s row order.
+The inference batch size controls model execution independently of file boundaries.</p>
+<p>Forecast and policy rollout use the shared validated trajectory record.
+PPO and GRPO write a collection when a later phase consumes the rows or you
+request <code class="docutils literal notranslate"><span class="pre">collection.output</span></code>. Internal collections live under <code class="docutils literal notranslate"><span class="pre">checkpoints/</span></code>.
+Explicitly published collections live under <code class="docutils literal notranslate"><span class="pre">rollouts/</span></code> and can also serve
+later phases. Read the ordered Parquet parts through the collection manifest.
+See <a class="reference internal" href="rollout.html#reusing-rollout-data"><span class="std std-ref">Reusing rollout data</span></a>. When you enable <code class="docutils literal notranslate"><span class="pre">collection.output.include_scores</span></code>, the <code class="docutils literal notranslate"><span class="pre">__collection</span></code> struct holds algorithm-specific diagnostics.
+The manifest, supervised preprocessing and policy import share the same row
+coordinates.</p>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="../api.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Python API</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="runtime-architecture.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Training runtime architecture</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2025, Leon Luithlen
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Training artifacts</a><ul>
+<li><a class="reference internal" href="#configuration-and-layout">Configuration and layout</a><ul>
+<li><a class="reference internal" href="#recovery-and-handoff">Recovery and handoff</a></li>
+<li><a class="reference internal" href="#keeping-specific-updates">Keeping specific updates</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#portable-models-and-recovery">Portable models and recovery</a></li>
+<li><a class="reference internal" href="#changing-settings-on-resume">Changing settings on resume</a></li>
+<li><a class="reference internal" href="#reports-and-discovery">Reports and discovery</a></li>
+<li><a class="reference internal" href="#logging-and-scalar-metrics">Logging and scalar metrics</a></li>
+<li><a class="reference internal" href="#inference-and-collection-outputs">Inference and collection outputs</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
+    <script src="../_static/doctools.js?v=888ff710"></script>
+    <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    </body>
+</html>

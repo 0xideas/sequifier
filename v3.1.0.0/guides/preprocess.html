@@ -449,7 +449,7 @@ For distributed training, <code class="docutils literal notranslate"><span class
 <td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">object]</span></code></p></td>
 <td class="text-left"><p>No</p></td>
 <td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">{}</span></code></p></td>
-<td class="text-left"><p>Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See <a class="reference internal" href="#4-categorical-cardinality-and-hashing"><span class="xref myst">Categorical cardinality and hashing</span></a>.</p></td>
+<td class="text-left"><p>Per-categorical-column rules for retaining frequent values and optionally hashing the rest into buckets. See <a class="reference internal" href="#categorical-cardinality-and-hashing">Categorical cardinality and hashing</a>.</p></td>
 </tr>
 <tr class="row-even"><td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">column_data_types</span></code></p></td>
 <td class="text-left"><p><code class="docutils literal notranslate"><span class="pre">dict[str,</span> <span class="pre">str]</span></code></p></td>
@@ -823,7 +823,7 @@ be categorical, must appear in <code class="docutils literal notranslate"><span 
 cannot also appear in <code class="docutils literal notranslate"><span class="pre">use_precomputed_maps</span></code>. If <code class="docutils literal notranslate"><span class="pre">categorical_columns</span></code> is set,
 include the configured column there. Preprocessing hashing is independent of
 the model interface’s <code class="docutils literal notranslate"><span class="pre">categorical_hashing</span></code> setting described in the
-<a class="reference internal" href="#train.md#categorical-multi-hash-embeddings-and-targets"><span class="xref myst">training guide</span></a>.</p>
+<a class="reference internal" href="train.html#categorical-multi-hash-embeddings-and-targets"><span class="std std-ref">training guide</span></a>.</p>
 </section>
 <section id="advanced-static-vocabularies-custom-id-maps">
 <h3>5. Advanced: Static Vocabularies (Custom ID Maps)<a class="headerlink" href="#advanced-static-vocabularies-custom-id-maps" title="Permalink to this heading">¶</a></h3>
@@ -942,7 +942,7 @@ errors. Selected interfaces compare only relevant layout feature membership and
 layout properties, so unused stored layouts/features can be added independently.</p>
 <p>To consume a named layout during training, configure a <code class="docutils literal notranslate"><span class="pre">depth_transformer</span></code>
 ingestion branch whose <code class="docutils literal notranslate"><span class="pre">layout</span></code> names this entry and whose <code class="docutils literal notranslate"><span class="pre">columns</span></code> are selected
-features from it. See <a class="reference internal" href="#train.md#depth-encoders-and-nested-composites"><span class="xref myst">the training guide</span></a>.</p>
+features from it. See <a class="reference internal" href="train.html#depth-encoders-and-nested-composites"><span class="std std-ref">the training guide</span></a>.</p>
 </section>
 </section>
 

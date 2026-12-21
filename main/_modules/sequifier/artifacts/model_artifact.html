@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/artifacts/model_artifact.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.artifacts.model_artifact - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.artifacts.model_artifact - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -299,9 +300,6 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">uuid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">asdict</span><span class="p">,</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Mapping</span>
@@ -309,15 +307,19 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.model_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolved_config_from_model_config</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.model_config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">restore_model_execution</span><span class="p">,</span>
+    <span class="n">validate_interface_versions</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.model_export</span><span class="w"> </span><span class="kn">import</span> <span class="n">model_execution_config</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.state_dict</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">canonicalize_state_dict</span><span class="p">,</span>
     <span class="n">validate_model_state_contract</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.contract_versions</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContractVersions</span><span class="p">,</span> <span class="n">require_contract_version</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.atomic</span><span class="w"> </span><span class="kn">import</span> <span class="n">atomic_save</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">interface_architecture_contract</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.factory</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_transformer_network</span>
-
-<span class="n">MODEL_ARTIFACT_FORMAT_VERSION</span> <span class="o">=</span> <span class="mi">2</span>
 
 
 <div class="viewcode-block" id="ModelExecutionConfig"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelExecutionConfig">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -328,7 +330,34 @@
 
 <div class="viewcode-block" id="ModelExecutionConfig.from_training_config"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelExecutionConfig.from_training_config">[docs]</a>    <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_training_config</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"ModelExecutionConfig"</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">values</span><span class="o">=</span><span class="n">model_execution_config</span><span class="p">(</span><span class="n">config</span><span class="p">))</span></div></div>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.artifacts</span><span class="w"> </span><span class="kn">import</span> <span class="n">ProjectFiles</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.settings</span><span class="w"> </span><span class="kn">import</span> <span class="n">portable_settings</span>
+
+        <span class="n">values</span> <span class="o">=</span> <span class="n">model_execution_config</span><span class="p">(</span><span class="n">config</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">):</span>
+            <span class="n">values</span> <span class="o">=</span> <span class="n">portable_settings</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">ProjectFiles</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">values</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="ModelExecutionConfig.contract"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelExecutionConfig.contract">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">contract</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Preserve execution order and typed labels in structural comparisons."""</span>
+
+        <span class="n">interfaces</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">values</span><span class="p">[</span><span class="s2">"interfaces"</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="n">values</span> <span class="o">=</span> <span class="n">interface_architecture_contract</span><span class="p">(</span><span class="n">interface</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">policy</span> <span class="o">:=</span> <span class="n">interface</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"policy"</span><span class="p">):</span>
+                <span class="n">values</span><span class="p">[</span><span class="s2">"policy"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+                    <span class="o">**</span><span class="n">policy</span><span class="p">,</span>
+                    <span class="s2">"actions"</span><span class="p">:</span> <span class="nb">list</span><span class="p">(</span><span class="n">policy</span><span class="p">[</span><span class="s2">"actions"</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">()),</span>
+                <span class="p">}</span>
+            <span class="c1"># JSON object keys would conflate an integer label with its string spelling.</span>
+            <span class="n">values</span><span class="p">[</span><span class="s2">"id_maps"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="n">column</span><span class="p">:</span> <span class="nb">sorted</span><span class="p">(</span>
+                    <span class="n">labels</span><span class="o">.</span><span class="n">items</span><span class="p">(),</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">item</span><span class="p">:</span> <span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">item</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="vm">__name__</span><span class="p">,</span> <span class="n">item</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">labels</span> <span class="ow">in</span> <span class="n">interface</span><span class="p">[</span><span class="s2">"id_maps"</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="p">}</span>
+            <span class="n">interfaces</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">name</span><span class="p">,</span> <span class="n">values</span><span class="p">))</span>
+        <span class="k">return</span> <span class="p">{</span><span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="s2">"interfaces"</span><span class="p">:</span> <span class="n">interfaces</span><span class="p">}</span></div></div>
 
 
 <div class="viewcode-block" id="ModelArtifactMetadata"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelArtifactMetadata">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -345,21 +374,16 @@
     <span class="n">metadata</span><span class="p">:</span> <span class="n">ModelArtifactMetadata</span>
 
 <div class="viewcode-block" id="ModelArtifact.validate"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelArtifact.validate">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">validate</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">format_version</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">MODEL_ARTIFACT_FORMAT_VERSION</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Unsupported model artifact format </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">format_version</span><span class="si">}</span><span class="s2">; "</span>
-                <span class="sa">f</span><span class="s2">"expected </span><span class="si">{</span><span class="n">MODEL_ARTIFACT_FORMAT_VERSION</span><span class="si">}</span><span class="s2">."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">format_version</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">i</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"depth_layouts"</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"interfaces"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Depth execution requires model artifact format version 2"</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"interfaces"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="k">if</span> <span class="n">interface</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"depth_layouts"</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"execution_schema"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">interface</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Depth model interface </span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> requires an execution schema"</span>
-                <span class="p">)</span>
+        <span class="n">require_contract_version</span><span class="p">(</span>
+            <span class="s2">"portable model artifact"</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">format_version</span><span class="p">,</span>
+            <span class="n">ContractVersions</span><span class="o">.</span><span class="n">MODEL_ARTIFACT</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">interfaces</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"interfaces"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">interfaces</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">interfaces</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Portable model requires at least one interface"</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">interfaces</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+            <span class="n">validate_interface_versions</span><span class="p">(</span><span class="n">interface</span><span class="p">)</span>
         <span class="n">validate_model_state_contract</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model_state_dict</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="ModelArtifact.state_dict"><a class="viewcode-back" href="../../../api.html#sequifier.api.ModelArtifact.state_dict">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
@@ -376,11 +400,19 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">from_state_dict</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">payload</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="s2">"ModelArtifact"</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"artifact_type"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"sequifier_model"</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Artifact is not a portable Sequifier model."</span><span class="p">)</span>
+        <span class="n">require_contract_version</span><span class="p">(</span>
+            <span class="s2">"portable model artifact"</span><span class="p">,</span>
+            <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"format_version"</span><span class="p">),</span>
+            <span class="n">ContractVersions</span><span class="o">.</span><span class="n">MODEL_ARTIFACT</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="n">artifact</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">(</span>
-            <span class="n">format_version</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"format_version"</span><span class="p">]),</span>
+            <span class="n">format_version</span><span class="o">=</span><span class="n">payload</span><span class="p">[</span><span class="s2">"format_version"</span><span class="p">],</span>
             <span class="n">model_config</span><span class="o">=</span><span class="n">ModelExecutionConfig</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"model_config"</span><span class="p">])),</span>
-            <span class="n">model_state_dict</span><span class="o">=</span><span class="n">canonicalize_state_dict</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"model_state_dict"</span><span class="p">]),</span>
-            <span class="n">metadata</span><span class="o">=</span><span class="n">ModelArtifactMetadata</span><span class="p">(</span><span class="o">**</span><span class="nb">dict</span><span class="p">(</span><span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"metadata"</span><span class="p">,</span> <span class="p">{}))),</span>
+            <span class="n">model_state_dict</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"model_state_dict"</span><span class="p">]),</span>
+            <span class="n">metadata</span><span class="o">=</span><span class="n">ModelArtifactMetadata</span><span class="p">(</span>
+                <span class="n">trace_sites</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"metadata"</span><span class="p">][</span><span class="s2">"trace_sites"</span><span class="p">]),</span>
+                <span class="n">provenance</span><span class="o">=</span><span class="n">payload</span><span class="p">[</span><span class="s2">"metadata"</span><span class="p">][</span><span class="s2">"provenance"</span><span class="p">],</span>
+            <span class="p">),</span>
         <span class="p">)</span>
         <span class="n">artifact</span><span class="o">.</span><span class="n">validate</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">artifact</span></div></div>
@@ -402,12 +434,26 @@
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">interface_name</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">site</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span>
             <span class="k">for</span> <span class="n">site</span> <span class="ow">in</span> <span class="n">network</span><span class="o">.</span><span class="n">trace_catalog_for</span><span class="p">(</span><span class="n">interface_name</span><span class="p">)</span>
         <span class="p">)</span>
+    <span class="n">resolved_provenance</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">provenance</span> <span class="ow">or</span> <span class="p">{})</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.train_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">ResolvedSequifierConfig</span>
+
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">ResolvedSequifierConfig</span><span class="p">)</span> <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">training_plan</span><span class="p">:</span>
+        <span class="n">resolved_provenance</span><span class="p">[</span><span class="s2">"training_plan"</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">phase</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span> <span class="k">for</span> <span class="n">phase</span> <span class="ow">in</span> <span class="n">config</span><span class="o">.</span><span class="n">training_plan</span>
+        <span class="p">]</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.artifacts</span><span class="w"> </span><span class="kn">import</span> <span class="n">ProjectFiles</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.settings</span><span class="w"> </span><span class="kn">import</span> <span class="n">portable_settings</span>
+
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">):</span>
+        <span class="n">resolved_provenance</span> <span class="o">=</span> <span class="n">portable_settings</span><span class="p">(</span>
+            <span class="n">resolved_provenance</span><span class="p">,</span> <span class="n">ProjectFiles</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+        <span class="p">)</span>
     <span class="n">artifact</span> <span class="o">=</span> <span class="n">ModelArtifact</span><span class="p">(</span>
-        <span class="n">format_version</span><span class="o">=</span><span class="n">MODEL_ARTIFACT_FORMAT_VERSION</span><span class="p">,</span>
+        <span class="n">format_version</span><span class="o">=</span><span class="n">ContractVersions</span><span class="o">.</span><span class="n">MODEL_ARTIFACT</span><span class="p">,</span>
         <span class="n">model_config</span><span class="o">=</span><span class="n">ModelExecutionConfig</span><span class="o">.</span><span class="n">from_training_config</span><span class="p">(</span><span class="n">config</span><span class="p">),</span>
         <span class="n">model_state_dict</span><span class="o">=</span><span class="n">state</span><span class="p">,</span>
         <span class="n">metadata</span><span class="o">=</span><span class="n">ModelArtifactMetadata</span><span class="p">(</span>
-            <span class="n">trace_sites</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">trace_sites</span><span class="p">),</span> <span class="n">provenance</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">provenance</span> <span class="ow">or</span> <span class="p">{})</span>
+            <span class="n">trace_sites</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">trace_sites</span><span class="p">),</span> <span class="n">provenance</span><span class="o">=</span><span class="n">resolved_provenance</span>
         <span class="p">),</span>
     <span class="p">)</span>
     <span class="n">artifact</span><span class="o">.</span><span class="n">validate</span><span class="p">()</span>
@@ -415,15 +461,8 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">save_model_artifact</span><span class="p">(</span><span class="n">artifact</span><span class="p">:</span> <span class="n">ModelArtifact</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Path</span><span class="p">:</span>
-    <span class="n">destination</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">expanduser</span><span class="p">()</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
-    <span class="n">destination</span><span class="o">.</span><span class="n">parent</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-    <span class="n">temporary</span> <span class="o">=</span> <span class="n">destination</span><span class="o">.</span><span class="n">with_name</span><span class="p">(</span><span class="sa">f</span><span class="s2">".</span><span class="si">{</span><span class="n">destination</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">uuid</span><span class="o">.</span><span class="n">uuid4</span><span class="p">()</span><span class="o">.</span><span class="n">hex</span><span class="si">}</span><span class="s2">.tmp"</span><span class="p">)</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">artifact</span><span class="o">.</span><span class="n">state_dict</span><span class="p">(),</span> <span class="n">temporary</span><span class="p">)</span>
-        <span class="n">os</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">temporary</span><span class="p">,</span> <span class="n">destination</span><span class="p">)</span>
-    <span class="k">finally</span><span class="p">:</span>
-        <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="ne">OSError</span><span class="p">):</span>
-            <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">temporary</span><span class="p">)</span>
+    <span class="n">destination</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">expanduser</span><span class="p">()</span><span class="o">.</span><span class="n">absolute</span><span class="p">()</span>
+    <span class="n">atomic_save</span><span class="p">(</span><span class="n">destination</span><span class="p">,</span> <span class="n">artifact</span><span class="o">.</span><span class="n">state_dict</span><span class="p">())</span>
     <span class="k">return</span> <span class="n">destination</span>
 
 
@@ -432,35 +471,90 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
     <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Load a portable artifact and return network, resolved config, and schema."""</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Load a portable artifact and return its network and execution contract."""</span>
 
-    <span class="n">payload</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">load</span><span class="p">(</span>
-        <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">expanduser</span><span class="p">()</span><span class="o">.</span><span class="n">resolve</span><span class="p">(),</span>
-        <span class="n">map_location</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">device</span><span class="p">),</span>
-        <span class="n">weights_only</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">artifact</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">read_artifact</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expected_type</span><span class="o">=</span><span class="s2">"sequifier_model"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">restore_model_artifact</span><span class="p">(</span>
+        <span class="n">artifact</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span>
+    <span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">restore_model_artifact</span><span class="p">(</span>
+    <span class="n">artifact</span><span class="p">:</span> <span class="n">ModelArtifact</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
+    <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Reconstruct execution identically for portable models and run checkpoints."""</span>
+    <span class="n">config</span> <span class="o">=</span> <span class="n">restore_model_execution</span><span class="p">(</span>
+        <span class="n">artifact</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span>
     <span class="p">)</span>
-    <span class="n">artifact</span> <span class="o">=</span> <span class="n">ModelArtifact</span><span class="o">.</span><span class="n">from_state_dict</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span>
-    <span class="n">config</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">resolved_config_from_model_config</span><span class="p">(</span>
-        <span class="n">artifact</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="p">,</span>
-        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">built</span> <span class="o">=</span> <span class="n">build_transformer_network</span><span class="p">(</span>
+    <span class="k">return</span> <span class="n">restore_execution_network</span><span class="p">(</span><span class="n">artifact</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">device</span><span class="p">),</span> <span class="n">config</span><span class="p">,</span> <span class="n">artifact</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">restore_execution_network</span><span class="p">(</span>
+    <span class="n">artifact</span><span class="p">:</span> <span class="n">ModelArtifact</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="nb">str</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Populate a model from its validated execution contract and portable weights."""</span>
+    <span class="n">network</span> <span class="o">=</span> <span class="n">build_transformer_network</span><span class="p">(</span>
         <span class="n">config</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">device</span><span class="p">),</span> <span class="n">initialize</span><span class="o">=</span><span class="kc">False</span>
     <span class="p">)</span>
-    <span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">artifact</span><span class="o">.</span><span class="n">model_state_dict</span><span class="p">)</span>
+    <span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">artifact</span><span class="o">.</span><span class="n">model_state_dict</span><span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.factory</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_hash_contracts</span>
 
-    <span class="n">validate_hash_contracts</span><span class="p">(</span><span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">artifact</span></div>
+    <span class="n">validate_hash_contracts</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">network</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">read_artifact</span><span class="p">(</span>
+    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">expected_type</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">ModelArtifact</span><span class="p">,</span> <span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Read and validate an execution artifact, retaining its source kind."""</span>
+    <span class="n">payload</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">load</span><span class="p">(</span>
+        <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">expanduser</span><span class="p">()</span><span class="o">.</span><span class="n">resolve</span><span class="p">(),</span>
+        <span class="n">map_location</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">,</span>
+        <span class="n">weights_only</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">mmap</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">artifact_type</span> <span class="o">=</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"artifact_type"</span><span class="p">)</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">payload</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">artifact_type</span> <span class="o">==</span> <span class="s2">"sequifier_run_checkpoint"</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.checkpoint_envelope</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_checkpoint_envelope</span>
+
+        <span class="n">validate_checkpoint_envelope</span><span class="p">(</span><span class="n">payload</span><span class="p">)</span>
+        <span class="n">payload</span> <span class="o">=</span> <span class="n">payload</span><span class="p">[</span><span class="s2">"model"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">payload</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Checkpoint precedes the first executable model"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">expected_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">artifact_type</span> <span class="o">!=</span> <span class="n">expected_type</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Expected </span><span class="si">{</span><span class="n">expected_type</span><span class="si">}</span><span class="s2"> artifact, received </span><span class="si">{</span><span class="n">artifact_type</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">payload</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">artifact_type</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"Sequifier model artifact must be a mapping with an artifact_type"</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">ModelArtifact</span><span class="o">.</span><span class="n">from_state_dict</span><span class="p">(</span><span class="n">payload</span><span class="p">),</span> <span class="n">artifact_type</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">read_execution_artifact</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModelArtifact</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Read the portable execution payload from either supported artifact kind."""</span>
+    <span class="k">return</span> <span class="n">read_artifact</span><span class="p">(</span><span class="n">path</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+
+
+<div class="viewcode-block" id="load_execution_model"><a class="viewcode-back" href="../../../api.html#sequifier.api.load_execution_model">[docs]</a><span class="k">def</span><span class="w"> </span><span class="nf">load_execution_model</span><span class="p">(</span>
+    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span> <span class="o">|</span> <span class="n">ModelArtifact</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
+    <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Load a network and its model-owned execution contract."""</span>
+    <span class="k">return</span> <span class="n">restore_model_artifact</span><span class="p">(</span>
+        <span class="n">path</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">)</span> <span class="k">else</span> <span class="n">read_execution_artifact</span><span class="p">(</span><span class="n">path</span><span class="p">),</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span>
+    <span class="p">)</span></div>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">model_artifact_from_run_checkpoint</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModelArtifact</span><span class="p">:</span>
-    <span class="n">payload</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">),</span> <span class="n">map_location</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">,</span> <span class="n">weights_only</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">payload</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"artifact_type"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"sequifier_run_checkpoint"</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Artifact is not a Sequifier run checkpoint."</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">ModelArtifact</span><span class="o">.</span><span class="n">from_state_dict</span><span class="p">(</span><span class="n">payload</span><span class="p">[</span><span class="s2">"model"</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">read_artifact</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expected_type</span><span class="o">=</span><span class="s2">"sequifier_run_checkpoint"</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
 
 
 <div class="viewcode-block" id="load_weights_from_run_checkpoint"><a class="viewcode-back" href="../../../api.html#sequifier.api.load_weights_from_run_checkpoint">[docs]</a><span class="k">def</span><span class="w"> </span><span class="nf">load_weights_from_run_checkpoint</span><span class="p">(</span>
@@ -468,21 +562,12 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
     <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
-    <span class="n">artifact</span> <span class="o">=</span> <span class="n">model_artifact_from_run_checkpoint</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-    <span class="n">config</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">resolved_config_from_model_config</span><span class="p">(</span>
-        <span class="n">artifact</span><span class="o">.</span><span class="n">model_config</span><span class="o">.</span><span class="n">values</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">ModelExecution</span><span class="p">,</span> <span class="n">ModelArtifact</span><span class="p">]:</span>
+    <span class="k">return</span> <span class="n">restore_model_artifact</span><span class="p">(</span>
+        <span class="n">model_artifact_from_run_checkpoint</span><span class="p">(</span><span class="n">path</span><span class="p">),</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="n">interface_name</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">built</span> <span class="o">=</span> <span class="n">build_transformer_network</span><span class="p">(</span>
-        <span class="n">config</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="n">device</span><span class="p">),</span> <span class="n">initialize</span><span class="o">=</span><span class="kc">False</span>
-    <span class="p">)</span>
-    <span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">artifact</span><span class="o">.</span><span class="n">model_state_dict</span><span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.factory</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_hash_contracts</span>
-
-    <span class="n">validate_hash_contracts</span><span class="p">(</span><span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">built</span><span class="o">.</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">artifact</span></div>
+    <span class="p">)</span></div>
 </pre></div>
         </article>
       </div>
@@ -515,7 +600,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -7,7 +7,7 @@
         <link rel="canonical" href="https://www.sequifier.com/guides/infer.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>Infer Command Guide - sequifier v3.1.2.0 documentation</title>
+        <title>Infer Command Guide - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -162,7 +162,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -183,7 +183,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -193,13 +193,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
 <li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -207,15 +216,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -303,41 +304,126 @@
         <article role="main" id="furo-main-content">
           <section id="infer-command-guide">
 <h1>Infer Command Guide<a class="headerlink" href="#infer-command-guide" title="Permalink to this heading">¶</a></h1>
+<section id="start-with-a-trained-model">
+<h2>Start with a trained model<a class="headerlink" href="#start-with-a-trained-model" title="Permalink to this heading">¶</a></h2>
+<p>After the CPU example in <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">workflows</span></code>, save this request as
+<code class="docutils literal notranslate"><span class="pre">configs/infer.yaml</span></code>. Run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">infer</span></code> to preview it and
+<code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">infer</span></code> to write <code class="docutils literal notranslate"><span class="pre">outputs/predictions/forecast/part-000.csv</span></code>.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">task</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">forecast</span>
+<span class="nt">artifact</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">paths</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">models/forecast.pt</span><span class="p p-Indicator">]}</span>
+<span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="nv">test</span><span class="p p-Indicator">}</span>
+</pre></div>
+</div>
+<p>Each request requires <code class="docutils literal notranslate"><span class="pre">task</span></code>, exactly one path in <code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code>, and an
+<code class="docutils literal notranslate"><span class="pre">input</span></code> mapping. Choose a recorded split, a training route, or a direct path.
+For a fresh CSV, replace the split with <code class="docutils literal notranslate"><span class="pre">input:</span> <span class="pre">{layout:</span> <span class="pre">raw,</span> <span class="pre">path:</span> <span class="pre">data/new.csv}</span></code>.
+A raw forward forecast predicts beyond the newest row by default.
+To extract activations from the same PT model and test split, run
+<code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">infer</span> <span class="pre">--task</span> <span class="pre">embedding</span></code> with the original config. For decisions from
+a policy-bound model use <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> and see the policy section below.</p>
+<p>For CPU numeric inference with externally calculated next-step inputs, see
+<a class="reference internal" href="rollout.html"><span class="std std-doc">local forecast rollouts</span></a>. An explicit <code class="docutils literal notranslate"><span class="pre">rollout</span></code> configuration
+selects a single seed window and saves a versioned trajectory through the
+existing inference command.</p>
 <p>Models with <code class="docutils literal notranslate"><span class="pre">static_conditioning</span></code> read the processed static feature table
 named in the preprocessing metadata. Each inference window receives the
 configured static values for its <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code>.
 Autoregressive generation retains these values while temporal inputs slide
 forward.</p>
+<p>Models with image ingestion need <code class="docutils literal notranslate"><span class="pre">input.image_paths</span></code> for the original image or video
+folders selected by the model. Use a mapping from each temporal view name to its folder, even for one view. When the model has a preconditioning
+image encoder, also set <code class="docutils literal notranslate"><span class="pre">input.preconditioning_image_paths</span></code> to a view-to-folder mapping, including a <code class="docutils literal notranslate"><span class="pre">default</span></code> key for an unnamed view. Preprocessing metadata records view
+contracts and signatures, but omits folder paths. The folders must remain
+available and unchanged after preprocessing. The inference loader applies the
+same frame-to-<code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> or time-column alignment and image transform used
+during training. Each fresh image or video view must retain its fitted timing
+mode (untimed, relative or absolute). Timed sources also require the item-time
+index written by preprocessing.
+PT and ONNX model execution accept image tensors and frame-valid masks; media
+decoding stays outside the exported model.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">image_paths</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">front</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/front_images</span>
+<span class="w">    </span><span class="nt">side</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/side_videos</span>
+<span class="w">  </span><span class="nt">preconditioning_image_paths</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">front</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/sequence_front_images</span>
+<span class="w">    </span><span class="nt">side</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/sequence_side_images</span>
+</pre></div>
+</div>
 <p><code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">infer</span></code> produces predictions, probabilities, or embeddings from a
 PyTorch (<code class="docutils literal notranslate"><span class="pre">.pt</span></code>) or ONNX (<code class="docutils literal notranslate"><span class="pre">.onnx</span></code>) model.</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier infer --config-path configs/infer.yaml</span>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier infer configs/infer.yaml</span>
 </pre></div>
 </div>
-<section id="start-here-onnx">
-<h2>Start here: ONNX<a class="headerlink" href="#start-here-onnx" title="Permalink to this heading">¶</a></h2>
+</section>
+<section id="parallel-offline-inference">
+<h2>Parallel offline inference<a class="headerlink" href="#parallel-offline-inference" title="Permalink to this heading">¶</a></h2>
+<p>Set <code class="docutils literal notranslate"><span class="pre">run.execution.parallel.devices</span></code> to allocate one worker process per device slot.
+For example, the following configuration uses two GPUs. Repeating <code class="docutils literal notranslate"><span class="pre">cpu</span></code> allocates
+multiple CPU processes.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">parallel</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">devices</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">cuda</span><span class="p p-Indicator">:</span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">cuda</span><span class="p p-Indicator">:</span><span class="nv">1</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">batch_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">32</span>
+</pre></div>
+</div>
+<p>Each slot loads the same model. PT inference runs eagerly for every task. Forecast and embedding workers score consecutive
+input batches round-robin. The parent writes results in source order. Keep the
+model path, device list, batch size and seed fixed to replay sampling or dropout.
+Forecast and embedding workers derive their seeds from the run seed, model path
+and slot index. Each process seeds PyTorch and ONNX Runtime before model execution.</p>
+<p>For offline policy inference, each device slot loads the selected actor. The
+coordinator builds complete decision histories and distributes consecutive batches
+round-robin. Predictions and categorical probabilities retain their input order
+and output part boundaries. Policy sampling derives a stream from the run seed
+and batch index, so changing worker count preserves the draws for a fixed batch
+size and device type. A rollout from a single seed executes sequentially.</p>
+</section>
+<section id="using-onnx">
+<h2>Using ONNX<a class="headerlink" href="#using-onnx" title="Permalink to this heading">¶</a></h2>
 <blockquote>
-<div><p><strong>GPU ONNX inference requires <code class="docutils literal notranslate"><span class="pre">onnxruntime-gpu</span></code>.</strong> If you set <code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">cuda</span></code>,
+<div><p><strong>GPU ONNX inference requires <code class="docutils literal notranslate"><span class="pre">onnxruntime-gpu</span></code>.</strong> If you set <code class="docutils literal notranslate"><span class="pre">run.execution.device:</span> <span class="pre">cuda</span></code>,
 install a build compatible with your CUDA and cuDNN versions. The CPU-only
 <code class="docutils literal notranslate"><span class="pre">onnxruntime</span></code> package does not provide <code class="docutils literal notranslate"><span class="pre">CUDAExecutionProvider</span></code>; setting
-<code class="docutils literal notranslate"><span class="pre">device:</span> <span class="pre">cuda</span></code> alone does not enable GPU inference. See the
+<code class="docutils literal notranslate"><span class="pre">run.execution.device:</span> <span class="pre">cuda</span></code> alone does not enable GPU inference. See the
 <a class="reference external" href="https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html">ONNX Runtime CUDA compatibility guide</a>.</p>
 </div></blockquote>
-<p>ONNX is the default training export and the deployment-oriented inference path.
-Exports embed their execution contract. Select a training route when providing
-model configuration through a training config:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
-<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/event-model-best-5.onnx</span>
-<span class="nt">training_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">configs/train.yaml</span>
-<span class="nt">dataset</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">events</span>
-<span class="nt">data_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/events-test.parquet</span>
-<span class="nt">model_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">generative</span>
-<span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+<p>Training exports a PT model for inference. If ONNX is enabled, each graph uses
+the same model stem followed by the purpose and interface. For example, when
+<code class="docutils literal notranslate"><span class="pre">event-model.pt</span></code> holds the best weights and the last update was different,
+<code class="docutils literal notranslate"><span class="pre">event-model-last.pt</span></code> has a matching graph at
+<code class="docutils literal notranslate"><span class="pre">event-model.exports/event-model-last-prediction-main.onnx</span></code>. When the best
+and last updates coincide, only the unqualified model and its graphs exist.</p>
+<p>Both formats embed the execution contract and fitted preprocessing metadata.
+For direct ONNX Runtime calls, follow the input types in the graph’s
+<code class="docutils literal notranslate"><span class="pre">sequifier.execution_schema</span></code> metadata. Temporal and static real features
+fitted as Float64 use Float64 inputs. Other real features use Float32 inputs,
+and categorical features use Int64 IDs.</p>
+<p>Select an existing dataset view with an optional training route.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">task</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">forecast</span>
+<span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+<span class="nt">artifact</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">paths</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/event-model.exports/event-model-prediction-main.onnx</span>
+<span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">training_route</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">configs/train.yaml</span>
+<span class="w">    </span><span class="nt">dataset</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">events</span>
+<span class="w">    </span><span class="nt">view</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">test</span>
 </pre></div>
 </div>
-<p>The route supplies columns, types, objective, window sizes, and preprocessing
-metadata. Add <code class="docutils literal notranslate"><span class="pre">part</span></code> when the dataset has several parts. Current ONNX exports
-also embed this contract and metadata, so the route is optional. Older exports
-need a training route or the full contract and metadata supplied explicitly.</p>
+<p>The training route selects the input data. You can omit <code class="docutils literal notranslate"><span class="pre">dataset</span></code> when the
+training config has a single dataset and <code class="docutils literal notranslate"><span class="pre">view</span></code> when that dataset has a
+single view. Setting <code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code> checks the selected route’s
+interface and leaves the data selection unchanged. To use an input file
+directly, set <code class="docutils literal notranslate"><span class="pre">input.path</span></code> and omit the route.</p>
+<p>All table routes accept <code class="docutils literal notranslate"><span class="pre">output.path</span></code> for one selected model. Its filename stem names the result directory and each prediction or embedding part. For example, <code class="docutils literal notranslate"><span class="pre">reports/scores.csv</span></code> publishes <code class="docutils literal notranslate"><span class="pre">reports/scores/scores-part-000.csv</span></code>.
+Prediction identity and probability-file layouts are described in
+<a class="reference internal" href="artifacts.html#inference-and-collection-outputs"><span class="std std-ref">Training artifacts</span></a>.</p>
 </section>
 <section id="onnx-or-pt">
 <h2>ONNX or PT?<a class="headerlink" href="#onnx-or-pt" title="Permalink to this heading">¶</a></h2>
@@ -345,8 +431,8 @@ need a training route or the full contract and metadata supplied explicitly.</p>
 <table class="docutils align-default">
 <thead>
 <tr class="row-odd"><th class="head"><p></p></th>
-<th class="head"><p>ONNX (default)</p></th>
-<th class="head"><p>PT</p></th>
+<th class="head"><p>ONNX</p></th>
+<th class="head"><p>PT (default)</p></th>
 </tr>
 </thead>
 <tbody>
@@ -359,8 +445,8 @@ need a training route or the full contract and metadata supplied explicitly.</p>
 <td><p>PyTorch on CPU, CUDA, or MPS.</p></td>
 </tr>
 <tr class="row-even"><td><p>Configuration</p></td>
-<td><p>Current exports embed their contract and metadata; older exports need a training route or explicit values.</p></td>
-<td><p>Embeds its contract and metadata.</p></td>
+<td><p>Embeds the contract and fitted metadata for the exported interface.</p></td>
+<td><p>Embeds the contract and fitted metadata for each interface.</p></td>
 </tr>
 <tr class="row-odd"><td><p>Behavior</p></td>
 <td><p>Runs the exported graph; dropout requires a dropout-preserving export.</p></td>
@@ -370,17 +456,23 @@ need a training route or the full contract and metadata supplied explicitly.</p>
 </table>
 </div>
 <p>Benchmark the target workload rather than assuming either runtime is faster.
-Choose PT when portability matters less than a compact, self-contained config:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
-<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/event-model-best-5.pt</span>
-<span class="nt">data_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/events-test.parquet</span>
-<span class="nt">model_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">generative</span>
-<span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+A forecast from a PT artifact can use the following configuration.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">task</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">forecast</span>
+<span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+<span class="nt">artifact</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">paths</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/event-model.pt</span>
+<span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/events-test.parquet</span>
 </pre></div>
 </div>
-<p>For multi-interface PT, add <code class="docutils literal notranslate"><span class="pre">model_interface</span></code>. <code class="docutils literal notranslate"><span class="pre">model_type</span></code> stays explicit for
-both formats because inference may generate outputs or extract embeddings.
-<code class="docutils literal notranslate"><span class="pre">project_root</span></code> is required (normally <code class="docutils literal notranslate"><span class="pre">.</span></code>), and <code class="docutils literal notranslate"><span class="pre">inference_batch_size</span></code> defaults
+<p>For multi-interface PT, set <code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code> unless the selected training
+route already identifies the interface. Inference rejects ambiguous requests.
+Each ONNX graph supports one task. A PT bundle can support several tasks.
+<code class="docutils literal notranslate"><span class="pre">run.project_root</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">.</span></code>, and <code class="docutils literal notranslate"><span class="pre">run.execution.batch_size</span></code> defaults
 to <code class="docutils literal notranslate"><span class="pre">1</span></code>.</p>
 </section>
 <section id="effective-configuration-and-validation">
@@ -388,17 +480,15 @@ to <code class="docutils literal notranslate"><span class="pre">1</span></code>.
 <p>Sequifier resolves inference configuration in this order:</p>
 <ol class="arabic simple">
 <li><p>Compose <code class="docutils literal notranslate"><span class="pre">additional_config_paths</span></code>, then apply CLI overrides.</p></li>
-<li><p>Fill omitted model-contract fields from a selected training route and/or a
-self-describing PT artifact.</p></li>
-<li><p>Load metadata from an explicit metadata path, selected dataset part, or PT
-artifact, in that order.</p></li>
-<li><p>Apply defaults and validate the complete configuration.</p></li>
+<li><p>Load the selected interface and its fitted preprocessing metadata from the selected model.</p></li>
+<li><p>Resolve the input path or dataset view and validate its recorded metadata when available.</p></li>
+<li><p>Check authored assertions against the selected model.</p></li>
 </ol>
 <p>Explicit values are assertions, not silent overrides. If an authored column,
 type, objective, context, prediction length, interface, or metadata value
 disagrees with its training config or portable artifact, inference stops and names the
-conflicting field and source. Multiple model paths must share one contract.</p>
-<p>Relative model, data, and metadata paths resolve under <code class="docutils literal notranslate"><span class="pre">project_root</span></code>.
+conflicting field and source.</p>
+<p>Relative model and data paths resolve under <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>.
 <code class="docutils literal notranslate"><span class="pre">additional_config_paths</span></code> also resolve there; fragments cannot include further
 fragments or define the same field twice.</p>
 </section>
@@ -415,55 +505,67 @@ fragments or define the same field twice.</p>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">model_path</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code></p></td>
 <td><p>Required</p></td>
-<td><p>Model path, or a list of compatible model paths.</p></td>
+<td><p>A list containing exactly one model path.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">model_type</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">task</span></code></p></td>
 <td><p>Required</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">generative</span></code> or <code class="docutils literal notranslate"><span class="pre">embedding</span></code>.</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">forecast</span></code>, <code class="docutils literal notranslate"><span class="pre">policy</span></code>, or <code class="docutils literal notranslate"><span class="pre">embedding</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">device</span></code></p></td>
-<td><p>Required</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.execution.device</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">cpu</span></code></p></td>
 <td><p>ONNX: <code class="docutils literal notranslate"><span class="pre">cpu</span></code> or <code class="docutils literal notranslate"><span class="pre">cuda</span></code>; PT also supports <code class="docutils literal notranslate"><span class="pre">mps</span></code>. ONNX CUDA requires an installed runtime exposing <code class="docutils literal notranslate"><span class="pre">CUDAExecutionProvider</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">project_root</span></code></p></td>
-<td><p>Required</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run.project_root</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">.</span></code></p></td>
 <td><p>Base for project paths; normally <code class="docutils literal notranslate"><span class="pre">.</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">data_path</span></code></p></td>
-<td><p>Metadata test/last split</p></td>
-<td><p>Input file or folder. Usually required with artifact-only inference because artifacts do not store split paths.</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.inference_name</span></code></p></td>
+<td><p>null</p></td>
+<td><p>Optional suffix for generated inference output directories.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">preprocessing_data_path</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Derives the generated metadata path.</p></td>
+<td><p>Path to an input file, folder, or indexed manifest. Required for raw input.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">metadata_config_path</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">input.split</span></code></p></td>
+<td><p>Implicit when unique</p></td>
+<td><p>Select a named split recorded in the model. Omit the path and training route.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.layout</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">raw</span></code> to apply the model’s preprocessing to fresh input, or <code class="docutils literal notranslate"><span class="pre">indexed</span></code> to require an indexed manifest.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">input.image_paths</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Explicit preprocessing metadata.</p></td>
+<td><p>View-to-folder mapping for every selected temporal view. Required when the model consumes temporal images.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">training_config_path</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.preconditioning_image_paths</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p>View-to-folder mapping for all preconditioning views. Required when the model uses preconditioning images.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">input.training_route.config_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>Training config used to resolve a route.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">dataset</span></code> / <code class="docutils literal notranslate"><span class="pre">part</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.training_route.dataset</span></code> / <code class="docutils literal notranslate"><span class="pre">input.training_route.view</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Select a dataset and optional part from the training config.</p></td>
+<td><p>Select a dataset and named view from the training config.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">model_interface</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code></p></td>
 <td><p>Implicit when unique</p></td>
-<td><p>Select a route from a training config or portable artifact.</p></td>
+<td><p>Select the model interface. It must match any selected training dataset.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">read_format</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">parquet</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">csv</span></code>, <code class="docutils literal notranslate"><span class="pre">parquet</span></code>, or folder-based <code class="docutils literal notranslate"><span class="pre">pt</span></code>.</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.read_format</span></code></p></td>
+<td><p>File suffix for a single raw file, otherwise <code class="docutils literal notranslate"><span class="pre">parquet</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">csv</span></code>, <code class="docutils literal notranslate"><span class="pre">parquet</span></code>, folder-based <code class="docutils literal notranslate"><span class="pre">pt</span></code>, or <code class="docutils literal notranslate"><span class="pre">sequence</span></code> for raw sequence manifests.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">write_format</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">output.write_format</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">csv</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">csv</span></code> or <code class="docutils literal notranslate"><span class="pre">parquet</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">inference_batch_size</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run.execution.batch_size</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Sequences processed per batch.</p></td>
 </tr>
@@ -473,28 +575,45 @@ fragments or define the same field twice.</p>
 </section>
 <section id="model-contract">
 <h3>Model contract<a class="headerlink" href="#model-contract" title="Permalink to this heading">¶</a></h3>
-<p>The following fields are optional when supplied by a PT artifact or training
-route, and otherwise required as applicable: <code class="docutils literal notranslate"><span class="pre">input_columns</span></code>, <code class="docutils literal notranslate"><span class="pre">target_columns</span></code>,
-<code class="docutils literal notranslate"><span class="pre">column_data_types</span></code>, <code class="docutils literal notranslate"><span class="pre">target_column_types</span></code>, <code class="docutils literal notranslate"><span class="pre">training_objective</span></code>,
-<code class="docutils literal notranslate"><span class="pre">context_length</span></code>, <code class="docutils literal notranslate"><span class="pre">target_offset</span></code>, and <code class="docutils literal notranslate"><span class="pre">prediction_length</span></code>.</p>
+<p>Both model formats supply the following fields. You can assert their values with <code class="docutils literal notranslate"><span class="pre">assertions.input_columns</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.target_columns</span></code>,
+<code class="docutils literal notranslate"><span class="pre">assertions.column_data_types</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.target_column_types</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.training_objective</span></code>,
+<code class="docutils literal notranslate"><span class="pre">assertions.context_length</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.target_offset</span></code>, and <code class="docutils literal notranslate"><span class="pre">assertions.prediction_length</span></code>.</p>
 <p>Preprocessing metadata may contain a Date/Datetime split column retained for
-traceability. Inference ignores temporal metadata columns when <code class="docutils literal notranslate"><span class="pre">input_columns</span></code>
+traceability. Inference ignores temporal metadata columns when <code class="docutils literal notranslate"><span class="pre">assertions.input_columns</span></code>
 is omitted and rejects them if they are explicitly selected as model inputs or
 targets. Other numeric columns from the same dataset remain usable normally.</p>
-<p><code class="docutils literal notranslate"><span class="pre">window_stride</span></code> optionally evaluates several model windows inside each
+<p><code class="docutils literal notranslate"><span class="pre">input.window_stride</span></code> optionally evaluates several model windows inside each
 stored preprocessing row. <code class="docutils literal notranslate"><span class="pre">null</span></code> uses the legacy right-aligned view.
-<code class="docutils literal notranslate"><span class="pre">prediction_alignment_steps</span></code> defaults to <code class="docutils literal notranslate"><span class="pre">1</span></code> and must match the value in
-dataset metadata. For aligned splits, it sets the number of consecutive
-prediction groups evaluated per stored window. Aligned inference requires
-<code class="docutils literal notranslate"><span class="pre">window_stride:</span> <span class="pre">null</span></code> and a stored width of at least <code class="docutils literal notranslate"><span class="pre">context_length</span> <span class="pre">+</span> <span class="pre">target_offset</span> <span class="pre">+</span> <span class="pre">(prediction_alignment_steps</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">×</span> <span class="pre">prediction_length</span></code>.
-With <code class="docutils literal notranslate"><span class="pre">model_type:</span> <span class="pre">embedding</span></code>, aligned splits label each embedding by its target
+Only stored windows and indexed splits accept <code class="docutils literal notranslate"><span class="pre">assertions.prediction_alignment_steps</span></code>.
+It verifies the alignment recorded for the dataset. On aligned splits, the
+recorded value determines how many consecutive prediction groups Sequifier
+evaluates per stored window. Aligned inference requires
+<code class="docutils literal notranslate"><span class="pre">input.window_stride:</span> <span class="pre">null</span></code> and a window width of at least <code class="docutils literal notranslate"><span class="pre">context_length</span> <span class="pre">+</span> <span class="pre">target_offset</span> <span class="pre">+</span> <span class="pre">(prediction_alignment_steps</span> <span class="pre">-</span> <span class="pre">1)</span> <span class="pre">×</span> <span class="pre">prediction_length</span></code>.
+Indexed inputs widen their windows to fit the model. Materialized windows
+must already meet this minimum.
+With <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">embedding</span></code>, aligned splits label each embedding by its target
 <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> and omit positions outside the split. For causal models, the
 embedding represents the context used to predict that row. Other splits label
 embeddings by the input activation position.</p>
-<p>Folder inputs must carry <code class="docutils literal notranslate"><span class="pre">metadata.json</span></code> with matching storage and semantic
-metadata, including category maps and normalization statistics. When using
-metadata embedded in a portable artifact alone, inference can accept a wider
-stored folder window if the remaining layout and semantics match.</p>
+<p>Keep merged CSV and Parquet splits beside the <code class="docutils literal notranslate"><span class="pre">metadata.json</span></code> produced by
+preprocessing. Inference matches the file against <code class="docutils literal notranslate"><span class="pre">split_paths</span></code>, checks the
+selected feature meanings against the model, and uses that split’s window
+width, prediction alignment, static table and media indexes. Labels may be
+omitted when they are not model inputs.</p>
+<p>For a standalone file outside the recorded splits, supply any required
+prepared static table through <code class="docutils literal notranslate"><span class="pre">input.static_features_path</span></code>. Recorded splits,
+folders and indexed datasets supply their own static features and reject
+this override. Only <code class="docutils literal notranslate"><span class="pre">input.layout:</span> <span class="pre">raw</span></code> accepts <code class="docutils literal notranslate"><span class="pre">input.static_data_path</span></code>.
+If the model requires time or video indexes, use a recorded split with its
+own metadata.</p>
+<p>Prepared PT and Parquet folders must carry their own <code class="docutils literal notranslate"><span class="pre">metadata.json</span></code>. Like merged
+splits, each folder supplies its own split number, window width and prediction
+alignment. A new dataset can have different splits and widths from the training
+dataset. Its windows must fit the model, and the selected feature meanings,
+tensor payload kind and <code class="docutils literal notranslate"><span class="pre">max_target_offset</span></code> must match.</p>
+<p>Inference reads the shards listed in <code class="docutils literal notranslate"><span class="pre">batch_files</span></code> in order and ignores unlisted
+files. Each shard must match <code class="docutils literal notranslate"><span class="pre">input.read_format</span></code> and contain the declared number
+of stored windows.</p>
 </section>
 <section id="output-and-runtime-options">
 <h3>Output and runtime options<a class="headerlink" href="#output-and-runtime-options" title="Permalink to this heading">¶</a></h3>
@@ -507,109 +626,231 @@ stored folder window if the remaining layout and semantics match.</p>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">output_probabilities</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">output.shard_size</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p>Maximum rows per part for predictions, embeddings and matching probabilities. Each table defaults to one file.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">output.output_probabilities</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Write full distributions for categorical targets. Invalid for embeddings.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">decode_categories</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">output.decode_categories</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
-<td><p>Decode categorical predictions to their original values.</p></td>
+<td><p>Use class labels for categorical predictions and probability headers. Set to <code class="docutils literal notranslate"><span class="pre">false</span></code> to use global category IDs for both. <a class="reference internal" href="preprocess.html#discretizing-numeric-features"><span class="std std-ref">Discretized features</span></a> decode to bin labels such as <code class="docutils literal notranslate"><span class="pre">[bin:1]</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sample_from_distribution_columns</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sample_from_distribution_columns</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Sample these categorical targets instead of using argmax.</p></td>
+<td><p>Sample the listed categorical targets instead of using argmax. Unknown names, input-only columns and real-valued targets raise a configuration error.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">infer_with_dropout</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">infer_with_dropout</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Enable dropout at inference; ONNX also requires dropout-preserving export.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">deterministic</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">run.reproducibility.enforce_determinism</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Request deterministic PyTorch algorithms.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.reproducibility.seed</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1010</span></code></p></td>
 <td><p>Random seed.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">autoregressive</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
-<td><p>Feed predictions back for multi-step generation.</p></td>
-</tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">generation_steps</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Required positive step count when autoregressive is enabled.</p></td>
+<td><p>Positive step count. Setting it enables autoregressive forecasting.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
 <p>For an <code class="docutils literal notranslate"><span class="pre">autoregressive_transformer</span></code> decoder branch, same-position targets are
-generated greedily in configured <code class="docutils literal notranslate"><span class="pre">target_columns</span></code> order. Returned categorical
+generated greedily in configured <code class="docutils literal notranslate"><span class="pre">assertions.target_columns</span></code> order. Returned categorical
 probabilities are conditional on the preceding greedy predictions; they are not
 independent marginals that can be resampled into a coherent joint result.
 Consequently, <code class="docutils literal notranslate"><span class="pre">sample_from_distribution_columns</span></code> must not include a target from
 an autoregressive transformer branch. External sampling remains available for
 ordinary decoder branches.</p>
-<p>Autoregressive inference requires a forward-looking generative model, prediction length
-<code class="docutils literal notranslate"><span class="pre">1</span></code>, and identical input and target columns. For tabular CSV or Parquet input,
-it begins at the first input window for each sequence and generates the same
-number of steps for every sequence. Folder-based PT input is processed using
-its stored windows rather than this first-window reduction.</p>
+<p>For <a class="reference internal" href="train.html#horizontal-feature-groups"><span class="std std-ref">horizontal groups</span></a>, each forecast
+origin generates a complete item independently. A later group receives the
+actual sampled or greedy values of the earlier groups. The probabilities in
+the output are conditional on those choices. BERT reconstructs the groups in
+parallel. Saved backbone embeddings concatenate the group states in order,
+giving <code class="docutils literal notranslate"><span class="pre">G</span> <span class="pre">×</span> <span class="pre">model_dim</span></code> channels per layer. MLP embeddings concatenate one
+activation per group using that branch.</p>
+<p>When calling a horizontal ONNX forecast directly, consult the execution
+schema. A model with categorical feedback takes <code class="docutils literal notranslate"><span class="pre">__group_draws</span></code> of shape
+<code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">prediction_length,</span> <span class="pre">K]</span></code> in feedback-column order. K counts categorical
+fields used before a later prediction. Supply a negative value for greedy
+selection or a uniform draw in <code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">1)</span></code> for sampling. <code class="docutils literal notranslate"><span class="pre">__group_choices</span></code>
+returns the selected global IDs in <code class="docutils literal notranslate"><span class="pre">[prediction_length,</span> <span class="pre">batch,</span> <span class="pre">K]</span></code> order.
+The CLI supplies the draws and writes the usual item-level files.</p>
+<p>Autoregressive inference requires a forward-looking generative model,
+<code class="docutils literal notranslate"><span class="pre">target_offset:</span> <span class="pre">1</span></code> and <code class="docutils literal notranslate"><span class="pre">prediction_length:</span> <span class="pre">1</span></code>. PT and ONNX forecasts use the
+model interface’s <code class="docutils literal notranslate"><span class="pre">generation_inputs</span></code> settings. Each temporal input defaults
+to prediction feedback and requires a matching target. Columns and image
+views can instead hold their last observed value or condition every step on
+the encoded seed history. See <a class="reference internal" href="train.html#autoregressive-generation-during-supervised-training"><span class="std std-ref">autoregressive training</span></a>.</p>
+<p>Forecast files retain log rates for <code class="docutils literal notranslate"><span class="pre">PoissonNLLLoss</span></code>, logits for
+<code class="docutils literal notranslate"><span class="pre">BCEWithLogitsLoss</span></code> and raw scores for <code class="docutils literal notranslate"><span class="pre">SoftMarginLoss</span></code>. When feeding
+predictions back into history or passing them to a numeric rollout adapter,
+Sequifier converts these scores to rates, probabilities and expected signed
+labels, respectively.</p>
+<p>For horizontal ONNX graphs, each scalar <code class="docutils literal notranslate"><span class="pre">hold_last</span></code> input used before a later
+prediction has a boolean mask of shape <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">context_length]</span></code>. Its schema key
+is <code class="docutils literal notranslate"><span class="pre">input_observation_mask:&lt;column&gt;</span></code>. True marks hidden measurements. The CLI
+supplies the masks and uses all false for fully observed inputs.
+Additional targets can be reported. For each depth layout, the forecast appends one frame
+of child values and uses predicted occupancy to mark its valid slots. Static
+conditioning stays fixed. A static readout appears on the final generated row
+of each seed window.</p>
+</section>
+<section id="which-windows-start-autoregressive-forecasts">
+<h3>Which windows start autoregressive forecasts?<a class="headerlink" href="#which-windows-start-autoregressive-forecasts" title="Permalink to this heading">¶</a></h3>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">generation_steps</span></code> selects forecast origins according to the <strong>prepared
+input format</strong>. The choice of PyTorch or ONNX model does not affect this rule.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Prepared input</p></th>
+<th class="head"><p>Stored windows used for each <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>CSV or Parquet</p></td>
+<td><p>Only the smallest <code class="docutils literal notranslate"><span class="pre">subsequenceId</span></code>, regardless of row or curriculum order</p></td>
+</tr>
+<tr class="row-odd"><td><p>PT or indexed split</p></td>
+<td><p>Every eligible stored window</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>By default, each selected stored window contributes its rightmost model window.
+<code class="docutils literal notranslate"><span class="pre">input.window_stride</span></code> can select several model windows within it. Each model
+window starts an independent forecast of <code class="docutils literal notranslate"><span class="pre">generation_steps</span></code> steps.</p>
+<p>For example, suppose a sequence has three eligible stored windows, each
+contributing one model window. With <code class="docutils literal notranslate"><span class="pre">generation_steps:</span> <span class="pre">4</span></code>, CSV or Parquet generates
+four predictions from the earliest window. PT or an indexed split generates
+twelve predictions from three origins. When comparing forecasts across formats,
+match the sequence and forecast origin first. Overlapping forecasts can predict
+the same item from different histories.</p>
 </section>
 </section>
 <section id="cli-overrides">
 <h2>CLI overrides<a class="headerlink" href="#cli-overrides" title="Permalink to this heading">¶</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">--data-path</span></code>, <code class="docutils literal notranslate"><span class="pre">--input-columns</span></code>, <code class="docutils literal notranslate"><span class="pre">--metadata-config-path</span></code>, <code class="docutils literal notranslate"><span class="pre">--model-path</span></code>,
-<code class="docutils literal notranslate"><span class="pre">--seed</span></code>, <code class="docutils literal notranslate"><span class="pre">--dataset</span></code>, <code class="docutils literal notranslate"><span class="pre">--part</span></code>, and <code class="docutils literal notranslate"><span class="pre">--model-interface</span></code> override YAML values.
-<code class="docutils literal notranslate"><span class="pre">--randomize</span></code> takes precedence over <code class="docutils literal notranslate"><span class="pre">--seed</span></code>. <code class="docutils literal notranslate"><span class="pre">--skip-metadata</span></code> skips external
-metadata loading; inline metadata, a selected training route, or a self-describing
-PT artifact must then provide the required metadata.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Flag</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--model-paths</span> <span class="pre">PATH</span></code>, <code class="docutils literal notranslate"><span class="pre">--model-interface</span> <span class="pre">NAME</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code> (one path) and <code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--task</span></code></p></td>
+<td><p>Choose <code class="docutils literal notranslate"><span class="pre">forecast</span></code>, <code class="docutils literal notranslate"><span class="pre">embedding</span></code> or <code class="docutils literal notranslate"><span class="pre">policy</span></code>. Remove any YAML options incompatible with the new task.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--data-path</span></code>, <code class="docutils literal notranslate"><span class="pre">--input-layout</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">input.path</span></code> and <code class="docutils literal notranslate"><span class="pre">input.layout</span></code>. A path override clears <code class="docutils literal notranslate"><span class="pre">input.split</span></code>. Use <code class="docutils literal notranslate"><span class="pre">raw</span></code> for fresh observations.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--input-columns</span></code></p></td>
+<td><p>Assert the input column list in order. Use <code class="docutils literal notranslate"><span class="pre">None</span></code> to clear the assertion.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--dataset</span></code>, <code class="docutils literal notranslate"><span class="pre">--view</span></code></p></td>
+<td><p>Select a dataset and view within <code class="docutils literal notranslate"><span class="pre">input.training_route</span></code>. Supply its <code class="docutils literal notranslate"><span class="pre">config_path</span></code> in YAML.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--run</span></code></p></td>
+<td><p>Merge a YAML mapping into <code class="docutils literal notranslate"><span class="pre">run</span></code>, for example <code class="docutils literal notranslate"><span class="pre">--run</span> <span class="pre">'{execution:</span> <span class="pre">{batch_size:</span> <span class="pre">32}}'</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--action-selection</span></code></p></td>
+<td><p>Choose <code class="docutils literal notranslate"><span class="pre">deterministic</span></code> or <code class="docutils literal notranslate"><span class="pre">stochastic</span></code> for a policy.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--output-path</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">output.path</span></code> for tables or <code class="docutils literal notranslate"><span class="pre">rollout.output.manifest_path</span></code> for a rollout.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--seed</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">run.reproducibility.seed</span></code> to an integer or <code class="docutils literal notranslate"><span class="pre">random</span></code>. The resolved configuration records the integer.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--enforce-determinism</span></code></p></td>
+<td><p>Set <code class="docutils literal notranslate"><span class="pre">run.reproducibility.enforce_determinism</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> or <code class="docutils literal notranslate"><span class="pre">false</span></code>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
 </section>
 <section id="outputs">
 <h2>Outputs<a class="headerlink" href="#outputs" title="Permalink to this heading">¶</a></h2>
 <ul class="simple">
 <li><p>Generative predictions: <code class="docutils literal notranslate"><span class="pre">outputs/predictions/&lt;model&gt;/part-NNN.&lt;format&gt;</span></code>.</p></li>
 <li><p>Categorical probabilities, when enabled:
-<code class="docutils literal notranslate"><span class="pre">outputs/probabilities/&lt;model&gt;/&lt;target-column&gt;/part-NNN.&lt;format&gt;</span></code>.</p></li>
+<code class="docutils literal notranslate"><span class="pre">outputs/predictions/&lt;model&gt;/probabilities/&lt;target-column&gt;/part-NNN.&lt;format&gt;</span></code>.</p></li>
 <li><p>Embeddings: <code class="docutils literal notranslate"><span class="pre">outputs/embeddings/&lt;model&gt;/part-NNN.&lt;format&gt;</span></code>.</p></li>
 </ul>
-<p><code class="docutils literal notranslate"><span class="pre">&lt;model&gt;</span></code> is the model artifact filename without its extension. Prediction and
-embedding outputs contain sequence and window identifiers. Probability files
-contain only the class-probability columns for their target. Categorical
-predictions are decoded when <code class="docutils literal notranslate"><span class="pre">decode_categories</span></code> is enabled, and normalized
-real predictions are restored to their original scale. Every input writes one
-or more numbered parts.</p>
+<p><code class="docutils literal notranslate"><span class="pre">&lt;model&gt;</span></code> is the model artifact filename without its extension. Set
+<code class="docutils literal notranslate"><span class="pre">run.inference_name:</span> <span class="pre">holdout</span></code> to append <code class="docutils literal notranslate"><span class="pre">-holdout</span></code> to each selected model’s
+output directory. For example, <code class="docutils literal notranslate"><span class="pre">models/demand.pt</span></code> writes predictions to
+<code class="docutils literal notranslate"><span class="pre">outputs/predictions/demand-holdout/part-000.csv</span></code>. An explicit
+<code class="docutils literal notranslate"><span class="pre">output.path</span></code> takes precedence for the whole result directory. Probability files
+are stored under <code class="docutils literal notranslate"><span class="pre">probabilities/&lt;target&gt;/</span></code> inside it.</p>
+<p>Each inference operation stages and publishes a complete result directory per
+model. If no valid rows remain across all batches, inference fails and leaves
+any previous result in place. Replacing a table result replaces everything in
+its directory. Rollout uses its manifest as the publication point. Use
+<code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">infer</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to preview a new invocation and
+<code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">infer</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to publish a replacement. A failed
+invocation leaves the previous result visible. An explicit retry starts fresh.</p>
+<p>Prediction and embedding outputs include <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>.
+The <a class="reference internal" href="artifacts.html#inference-and-collection-outputs"><span class="std std-ref">window settings</span></a>
+determine when <code class="docutils literal notranslate"><span class="pre">subsequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">windowStartOffset</span></code> are needed. Probability files
+contain one column per class in decoder order. Forecast and policy Parquet
+probability files store these columns as Float64. With <code class="docutils literal notranslate"><span class="pre">output.decode_categories</span></code>
+enabled, forecast IDs missing from a fitted map decode to <code class="docutils literal notranslate"><span class="pre">other</span></code>. The <code class="docutils literal notranslate"><span class="pre">other</span></code>
+column sums the probabilities of all IDs with that label, separately from
+the reserved <code class="docutils literal notranslate"><span class="pre">[other]</span></code> token. Disable decoding to retain individual IDs and
+probabilities. Normalized real predictions are restored to their original
+scale. Every input writes one or more numbered parts.</p>
 </section>
 <section id="portable-depth-models-and-dropout-modes">
 <h2>Portable depth models and dropout modes<a class="headerlink" href="#portable-depth-models-and-dropout-modes" title="Permalink to this heading">¶</a></h2>
 <p>New ONNX artifacts embed the selected interface, vocabulary/normalization
 metadata, layouts, input name mapping, output descriptors, and fixed capacities.
-They can resolve inference without the training YAML. Older flat ONNX files keep
-the existing training-config/explicit-metadata fallback.</p>
+They can resolve inference without the training YAML. Inference requires a Sequifier model contract in the graph.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">depth_transformer</span></code> ingestion branch is part of the saved model contract;
 inference does not configure it again. Inference supplies the matching named
 layout tensors and masks through the preprocessed PT input.</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
-<span class="nt">model_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/item-model-best-5.onnx</span>
-<span class="nt">model_type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">generative</span>
-<span class="nt">read_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span>
-<span class="nt">data_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/raw-items-split2</span>
-<span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cpu</span>
-<span class="nt">infer_with_dropout</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-<span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1010</span>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">infer_with_dropout</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="nt">task</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">forecast</span>
+<span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">project_root</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">.</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cpu</span>
+<span class="w">  </span><span class="nt">reproducibility</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1010</span>
+<span class="nt">artifact</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">paths</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/item-model.exports/item-model-prediction-main.onnx</span>
+<span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/raw-items/raw-items-split2</span>
+<span class="w">  </span><span class="nt">read_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span>
 </pre></div>
 </div>
-<p>Use the corresponding embedding artifact with <code class="docutils literal notranslate"><span class="pre">model_type:</span> <span class="pre">embedding</span></code>, or change
-<code class="docutils literal notranslate"><span class="pre">model_path</span></code> to a portable PT model. <code class="docutils literal notranslate"><span class="pre">read_format:</span> <span class="pre">pt</span></code> describes preprocessed
+<p>Each ONNX graph supports one task. Sequifier checks the requested task against
+the graph before inference. Use the embedding artifact with <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">embedding</span></code>, or change
+<code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code> to a portable PT model. <code class="docutils literal notranslate"><span class="pre">input.read_format:</span> <span class="pre">pt</span></code> describes preprocessed
 input; it is independent of the model artifact extension. Deep inputs retain
 <code class="docutils literal notranslate"><span class="pre">[B,T,D]</span></code> and explicit boolean depth masks through batching. New graphs accept
 symbolic batch size with fixed temporal/depth capacities, including a partial
 last batch. Legacy static graphs repeat features and masks together and trim
 synthetic outputs. Empty input chunks do not invoke ONNX Runtime.</p>
+<p>Depth forecasts produce one column per slot, starting at <code class="docutils literal notranslate"><span class="pre">position_base</span></code>.
+For example, a two-slot target <code class="docutils literal notranslate"><span class="pre">price</span></code> with a zero base produces <code class="docutils literal notranslate"><span class="pre">price[0]</span></code>
+and <code class="docutils literal notranslate"><span class="pre">price[1]</span></code>. Sequifier rejects a scalar target with either of those names
+in the same forecast.</p>
 <p>New ONNX graphs have a fixed dropout mode:</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
-<tr class="row-odd"><th class="head"><p><code class="docutils literal notranslate"><span class="pre">export_with_dropout</span></code></p></th>
+<tr class="row-odd"><th class="head"><p><code class="docutils literal notranslate"><span class="pre">run.export.&lt;artifact&gt;.onnx.with_dropout</span></code></p></th>
 <th class="head"><p><code class="docutils literal notranslate"><span class="pre">infer_with_dropout</span></code></p></th>
 <th class="head"><p>Behavior</p></th>
 </tr>
@@ -648,6 +889,218 @@ incorrect ranks/capacities, forbidden gaps, illegal categories, and non-finite
 values. Legal masked values are sanitized before narrowing and inside the graph.
 The declared provider must be available; CUDA inference requires a CUDA-enabled
 ORT installation. Outputs stay indexed by outer item coordinates.</p>
+</section>
+<section id="policy-model-interfaces">
+<h2>Policy model interfaces<a class="headerlink" href="#policy-model-interfaces" title="Permalink to this heading">¶</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">task</span></code> explicitly selects the operation. <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> requires one
+policy ONNX graph, portable PT model, or executable run checkpoint with a policy-bound interface. <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">forecast</span></code> requests ordinary predictions,
+including from a policy-bound interface with a supported forecast contract.
+<code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">embedding</span></code> extracts representations. Select <code class="docutils literal notranslate"><span class="pre">artifact.interface</span></code> when ambiguous.
+The artifact validates task support; it never chooses the operation implicitly.
+The CLI uses <code class="docutils literal notranslate"><span class="pre">--task</span> <span class="pre">forecast|policy|embedding</span></code>.</p>
+<p>Policy input accepts observation rows, indexed views, and stored preprocessing splits. History alignment, codecs and
+normalization come from the artifact. Common fields cover model/interface/data
+selection, read/write formats, device, seed, <code class="docutils literal notranslate"><span class="pre">enforce_determinism</span></code> and batch size.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Policy field</p></th>
+<th class="head"><p>Default / meaning</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">output.path</span></code></p></td>
+<td><p>null; override the generated prediction destination</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">action_selection</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">deterministic</span></code>; sequential mode/location choices, or <code class="docutils literal notranslate"><span class="pre">stochastic</span></code> sampling</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">desired_return</span></code></p></td>
+<td><p>null; fixed budget for return-conditioned policies</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">input.desired_return_column</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">desired_return</span></code>; per-row budget when no fixed budget is supplied</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">input.action_columns</span></code></p></td>
+<td><p>{}; recorded incoming-action column mappings</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">output.output_probabilities</span></code></p></td>
+<td><p>false. Write a probability file per categorical action. Policies with real actions also include the joint log probability in the prediction table.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">rollout</span></code></p></td>
+<td><p>null; execute in an online policy environment instead of writing prediction rows</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Policy prediction and rollout group rows by <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and order them by
+<code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>, using the same coordinates as preprocessing. Sequence IDs must
+be non-null integers. If your source uses <code class="docutils literal notranslate"><span class="pre">episode</span></code> and <code class="docutils literal notranslate"><span class="pre">step</span></code> for these roles,
+map them to <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> before preprocessing.
+For both supervised and policy indexed datasets, predictions and rollouts
+use available history across temporal split boundaries up to the model’s
+context length. A split owns a prediction by its target row and a rollout seed
+by its observation row. For example, if the split starts at position 80,
+the prediction for 80 uses history ending at 79. A gap between sparse windows
+starts a new history. Use <code class="docutils literal notranslate"><span class="pre">rollout.seed_history:</span> <span class="pre">current</span></code> for a fresh
+one-observation reset.</p>
+<p>When the source or producing policy declares <code class="docutils literal notranslate"><span class="pre">units</span></code>, each recorded mapping
+must match the selected policy’s units. An explicit empty mapping also counts
+as a declaration.</p>
+<p>Optional assertions <code class="docutils literal notranslate"><span class="pre">assertions.input_columns</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.static_columns</span></code>,
+<code class="docutils literal notranslate"><span class="pre">assertions.target_columns</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.column_data_types</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.target_column_types</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.training_objective</span></code>,
+<code class="docutils literal notranslate"><span class="pre">assertions.context_length</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.target_offset</span></code>, <code class="docutils literal notranslate"><span class="pre">assertions.prediction_length</span></code> and <code class="docutils literal notranslate"><span class="pre">assertions.decoder_support_length</span></code> must
+match the selected policy contract. For policy prediction, the action target offset is always 1. Unknown/cross-route options fail even at default values.
+Policy rejects external per-column sampling, dropout, category decoding,
+autoregression and <code class="docutils literal notranslate"><span class="pre">generation_steps</span></code>. Policy accepts <code class="docutils literal notranslate"><span class="pre">input.training_route</span></code> to select an
+indexed dataset view. Generated training and validation partitions share
+the same source files. For these views, provide the selected rows explicitly
+with <code class="docutils literal notranslate"><span class="pre">input.path</span></code> and <code class="docutils literal notranslate"><span class="pre">input.layout:</span> <span class="pre">raw</span></code>.
+Forecast rejects policy-only output/return/action/history options; embeddings also
+reject generative sampling, decoding, probabilities, autoregression and rollout.</p>
+<p>Policy rollout requires an environment and <code class="docutils literal notranslate"><span class="pre">max_steps</span></code>. With <code class="docutils literal notranslate"><span class="pre">input.layout:</span> <span class="pre">raw</span></code>,
+the adapter receives the original observation and static values, including
+labels that the policy hashes and numbers that it discretizes. With indexed
+input, Sequifier decodes these features at stored precision. A reset requires
+concrete current and static inputs. Supply raw data if the index contains only
+a bin, bucket or fallback token for one of them. Earlier masked observations
+can remain in the model context. Policy feedback uses the recorded command
+before feature normalization and rounding.</p>
+<p>Forecast rollout also requires bindings for temporal inputs. It decodes the
+entire valid seed history at stored precision for both raw and indexed input.
+Both routes accept <code class="docutils literal notranslate"><span class="pre">rollout.seed</span></code> with
+<code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>. As an alternative, policies accept a zero-based
+<code class="docutils literal notranslate"><span class="pre">seed_row_index</span></code> and forecasts accept a zero-based <code class="docutils literal notranslate"><span class="pre">seed_window_index</span></code>.
+Policy rollouts store action log probabilities only when <code class="docutils literal notranslate"><span class="pre">rollout.output.include_scores</span></code> is enabled.</p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">rollout.output.manifest_path</span></code> to publish the trajectory dataset. The seed origin
+records the selected coordinates. <a class="reference internal" href="rollout.html"><span class="std std-doc">Rollout guide</span></a></p>
+<p>Execution determinism, action selection and seed are independent. A seeded
+stochastic policy can reproduce its actions under the same supported runtime,
+device and input ordering. Online evaluation uses the same action-selection
+meaning and the training run’s execution-determinism setting.</p>
+</section>
+<section id="indexed-splits-and-fresh-raw-data">
+<h2>Indexed splits and fresh raw data<a class="headerlink" href="#indexed-splits-and-fresh-raw-data" title="Permalink to this heading">¶</a></h2>
+<p>Select a split by appending its name to the dataset manifest path.
+For example, use <code class="docutils literal notranslate"><span class="pre">data/events-indexed/dataset.json#test</span></code> for the split named <code class="docutils literal notranslate"><span class="pre">test</span></code>. The
+manifest resolves its sequence shards and preprocessing metadata. Forecast, embedding,
+policy prediction, and both rollout routes also accept a preprocessing split by name:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validation</span>
+</pre></div>
+</div>
+<p>With a named split, the model supplies the path. After training with
+<code class="docutils literal notranslate"><span class="pre">initialize_from</span></code>, each interface with new prepared data records the new
+dataset’s split paths. If an interface uses several datasets, the first
+supervised dataset in declaration order supplies its paths. With only policy
+data, the first active indexed view supplies them. Interfaces without new
+prepared data retain their original paths.</p>
+<p>If the model records several splits, select one explicitly, including
+<code class="docutils literal notranslate"><span class="pre">input.split:</span> <span class="pre">test</span></code> for the test split. Only a sole recorded split is selected
+automatically.</p>
+<p>Inference checks the indexed view’s recorded transforms against the model. A policy prediction on
+a named split uses each covered target with an available predecessor. A policy
+decision from row 7 emits <code class="docutils literal notranslate"><span class="pre">itemPosition=8</span></code>, matching a one-step forecast.
+Join predictions to recorded actions on <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>.
+A fresh prediction view can request the next action at every observation,
+including the final one. Its target coordinate can extend beyond the input.
+Use <code class="docutils literal notranslate"><span class="pre">input.action_columns</span></code> to map policy actions to distinct physical columns.
+When a training route supplies the data, inference inherits the sequence
+source’s <code class="docutils literal notranslate"><span class="pre">action_columns</span></code>. Explicit entries for those actions must agree.
+Omitted entries keep their recorded aliases, or default to their policy names
+on plain tables. The <a class="reference internal" href="policy-learning.html"><span class="std std-doc">same mapping rules</span></a> apply during
+training and prediction. Feedback at a decision
+uses the incoming action recorded alongside the observation at that position.
+For table predictions using only <code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code>, Sequifier can use
+the recorded flag alone. With neither a flag nor action columns, position zero
+is a reset and all later positions are arrivals. Supply the flag or incoming
+actions for a continuation that starts at position zero.</p>
+<p>An explicit <code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code> flag takes precedence over placeholders in
+the recorded columns. Indexed views with encoded actions must store this flag
+separately. A real action equal to the training mean and a reset slot can
+both encode to zero.</p>
+<p>Return-conditioned predictions interpret <code class="docutils literal notranslate"><span class="pre">input.desired_return_column</span></code> in the
+same units as <code class="docutils literal notranslate"><span class="pre">desired_return</span></code>. Sequifier decodes a normalized input column
+before applying the policy’s return scale. A raw passthrough column preserves
+the budget when an observation is masked.</p>
+<p>To infer directly from fresh data in the original preprocessing input layout,
+select the raw input layout. Sequifier uses the selected model’s category maps, hashing rules, discretization thresholds, normalization statistics, and mask and time-alignment settings.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">input</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/new-events.parquet</span>
+<span class="w">  </span><span class="nt">layout</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">raw</span>
+</pre></div>
+</div>
+<p>Alternatively run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">preprocess</span></code> with <code class="docutils literal notranslate"><span class="pre">operation:</span> <span class="pre">prepare_inference</span></code> and
+the same original metadata, then use the prediction manifest.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/new-events-indexed/dataset.json#predict</span><span class="p p-Indicator">}</span>
+</pre></div>
+</div>
+<p>Both paths apply the same fitted maps, casting rules and statistics. For CSV
+inputs, recorded categorical label types guide parsing so a text label like
+<code class="docutils literal notranslate"><span class="pre">001</span></code> keeps its leading zeros even when every label in the file looks numeric.
+The prepared dataset records how it encoded the columns present in the new data.
+Inference checks those transforms against the selected model, which supplies
+the output vocabulary even when the new data omits the target column.
+You can omit ground-truth labels for both temporal and static predictions.
+If a target is also a model input, supply its observed values. Prepared data
+that includes labels must use the model’s fitted transforms for those labels.</p>
+<p>If training used an observation mask, include the same column in fresh data.
+Sequifier applies it automatically. If training used no mask, you can add one
+with <code class="docutils literal notranslate"><span class="pre">input.mask_column</span></code> for direct inference using <code class="docutils literal notranslate"><span class="pre">input.layout:</span> <span class="pre">raw</span></code> or
+<code class="docutils literal notranslate"><span class="pre">mask_column</span></code> when running <code class="docutils literal notranslate"><span class="pre">prepare_inference</span></code>. The prediction manifest records
+the mask. The <code class="docutils literal notranslate"><span class="pre">auto</span></code> and <code class="docutils literal notranslate"><span class="pre">indexed</span></code> layouts reject an <code class="docutils literal notranslate"><span class="pre">input.mask_column</span></code> override.
+On a hidden row, Sequifier masks the observations and keeps recorded action
+inputs and their presence flag. Plain CSV and Parquet tables inherit these
+roles from the fitted metadata.
+For forecasts and embeddings, a reset uses the same initial feedback value
+and feature transform as the prepared training data.</p>
+<p>One-shot raw inference keeps encoded rows in bounded buffers and spills larger
+tables to temporary shards. Only explicit preparation writes a reusable dataset
+manifest. Ordered rollout shards can supply episodes directly. External media
+alignment and unordered inputs may require temporary indexes or sorted tables.</p>
+<p>Rollout manifests also work with <code class="docutils literal notranslate"><span class="pre">input.layout:</span> <span class="pre">raw</span></code>.
+Use <code class="docutils literal notranslate"><span class="pre">input.read_format:</span> <span class="pre">sequence</span></code> for a manifest without a <code class="docutils literal notranslate"><span class="pre">.json</span></code> suffix.
+Every sequence includes its final observation.</p>
+<p>For policy prediction, the direct and prepared paths use the same categorical
+lookup and numeric normalization. An unseen category in an ordinary vocabulary
+maps to <code class="docutils literal notranslate"><span class="pre">[other]</span></code> (ID 1). For a CSV with a recorded column <code class="docutils literal notranslate"><span class="pre">incoming_action</span></code> for
+the action <code class="docutils literal notranslate"><span class="pre">move</span></code>, set <code class="docutils literal notranslate"><span class="pre">input.action_columns:</span> <span class="pre">{move:</span> <span class="pre">incoming_action}</span></code> for
+direct prediction. For <code class="docutils literal notranslate"><span class="pre">prepare_inference</span></code>, set <code class="docutils literal notranslate"><span class="pre">action_columns:</span> <span class="pre">{move:</span> <span class="pre">incoming_action}</span></code>
+at the top level. Both routes parse the recorded values using the action’s
+label type. Indexed prediction inherits the prepared mapping by default.
+With a rollout manifest, policy inference uses the manifest’s action column
+mapping to read the incoming action at the current position.
+Forecast prediction also accepts materialized windows. Fresh rows require integer
+<code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>. Supply <code class="docutils literal notranslate"><span class="pre">input.static_data_path</span></code> for a separate raw
+table when the selected model uses static conditioning inputs. A recorded rollout can supply these
+columns and an inline preconditioning image from its recorded static data.
+For repeated inference, <a class="reference internal" href="preprocess.html"><span class="std std-doc">prepare the inputs</span></a> with
+<code class="docutils literal notranslate"><span class="pre">operation:</span> <span class="pre">prepare_inference</span></code> and <code class="docutils literal notranslate"><span class="pre">model_path</span></code>. Add <code class="docutils literal notranslate"><span class="pre">model_interface</span></code> to
+choose the actor on a multi-interface model.</p>
+<p>For a single raw file, <code class="docutils literal notranslate"><span class="pre">input.read_format</span></code> takes precedence over the suffix.
+When omitted, <code class="docutils literal notranslate"><span class="pre">.csv</span></code>, <code class="docutils literal notranslate"><span class="pre">.parquet</span></code> and <code class="docutils literal notranslate"><span class="pre">.json</span></code> select CSV, Parquet and a sequence
+manifest respectively. For a folder of raw files, set <code class="docutils literal notranslate"><span class="pre">input.read_format</span></code>
+to their source format.
+Only raw inputs and prepared <code class="docutils literal notranslate"><span class="pre">#predict</span></code> views accept <code class="docutils literal notranslate"><span class="pre">input.fresh_prediction_positions</span></code>.
+Fresh forward forecasts default to the right edge of each sequence. Set
+<code class="docutils literal notranslate"><span class="pre">input.fresh_prediction_positions:</span> <span class="pre">observed</span></code> to select predictions within the supplied
+data. Supply prior items when a new batch contains only a sequence fragment.</p>
+<p>Fresh BERT predictions and embeddings default to observed positions. The last
+window ends at the newest observation, even for embeddings from a forward-looking
+model. Sequifier left-pads a partial first window and omits the padding from
+the output. With the default stride of one context length and full-length
+predictions, each observation appears once. A shorter prediction length emits
+only the final positions of each window. Set <code class="docutils literal notranslate"><span class="pre">input.window_stride</span></code> to change
+the spacing or select <code class="docutils literal notranslate"><span class="pre">right_edge</span></code> for just the last window.</p>
+</section>
+<section id="repeating-an-inference-command">
+<h2>Repeating an inference command<a class="headerlink" href="#repeating-an-inference-command" title="Permalink to this heading">¶</a></h2>
+<p>Each invocation samples a fresh seed for <code class="docutils literal notranslate"><span class="pre">seed:</span> <span class="pre">random</span></code>. A failed inference
+can be repeated as a new invocation. Supplying the same numeric seed gives a
+repeatable starting point. Published results and their input dependencies are
+recorded in the project catalog. Rollout publishes a finished manifest once
+all its members are present. An interrupted rollout can already have affected
+its external environment.</p>
 </section>
 </section>
 
@@ -707,18 +1160,24 @@ ORT installation. Outputs stay indexed by outer item coordinates.</p>
           <div class="toc-tree">
             <ul>
 <li><a class="reference internal" href="#">Infer Command Guide</a><ul>
-<li><a class="reference internal" href="#start-here-onnx">Start here: ONNX</a></li>
+<li><a class="reference internal" href="#start-with-a-trained-model">Start with a trained model</a></li>
+<li><a class="reference internal" href="#parallel-offline-inference">Parallel offline inference</a></li>
+<li><a class="reference internal" href="#using-onnx">Using ONNX</a></li>
 <li><a class="reference internal" href="#onnx-or-pt">ONNX or PT?</a></li>
 <li><a class="reference internal" href="#effective-configuration-and-validation">Effective configuration and validation</a></li>
 <li><a class="reference internal" href="#fields">Fields</a><ul>
 <li><a class="reference internal" href="#model-data-and-routing">Model, data, and routing</a></li>
 <li><a class="reference internal" href="#model-contract">Model contract</a></li>
 <li><a class="reference internal" href="#output-and-runtime-options">Output and runtime options</a></li>
+<li><a class="reference internal" href="#which-windows-start-autoregressive-forecasts">Which windows start autoregressive forecasts?</a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#cli-overrides">CLI overrides</a></li>
 <li><a class="reference internal" href="#outputs">Outputs</a></li>
 <li><a class="reference internal" href="#portable-depth-models-and-dropout-modes">Portable depth models and dropout modes</a></li>
+<li><a class="reference internal" href="#policy-model-interfaces">Policy model interfaces</a></li>
+<li><a class="reference internal" href="#indexed-splits-and-fresh-raw-data">Indexed splits and fresh raw data</a></li>
+<li><a class="reference internal" href="#repeating-an-inference-command">Repeating an inference command</a></li>
 </ul>
 </li>
 </ul>
@@ -730,7 +1189,7 @@ ORT installation. Outputs stay indexed by outer item coordinates.</p>
       
     </aside>
   </div>
-</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../_static/doctools.js?v=888ff710"></script>
     <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>

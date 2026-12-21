@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/training/distributed_strategy.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.training.distributed_strategy - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.training.distributed_strategy - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -299,8 +300,9 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Protocol</span><span class="p">,</span> <span class="n">runtime_checkable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Protocol</span><span class="p">,</span> <span class="n">TypeVar</span><span class="p">,</span> <span class="n">runtime_checkable</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch.distributed</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">dist</span>
@@ -309,7 +311,6 @@
     <span class="n">StateDictOptions</span><span class="p">,</span>
     <span class="n">get_model_state_dict</span><span class="p">,</span>
     <span class="n">get_optimizer_state_dict</span><span class="p">,</span>
-    <span class="n">set_model_state_dict</span><span class="p">,</span>
     <span class="n">set_optimizer_state_dict</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch.nn.parallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">DistributedDataParallel</span>
@@ -331,6 +332,10 @@
     <span class="n">world_size</span><span class="p">:</span> <span class="nb">int</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
 
+<div class="viewcode-block" id="DistributedStrategy.broadcast"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.broadcast">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">broadcast</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span> <span class="o">...</span></div>
+<div class="viewcode-block" id="DistributedStrategy.sum"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.sum">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">sum</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span> <span class="o">...</span></div>
+<div class="viewcode-block" id="DistributedStrategy.clip_gradients"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.clip_gradients">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">clip_gradients</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">limit</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span> <span class="o">...</span></div>
+<div class="viewcode-block" id="DistributedStrategy.prepare_frozen"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.prepare_frozen">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_frozen</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PreparedNetwork</span><span class="p">:</span> <span class="o">...</span></div>
 <div class="viewcode-block" id="DistributedStrategy.prepare_network"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.prepare_network">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_network</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PreparedNetwork</span><span class="p">:</span> <span class="o">...</span></div>
 <div class="viewcode-block" id="DistributedStrategy.prepare_optimizer_parameters"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.prepare_optimizer_parameters">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_optimizer_parameters</span><span class="p">(</span></div>
         <span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span>
@@ -346,8 +351,31 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">optimizer</span><span class="p">:</span> <span class="n">Optimizer</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
 <div class="viewcode-block" id="DistributedStrategy.gather_objects"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.gather_objects">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_objects</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span> <span class="o">...</span></div>
+<div class="viewcode-block" id="DistributedStrategy.gather_for_writer"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.gather_for_writer">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_for_writer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span> <span class="o">...</span></div>
 <div class="viewcode-block" id="DistributedStrategy.barrier"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.barrier">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">barrier</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span></div>
 <div class="viewcode-block" id="DistributedStrategy.finalize"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedStrategy.finalize">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">finalize</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span></div></div>
+
+
+<span class="n">WriterResult</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"WriterResult"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">on_writer</span><span class="p">(</span>
+    <span class="n">strategy</span><span class="p">:</span> <span class="n">DistributedStrategy</span><span class="p">,</span> <span class="n">operation</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="n">WriterResult</span><span class="p">]</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">WriterResult</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Publish on rank zero and acknowledge success before workers advance."""</span>
+    <span class="k">if</span> <span class="n">strategy</span><span class="o">.</span><span class="n">world_size</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">operation</span><span class="p">()</span>
+    <span class="n">message</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">strategy</span><span class="o">.</span><span class="n">rank</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">message</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span> <span class="n">operation</span><span class="p">()</span>
+        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="n">strategy</span><span class="o">.</span><span class="n">broadcast</span><span class="p">((</span><span class="kc">False</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">error</span><span class="p">)))</span>
+            <span class="k">raise</span>
+    <span class="n">success</span><span class="p">,</span> <span class="n">result</span> <span class="o">=</span> <span class="n">strategy</span><span class="o">.</span><span class="n">broadcast</span><span class="p">(</span><span class="n">message</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">success</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Rank zero failed: </span><span class="si">{</span><span class="n">result</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">result</span>
 
 
 <div class="viewcode-block" id="LocalStrategy"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy">[docs]</a><span class="nd">@dataclass</span>
@@ -356,6 +384,19 @@
     <span class="n">local_rank</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="n">world_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+
+<div class="viewcode-block" id="LocalStrategy.broadcast"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.broadcast">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">broadcast</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">value</span></div>
+
+<div class="viewcode-block" id="LocalStrategy.sum"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.sum">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">sum</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">value</span></div>
+
+<div class="viewcode-block" id="LocalStrategy.clip_gradients"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.clip_gradients">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">clip_gradients</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">,</span> <span class="n">limit</span><span class="p">):</span>
+        <span class="c1"># With no gradients (e.g. all frames masked), PyTorch returns a CPU zero.</span>
+        <span class="k">return</span> <span class="n">nn</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">clip_grad_norm_</span><span class="p">(</span><span class="n">network</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">limit</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="LocalStrategy.prepare_frozen"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.prepare_frozen">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_frozen</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">PreparedNetwork</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">network</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="LocalStrategy.prepare_network"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.prepare_network">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_network</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PreparedNetwork</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">PreparedNetwork</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">network</span><span class="p">)</span></div>
@@ -377,7 +418,7 @@
         <span class="k">return</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span></div>
 
 <div class="viewcode-block" id="LocalStrategy.restore_model_state"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.restore_model_state">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">restore_model_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">canonicalize_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">))</span></div>
+        <span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="LocalStrategy.restore_optimizer_state"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.restore_optimizer_state">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">restore_optimizer_state</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">optimizer</span><span class="p">:</span> <span class="n">Optimizer</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
@@ -385,6 +426,9 @@
         <span class="n">optimizer</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="LocalStrategy.gather_objects"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.gather_objects">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_objects</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">value</span><span class="p">]</span></div>
+
+<div class="viewcode-block" id="LocalStrategy.gather_for_writer"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.gather_for_writer">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_for_writer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
         <span class="k">return</span> <span class="p">[</span><span class="n">value</span><span class="p">]</span></div>
 
 <div class="viewcode-block" id="LocalStrategy.barrier"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.LocalStrategy.barrier">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">barrier</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -397,6 +441,23 @@
 <div class="viewcode-block" id="DistributedDataParallelStrategy"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy">[docs]</a><span class="nd">@dataclass</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">DistributedDataParallelStrategy</span><span class="p">(</span><span class="n">LocalStrategy</span><span class="p">):</span>
     <span class="n">find_unused_parameters</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">control_group</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span>
+
+<div class="viewcode-block" id="DistributedDataParallelStrategy.broadcast"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.broadcast">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">broadcast</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="n">payload</span> <span class="o">=</span> <span class="p">[</span><span class="n">value</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">rank</span> <span class="o">==</span> <span class="n">source</span> <span class="k">else</span> <span class="kc">None</span><span class="p">]</span>
+        <span class="n">dist</span><span class="o">.</span><span class="n">broadcast_object_list</span><span class="p">(</span><span class="n">payload</span><span class="p">,</span> <span class="n">src</span><span class="o">=</span><span class="n">source</span><span class="p">,</span> <span class="n">group</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">control_group</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">payload</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span></div>
+
+<div class="viewcode-block" id="DistributedDataParallelStrategy.sum"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.sum">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">sum</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="n">total</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">dist</span><span class="o">.</span><span class="n">all_reduce</span><span class="p">(</span><span class="n">total</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">total</span><span class="o">.</span><span class="n">item</span><span class="p">()</span></div>
+
+<div class="viewcode-block" id="DistributedDataParallelStrategy.prepare_frozen"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.prepare_frozen">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_frozen</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">):</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">network</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">*</span><span class="n">network</span><span class="o">.</span><span class="n">buffers</span><span class="p">()):</span>
+                <span class="n">dist</span><span class="o">.</span><span class="n">broadcast</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">src</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">PreparedNetwork</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">network</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="DistributedDataParallelStrategy.prepare_network"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.prepare_network">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_network</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PreparedNetwork</span><span class="p">:</span>
         <span class="n">device_ids</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">local_rank</span><span class="p">]</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">==</span> <span class="s2">"cuda"</span> <span class="k">else</span> <span class="kc">None</span>
@@ -409,8 +470,13 @@
 
 <div class="viewcode-block" id="DistributedDataParallelStrategy.gather_objects"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.gather_objects">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_objects</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
         <span class="n">gathered</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">world_size</span><span class="p">)]</span>
-        <span class="n">dist</span><span class="o">.</span><span class="n">all_gather_object</span><span class="p">(</span><span class="n">gathered</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span>
+        <span class="n">dist</span><span class="o">.</span><span class="n">all_gather_object</span><span class="p">(</span><span class="n">gathered</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">group</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">control_group</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">gathered</span></div>
+
+<div class="viewcode-block" id="DistributedDataParallelStrategy.gather_for_writer"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.gather_for_writer">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">gather_for_writer</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
+        <span class="n">gathered</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">world_size</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">rank</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">dist</span><span class="o">.</span><span class="n">gather_object</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">gathered</span><span class="p">,</span> <span class="n">dst</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">group</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">control_group</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">gathered</span> <span class="ow">or</span> <span class="p">[]</span></div>
 
 <div class="viewcode-block" id="DistributedDataParallelStrategy.barrier"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.DistributedDataParallelStrategy.barrier">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">barrier</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">dist</span><span class="o">.</span><span class="n">barrier</span><span class="p">()</span></div>
@@ -424,6 +490,7 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">FullyShardedStrategy</span><span class="p">(</span><span class="n">DistributedDataParallelStrategy</span><span class="p">):</span>
     <span class="n">cpu_offload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">mixed_precision_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">preserve_io_dtype</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
 
 <div class="viewcode-block" id="FullyShardedStrategy.prepare_network"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.prepare_network">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_network</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">PreparedNetwork</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">packaging</span><span class="w"> </span><span class="kn">import</span> <span class="n">version</span>
@@ -440,7 +507,22 @@
                 <span class="n">MixedPrecisionPolicy</span><span class="p">,</span>
                 <span class="n">fully_shard</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="n">kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">torch.distributed.device_mesh</span><span class="w"> </span><span class="kn">import</span> <span class="n">DeviceMesh</span>
+
+        <span class="n">group</span> <span class="o">=</span> <span class="n">dist</span><span class="o">.</span><span class="n">group</span><span class="o">.</span><span class="n">WORLD</span>
+        <span class="k">assert</span> <span class="n">group</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">mesh</span> <span class="o">=</span> <span class="n">DeviceMesh</span><span class="o">.</span><span class="n">from_group</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="o">.</span><span class="n">type</span><span class="p">)</span>
+        <span class="n">kwargs</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"mesh"</span><span class="p">:</span> <span class="n">mesh</span><span class="p">,</span> <span class="s2">"reshard_after_forward"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>
+        <span class="c1"># FSDP2 shards the initial tensors independently on each rank. Initialize</span>
+        <span class="c1"># each shard from the same weights, including randomly initialized critics.</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="p">(</span><span class="o">*</span><span class="n">network</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="o">*</span><span class="n">network</span><span class="o">.</span><span class="n">buffers</span><span class="p">()):</span>
+                <span class="n">initial</span> <span class="o">=</span> <span class="n">value</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span><span class="o">.</span><span class="n">contiguous</span><span class="p">()</span>
+                <span class="n">dist</span><span class="o">.</span><span class="n">broadcast</span><span class="p">(</span><span class="n">initial</span><span class="p">,</span> <span class="n">src</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">rank</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+                    <span class="n">value</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">initial</span><span class="p">)</span>
+                <span class="k">del</span> <span class="n">initial</span>
+
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mixed_precision_dtype</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">kwargs</span><span class="p">[</span><span class="s2">"mp_policy"</span><span class="p">]</span> <span class="o">=</span> <span class="n">MixedPrecisionPolicy</span><span class="p">(</span>
                 <span class="n">param_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">mixed_precision_dtype</span><span class="p">,</span>
@@ -451,15 +533,51 @@
             <span class="n">kwargs</span><span class="p">[</span><span class="s2">"mp_policy"</span><span class="p">]</span> <span class="o">=</span> <span class="n">MixedPrecisionPolicy</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">cpu_offload</span><span class="p">:</span>
             <span class="n">kwargs</span><span class="p">[</span><span class="s2">"offload_policy"</span><span class="p">]</span> <span class="o">=</span> <span class="n">CPUOffloadPolicy</span><span class="p">()</span>
-        <span class="n">seen</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-        <span class="n">backbone</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="s2">"backbone"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">backbone</span><span class="p">,</span> <span class="s2">"layers"</span><span class="p">,</span> <span class="p">()):</span>
-            <span class="k">if</span> <span class="nb">id</span><span class="p">(</span><span class="n">layer</span><span class="p">)</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen</span><span class="p">:</span>
-                <span class="n">fully_shard</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-                <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="nb">id</span><span class="p">(</span><span class="n">layer</span><span class="p">))</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.network</span><span class="w"> </span><span class="kn">import</span> <span class="n">ComposableTransformerNetwork</span>
+
+        <span class="c1"># A policy can decode a different number of prefixes while scoring or</span>
+        <span class="c1"># selecting. Only the fixed history backbone has nested collectives.</span>
+        <span class="n">layers</span> <span class="o">=</span> <span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span>
+            <span class="n">layer</span>
+            <span class="k">for</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">network</span><span class="o">.</span><span class="n">modules</span><span class="p">()</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">ComposableTransformerNetwork</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">layers</span>
+        <span class="p">)</span>
+        <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">layers</span><span class="p">:</span>
+            <span class="n">fully_shard</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mixed_precision_dtype</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">preserve_io_dtype</span><span class="p">:</span>
+            <span class="c1"># Policy inputs include recorded actions in domain units. Scoring</span>
+            <span class="c1"># outputs may also require more precision than the model parameters.</span>
+            <span class="n">kwargs</span><span class="p">[</span><span class="s2">"mp_policy"</span><span class="p">]</span> <span class="o">=</span> <span class="n">MixedPrecisionPolicy</span><span class="p">(</span>
+                <span class="n">param_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">mixed_precision_dtype</span><span class="p">,</span>
+                <span class="n">reduce_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">mixed_precision_dtype</span><span class="p">,</span>
+                <span class="n">cast_forward_inputs</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">world_size</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.training.sharded_images</span><span class="w"> </span><span class="kn">import</span> <span class="n">align_image_gradients</span>
+
+            <span class="n">align_image_gradients</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">group</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
         <span class="n">fully_shard</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">barrier</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">PreparedNetwork</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">network</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="FullyShardedStrategy.clip_gradients"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.clip_gradients">[docs]</a>    <span class="nd">@torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">clip_gradients</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">,</span> <span class="n">limit</span><span class="p">):</span>
+        <span class="c1"># Every FSDP2 parameter in this strategy is sharded across the world mesh.</span>
+        <span class="n">gradients</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">p</span><span class="o">.</span><span class="n">grad</span><span class="o">.</span><span class="n">to_local</span><span class="p">()</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">network</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span> <span class="k">if</span> <span class="n">p</span><span class="o">.</span><span class="n">grad</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">]</span>
+        <span class="n">squares</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">vector_norm</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span><span class="o">.</span><span class="n">square</span><span class="p">()</span> <span class="k">for</span> <span class="n">g</span> <span class="ow">in</span> <span class="n">gradients</span>
+        <span class="p">]</span>
+        <span class="n">norm</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">squares</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">())</span> <span class="k">if</span> <span class="n">squares</span> <span class="k">else</span> <span class="mf">0.0</span><span class="p">)</span> <span class="o">**</span> <span class="mf">0.5</span>
+        <span class="k">if</span> <span class="n">norm</span> <span class="o">&gt;</span> <span class="n">limit</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">gradient</span> <span class="ow">in</span> <span class="n">gradients</span><span class="p">:</span>
+                <span class="n">gradient</span><span class="o">.</span><span class="n">mul_</span><span class="p">(</span><span class="n">limit</span> <span class="o">/</span> <span class="p">(</span><span class="n">norm</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">norm</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">)</span></div>
+
+<div class="viewcode-block" id="FullyShardedStrategy.prepare_frozen"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.prepare_frozen">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">prepare_frozen</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepare_network</span><span class="p">(</span><span class="n">network</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="FullyShardedStrategy.capture_model_state"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.capture_model_state">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">capture_model_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]:</span>
         <span class="n">options</span> <span class="o">=</span> <span class="n">StateDictOptions</span><span class="p">(</span><span class="n">full_state_dict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cpu_offload</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -469,24 +587,87 @@
         <span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">optimizer</span><span class="p">:</span> <span class="n">Optimizer</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
         <span class="n">options</span> <span class="o">=</span> <span class="n">StateDictOptions</span><span class="p">(</span><span class="n">full_state_dict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cpu_offload</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="c1"># DCP initializes an empty optimizer by stepping it with zero gradients.</span>
+        <span class="c1"># An untouched optimizer must retain its lazy state across a checkpoint.</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">optimizer</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">get_optimizer_state_dict</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">optimizer</span><span class="p">,</span> <span class="n">options</span><span class="o">=</span><span class="n">options</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="FullyShardedStrategy.restore_model_state"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.restore_model_state">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">restore_model_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">set_model_state_dict</span><span class="p">(</span>
-            <span class="n">network</span><span class="p">,</span>
-            <span class="n">canonicalize_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">),</span>
-            <span class="n">options</span><span class="o">=</span><span class="n">StateDictOptions</span><span class="p">(</span><span class="n">full_state_dict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cpu_offload</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
-        <span class="p">)</span></div>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">torch.distributed.tensor</span><span class="w"> </span><span class="kn">import</span> <span class="n">DTensor</span><span class="p">,</span> <span class="n">distribute_tensor</span>
+
+        <span class="c1"># DCP visits a shared module only once, but load_state_dict copies every</span>
+        <span class="c1"># registered path. Match each alias to its sharded destination.</span>
+        <span class="n">local</span> <span class="o">=</span> <span class="n">network</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span>
+        <span class="n">restored</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">tensor</span> <span class="ow">in</span> <span class="n">state</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="n">target</span> <span class="o">=</span> <span class="n">local</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="n">DTensor</span><span class="p">):</span>
+                <span class="n">shard</span> <span class="o">=</span> <span class="n">distribute_tensor</span><span class="p">(</span><span class="n">tensor</span><span class="p">,</span> <span class="n">target</span><span class="o">.</span><span class="n">device_mesh</span><span class="p">,</span> <span class="n">target</span><span class="o">.</span><span class="n">placements</span><span class="p">)</span>
+                <span class="n">restored</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">shard</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">target</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+        <span class="n">network</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">restored</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="FullyShardedStrategy.restore_optimizer_state"><a class="viewcode-back" href="../../../api.html#sequifier.training_api.FullyShardedStrategy.restore_optimizer_state">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">restore_optimizer_state</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">optimizer</span><span class="p">:</span> <span class="n">Optimizer</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">set_optimizer_state_dict</span><span class="p">(</span>
-            <span class="n">network</span><span class="p">,</span>
-            <span class="n">optimizer</span><span class="p">,</span>
-            <span class="n">optim_state_dict</span><span class="o">=</span><span class="n">state</span><span class="p">,</span>
-            <span class="n">options</span><span class="o">=</span><span class="n">StateDictOptions</span><span class="p">(</span><span class="n">full_state_dict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cpu_offload</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
-        <span class="p">)</span></div></div>
+        <span class="n">slots</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"state"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">slots</span><span class="p">:</span>
+            <span class="c1"># SGD without momentum has no tensor state for DCP to distribute.</span>
+            <span class="n">optimizer</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+            <span class="k">return</span>
+        <span class="c1"># DCP allocates destination slots for every trainable parameter. A route</span>
+        <span class="c1"># that never received a gradient must still have no momentum or step.</span>
+        <span class="n">inactive</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">parameter</span>
+            <span class="k">for</span> <span class="n">group</span><span class="p">,</span> <span class="n">saved_group</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span>
+                <span class="n">optimizer</span><span class="o">.</span><span class="n">param_groups</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"param_groups"</span><span class="p">],</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span>
+            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">parameter</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span>
+                <span class="n">group</span><span class="p">[</span><span class="s2">"params"</span><span class="p">],</span> <span class="n">saved_group</span><span class="p">[</span><span class="s2">"params"</span><span class="p">],</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">slots</span> <span class="ow">and</span> <span class="n">parameter</span><span class="o">.</span><span class="n">requires_grad</span>
+        <span class="p">]</span>
+        <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">inactive</span><span class="p">:</span>
+            <span class="n">parameter</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">set_optimizer_state_dict</span><span class="p">(</span>
+                <span class="n">network</span><span class="p">,</span>
+                <span class="n">optimizer</span><span class="p">,</span>
+                <span class="n">optim_state_dict</span><span class="o">=</span><span class="n">state</span><span class="p">,</span>
+                <span class="n">options</span><span class="o">=</span><span class="n">StateDictOptions</span><span class="p">(</span><span class="n">full_state_dict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">cpu_offload</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+            <span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">inactive</span><span class="p">:</span>
+                <span class="n">parameter</span><span class="o">.</span><span class="n">requires_grad_</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span></div></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">strategy_for</span><span class="p">(</span>
+    <span class="n">environment</span><span class="p">,</span>
+    <span class="n">settings</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">find_unused</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">mixed_precision_dtype</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">preserve_io_dtype</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">DistributedStrategy</span><span class="p">:</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">environment</span><span class="o">.</span><span class="n">distributed</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">LocalStrategy</span><span class="p">(</span><span class="n">device</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
+    <span class="n">options</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
+        <span class="n">rank</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">rank</span><span class="p">,</span>
+        <span class="n">local_rank</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">local_rank</span><span class="p">,</span>
+        <span class="n">world_size</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">world_size</span><span class="p">,</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">control_group</span><span class="o">=</span><span class="n">environment</span><span class="o">.</span><span class="n">control_group</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">settings</span><span class="o">.</span><span class="n">strategy</span> <span class="o">==</span> <span class="s2">"fsdp"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">FullyShardedStrategy</span><span class="p">(</span>
+            <span class="o">**</span><span class="n">options</span><span class="p">,</span>
+            <span class="n">cpu_offload</span><span class="o">=</span><span class="n">settings</span><span class="o">.</span><span class="n">cpu_offload</span><span class="p">,</span>
+            <span class="n">mixed_precision_dtype</span><span class="o">=</span><span class="n">mixed_precision_dtype</span><span class="p">,</span>
+            <span class="n">preserve_io_dtype</span><span class="o">=</span><span class="n">preserve_io_dtype</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">DistributedDataParallelStrategy</span><span class="p">(</span>
+        <span class="o">**</span><span class="n">options</span><span class="p">,</span> <span class="n">find_unused_parameters</span><span class="o">=</span><span class="n">find_unused</span>
+    <span class="p">)</span>
 </pre></div>
         </article>
       </div>
@@ -519,7 +700,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

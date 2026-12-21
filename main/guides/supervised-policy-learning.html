@@ -1,0 +1,527 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Local rollouts" href="rollout.html"><link rel="prev" title="Policy learning" href="policy-learning.html">
+        <link rel="canonical" href="https://www.sequifier.com/guides/supervised-policy-learning.html">
+
+    <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
+        <title>Supervised models and policy learning - sequifier v4.0.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
+<li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://github.com/0xideas/sequifier/releases">Release notes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
+</ul>
+
+</div>
+<div class="sidebar-tree">
+  <p class="caption" role="heading">
+    <span class="caption-text">Versions</span>
+  </p>
+  <ul>
+      <li><a href="supervised-policy-learning.html">main</a></li>
+      <li><a href="../../v0.8.0.10/index.html">v0.8.0.10</a></li>
+      <li><a href="../../v0.8.0.7/index.html">v0.8.0.7</a></li>
+      <li><a href="../../v0.8.0.8/index.html">v0.8.0.8</a></li>
+      <li><a href="../../v0.8.0.9/index.html">v0.8.0.9</a></li>
+      <li><a href="../../v0.8.1.0/index.html">v0.8.1.0</a></li>
+      <li><a href="../../v0.9.0.0/index.html">v0.9.0.0</a></li>
+      <li><a href="../../v0.9.0.1/index.html">v0.9.0.1</a></li>
+      <li><a href="../../v0.9.0.2/index.html">v0.9.0.2</a></li>
+      <li><a href="../../v0.9.0.3/index.html">v0.9.0.3</a></li>
+      <li><a href="../../v0.9.0.4/index.html">v0.9.0.4</a></li>
+      <li><a href="../../v0.9.1.0/index.html">v0.9.1.0</a></li>
+      <li><a href="../../v1.0.0.0/index.html">v1.0.0.0</a></li>
+      <li><a href="../../v1.0.0.1/index.html">v1.0.0.1</a></li>
+      <li><a href="../../v1.0.0.2/index.html">v1.0.0.2</a></li>
+      <li><a href="../../v1.0.0.3/index.html">v1.0.0.3</a></li>
+      <li><a href="../../v1.0.0.4/index.html">v1.0.0.4</a></li>
+      <li><a href="../../v1.0.0.5/index.html">v1.0.0.5</a></li>
+      <li><a href="../../v1.0.0.6/index.html">v1.0.0.6</a></li>
+      <li><a href="../../v1.1.0.0/index.html">v1.1.0.0</a></li>
+      <li><a href="../../v1.1.0.1/index.html">v1.1.0.1</a></li>
+      <li><a href="../../v1.1.0.2/index.html">v1.1.0.2</a></li>
+      <li><a href="../../v1.1.0.4/index.html">v1.1.0.4</a></li>
+      <li><a href="../../v1.1.0.5/index.html">v1.1.0.5</a></li>
+      <li><a href="../../v1.1.0.6/index.html">v1.1.0.6</a></li>
+      <li><a href="../../v1.1.1.0/index.html">v1.1.1.0</a></li>
+      <li><a href="../../v1.1.1.1/index.html">v1.1.1.1</a></li>
+      <li><a href="../../v1.1.1.2/index.html">v1.1.1.2</a></li>
+      <li><a href="../../v1.1.1.3/index.html">v1.1.1.3</a></li>
+      <li><a href="../../v1.1.1.4/index.html">v1.1.1.4</a></li>
+      <li><a href="../../v1.1.2.0/index.html">v1.1.2.0</a></li>
+      <li><a href="../../v1.1.2.1/index.html">v1.1.2.1</a></li>
+      <li><a href="../../v1.1.2.2/index.html">v1.1.2.2</a></li>
+      <li><a href="../../v1.2.0.0/index.html">v1.2.0.0</a></li>
+      <li><a href="../../v2.0.0.0/index.html">v2.0.0.0</a></li>
+      <li><a href="../../v2.1.0.0/index.html">v2.1.0.0</a></li>
+      <li><a href="../../v2.2.0.0/index.html">v2.2.0.0</a></li>
+      <li><a href="../../v3.0.0.0/index.html">v3.0.0.0</a></li>
+      <li><a href="../../v3.1.0.0/index.html">v3.1.0.0</a></li>
+      <li><a href="../../v3.1.1.0/index.html">v3.1.1.0</a></li>
+      <li><a href="../../v3.1.2.0/index.html">v3.1.2.0</a></li>
+  </ul>
+</div>
+</div>
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/guides/supervised-policy-learning.rst.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="supervised-models-and-policy-learning">
+<h1>Supervised models and policy learning<a class="headerlink" href="#supervised-models-and-policy-learning" title="Permalink to this heading">¶</a></h1>
+<p>A policy binding attaches a task to existing model targets. It preserves interfaces,
+weights, codecs, normalization, forward attention and decoder geometry; it does
+not automatically add inputs or replace a pretrained decoder. Start from an
+ordinary supervised PT artifact or supported run checkpoint:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">initialize_from</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/supervised.pt</span>
+<span class="nt">policy_bindings</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">default</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">actions</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">mode</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">categorical</span>
+<span class="w">        </span><span class="nt">values</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">'off'</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">'on'</span>
+<span class="w">      </span><span class="nt">price</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">real</span>
+<span class="w">        </span><span class="nt">scale</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">fixed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.5</span>
+</pre></div>
+</div>
+<p>Add datasets/phases as in the <a class="reference internal" href="policy-learning.html"><span class="std std-doc">policy guide</span></a>. With the default
+<code class="docutils literal notranslate"><span class="pre">actor_initialization:</span> <span class="pre">attach</span></code>, a separately declared model must agree with the
+artifact. Bind actions to temporal targets. A <code class="docutils literal notranslate"><span class="pre">static_readout</span></code> target describes
+the whole sequence and cannot serve as a policy action.</p>
+<p>Omitted categorical <code class="docutils literal notranslate"><span class="pre">values</span></code> select the available labels in decoder order.
+The policy excludes <code class="docutils literal notranslate"><span class="pre">[unknown]</span></code>, <code class="docutils literal notranslate"><span class="pre">[other]</span></code>, <code class="docutils literal notranslate"><span class="pre">[mask]</span></code> and hash buckets, even when
+the supervised decoder includes them. Explicit values must match the fitted
+labels and their scalar type. For example, a target with integer labels <code class="docutils literal notranslate"><span class="pre">0</span></code> and
+<code class="docutils literal notranslate"><span class="pre">1</span></code> accepts those actions even if the decoder stores them at IDs <code class="docutils literal notranslate"><span class="pre">3</span></code> and <code class="docutils literal notranslate"><span class="pre">4</span></code>.
+The policy accepts decoder IDs directly only when the target has no fitted map.
+Selecting a subset of the decoder is reported as an adaptation.</p>
+<p>For each real action, set <code class="docutils literal notranslate"><span class="pre">scale</span></code> to <code class="docutils literal notranslate"><span class="pre">model</span></code> or <code class="docutils literal notranslate"><span class="pre">{fixed:</span> <span class="pre">...}</span></code>. The scale is
+the Gaussian standard deviation before any bound transform. For bounded
+actions this is in latent units, so a fixed scale can produce different
+spreads in physical units near the centre and near a bound.
+Learned scales belong to the interface’s <code class="docutils literal notranslate"><span class="pre">prediction_distributions</span></code>, where
+<code class="docutils literal notranslate"><span class="pre">scale</span></code> declares <code class="docutils literal notranslate"><span class="pre">initial</span></code>, <code class="docutils literal notranslate"><span class="pre">trainable</span></code>, <code class="docutils literal notranslate"><span class="pre">min</span></code>, and <code class="docutils literal notranslate"><span class="pre">max</span></code>. <code class="docutils literal notranslate"><span class="pre">lower</span></code>/<code class="docutils literal notranslate"><span class="pre">upper</span></code> use bijections;
+<code class="docutils literal notranslate"><span class="pre">atoms</span></code> assigns exact point masses (positive probabilities summing to less than one).
+Bounds change the deterministic prediction and count as adaptation. Samples retain
+transform latents; external endpoints need declared atoms. <code class="docutils literal notranslate"><span class="pre">active_when</span></code> references
+earlier action fields; inactive fields use <code class="docutils literal notranslate"><span class="pre">inactive_value</span></code> with zero likelihood cost.</p>
+<section id="reuse-a-backbone-with-new-inputs-and-targets">
+<h2>Reuse a backbone with new inputs and targets<a class="headerlink" href="#reuse-a-backbone-with-new-inputs-and-targets" title="Permalink to this heading">¶</a></h2>
+<p>Backbone repositories live at <code class="docutils literal notranslate"><span class="pre">backbones/&lt;backbone_id&gt;/</span></code> under
+<code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>. To start a new task from the latest revision, choose a
+new <code class="docutils literal notranslate"><span class="pre">run.model_name</span></code> and keep the producer’s backbone ID and architecture.
+Declare the ingestion, decoder, and policy binding for the new task.
+For example, add the following under <code class="docutils literal notranslate"><span class="pre">model.backbone</span></code>.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">repository</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">backbone_id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">shared-control</span>
+<span class="w">  </span><span class="nt">load_policy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">required</span>
+<span class="w">  </span><span class="nt">publish</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</pre></div>
+</div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">if_exists</span></code> for the first producer to allow an empty repository. A fresh
+run with <code class="docutils literal notranslate"><span class="pre">required</span></code> fails if the revision is missing. The run loads the backbone
+weights and initializes its own interfaces. An explicit <code class="docutils literal notranslate"><span class="pre">initialize_from</span></code> takes
+precedence. PPO and IQL retain their phase-level <code class="docutils literal notranslate"><span class="pre">history_initialization</span></code> setting.</p>
+<p>The repository is shared across models and studies in the same project.
+Replacing or purging a run leaves the revision history and latest pointer
+intact. To train from scratch, omit <code class="docutils literal notranslate"><span class="pre">repository</span></code> or choose a new ID with
+<code class="docutils literal notranslate"><span class="pre">load_policy:</span> <span class="pre">if_exists</span></code>.</p>
+<p>Policy and mixed plans pin the starting revision. Later phases receive the
+selected model from the preceding phase, and recovery uses the checkpoint even
+if the repository advances. On completion, <code class="docutils literal notranslate"><span class="pre">publish:</span> <span class="pre">true</span></code> publishes the
+backbone of the final executed phase’s selected model, including a best or
+early-stopped handoff. When you append phases, the next publication builds
+on the revision published by the completed phases. The run report keeps the
+original starting revision in <code class="docutils literal notranslate"><span class="pre">backbone_parent_revision_id</span></code> and records the
+new revision’s parent in <code class="docutils literal notranslate"><span class="pre">backbone_publication.parent_revision_id</span></code>.
+If another writer has advanced the repository, Sequifier leaves that revision
+in place and records a compare-and-swap conflict. Use <code class="docutils literal notranslate"><span class="pre">publish:</span> <span class="pre">false</span></code> for a
+read-only consumer.</p>
+</section>
+<section id="initialize-a-fresh-action-decoder">
+<h2>Initialize a fresh action decoder<a class="headerlink" href="#initialize-a-fresh-action-decoder" title="Permalink to this heading">¶</a></h2>
+<p>When the artifact predicts different targets, use these run-level fields with an
+explicit downstream <code class="docutils literal notranslate"><span class="pre">model</span></code>, <code class="docutils literal notranslate"><span class="pre">policy_bindings</span></code>, and a policy first phase.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">initialize_from</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">models/observation-pretrain.pt</span>
+<span class="nt">actor_initialization</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">history_only</span>
+</pre></div>
+</div>
+<p>Use the same named interface and compatible history inputs, preprocessing,
+context, attention, precision and backbone architecture. Match each history
+input’s cardinality and hashing rules, the raw mask column and the time
+alignment column. Preserve the order of
+ingestion branches, grouped inputs, structured image cells and layout axes.
+Keep the same inputs marked as <code class="docutils literal notranslate"><span class="pre">observed_history</span></code> under <code class="docutils literal notranslate"><span class="pre">generation_inputs</span></code>.
+Declare the downstream action targets and an untied decoder.
+The artifact supplies the history encoder
+and backbone weights, and the downstream model supplies the newly initialized
+decoder and action distribution parameters. Set <code class="docutils literal notranslate"><span class="pre">history_initialization:</span> <span class="pre">phase_start_actor</span></code> on PPO or IQL phases to also initialize their value or Q history
+encoders. See the <a class="reference internal" href="policy-learning.html#initialize-ppo-and-iql-from-a-pretrained-history-encoder"><span class="std std-ref">policy guide</span></a>.</p>
+<p>Check that every input is available at decision time. Pretraining with future
+context can change how well the representation works on histories available to
+the policy. Compare actor-only and actor-plus-auxiliary initialization under the
+same downstream data, evaluation seeds and training budgets.</p>
+<p>Ordinary branches factor independently; autoregressive branches retain target
+order and score recorded prefixes. Selecting a later autoregressive action requires
+all preceding decoder targets. Composite branches and tied weights are retained.
+Likelihoods sum active fields; supervised loss weights never redefine probabilities.
+Independent categorical/unbounded Gaussian entropy is exact; dependent/transformed
+entropy uses a score-function estimator. Deterministic selection follows sequential
+argmax/locations, without claiming a global joint mode.</p>
+<p>Inputs retain the complete scalar/static/depth/image/mask execution schema.
+Prepared sources reuse depth masks and image stores; tables may contain nested
+Parquet payloads. Each <code class="docutils literal notranslate"><span class="pre">feedback.&lt;input&gt;</span></code> entry names its <code class="docutils literal notranslate"><span class="pre">action</span></code> and optional <code class="docutils literal notranslate"><span class="pre">initial</span></code> value for the first decision.
+The feedback input must have the same categorical or real role as the action.
+If supplied, a real feedback initializer must be numeric. A categorical
+initializer must match the action labels’ type and may lie outside the
+executable vocabulary.
+For example, use <code class="docutils literal notranslate"><span class="pre">-1.0</span></code> for reset with action labels <code class="docutils literal notranslate"><span class="pre">[0.0,</span> <span class="pre">1.0]</span></code>.
+Each input retains its fitted storage dtype in offline training, online histories
+and prediction. This includes <code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code>, which uses the fitted
+vocabulary for integer columns and the numeric transform for floating columns.
+Real actions retain their executed values separately when normalization or
+storage precision would lose information needed for replay.
+Sequifier uses double precision for real actions and their transform latents.
+On MPS, selection and scoring of joint actions that include real fields run
+on the CPU. The model stays on MPS and receives the resulting scores there.</p>
+<p>The policy next-action offset is 1. History ends at row <code class="docutils literal notranslate"><span class="pre">i</span></code>, and the action and
+its outcome are recorded on row <code class="docutils literal notranslate"><span class="pre">i+1</span></code>. Imitation learning, preference scoring, and IQL
+read the executed action from that arrival. The episode reader aligns the action
+with the history before scoring. <code class="docutils literal notranslate"><span class="pre">decision_position</span></code> selects a slot within the
+decoder output (the last slot by default, <code class="docutils literal notranslate"><span class="pre">-1</span></code>). The physical target row is
+always one step after the decision.
+Return conditioning requires an existing <code class="docutils literal notranslate"><span class="pre">__policy_return</span></code> input and known offline
+tails or online <code class="docutils literal notranslate"><span class="pre">initial_desired_return</span></code>.</p>
+<p>Supervised and policy phases share <code class="docutils literal notranslate"><span class="pre">phases</span></code>; see the
+<a class="reference external" href="https://github.com/0xideas/sequifier/blob/main/src/sequifier/templates/train-supervised-to-policy.yaml"><span class="xref myst">complete mixed template</span></a>.
+Prepared and sequence/preference parts belong to <code class="docutils literal notranslate"><span class="pre">datasets</span></code>. Each phase owns
+its batching and role optimization (<code class="docutils literal notranslate"><span class="pre">model</span></code> for supervised; policy roles in the guide).
+All interfaces survive handoff, though shared backbone updates can affect inactive
+interfaces. The coordinator preflights the plan, commits incoming artifacts, and uses
+native checkpoints plus atomic completion receipts. Mixed plans share one worker environment across supervised and policy phases under local execution, DDP, or FSDP2. See the <a class="reference internal" href="multi-gpu-training.html"><span class="std std-doc">distributed training guide</span></a>. Adjacent
+phases can continue their optimizer under the <a class="reference internal" href="train.html#optimization-across-phases"><span class="std std-ref">continuation rules</span></a>.
+Adjacent supervised phases also share compatible best-model history across optimizer resets.</p>
+<p>Existing supervised losses retain their meanings. Real <code class="docutils literal notranslate"><span class="pre">prediction_distributions</span></code>
+and <code class="docutils literal notranslate"><span class="pre">GaussianNLLLoss</span></code> opt into the shared distribution implementation; learned scales
+belong to the model artifact. <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">forecast</span></code> selects point prediction from a
+policy-bound artifact; <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> selects policy execution. See
+<a class="reference internal" href="infer.html#policy-model-interfaces"><span class="std std-ref">inference routing</span></a>.
+Sequifier handles format validation when it loads model artifacts, trajectories,
+and PPO collection records. Policy and mixed plans can also <a class="reference internal" href="policy-learning.html#onnx-export"><span class="std std-ref">export an executable ONNX actor</span></a>.</p>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="rollout.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Local rollouts</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="policy-learning.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Policy learning</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2025, Leon Luithlen
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Supervised models and policy learning</a><ul>
+<li><a class="reference internal" href="#reuse-a-backbone-with-new-inputs-and-targets">Reuse a backbone with new inputs and targets</a></li>
+<li><a class="reference internal" href="#initialize-a-fresh-action-decoder">Initialize a fresh action decoder</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
+    <script src="../_static/doctools.js?v=888ff710"></script>
+    <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    </body>
+</html>

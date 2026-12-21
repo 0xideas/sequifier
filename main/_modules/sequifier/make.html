@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/make.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.make - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.make - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -296,96 +297,24 @@
         <article role="main" id="furo-main-content">
           <h1>Source code for sequifier.make</h1><div class="highlight"><pre>
 <span></span><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.scaffolds</span><span class="w"> </span><span class="kn">import</span> <span class="n">template_text</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
 
-<span class="n">preprocess_config_string</span> <span class="o">=</span> <span class="s2">"""project_root: .</span>
-<span class="s2">preprocessing_data_path: PLEASE FILL</span>
-<span class="s2">read_format: csv</span>
-<span class="s2">write_format: parquet</span>
-<span class="s2">selected_columns: [EXAMPLE_INPUT_COLUMN_NAME] # should include all target column, can include additional columns</span>
-<span class="s2">column_data_types: null # optional map of selected columns to output dtypes, e.g. {EXAMPLE_INPUT_COLUMN_NAME: Float32}</span>
-<span class="s2">mask_column: null</span>
-
-<span class="s2">split_ratios:</span>
-<span class="s2">- 0.8</span>
-<span class="s2">- 0.1</span>
-<span class="s2">- 0.1</span>
-<span class="s2">split_method: within_sequence # one of within_sequence, between_sequence, value_cutoff</span>
-<span class="s2"># For value_cutoff, set split_ratios: null and configure both fields below.</span>
-<span class="s2"># split_column: eventTimestamp</span>
-<span class="s2"># split_values: [2024-01-01T00:00:00Z, 2024-07-01T00:00:00Z] # creates 3 splits</span>
-<span class="s2"># Timestamp split columns support Date/Datetime (or ISO strings), not Time/Duration,</span>
-<span class="s2"># and cannot be used as training or inference inputs/targets.</span>
-<span class="s2">window_length: 49</span>
-<span class="s2">max_target_offset: 1</span>
-<span class="s2">window_stride: 49</span>
-<span class="s2"># prediction_aligned_splits: [1, 2]</span>
-<span class="s2"># prediction_length: 1</span>
-<span class="s2"># target_offset: 1</span>
-<span class="s2">max_rows: null</span>
+<span class="n">preprocess_config_string</span> <span class="o">=</span> <span class="s2">"""preprocessing_data_path: data/events.csv</span>
+<span class="s2">selected_columns: [value]</span>
+<span class="s2">real_columns: [value]</span>
+<span class="s2">splits:</span>
+<span class="s2">  train: {fraction: 0.8, window_length: 49}</span>
+<span class="s2">  validation: {fraction: 0.1, window_length: 49}</span>
+<span class="s2">  test: {fraction: 0.1, window_length: 49}</span>
 <span class="s2">"""</span>
 
-<span class="n">train_config_string</span> <span class="o">=</span> <span class="s2">"""project_root: .</span>
-<span class="s2">model_name: PLEASE FILL</span>
-<span class="s2">device: cuda</span>
-
-<span class="s2">global_training:</span>
-<span class="s2">  training_objective: causal</span>
-<span class="s2">  context_length: 48</span>
-<span class="s2">  inference_batch_size: 10</span>
-<span class="s2">  batch_size: 10</span>
-<span class="s2">  learning_rate: 0.0001</span>
-<span class="s2">  optimizer: {name: AdamW}</span>
-<span class="s2">  scheduler: {name: StepLR, step_size: 1, gamma: 0.99}</span>
-<span class="s2">  scheduler_step_on: epoch</span>
-<span class="s2">  reset_optimization_on_phase: true</span>
-
-<span class="s2">model:</span>
-<span class="s2">  backbone:</span>
-<span class="s2">    architecture:</span>
-<span class="s2">      dim_model: 128</span>
-<span class="s2">      num_layers: 3</span>
-<span class="s2">      attention: </span><span class="si">{n_heads: 16}</span>
-<span class="s2">      feed_forward: </span><span class="si">{dim: 128}</span>
-<span class="s2">      dropout: 0.2</span>
-<span class="s2">  interface:</span>
-<span class="s2">    input_columns: [EXAMPLE_INPUT_COLUMN_NAME]</span>
-<span class="s2">    target_columns: [EXAMPLE_TARGET_COLUMN_NAME]</span>
-<span class="s2">    ingestion: {type: embedding, output_dim: 128}</span>
-<span class="s2">    decoder: {type: linear, prediction_length: 1}</span>
-
-<span class="s2">dataset:</span>
-<span class="s2">  part: {metadata_config_path: PLEASE FILL}</span>
-<span class="s2">  criterion: {EXAMPLE_TARGET_COLUMN_NAME: MSELoss}</span>
-
-<span class="s2">training_plan: </span><span class="si">{epochs: 10}</span>
-
-<span class="s2">evaluation: true</span>
-
-<span class="s2">export_generative_model: PLEASE FILL # true or false</span>
-<span class="s2">export_embedding_model: PLEASE FILL # true or false</span>
-<span class="s2">"""</span>
-
-<span class="n">infer_config_string</span> <span class="o">=</span> <span class="s2">"""project_root: .</span>
-<span class="s2">preprocessing_data_path: PLEASE FILL</span>
-<span class="s2">model_type: PLEASE FILL # generative or embedding</span>
-<span class="s2">model_path: PLEASE FILL</span>
-
-<span class="s2">input_columns: [EXAMPLE_INPUT_COLUMN_NAME] # should include all target column, can include additional columns</span>
-<span class="s2">target_columns: [EXAMPLE_TARGET_COLUMN_NAME]</span>
-<span class="s2">target_column_types:</span>
-<span class="s2">  EXAMPLE_TARGET_COLUMN_NAME: real</span>
-
-<span class="s2">training_objective: causal</span>
-<span class="s2">output_probabilities: false</span>
-<span class="s2">decode_categories: true</span>
-<span class="s2">device: cpu</span>
-<span class="s2">context_length: 48</span>
-<span class="s2">inference_batch_size: 10</span>
-
-<span class="s2">autoregressive: true</span>
-<span class="s2">generation_steps: 5</span>
+<span class="n">infer_config_string</span> <span class="o">=</span> <span class="s2">"""task: forecast</span>
+<span class="s2">artifact: {paths: [models/forecast.pt]}</span>
+<span class="s2">input:</span>
+<span class="s2">  split: test</span>
 <span class="s2">"""</span>
 
 <span class="n">gitignore_string</span> <span class="o">=</span> <span class="s2">"""models/</span>
@@ -394,6 +323,8 @@
 <span class="s2">outputs/</span>
 <span class="s2">data/</span>
 <span class="s2">state/</span>
+<span class="s2">rollouts/</span>
+<span class="s2">.sequifier/</span>
 <span class="s2">.DS_Store"""</span>
 
 
@@ -407,6 +338,7 @@
 
     <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/configs"</span><span class="p">)</span>
     <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/scripts"</span><span class="p">)</span>
+    <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/data"</span><span class="p">)</span>
 
     <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/.gitignore"</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
         <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">gitignore_string</span><span class="p">)</span>
@@ -414,8 +346,9 @@
     <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/configs/preprocess.yaml"</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
         <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">preprocess_config_string</span><span class="p">)</span>
 
-    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/configs/train.yaml"</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
-        <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">train_config_string</span><span class="p">)</span>
+    <span class="n">Path</span><span class="p">(</span><span class="n">project_name</span><span class="p">,</span> <span class="s2">"configs"</span><span class="p">,</span> <span class="s2">"train.yaml"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span>
+        <span class="n">template_text</span><span class="p">(</span><span class="s2">"train-supervised"</span><span class="p">),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span>
+    <span class="p">)</span>
 
     <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">project_name</span><span class="si">}</span><span class="s2">/configs/infer.yaml"</span><span class="p">,</span> <span class="s2">"w"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
         <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">infer_config_string</span><span class="p">)</span></div>
@@ -451,7 +384,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../_static/doctools.js?v=888ff710"></script>
     <script src="../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

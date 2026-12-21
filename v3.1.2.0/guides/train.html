@@ -775,7 +775,7 @@ active.</p>
 <p>Use <code class="docutils literal notranslate"><span class="pre">global_training.read_format:</span> <span class="pre">pt</span></code> for preprocessed depth inputs. Layout
 capacities come from dataset metadata. The following singleton model fragment
 combines one shallow branch with a depth encoder; its metadata comes from the
-preprocessing example in <a class="reference internal" href="#preprocess.md#named-depth-layouts"><span class="xref myst">preprocess.md</span></a>.</p>
+preprocessing example in <a class="reference internal" href="preprocess.html#named-depth-layouts"><span class="std std-ref">preprocess.md</span></a>.</p>
 <p>At every outer time step, a <code class="docutils literal notranslate"><span class="pre">depth_transformer</span></code> branch embeds the valid child
 slots from its named layout, applies a masked transformer across the child
 dimension, and uses the CLS output as that collection’s single temporal token.

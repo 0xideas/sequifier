@@ -1,0 +1,748 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Preprocess Command Guide" href="preprocess.html"><link rel="prev" title="Welcome to Sequifier’s documentation!" href="../index.html">
+        <link rel="canonical" href="https://www.sequifier.com/guides/workflows.html">
+
+    <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
+        <title>Getting started and workflows - sequifier v4.0.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
+<ul class="current">
+<li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Getting started and workflows</a></li>
+<li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://github.com/0xideas/sequifier/releases">Release notes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
+</ul>
+
+</div>
+<div class="sidebar-tree">
+  <p class="caption" role="heading">
+    <span class="caption-text">Versions</span>
+  </p>
+  <ul>
+      <li><a href="workflows.html">main</a></li>
+      <li><a href="../../v0.8.0.10/index.html">v0.8.0.10</a></li>
+      <li><a href="../../v0.8.0.7/index.html">v0.8.0.7</a></li>
+      <li><a href="../../v0.8.0.8/index.html">v0.8.0.8</a></li>
+      <li><a href="../../v0.8.0.9/index.html">v0.8.0.9</a></li>
+      <li><a href="../../v0.8.1.0/index.html">v0.8.1.0</a></li>
+      <li><a href="../../v0.9.0.0/index.html">v0.9.0.0</a></li>
+      <li><a href="../../v0.9.0.1/index.html">v0.9.0.1</a></li>
+      <li><a href="../../v0.9.0.2/index.html">v0.9.0.2</a></li>
+      <li><a href="../../v0.9.0.3/index.html">v0.9.0.3</a></li>
+      <li><a href="../../v0.9.0.4/index.html">v0.9.0.4</a></li>
+      <li><a href="../../v0.9.1.0/index.html">v0.9.1.0</a></li>
+      <li><a href="../../v1.0.0.0/index.html">v1.0.0.0</a></li>
+      <li><a href="../../v1.0.0.1/index.html">v1.0.0.1</a></li>
+      <li><a href="../../v1.0.0.2/index.html">v1.0.0.2</a></li>
+      <li><a href="../../v1.0.0.3/index.html">v1.0.0.3</a></li>
+      <li><a href="../../v1.0.0.4/index.html">v1.0.0.4</a></li>
+      <li><a href="../../v1.0.0.5/index.html">v1.0.0.5</a></li>
+      <li><a href="../../v1.0.0.6/index.html">v1.0.0.6</a></li>
+      <li><a href="../../v1.1.0.0/index.html">v1.1.0.0</a></li>
+      <li><a href="../../v1.1.0.1/index.html">v1.1.0.1</a></li>
+      <li><a href="../../v1.1.0.2/index.html">v1.1.0.2</a></li>
+      <li><a href="../../v1.1.0.4/index.html">v1.1.0.4</a></li>
+      <li><a href="../../v1.1.0.5/index.html">v1.1.0.5</a></li>
+      <li><a href="../../v1.1.0.6/index.html">v1.1.0.6</a></li>
+      <li><a href="../../v1.1.1.0/index.html">v1.1.1.0</a></li>
+      <li><a href="../../v1.1.1.1/index.html">v1.1.1.1</a></li>
+      <li><a href="../../v1.1.1.2/index.html">v1.1.1.2</a></li>
+      <li><a href="../../v1.1.1.3/index.html">v1.1.1.3</a></li>
+      <li><a href="../../v1.1.1.4/index.html">v1.1.1.4</a></li>
+      <li><a href="../../v1.1.2.0/index.html">v1.1.2.0</a></li>
+      <li><a href="../../v1.1.2.1/index.html">v1.1.2.1</a></li>
+      <li><a href="../../v1.1.2.2/index.html">v1.1.2.2</a></li>
+      <li><a href="../../v1.2.0.0/index.html">v1.2.0.0</a></li>
+      <li><a href="../../v2.0.0.0/index.html">v2.0.0.0</a></li>
+      <li><a href="../../v2.1.0.0/index.html">v2.1.0.0</a></li>
+      <li><a href="../../v2.2.0.0/index.html">v2.2.0.0</a></li>
+      <li><a href="../../v3.0.0.0/index.html">v3.0.0.0</a></li>
+      <li><a href="../../v3.1.0.0/index.html">v3.1.0.0</a></li>
+      <li><a href="../../v3.1.1.0/index.html">v3.1.1.0</a></li>
+      <li><a href="../../v3.1.2.0/index.html">v3.1.2.0</a></li>
+  </ul>
+</div>
+</div>
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/guides/workflows.rst.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="getting-started-and-workflows">
+<h1>Getting started and workflows<a class="headerlink" href="#getting-started-and-workflows" title="Permalink to this heading">¶</a></h1>
+<section id="train-your-first-forecast-on-cpu">
+<h2>Train your first forecast on CPU<a class="headerlink" href="#train-your-first-forecast-on-cpu" title="Permalink to this heading">¶</a></h2>
+<p>Use Python 3.10 or later (3.x) on macOS or Linux. In a fresh virtual environment,
+run the following commands from the directory where you want to create <code class="docutils literal notranslate"><span class="pre">demo</span></code>.
+The example generates ten short sequences locally and uses all three YAML files
+from <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">make</span></code> unchanged.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>sequifier
+sequifier<span class="w"> </span>make<span class="w"> </span>demo
+<span class="nb">cd</span><span class="w"> </span>demo
+python<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;'PYTHON'</span>
+<span class="s">import csv</span>
+<span class="s">import math</span>
+
+<span class="s">with open("data/events.csv", "w", newline="") as stream:</span>
+<span class="s">    writer = csv.writer(stream)</span>
+<span class="s">    writer.writerow(["sequenceId", "itemPosition", "value"])</span>
+<span class="s">    for sequence in range(10):</span>
+<span class="s">        for position in range(100):</span>
+<span class="s">            writer.writerow([sequence, position, math.sin((position + sequence) / 10)])</span>
+<span class="s">PYTHON</span>
+sequifier<span class="w"> </span>plan<span class="w"> </span>preprocess
+sequifier<span class="w"> </span>preprocess
+sequifier<span class="w"> </span>train
+sequifier<span class="w"> </span>infer
+head<span class="w"> </span>outputs/predictions/forecast/part-000.csv
+sequifier<span class="w"> </span>visualize-training<span class="w"> </span>forecast
+</pre></div>
+</div>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Stage</p></th>
+<th class="head"><p>What to check</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">preprocess</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">data/events/metadata.json</span></code> records fitted transforms and the train, validation and test split paths.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">train</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">configs/train.yaml</span></code> already references that metadata. Phase <code class="docutils literal notranslate"><span class="pre">fit</span></code> uses 48 inputs and one future position per 49-item window, minimizes squared error and evaluates on validation data. The selected model is <code class="docutils literal notranslate"><span class="pre">models/forecast.pt</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">infer</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">configs/infer.yaml</span></code> selects the recorded test split. Each prediction row identifies the sequence and target position. Expect one prediction per eligible model window here, not one per CSV input row.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">visualize-training</span></code></p></td>
+<td><p>Open <code class="docutils literal notranslate"><span class="pre">outputs/visualization/forecast-training-visualization.html</span></code> to compare training and validation loss.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="adapt-the-example-to-your-data">
+<h3>Adapt the example to your data<a class="headerlink" href="#adapt-the-example-to-your-data" title="Permalink to this heading">¶</a></h3>
+<ul class="simple">
+<li><p>Keep integer <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> and <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> columns. For ordinary flat data,
+start positions at zero within each sequence and increment by one. Keep
+timestamps in a separate feature. Declare integer measurements in <code class="docutils literal notranslate"><span class="pre">real_columns</span></code>
+when their magnitudes matter.</p></li>
+<li><p>The default <code class="docutils literal notranslate"><span class="pre">between_sequence</span></code> split holds out whole sequences. Three splits
+need at least three independent sequences. Keep related sequences together with
+<code class="docutils literal notranslate"><span class="pre">groupId</span></code>. For one long series, set <code class="docutils literal notranslate"><span class="pre">split_method:</span> <span class="pre">within_sequence</span></code> in
+<code class="docutils literal notranslate"><span class="pre">configs/preprocess.yaml</span></code> to hold out later positions.</p></li>
+<li><p>If you rename <code class="docutils literal notranslate"><span class="pre">value</span></code>, update <code class="docutils literal notranslate"><span class="pre">selected_columns</span></code>, <code class="docutils literal notranslate"><span class="pre">real_columns</span></code>, the model
+interface’s input and target lists, and the phase loss key. Changing the input
+basename can also change the default metadata path.</p></li>
+<li><p>To forecast fresh rows, replace the entire <code class="docutils literal notranslate"><span class="pre">input</span></code> block in <code class="docutils literal notranslate"><span class="pre">configs/infer.yaml</span></code>
+with <code class="docutils literal notranslate"><span class="pre">input:</span> <span class="pre">{layout:</span> <span class="pre">raw,</span> <span class="pre">path:</span> <span class="pre">data/new.csv}</span></code>. Keep the model and set
+<code class="docutils literal notranslate"><span class="pre">run:</span> <span class="pre">{inference_name:</span> <span class="pre">fresh}</span></code> to save a separate result. The model supplies
+the fitted transforms. See <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">infer</span></code> for window and output options.</p></li>
+</ul>
+</section>
+</section>
+<section id="how-does-it-work">
+<h2>How does it work?<a class="headerlink" href="#how-does-it-work" title="Permalink to this heading">¶</a></h2>
+<p>Sequifier has three main stages, preprocessing, training, and inference. Each is configurable via a config file, that specifies the data layout and structure and the other attributes that you want from your model.</p>
+<p>You can go from multivariate sequence data, images and/or video to a model that ingests such data, and emits either multivariate sequence data (but not images/video) or embeddings, in a few commands.</p>
+<p>Through configuration, most modern architectural variants such as RoPE, GQA, SwiGLU, and RMSNorm are supported. The ambition is to follow the frontier when industrial-grade implementations become available.</p>
+<p>You can train the transformer using supervised losses, imitation learning, or reinforcement learning algorithms such as implicit Q learning (IQL), direct preference optimization (DPO), proximal policy optimization (PPO) or group relative policy optimization (GRPO).</p>
+<section id="data-formats">
+<h3>Data Formats<a class="headerlink" href="#data-formats" title="Permalink to this heading">¶</a></h3>
+<p>A <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code> identifies one ordered history. Each <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> is a step
+within that history. Temporal features can include real measurements,
+categorical values, collections of child rows and image or video frames.
+The interface defines how to encode and combine those features. For example,
+a depth encoder can summarize the items in a basket at a single checkout event.</p>
+<p>Static features such as an account type have one value per sequence. For
+tabular static conditioning, supply a separate table keyed by <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code>
+and select its features on the model interface. The model prepends the
+resulting representation to each window for that sequence.</p>
+</section>
+<section id="target-variables">
+<h3>Target Variables<a class="headerlink" href="#target-variables" title="Permalink to this heading">¶</a></h3>
+<p>Prediction heads support categorical and real targets. Images and video
+serve as inputs. Use <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">embedding</span></code> to extract learned representations
+or <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> for action selection from a policy-bound interface.</p>
+</section>
+</section>
+<section id="commands">
+<h2>Commands<a class="headerlink" href="#commands" title="Permalink to this heading">¶</a></h2>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Command</p></th>
+<th class="head"><p>Purpose</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">make</span></code></p></td>
+<td><p>Create a new sequifier project with config templates.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">preprocess</span></code></p></td>
+<td><p>Prepare windows, indexed datasets or policy data, or reuse fitted transforms.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">train</span></code></p></td>
+<td><p>Train supervised models or ordered imitation learning, IQL, PPO, DPO and GRPO policy phases.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">infer</span></code></p></td>
+<td><p>Generate predictions, probabilities, embeddings, or policy actions and rollouts.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">hyperparameter-search</span></code></p></td>
+<td><p>Use Optuna to find optimal configurations across multiple training runs.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">visualize-training</span></code></p></td>
+<td><p>Generate interactive HTML plots from structured training metrics.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">plan</span></code></p></td>
+<td><p>Preview a run or inspect its recorded dependencies.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">purge</span></code></p></td>
+<td><p>Remove the recorded outputs of one config or all existing project configs.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">docs</span></code></p></td>
+<td><p>Print the complete manual or one topic. Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">--help</span></code> for the list.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>For <code class="docutils literal notranslate"><span class="pre">preprocess</span></code>, <code class="docutils literal notranslate"><span class="pre">train</span></code>, <code class="docutils literal notranslate"><span class="pre">infer</span></code>, and <code class="docutils literal notranslate"><span class="pre">hyperparameter-search</span></code>, put the config path
+immediately after the command, as in <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">train</span> <span class="pre">experiment.yaml</span> <span class="pre">--seed</span> <span class="pre">42</span></code>.
+Omit it to load <code class="docutils literal notranslate"><span class="pre">configs/&lt;command&gt;.yaml</span></code> from the current directory.</p>
+<p>Run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">purge</span> <span class="pre">configs/train.yaml</span></code> to remove outputs owned by that config,
+including files at previous destinations. Purge checks each file’s identity
+and retains the publication history. Use <code class="docutils literal notranslate"><span class="pre">plan</span> <span class="pre">--affected-by</span></code> to inspect consumers. Reading a
+shared dataset gives the consumer no ownership of it. Run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">purge</span> <span class="pre">--global</span></code>
+from the project directory to purge outputs of configs that still exist in the project.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">COMMAND</span> <span class="pre">--help</span></code> for arguments. Put <code class="docutils literal notranslate"><span class="pre">--debug</span></code> before the command
+to see tracebacks, for example <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">--debug</span> <span class="pre">train</span></code>. For recovery and file
+ownership see <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">artifacts</span></code>. For configuration examples and field
+locations see <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">ownership</span></code>.</p>
+<p>The following guides cover each stage in detail.</p>
+<ul class="simple">
+<li><p><a class="reference internal" href="naming.html"><span class="std std-doc">canonical configuration names</span></a></p></li>
+<li><p><a class="reference internal" href="preprocess.html"><span class="std std-doc">preprocess documentation</span></a></p></li>
+<li><p><a class="reference internal" href="train.html"><span class="std std-doc">train documentation</span></a></p></li>
+<li><p><a class="reference internal" href="policy-learning.html"><span class="std std-doc">policy training</span></a>, including imitation learning, IQL, DPO, GRPO and <a class="reference internal" href="policy-learning.html#ppo-and-grpo"><span class="std std-ref">online PPO</span></a></p></li>
+<li><p><a class="reference internal" href="infer.html"><span class="std std-doc">infer documentation</span></a></p></li>
+<li><p><a class="reference internal" href="hyperparameter-search.html"><span class="std std-doc">hyperparameter-search documentation</span></a></p></li>
+<li><p><a class="reference internal" href="visualize-training.html"><span class="std std-doc">visualize-training documentation</span></a></p></li>
+</ul>
+</section>
+<section id="structure-of-a-sequifier-project">
+<h2>Structure of a Sequifier Project<a class="headerlink" href="#structure-of-a-sequifier-project" title="Permalink to this heading">¶</a></h2>
+<p>The scaffold creates <code class="docutils literal notranslate"><span class="pre">configs/</span></code>, <code class="docutils literal notranslate"><span class="pre">data/</span></code>, <code class="docutils literal notranslate"><span class="pre">scripts/</span></code> and <code class="docutils literal notranslate"><span class="pre">.gitignore</span></code>. Other directories appear as you run commands.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>YOUR_PROJECT_NAME/
+├── configs/
+│   ├── preprocess.yaml
+│   ├── train.yaml
+│   └── infer.yaml
+├── data/
+│   └── (Place your CSV/Parquet files here)
+├── .sequifier/artifacts.sqlite3  (project catalog)
+├── models/
+├── checkpoints/
+├── outputs/
+│   ├── embeddings/
+│   ├── predictions/
+│   │   └── &lt;model&gt;/probabilities/
+│   └── visualization/
+├── logs/
+├── state/ (created when hyperparameter search runs)
+└── scripts/
+</pre></div>
+</div>
+<p>Run commands from the project root. The config argument is relative to the working directory. Most paths inside YAML are relative to <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>, which defaults to the working directory. A search resolves <code class="docutils literal notranslate"><span class="pre">base_config_path</span></code> beside the search YAML.</p>
+<p>Within YOUR_PROJECT_NAME, you can also add other folders for additional steps, such as <code class="docutils literal notranslate"><span class="pre">notebooks</span></code> or <code class="docutils literal notranslate"><span class="pre">scripts</span></code> for pre- or postprocessing, and <code class="docutils literal notranslate"><span class="pre">analysis</span></code>, <code class="docutils literal notranslate"><span class="pre">visualizations</span></code> or <code class="docutils literal notranslate"><span class="pre">evals</span></code> for files you generate in other, manual steps.</p>
+<section id="previewing-work">
+<h3>Previewing work<a class="headerlink" href="#previewing-work" title="Permalink to this heading">¶</a></h3>
+<p>Run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span></code> from the project directory for an overview. It scans
+<code class="docutils literal notranslate"><span class="pre">.yaml</span></code> and <code class="docutils literal notranslate"><span class="pre">.yml</span></code> files recursively under <code class="docutils literal notranslate"><span class="pre">configs/</span></code>, identifies stages by
+their settings, and follows recorded producers. Each entry gets one line with
+its stage, planned action and reason. Shared fragments are checked through the
+entries that include them. Search configs show completed or pruned trials
+against the configured budget.</p>
+<p>The summary counts configs that are up to date, need work or are blocked, and
+lists search studies separately. A blocked config gives the command exit code
+1 after it has reported the other configs. Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">--strict</span></code> to
+include file metadata changes or <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">--project-root</span> <span class="pre">./experiment</span></code>
+to inspect another project.</p>
+<p>Use the same config and overrides for a preview and its corresponding command.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier plan preprocess configs/preprocess.yaml</span>
+<span class="go">sequifier plan train configs/train.yaml</span>
+<span class="go">sequifier plan infer configs/infer.yaml</span>
+</pre></div>
+</div>
+<p>A plan reads the current inputs and publications. It names the work and its reason, or prints <code class="docutils literal notranslate"><span class="pre">no</span> <span class="pre">work</span></code> when the request is already satisfied. Running the top-level command checks again before executing.</p>
+<p>By default, each stage compares its effective settings and the project-relative paths and kinds of its inputs and outputs. A newly published Sequifier artifact at the same path can invalidate a consumer. External inputs use path and kind by default. Adding or removing a file selected by a reader changes the input set. Raw CSV and Parquet readers scan recursively. Training and inference read prepared folders according to the selected split manifest.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--strict</span></code> to compare file size, modification time and, in the same workspace and filesystem, device, inode and change time. An ordinary skip preserves the producing observations. A copied project can reuse its results in strict mode when file sizes and modification times are preserved. Keep external files reachable by their recorded relative routes.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">infer</span> <span class="pre">configs/infer.yaml</span> <span class="pre">--global</span> <span class="pre">--strict</span></code> to check the full lineage of an inference request, including changes to raw input files. <code class="docutils literal notranslate"><span class="pre">--global</span></code> also works with <code class="docutils literal notranslate"><span class="pre">plan</span> <span class="pre">preprocess</span></code> and <code class="docutils literal notranslate"><span class="pre">plan</span> <span class="pre">train</span></code>. The plan looks up each input’s producing config in the project catalog, previews each producer once, and lists producers before their consumers. Each preview uses the comparison flags and command-line overrides accepted by that stage. If preprocessing needs work, the plan marks dependent training and inference commands for rerun even when their immediate inputs still match. For finished models and inference outputs, it also indicates when execution requires <code class="docutils literal notranslate"><span class="pre">--replace</span></code>.</p>
+<p>After an upgrade, a changed numerical default produces a warning with the old and new values. Use <code class="docutils literal notranslate"><span class="pre">--apply-new-defaults</span></code> to run with the new values. Both flags work on execution commands and on either side of the stage name in a plan.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier plan --strict infer</span>
+<span class="go">sequifier plan train --apply-new-defaults</span>
+<span class="go">sequifier preprocess --strict</span>
+</pre></div>
+</div>
+<p>Training can start fresh after input changes, continue from a compatible checkpoint, or recreate a missing export from saved weights. Phase budgets are upper bounds when early stopping is enabled. An explicitly required checkpoint must be compatible. Preprocessing fits and writes its splits together. Inference publishes complete result sets and starts a fresh attempt after an interruption.</p>
+<p>Reusing a prepared dataset or resuming training preserves the recorded seed. For repeatable inference, supply a numeric seed. Repeating a completed training request reports the existing model. Appending phases or changing only the export settings can trigger further work. Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">train</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to preview replacement, then <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">train</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to replace the finished run and train again while retaining checkpoint history. To keep both results, give the replicate its own model name and distinct output paths.</p>
+<p>Inference publishes a result directory per model or a manifest for rollout. Give <code class="docutils literal notranslate"><span class="pre">run.inference_name</span></code> a distinct value to keep several results for one model. Use <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">plan</span> <span class="pre">infer</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to preview replacement and <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">infer</span> <span class="pre">CONFIG_PATH</span> <span class="pre">--replace</span></code> to publish the newly computed result.</p>
+</section>
+<section id="finding-downstream-consumers">
+<h3>Finding downstream consumers<a class="headerlink" href="#finding-downstream-consumers" title="Permalink to this heading">¶</a></h3>
+<p>Use <code class="docutils literal notranslate"><span class="pre">--affected-by</span></code> with a file or a dataset directory. Paths are relative to the project root, which defaults to the current directory.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier plan --affected-by data/events.csv</span>
+<span class="go">sequifier plan --affected-by models/forecast.pt --project-root ./experiment</span>
+</pre></div>
+</div>
+<p>The project catalog lives at <code class="docutils literal notranslate"><span class="pre">.sequifier/artifacts.sqlite3</span></code> under <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>.
+Each completed preprocessing, training or inference publication has an ID, its
+producing settings, and the versions of inputs it observed. Config files and
+their fragments are inputs. Relative paths in the catalog can reach external
+destinations. Copy the catalog with the project to preserve its history.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--affected-by</span></code> starts with all recorded uses of a path or directory, then
+follows the specific versions consumed downstream. Each inference request selects one artifact. Use the publication ID from
+the listing to restrict a query to one generation. Historical publications
+remain queryable after replacement or purge.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier plan --lineage models/forecast.pt</span>
+<span class="go">sequifier plan --lineage models/forecast.pt --publication PUBLICATION_ID</span>
+<span class="go">sequifier plan --affected-by data/events/train --publication PUBLICATION_ID</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">--lineage</span></code> starts with the latest recorded publication at the requested path,
+or the selected publication, and follows its inputs upstream. Raw inputs have
+filesystem observations. Sequifier-produced inputs can also name a producer.</p>
+<p>Models, checkpoints, prepared data and reports stay at their configured paths.
+Preprocessing and inference stage outputs before publishing them. Replacement switches the completed output set and retires its previous files. The project catalog stores lineage and input observations. A failed operation can be invoked again.</p>
+</section>
+</section>
+<section id="key-features">
+<h2>Key Features<a class="headerlink" href="#key-features" title="Permalink to this heading">¶</a></h2>
+<section id="optimisation-objectives">
+<h3>Optimisation Objectives<a class="headerlink" href="#optimisation-objectives" title="Permalink to this heading">¶</a></h3>
+<section id="causal-modelling">
+<h4>Causal Modelling<a class="headerlink" href="#causal-modelling" title="Permalink to this heading">¶</a></h4>
+<p>Predict the values the target variables take at the next <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>. The generalisation of “next-token prediction”.</p>
+</section>
+<section id="final-value-causal-modelling">
+<h4>Final-value Causal Modelling<a class="headerlink" href="#final-value-causal-modelling" title="Permalink to this heading">¶</a></h4>
+<p>In final-value causal models, the final value of each target variable within the subsequence is projected back in time as target. The idea is that the sequence of events leading up to the final value is a continuous accrual of evidence for an outcome, with the final value being the resolution. For example, the sequence of clicks through an online shop are in search of a product, and the product that is actually purchased at the end is the resolution.</p>
+</section>
+<section id="next-occurrence-causal-modelling">
+<h4>Next-occurrence Causal Modelling<a class="headerlink" href="#next-occurrence-causal-modelling" title="Permalink to this heading">¶</a></h4>
+<p>Next-occurrence causal modelling is a generalisation of final-value causal modelling: instead of taking the last value of each target variable as target, it takes the next value at a position where another categorical variable matches a criterion value as target. To illustrate this, final-value causal modelling is equivalent to next-occurrence causal modelling where the criterion variable is ‘is_last’, which is ‘0’ up to the last position, where it is ‘1’, and the criterion value is ‘1’. The values at the last position are projected ‘back’ across the subsequence, only now, we also have the option to use a different criterion variable, set it to ‘1’ at multiple locations, and train the model to predict ‘next relevant event’, rather than just ‘last event’.</p>
+</section>
+<section id="bert-model">
+<h4>BERT Model<a class="headerlink" href="#bert-model" title="Permalink to this heading">¶</a></h4>
+<p>Masks for BERT-style training are sampled from a distribution that is parametrized in the training config, and applies with sampled span lengths to several adjacent <code class="docutils literal notranslate"><span class="pre">itemPositions</span></code>, up to a configured “mask-budget”. Masked values are replaced either with a mask token, a random sample, or left unchanged (in which case it operates as a mask on losses only). Per-target variable masking is currently not supported.</p>
+</section>
+</section>
+<section id="training-algorithms">
+<h3>Training Algorithms<a class="headerlink" href="#training-algorithms" title="Permalink to this heading">¶</a></h3>
+<p>Sequifier supports supervised learning, where conventional supervised losses are applied to individual real-valued and categorical target variables separately and then aggregated, as well as imitation learning and several reinforcement learning algorithms, including implicit Q learning, direct preference optimisation, proximal policy optimisation and group relative policy optimisation.</p>
+</section>
+<section id="outputs">
+<h3>Outputs<a class="headerlink" href="#outputs" title="Permalink to this heading">¶</a></h3>
+<section id="predictions">
+<h4>Predictions<a class="headerlink" href="#predictions" title="Permalink to this heading">¶</a></h4>
+<p>For causal models, predictions consist in <code class="docutils literal notranslate"><span class="pre">prediction_length</span></code> output values per target variable and input window.</p>
+</section>
+<section id="autoregressive-generation">
+<h4>Autoregressive Generation<a class="headerlink" href="#autoregressive-generation" title="Permalink to this heading">¶</a></h4>
+<p>Use <code class="docutils literal notranslate"><span class="pre">generation_steps</span></code> for repeated model predictions when predicted values can supply the next temporal inputs. For external inputs, use a forecast rollout with explicit bindings and an environment adapter. Static features stay fixed. For forecast generation, use <code class="docutils literal notranslate"><span class="pre">target_offset:</span> <span class="pre">1</span></code> and <code class="docutils literal notranslate"><span class="pre">prediction_length:</span> <span class="pre">1</span></code>.</p>
+</section>
+<section id="probabilities">
+<h4>Probabilities<a class="headerlink" href="#probabilities" title="Permalink to this heading">¶</a></h4>
+<p>Probabilities can be output for categorical target variables and are returned as one row per target variable per <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>, with the categories to which each probability applies in the columns.</p>
+</section>
+<section id="embeddings">
+<h4>Embeddings<a class="headerlink" href="#embeddings" title="Permalink to this heading">¶</a></h4>
+<p>Embeddings can be exported per <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>, and are configurable: by default the activations of the last core model layer are exported, but other layers can be used when set in  <code class="docutils literal notranslate"><span class="pre">run.export.embedding.layers</span></code>. If multiple layers are specified, the activations from the named layers are concatenated and output as one large embedding. Each row of output embeddings is an <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> for a given sequence, and the columns are the positions in the embedding space.</p>
+</section>
+</section>
+<section id="model-architecture-elements">
+<h3>Model Architecture Elements<a class="headerlink" href="#model-architecture-elements" title="Permalink to this heading">¶</a></h3>
+<section id="causal-decoding-of-target-variables">
+<h4>Causal Decoding of Target Variables<a class="headerlink" href="#causal-decoding-of-target-variables" title="Permalink to this heading">¶</a></h4>
+<p>By default, sequifier decodes the global latent state into target variables in parallel, and independently from each other. The sampled value of one target variable has no influence on the probability distribution of any other target variable. A causal decoder head changes this: the target variables are predicted one by one, and the materialised value for a target variable conditions all subsequent target variable predictions for that <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>.</p>
+</section>
+<section id="temporal-convolution">
+<h4>Temporal Convolution<a class="headerlink" href="#temporal-convolution" title="Permalink to this heading">¶</a></h4>
+<p>Inspired by order book transformer (TransLOB), sequifier includes the ability to apply convolutions across variables and across <code class="docutils literal notranslate"><span class="pre">itemPositions</span></code> (but not both at the same time). This is the only mechanism which breaks the atomicity of the <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code> primitive: values of a given input variable across <code class="docutils literal notranslate"><span class="pre">itemPositions</span></code> are passed through a small convolutional neural network, and thereby the earlier values are “mixed into” the latent representation of a given <code class="docutils literal notranslate"><span class="pre">itemPosition</span></code>. For early <code class="docutils literal notranslate"><span class="pre">itemPositions</span></code>, the sequence is padded with zeros.</p>
+</section>
+<section id="hashing">
+<h4>Hashing<a class="headerlink" href="#hashing" title="Permalink to this heading">¶</a></h4>
+<p>Inspired by work in transaction foundation models, sequifier provides two mechanisms to reduce the cardinality of a categorical variable: bucketing and hashing. These can be applied sequentially. Bucketing aggregates rare values, defined as either outside the top N most frequent values, or having a frequency below K, into a single value, or applies single-hashing to them.</p>
+<p>Hashing has two implementations, that sit in different places: single-hashing occurs in preprocessing and isn’t reversible. This is unavoidable, for if the cardinality of the variable is to be reduced, collisions will happen by definition. Multi-hashing, where each value is hashed multiple times, and each distinct input value is mapped to a unique <em>combination</em> of hash values. This uniqueness is enforced by sequifier, and enables reconstruction of the original value during inference. During training, the configured losses apply to the hash values, rather than the original domain.</p>
+</section>
+</section>
+<section id="multi-part-datasets">
+<h3>Multi-Part Datasets<a class="headerlink" href="#multi-part-datasets" title="Permalink to this heading">¶</a></h3>
+<p>Multi-part datasets let a model train on separately preprocessed data with
+distinct metadata configs. Parts must share the schema, categorical mappings,
+normalization policy, <code class="docutils literal notranslate"><span class="pre">max_target_offset</span></code>, per-split window widths, alignment
+settings, dtypes, and file/folder storage form. Set <code class="docutils literal notranslate"><span class="pre">metadata_config_path</span></code> to
+the first part’s metadata when preprocessing later parts to reuse its fitted
+category and normalization meanings.</p>
+</section>
+<section id="composable-configs">
+<h3>Composable Configs<a class="headerlink" href="#composable-configs" title="Permalink to this heading">¶</a></h3>
+<p>Between different training runs and hyperparameter searches, a lot of configuration can get duplicated, and it becomes hard to follow what differentiates them and where they overlap. One approach to address this is to create different config fragments, and compose them into full training and hyperparameter tuning configurations using separate ‘top-level’ configs, and assemble the fragments by listing them as value in <code class="docutils literal notranslate"><span class="pre">additional_config_paths</span></code>. Fragments can contribute disjoint nested fields, while duplicate fields, recursive fragment inclusion, and repeated files are rejected; command-line overrides are applied after composition.</p>
+</section>
+<section id="distributed-training">
+<h3>Distributed Training<a class="headerlink" href="#distributed-training" title="Permalink to this heading">¶</a></h3>
+<p>Sequifier supports distributed training using torch <code class="docutils literal notranslate"><span class="pre">DistributedDataParallel</span></code> and <code class="docutils literal notranslate"><span class="pre">FullyShardedDataParallel</span></code>. For distributed supervised training with materialized windows, write sharded output with <code class="docutils literal notranslate"><span class="pre">merge_output:</span> <span class="pre">false</span></code>. <code class="docutils literal notranslate"><span class="pre">write_format:</span> <span class="pre">pt</span></code> is the recommended file format; sharded <code class="docutils literal notranslate"><span class="pre">parquet</span></code> and indexed data are also supported.</p>
+<p>For the full guide on how to configure a distributed run, check the <a class="reference internal" href="multi-gpu-training.html"><span class="std std-doc">multi-GPU training guide</span></a>.</p>
+</section>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="preprocess.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Preprocess Command Guide</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="../index.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Home</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2025, Leon Luithlen
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Getting started and workflows</a><ul>
+<li><a class="reference internal" href="#train-your-first-forecast-on-cpu">Train your first forecast on CPU</a><ul>
+<li><a class="reference internal" href="#adapt-the-example-to-your-data">Adapt the example to your data</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#how-does-it-work">How does it work?</a><ul>
+<li><a class="reference internal" href="#data-formats">Data Formats</a></li>
+<li><a class="reference internal" href="#target-variables">Target Variables</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#commands">Commands</a></li>
+<li><a class="reference internal" href="#structure-of-a-sequifier-project">Structure of a Sequifier Project</a><ul>
+<li><a class="reference internal" href="#previewing-work">Previewing work</a></li>
+<li><a class="reference internal" href="#finding-downstream-consumers">Finding downstream consumers</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#key-features">Key Features</a><ul>
+<li><a class="reference internal" href="#optimisation-objectives">Optimisation Objectives</a><ul>
+<li><a class="reference internal" href="#causal-modelling">Causal Modelling</a></li>
+<li><a class="reference internal" href="#final-value-causal-modelling">Final-value Causal Modelling</a></li>
+<li><a class="reference internal" href="#next-occurrence-causal-modelling">Next-occurrence Causal Modelling</a></li>
+<li><a class="reference internal" href="#bert-model">BERT Model</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#training-algorithms">Training Algorithms</a></li>
+<li><a class="reference internal" href="#outputs">Outputs</a><ul>
+<li><a class="reference internal" href="#predictions">Predictions</a></li>
+<li><a class="reference internal" href="#autoregressive-generation">Autoregressive Generation</a></li>
+<li><a class="reference internal" href="#probabilities">Probabilities</a></li>
+<li><a class="reference internal" href="#embeddings">Embeddings</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#model-architecture-elements">Model Architecture Elements</a><ul>
+<li><a class="reference internal" href="#causal-decoding-of-target-variables">Causal Decoding of Target Variables</a></li>
+<li><a class="reference internal" href="#temporal-convolution">Temporal Convolution</a></li>
+<li><a class="reference internal" href="#hashing">Hashing</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#multi-part-datasets">Multi-Part Datasets</a></li>
+<li><a class="reference internal" href="#composable-configs">Composable Configs</a></li>
+<li><a class="reference internal" href="#distributed-training">Distributed Training</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
+    <script src="../_static/doctools.js?v=888ff710"></script>
+    <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    </body>
+</html>

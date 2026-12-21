@@ -1,0 +1,976 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Supervised models and policy learning" href="supervised-policy-learning.html"><link rel="prev" title="Training resource controls" href="resource-controls.html">
+        <link rel="canonical" href="https://www.sequifier.com/guides/policy-learning.html">
+
+    <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
+        <title>Policy learning - sequifier v4.0.0.0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  
+      }
+    }
+  }
+</style></head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
+<li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
+<li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
+<li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Project</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference external" href="https://github.com/0xideas/sequifier/releases">Release notes</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
+</ul>
+
+</div>
+<div class="sidebar-tree">
+  <p class="caption" role="heading">
+    <span class="caption-text">Versions</span>
+  </p>
+  <ul>
+      <li><a href="policy-learning.html">main</a></li>
+      <li><a href="../../v0.8.0.10/index.html">v0.8.0.10</a></li>
+      <li><a href="../../v0.8.0.7/index.html">v0.8.0.7</a></li>
+      <li><a href="../../v0.8.0.8/index.html">v0.8.0.8</a></li>
+      <li><a href="../../v0.8.0.9/index.html">v0.8.0.9</a></li>
+      <li><a href="../../v0.8.1.0/index.html">v0.8.1.0</a></li>
+      <li><a href="../../v0.9.0.0/index.html">v0.9.0.0</a></li>
+      <li><a href="../../v0.9.0.1/index.html">v0.9.0.1</a></li>
+      <li><a href="../../v0.9.0.2/index.html">v0.9.0.2</a></li>
+      <li><a href="../../v0.9.0.3/index.html">v0.9.0.3</a></li>
+      <li><a href="../../v0.9.0.4/index.html">v0.9.0.4</a></li>
+      <li><a href="../../v0.9.1.0/index.html">v0.9.1.0</a></li>
+      <li><a href="../../v1.0.0.0/index.html">v1.0.0.0</a></li>
+      <li><a href="../../v1.0.0.1/index.html">v1.0.0.1</a></li>
+      <li><a href="../../v1.0.0.2/index.html">v1.0.0.2</a></li>
+      <li><a href="../../v1.0.0.3/index.html">v1.0.0.3</a></li>
+      <li><a href="../../v1.0.0.4/index.html">v1.0.0.4</a></li>
+      <li><a href="../../v1.0.0.5/index.html">v1.0.0.5</a></li>
+      <li><a href="../../v1.0.0.6/index.html">v1.0.0.6</a></li>
+      <li><a href="../../v1.1.0.0/index.html">v1.1.0.0</a></li>
+      <li><a href="../../v1.1.0.1/index.html">v1.1.0.1</a></li>
+      <li><a href="../../v1.1.0.2/index.html">v1.1.0.2</a></li>
+      <li><a href="../../v1.1.0.4/index.html">v1.1.0.4</a></li>
+      <li><a href="../../v1.1.0.5/index.html">v1.1.0.5</a></li>
+      <li><a href="../../v1.1.0.6/index.html">v1.1.0.6</a></li>
+      <li><a href="../../v1.1.1.0/index.html">v1.1.1.0</a></li>
+      <li><a href="../../v1.1.1.1/index.html">v1.1.1.1</a></li>
+      <li><a href="../../v1.1.1.2/index.html">v1.1.1.2</a></li>
+      <li><a href="../../v1.1.1.3/index.html">v1.1.1.3</a></li>
+      <li><a href="../../v1.1.1.4/index.html">v1.1.1.4</a></li>
+      <li><a href="../../v1.1.2.0/index.html">v1.1.2.0</a></li>
+      <li><a href="../../v1.1.2.1/index.html">v1.1.2.1</a></li>
+      <li><a href="../../v1.1.2.2/index.html">v1.1.2.2</a></li>
+      <li><a href="../../v1.2.0.0/index.html">v1.2.0.0</a></li>
+      <li><a href="../../v2.0.0.0/index.html">v2.0.0.0</a></li>
+      <li><a href="../../v2.1.0.0/index.html">v2.1.0.0</a></li>
+      <li><a href="../../v2.2.0.0/index.html">v2.2.0.0</a></li>
+      <li><a href="../../v3.0.0.0/index.html">v3.0.0.0</a></li>
+      <li><a href="../../v3.1.0.0/index.html">v3.1.0.0</a></li>
+      <li><a href="../../v3.1.1.0/index.html">v3.1.1.0</a></li>
+      <li><a href="../../v3.1.2.0/index.html">v3.1.2.0</a></li>
+  </ul>
+</div>
+</div>
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/guides/policy-learning.rst.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="policy-learning">
+<h1>Policy learning<a class="headerlink" href="#policy-learning" title="Permalink to this heading">¶</a></h1>
+<p>Save your policy config as <code class="docutils literal notranslate"><span class="pre">configs/train-policy.yaml</span></code> and run
+<code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">train</span> <span class="pre">configs/train-policy.yaml</span></code>. All algorithms use
+<code class="docutils literal notranslate"><span class="pre">phases</span></code>. Model interfaces and datasets follow the <a class="reference internal" href="train.html"><span class="std std-doc">training reference</span></a>.
+<a class="reference internal" href="supervised-policy-learning.html"><span class="std std-doc">Artifact transfer</span></a> covers joint real/categorical
+actions and mixed supervised/policy plans.</p>
+<section id="first-offline-policy-on-cpu">
+<h2>First offline policy on CPU<a class="headerlink" href="#first-offline-policy-on-cpu" title="Permalink to this heading">¶</a></h2>
+<p>In a project created with <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">make</span></code>, save this table as <code class="docutils literal notranslate"><span class="pre">data/cues.csv</span></code>.
+The action on row 1 is the response to the cue on row 0. Leave the first
+action of each new sequence empty. No rewards or simulator are needed for
+imitation learning.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>sequenceId,itemPosition,cue,action
+1,0,-1.0,
+1,1,1.0,left
+1,2,-1.0,right
+2,0,1.0,
+2,1,-1.0,right
+2,2,1.0,left
+</pre></div>
+</div>
+<p>Save the following as <code class="docutils literal notranslate"><span class="pre">configs/train-policy.yaml</span></code>. This small example trains
+on both demonstrations. For a held-out evaluation, collect more episodes and
+partition them as described under Offline data.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">model_name</span><span class="p">:</span><span class="w"> </span><span class="nv">cue-policy</span><span class="p p-Indicator">}</span>
+<span class="nt">model</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">context_length</span><span class="p">:</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">backbone</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">architecture</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">model_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
+<span class="w">      </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">      </span><span class="nt">attention</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">num_heads</span><span class="p">:</span><span class="w"> </span><span class="nv">2</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">feed_forward</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">hidden_dim</span><span class="p">:</span><span class="w"> </span><span class="nv">32</span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">interfaces</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">actor</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">input_columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">cue</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">target_columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">action</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">ingestion</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">embedding</span><span class="p p-Indicator">,</span><span class="nt"> output_dim</span><span class="p">:</span><span class="w"> </span><span class="nv">16</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">decoder</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">linear</span><span class="p p-Indicator">,</span><span class="nt"> prediction_length</span><span class="p">:</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">categorical_decoder_special_tokens</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">action</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[]}</span>
+<span class="nt">policy_bindings</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">actor</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">actions</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">action</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">categorical</span><span class="p p-Indicator">,</span><span class="nt"> values</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">left</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">right</span><span class="p p-Indicator">]}</span>
+<span class="nt">datasets</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">demos</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">sources</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">recorded</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">sequence</span><span class="p p-Indicator">,</span><span class="nt"> paths</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">data/cues.csv</span><span class="p p-Indicator">]}</span>
+<span class="nt">phases</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">imitate</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">algorithm</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">policy_imitation</span>
+<span class="w">    </span><span class="nt">sources</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="nv">demos.recorded</span><span class="p p-Indicator">}]</span>
+<span class="w">    </span><span class="nt">budget</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">epochs</span><span class="p">:</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">}</span>
+<span class="nt">plan</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">imitate</span><span class="p p-Indicator">]</span>
+</pre></div>
+</div>
+<p>Save the prediction request as <code class="docutils literal notranslate"><span class="pre">configs/infer-policy.yaml</span></code>.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">task</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">policy</span>
+<span class="nt">artifact</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">paths</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">models/cue-policy.pt</span><span class="p p-Indicator">]}</span>
+<span class="nt">input</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">layout</span><span class="p">:</span><span class="w"> </span><span class="nv">raw</span><span class="p p-Indicator">,</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/cues.csv</span><span class="p p-Indicator">}</span>
+<span class="nt">output</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">output_probabilities</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="p p-Indicator">}</span>
+</pre></div>
+</div>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sequifier<span class="w"> </span>train<span class="w"> </span>configs/train-policy.yaml
+sequifier<span class="w"> </span>infer<span class="w"> </span>configs/infer-policy.yaml
+</pre></div>
+</div>
+<p>Inspect <code class="docutils literal notranslate"><span class="pre">outputs/predictions/cue-policy/part-000.csv</span></code> and
+<code class="docutils literal notranslate"><span class="pre">outputs/predictions/cue-policy/probabilities/action/part-000.csv</span></code>.
+History through position 2 yields a decision for position 3, even though
+the input ends at 2. These predictions illustrate alignment. They use the
+training observations and cannot measure generalization.</p>
+</section>
+<section id="authoring-and-optimization">
+<h2>Authoring and optimization<a class="headerlink" href="#authoring-and-optimization" title="Permalink to this heading">¶</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">policy_bindings</span></code> maps interface names to action declarations, including runs
+with one interface. <code class="docutils literal notranslate"><span class="pre">model.execution</span></code> owns context geometry; interface input
+contracts own frozen normalization; datasets own raw split policy. <code class="docutils literal notranslate"><span class="pre">run</span></code> owns
+resources, reproducibility and recovery. Phases own learning, trainability,
+optimization, evaluation, stopping, snapshots and <code class="docutils literal notranslate"><span class="pre">model_selection.handoff</span></code>.
+See the <a class="reference internal" href="ownership.html"><span class="std std-doc">ownership reference</span></a>.</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Algorithm</p></th>
+<th class="head"><p>Required budget/data</p></th>
+<th class="head"><p>Trainable roles</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">policy_imitation</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">budget.epochs</span></code>, <code class="docutils literal notranslate"><span class="pre">sources</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">actor</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">iql</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">budget.iterations</span></code>, transition <code class="docutils literal notranslate"><span class="pre">sources</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">actor</span></code>, <code class="docutils literal notranslate"><span class="pre">value</span></code>, <code class="docutils literal notranslate"><span class="pre">critic</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">dpo</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">budget.iterations</span></code>, preference <code class="docutils literal notranslate"><span class="pre">sources</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">actor</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">ppo</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">budget.env_steps</span></code>, <code class="docutils literal notranslate"><span class="pre">collection.env_steps_per_iteration</span></code>, <code class="docutils literal notranslate"><span class="pre">collection.environment</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">actor</span></code>, <code class="docutils literal notranslate"><span class="pre">value</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">grpo</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">budget.groups</span></code>, <code class="docutils literal notranslate"><span class="pre">collection.max_steps</span></code>, <code class="docutils literal notranslate"><span class="pre">collection.environment</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">actor</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Each role defaults to Adam, learning rate <code class="docutils literal notranslate"><span class="pre">0.0003</span></code>, gradient clip <code class="docutils literal notranslate"><span class="pre">1.0</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">ConstantLR</span></code> with factor <code class="docutils literal notranslate"><span class="pre">1.0</span></code>, total iterations <code class="docutils literal notranslate"><span class="pre">1</span></code>. Optimizers accept constructor
+arguments; grouped optimizer plans set their own rates. Policy schedulers advance
+on optimizer steps; plateau/compound schedulers are unsupported. <code class="docutils literal notranslate"><span class="pre">OneCycleLR.total_steps</span></code> is derived from the phase budget;
+an explicitly supplied value must match that budget. Unknown roles fail validation.</p>
+<p>Imitation learning, DPO and GRPO default to <code class="docutils literal notranslate"><span class="pre">batch_size:</span> <span class="pre">32</span></code> and <code class="docutils literal notranslate"><span class="pre">accumulation_batches:</span> <span class="pre">1</span></code>.
+Accumulation uses actual example counts, including partial batches. Imitation
+learning enables configured dropout during optimization and switches to evaluation
+mode for validation. DPO and GRPO keep stochastic layers disabled during optimization.</p>
+<p>For causal imitation learning with an end-of-history action binding, <code class="docutils literal notranslate"><span class="pre">batch_size</span></code> counts
+history windows. Each forward scores the recorded joint action at every
+executable decoded position in the window. An indexed split supplies the window
+coordinates. Raw episodes use virtual windows of context length plus one.
+In both cases, saved seed observations and their incoming actions can supply
+history before the first decision. They contribute no scored actions.
+Overlapping windows count separately because the same action can have different
+preceding observations. If placement or decoder support skips a decision,
+one full-history example fills that gap. The optimizer averages over scored
+actions in the update, not over windows. The training data contract records
+the number of unique decisions, scored occurrences and supplemental windows.</p>
+<p>Imitation learning validation scores each action once on its rollout
+history. Noncausal models and bindings to an earlier decoder position also use
+that one-decision history for training. IQL samples transitions, DPO scores
+each decision in the preference span once, and PPO and GRPO replay collected
+decisions; none of those objectives acquire extra terms from overlapping windows.</p>
+<p>Imitation learning evaluates and checkpoints at epoch boundaries by default.
+Configure <code class="docutils literal notranslate"><span class="pre">evaluation.cadence</span></code> and <code class="docutils literal notranslate"><span class="pre">checkpoints.latest</span></code> independently with
+<code class="docutils literal notranslate"><span class="pre">{epochs:</span> <span class="pre">N}</span></code> or <code class="docutils literal notranslate"><span class="pre">{iterations:</span> <span class="pre">N}</span></code>. Choose either epochs or iterations for
+retained snapshots under <code class="docutils literal notranslate"><span class="pre">checkpoints.keep</span></code>. DPO, PPO, GRPO and IQL default to
+a rolling checkpoint every ten iterations. Intermediate phases always save
+resumable handoffs. The final phase updates the rolling checkpoint on completion
+unless <code class="docutils literal notranslate"><span class="pre">run.recovery.save_final_checkpoint</span></code> is false. Omit <code class="docutils literal notranslate"><span class="pre">evaluation</span></code> for a phase that only
+trains and hands off its last weights. When enabled, evaluation runs at its own
+cadence and on the final update. Best selection and early stopping require an
+evaluation monitor.</p>
+<p>Best handoff keeps the earliest finite best on ties. Consecutive policy phases
+carry that candidate forward when they share an actor representation and an
+evaluation contract. Offline phases compare the held-out data and scoring
+settings, including reference weights and beta for DPO. Online phases compare
+the evaluation environment, seeds, episode limits, action selection, and score
+definition. Set <code class="docutils literal notranslate"><span class="pre">model_selection.scope:</span> <span class="pre">phase</span></code> to start a fresh best history.
+<code class="docutils literal notranslate"><span class="pre">handoff:</span> <span class="pre">last</span></code> still passes the latest weights, and stopping patience remains
+phase-local. The report’s <code class="docutils literal notranslate"><span class="pre">provenance.selected_phase_index</span></code> identifies the phase
+that produced the selected weights.</p>
+<p>See <a class="reference internal" href="train.html#optimization-across-phases"><span class="std std-ref">continuation rules</span></a> for
+<code class="docutils literal notranslate"><span class="pre">optimizer_state:</span> <span class="pre">continue</span></code>; its default is <code class="docutils literal notranslate"><span class="pre">reset</span></code>.</p>
+</section>
+<section id="offline-data">
+<h2>Offline data<a class="headerlink" href="#offline-data" title="Permalink to this heading">¶</a></h2>
+<p>Sequence sources accept CSV or Parquet observation rows, a sequence
+manifest, or a prepared split. Both supervised and policy phases can use the split
+manifests from any <code class="docutils literal notranslate"><span class="pre">prepare_policy</span></code> output layout or from supervised preprocessing
+with <code class="docutils literal notranslate"><span class="pre">storage:</span> <span class="pre">indexed</span></code> and <code class="docutils literal notranslate"><span class="pre">output_path</span></code>. Supervised phases require stored
+features. If a split marks <code class="docutils literal notranslate"><span class="pre">__policy_return</span></code> as derived, exclude it from the
+supervised interface. Policy phases compute it from episodes using their
+return settings.</p>
+<p>Declare the observation and static column names under <code class="docutils literal notranslate"><span class="pre">source.columns</span></code> when
+importing a table without a model. Each sequence
+starts at zero and ends with the genuine final observation. Every position
+after zero carries the complete action that produced its observation. Optional
+<code class="docutils literal notranslate"><span class="pre">reward</span></code>, <code class="docutils literal notranslate"><span class="pre">terminated</span></code>, and <code class="docutils literal notranslate"><span class="pre">truncated</span></code> columns describe that same transition.
+The history through row <code class="docutils literal notranslate"><span class="pre">t</span></code> predicts the action on row <code class="docutils literal notranslate"><span class="pre">t+1</span></code>. Termination disables
+bootstrap. A truncation retains its observed successor.</p>
+<p>At position zero, a reset has no incoming action. A continuation can carry
+the action that led to its first observation. When present,
+<code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code> records this distinction. Use <code class="docutils literal notranslate"><span class="pre">0</span></code> or <code class="docutils literal notranslate"><span class="pre">false</span></code> for a reset
+and <code class="docutils literal notranslate"><span class="pre">1</span></code> or <code class="docutils literal notranslate"><span class="pre">true</span></code> for an arrival. A reset can have placeholder values in the
+action columns. An arrival requires a complete action, including any genuine
+zero values. For raw tables without the flag, leave all action fields null
+at a reset. Preparation tracks presence before encoding or filling those
+fields. Hiding an observation leaves its incoming action available.</p>
+<p>When replaying a rollout, a policy that uses action feedback or
+<code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code> needs the recorded incoming action for each retained
+observation after the reset. This includes the first table row when saved
+seed observations precede it. For table predictions, observation-only policies
+ignore recorded actions in both the table and saved seed history. A policy
+that needs only <code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code> can use the presence flag without
+the command values.</p>
+<p>Offline training can use a prepared split directly when the model shares
+its fitted vocabulary. Visible observation and static inputs can contain
+<code class="docutils literal notranslate"><span class="pre">[other]</span></code>, hash buckets and discretization bins. Importing those records
+into a raw sequence dataset requires the original labels. Recorded actions
+always need to identify concrete values in the policy’s action space.
+Active real actions must lie within their declared bounds, including the
+endpoints. When an <code class="docutils literal notranslate"><span class="pre">active_when</span></code> condition fails, the recorded command must
+equal <code class="docutils literal notranslate"><span class="pre">inactive_value</span></code>, even if that value lies outside the active range.
+Likelihood scoring can impose additional restrictions at the endpoints.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">source.action_columns</span></code> to map logical actions to physical columns.
+Unspecified actions keep the recording’s column names. In a plain table,
+they default to the logical names. Each action needs its own column. When a
+manifest or indexed source declares the action columns, a mapping can reorder
+them and must use the full recorded set. The executed value, replay metadata
+and seed history follow the selected column.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">sequenceName</span></code> for a stable episode label and <code class="docutils literal notranslate"><span class="pre">groupId</span></code> for related episodes.
+Forecast predictions used as actions require <code class="docutils literal notranslate"><span class="pre">action_semantics:</span> <span class="pre">executed_predictions</span></code>.</p>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">partition.validation_fraction</span></code> generates train and validation views from sequence IDs, the configured seed, and declared groups. Explicit <code class="docutils literal notranslate"><span class="pre">evaluation.sources</span></code> uses the selected records directly. Codecs and moments are fitted on training coverage. Indexed storage and bounded episode caches are shared across phases;
+windows are constructed on demand. <code class="docutils literal notranslate"><span class="pre">import_sequences</span></code> checks recorded actions
+against the policy binding before publishing a canonical raw Parquet observation
+table and its manifest. This includes any incoming action on the first row
+and actions in the supplied history. See the
+<a class="reference external" href="https://github.com/0xideas/sequifier/blob/main/documentation/example_inputs/configs/import-policy-sequences.yaml"><span class="xref myst">import example</span></a>.</p>
+<p>Imitation learning and IQL require disjoint training and evaluation <code class="docutils literal notranslate"><span class="pre">sequenceId</span></code>
+and <code class="docutils literal notranslate"><span class="pre">groupId</span></code> values across explicit sources and generated partitions. Sequifier
+also rejects indexed evaluation episodes used to fit the frozen metadata.
+Episodes with distinct IDs may contain identical observations and actions.
+Use a shared <code class="docutils literal notranslate"><span class="pre">groupId</span></code> to keep related episodes together across manifests.</p>
+<p>Set <code class="docutils literal notranslate"><span class="pre">sampling_order:</span> <span class="pre">global</span></code> on a <code class="docutils literal notranslate"><span class="pre">policy_imitation</span></code> phase to shuffle training
+examples across episodes without replacement each epoch. Each example is a
+decision or a causal window, depending on the training view. The default,
+<code class="docutils literal notranslate"><span class="pre">episode_grouped</span></code>, shuffles episodes and then their examples for disk locality.
+Both orders preserve the time order inside each history.</p>
+<p>Imitation learning minimizes joint expert-action NLL by default. For continuous actions,
+set the phase’s <code class="docutils literal notranslate"><span class="pre">loss.criterion</span></code> to <code class="docutils literal notranslate"><span class="pre">L1Loss</span></code>, <code class="docutils literal notranslate"><span class="pre">MSELoss</span></code>, or <code class="docutils literal notranslate"><span class="pre">HuberLoss</span></code> (delta 1).
+Regression compares the deterministic rollout command to the recorded expert command
+after the actor applies its action transforms. Both commands use the interface’s
+target normalization when available and action units otherwise. Set
+<code class="docutils literal notranslate"><span class="pre">coordinates:</span> <span class="pre">unit_interval</span></code> to scale each command by its declared action bounds.
+Regression supplies no gradient for Gaussian scale. Use deterministic selection
+for deployment or configure a fixed action scale for sampling.</p>
+<p>For a chunk recorded as named scalar action fields at each decision, list the
+fields for each horizon in order, starting with the current step. For example:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">loss</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">criterion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">L1Loss</span>
+<span class="w">  </span><span class="nt">coordinates</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">unit_interval</span>
+<span class="w">  </span><span class="nt">horizons</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x0</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y0</span><span class="p p-Indicator">],</span><span class="nt"> weight</span><span class="p">:</span><span class="w"> </span><span class="nv">1.0</span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y1</span><span class="p p-Indicator">],</span><span class="nt"> weight</span><span class="p">:</span><span class="w"> </span><span class="nv">0.5</span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reduction</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fixed_mean</span>
+</pre></div>
+</div>
+<p>An explicit signed <code class="docutils literal notranslate"><span class="pre">offset</span></code> selects which episode positions are valid for
+that horizon. Omit it to use the zero-based slot index. By default the named
+fields already contain the aligned labels. For regression, use <code class="docutils literal notranslate"><span class="pre">source_fields</span></code>
+to gather labels directly from the indicated decision. Each destination
+still needs a declared action field and a valid recorded command in the dataset.
+Gathering leaves recorded feedback unchanged.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">loss</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">criterion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">L1Loss</span>
+<span class="w">  </span><span class="nt">horizons</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">past_x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">past_y</span><span class="p p-Indicator">],</span><span class="nt"> offset</span><span class="p">:</span><span class="w"> </span><span class="nv">lookback</span><span class="p p-Indicator">,</span><span class="nt"> source_fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y</span><span class="p p-Indicator">]}</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">prev_x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">prev_y</span><span class="p p-Indicator">],</span><span class="nt"> offset</span><span class="p">:</span><span class="w"> </span><span class="nv">-1</span><span class="p p-Indicator">,</span><span class="nt"> source_fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y</span><span class="p p-Indicator">]}</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y</span><span class="p p-Indicator">],</span><span class="nt"> offset</span><span class="p">:</span><span class="w"> </span><span class="nv">0</span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">next_x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">next_y</span><span class="p p-Indicator">],</span><span class="nt"> offset</span><span class="p">:</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">,</span><span class="nt"> source_fields</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">x</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">y</span><span class="p p-Indicator">]}</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">offset:</span> <span class="pre">lookback</span></code> requires <a class="reference internal" href="train.html#training-input-augmentation"><span class="std std-ref">phase lookback</span></a>
+and uses the same past step as the sampled inputs. For this paired objective,
+validation uses the integer midpoint of the range for both inputs and labels.
+For example, 5 through 15 gives a validation lag of 10. Phases can share a best
+validation score only when this lag and the column and image mappings agree.</p>
+<p>Each horizon averages its field losses and multiplies by its weight (default 1).
+Horizons before the first or after the last eligible decision contribute zero.
+For return-conditioned imitation with a finite horizon, this excludes labels
+beyond that horizon even if the recording continues. Per decision,
+<code class="docutils literal notranslate"><span class="pre">fixed_mean</span></code> divides by the configured number of horizons, while <code class="docutils literal notranslate"><span class="pre">valid_mean</span></code>
+(the default) divides by the number within the episode. The phase averages
+these decision losses. Without a horizon layout, regression averages all fields
+at the current step. Setting the same layout with <code class="docutils literal notranslate"><span class="pre">criterion:</span> <span class="pre">NLLLoss</span></code> applies
+the same weighting and reduction to the field NLLs.</p>
+<p>For <code class="docutils literal notranslate"><span class="pre">NLLLoss</span></code>, every action used to predict another field must be available
+whenever that field is scored. This applies to autoregressive decoder prefixes,
+horizontal feedback and <code class="docutils literal notranslate"><span class="pre">active_when</span></code> conditions. The prerequisite’s offset must
+lie between zero and the dependent field’s offset, inclusive. For example, a
+field at offset <code class="docutils literal notranslate"><span class="pre">-2</span></code> may depend on offsets <code class="docutils literal notranslate"><span class="pre">0</span></code>, <code class="docutils literal notranslate"><span class="pre">-1</span></code> or <code class="docutils literal notranslate"><span class="pre">-2</span></code>. A field at offset
+<code class="docutils literal notranslate"><span class="pre">0</span></code> may only depend on other fields at offset <code class="docutils literal notranslate"><span class="pre">0</span></code>. Sequifier rejects incompatible
+layouts before training so padding cannot influence the likelihood.</p>
+<p>Imitation learning monitors the matching validation loss (<code class="docutils literal notranslate"><span class="pre">validation_action_nll</span></code>,
+<code class="docutils literal notranslate"><span class="pre">validation_action_l1</span></code>, <code class="docutils literal notranslate"><span class="pre">validation_action_mse</span></code>, or <code class="docutils literal notranslate"><span class="pre">validation_action_huber</span></code>)
+with direction <code class="docutils literal notranslate"><span class="pre">min</span></code>. IQL monitors <code class="docutils literal notranslate"><span class="pre">validation_action_nll</span></code> and DPO monitors
+<code class="docutils literal notranslate"><span class="pre">validation_dpo_loss</span></code>. Return conditioning requires rewards and a known tail
+through true termination or an explicit finite return horizon. The label at
+<code class="docutils literal notranslate"><span class="pre">t</span></code> includes <code class="docutils literal notranslate"><span class="pre">r_t</span></code>. Policy preparation fails when required rewards are
+missing. With rewards present, it excludes targets whose tails are unknown.</p>
+<p>IQL requires complete <code class="docutils literal notranslate"><span class="pre">reward</span></code>, <code class="docutils literal notranslate"><span class="pre">terminated</span></code> and <code class="docutils literal notranslate"><span class="pre">truncated</span></code> columns. True
+termination stops bootstrapping. With the default <code class="docutils literal notranslate"><span class="pre">return_conditioned:</span> <span class="pre">false</span></code>,
+IQL ignores <code class="docutils literal notranslate"><span class="pre">returns.finite_horizon</span></code> and bootstraps truncated transitions from
+the final observed successor. With <code class="docutils literal notranslate"><span class="pre">return_conditioned:</span> <span class="pre">true</span></code>, a configured
+finite horizon also stops bootstrapping and excludes later decisions. Only the
+actor receives the recorded returns. IQL masks them throughout the histories
+used by the value and Q networks.</p>
+<p>IQL samples uniformly with replacement,
+fits expectile V and twin Q-functions, updates target Q-functions with Polyak
+averaging, and weights actor NLL by
+<code class="docutils literal notranslate"><span class="pre">min(exp(inverse_temperature</span> <span class="pre">*</span> <span class="pre">(min(target_Q1,target_Q2)-V)),</span> <span class="pre">max_advantage_weight)</span></code>.
+Defaults: <code class="docutils literal notranslate"><span class="pre">batch_size:</span> <span class="pre">64</span></code>, <code class="docutils literal notranslate"><span class="pre">gamma:</span> <span class="pre">0.99</span></code>, <code class="docutils literal notranslate"><span class="pre">expectile:</span> <span class="pre">0.7</span></code>,
+<code class="docutils literal notranslate"><span class="pre">inverse_temperature:</span> <span class="pre">3</span></code>, <code class="docutils literal notranslate"><span class="pre">max_advantage_weight:</span> <span class="pre">100</span></code>, <code class="docutils literal notranslate"><span class="pre">target_update_rate:</span> <span class="pre">0.005</span></code>,
+and a checkpoint interval of ten iterations. With evaluation enabled, held-out
+action NLL ranks actor weights. Critics are fresh per phase and are not exported.</p>
+</section>
+<section id="dpo-preferences">
+<h2>DPO preferences<a class="headerlink" href="#dpo-preferences" title="Permalink to this heading">¶</a></h2>
+<p>A preference manifest declares <code class="docutils literal notranslate"><span class="pre">format:</span> <span class="pre">sequifier.preference-pairs</span></code> and
+<code class="docutils literal notranslate"><span class="pre">pairs</span></code>. Each pair has <code class="docutils literal notranslate"><span class="pre">pair_id</span></code>, <code class="docutils literal notranslate"><span class="pre">context_id</span></code>, optional <code class="docutils literal notranslate"><span class="pre">group_id</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">chosen</span></code>/<code class="docutils literal notranslate"><span class="pre">rejected</span></code> spans <code class="docutils literal notranslate"><span class="pre">{source,</span> <span class="pre">episode_id,</span> <span class="pre">start,</span> <span class="pre">end}</span></code>. Bounds are zero-based,
+start-inclusive/end-exclusive within loaded episode rows. Each span must resolve to one eligible episode in its source. Rewards do not imply preferences.</p>
+<p>The chosen and rejected branches must present the same input history at the
+first scored decision. Sequifier compares the full policy context window,
+including static inputs, masks and configured action feedback. With
+<code class="docutils literal notranslate"><span class="pre">return_conditioned:</span> <span class="pre">true</span></code>, the recorded return-to-go must also match at every
+visible position in that window. Sequifier rejects mismatched pairs before
+training. Later decisions use each branch’s own history.</p>
+<p>Generated preference partitions keep pairs together when they share a
+<code class="docutils literal notranslate"><span class="pre">context_id</span></code>, a declared group, or a sequence on either branch. These links
+are transitive. Even disjoint spans of the same episode stay together
+because fitting uses the episode and each decision can
+depend on earlier rows. Explicit training and evaluation views must also keep
+these groups separate. DPO evaluation also excludes sequences and groups used
+for earlier imitation learning, IQL or DPO training in the same plan, and
+contexts used for earlier DPO training. A common seed alone does not align
+episode and preference partitions. If they overlap, preparation fails.
+Use explicit views drawn from a shared split to keep the holdout disjoint.</p>
+<p>DPO minimizes <code class="docutils literal notranslate"><span class="pre">-logsigmoid(beta</span> <span class="pre">*</span> <span class="pre">(chosen_log_ratio</span> <span class="pre">-</span> <span class="pre">rejected_log_ratio))</span></code>.
+For each action field at each valid decision, Sequifier subtracts the reference
+log likelihood from the actor log likelihood in float64, then sums these
+differences over the span. Pairs have equal weight regardless of length.
+The defaults are <code class="docutils literal notranslate"><span class="pre">beta:</span> <span class="pre">0.1</span></code> and <code class="docutils literal notranslate"><span class="pre">scoring_chunk_size:</span> <span class="pre">64</span></code>.
+Two-pass chunked backward preserves the scalar derivative
+while bounding activation memory. Optional <code class="docutils literal notranslate"><span class="pre">evaluation.sources</span></code> selects held-out
+preference manifests.</p>
+<p>DPO and GRPO default to <code class="docutils literal notranslate"><span class="pre">reference:</span> <span class="pre">{source:</span> <span class="pre">phase_start}</span></code>; an artifact reference
+uses <code class="docutils literal notranslate"><span class="pre">{source:</span> <span class="pre">artifact,</span> <span class="pre">path:</span> <span class="pre">...}</span></code>. Artifact references must pass the same
+model compatibility checks as actor initialization, including horizontal target
+group assignments. References are independent frozen snapshots.
+Embedded checkpoint references survive removal of their original files;
+a still-present changed reference is rejected.</p>
+</section>
+<section id="online-adapters">
+<h2>Online adapters<a class="headerlink" href="#online-adapters" title="Permalink to this heading">¶</a></h2>
+<p>For direct training from raw sequences, declare bounded categorical observation or
+static inputs under <code class="docutils literal notranslate"><span class="pre">model.interfaces.&lt;name&gt;.input_contract.cardinality_config</span></code>.
+For example, <code class="docutils literal notranslate"><span class="pre">{place:</span> <span class="pre">{min_count:</span> <span class="pre">3,</span> <span class="pre">hashing:</span> <span class="pre">{num_buckets:</span> <span class="pre">16}}}</span></code> keeps frequent
+labels and hashes the rest. The first offline fitting phase owns the vocabulary.
+Prepared sources carry their fitted rules in metadata.</p>
+<p>Every label in a categorical action’s <code class="docutils literal notranslate"><span class="pre">values</span></code> must have the same scalar type.
+An explicit sequence source <code class="docutils literal notranslate"><span class="pre">units</span></code> mapping must match the policy binding, including
+an explicitly empty mapping. Rollout data carries the producing policy’s units.</p>
+<p>Declare each training adapter in <code class="docutils literal notranslate"><span class="pre">environments.&lt;name&gt;</span></code> with <code class="docutils literal notranslate"><span class="pre">factory</span></code>, <code class="docutils literal notranslate"><span class="pre">config</span></code> and <code class="docutils literal notranslate"><span class="pre">units</span></code>. PPO and GRPO select the training adapter in <code class="docutils literal notranslate"><span class="pre">collection.environment</span></code>. To score separate evaluation episodes, declare their adapter in <code class="docutils literal notranslate"><span class="pre">evaluation.environment</span></code>. A standalone inference rollout supplies the adapter declaration in <code class="docutils literal notranslate"><span class="pre">rollout.environment</span></code>.
+Factories receive <code class="docutils literal notranslate"><span class="pre">config</span></code> as keyword arguments. Adapter-reported units must match
+the configuration. Custom adapters subclass <code class="docutils literal notranslate"><span class="pre">OnlineEnvironmentAdapterBase</span></code> from
+<code class="docutils literal notranslate"><span class="pre">sequifier.rl_api</span></code> and supply a nonempty <code class="docutils literal notranslate"><span class="pre">implementation_id</span></code> on the adapter.
+Sequifier checks that identity when resuming a run. The same module exports
+<code class="docutils literal notranslate"><span class="pre">EnvironmentCapabilities</span></code>, <code class="docutils literal notranslate"><span class="pre">OnlineResetResult</span></code>, and <code class="docutils literal notranslate"><span class="pre">OnlineStepResult</span></code>.</p>
+<p>Adapters implement <code class="docutils literal notranslate"><span class="pre">reset(seed)</span></code>, <code class="docutils literal notranslate"><span class="pre">step(named_domain_actions)</span></code> and <code class="docutils literal notranslate"><span class="pre">close()</span></code>;
+policy rollout also requires <code class="docutils literal notranslate"><span class="pre">reset_from_observation(initial,</span> <span class="pre">seed)</span></code>.
+Reset results provide observations/static inputs/units. Step results provide reward,
+separate termination/truncation booleans, successor observation and optional success.
+Every step, including termination, must return its actual successor before resetting the environment.</p>
+<p>Capabilities declare seeded reset, exact snapshot support and group-start support.
+Exact PPO recovery requires <code class="docutils literal notranslate"><span class="pre">snapshot_state()</span></code>/<code class="docutils literal notranslate"><span class="pre">restore_state()</span></code> including simulator
+RNG. GRPO requires <code class="docutils literal notranslate"><span class="pre">create_group_start(seed)</span></code> and <code class="docutils literal notranslate"><span class="pre">reset_group(token,</span> <span class="pre">rollout_seed)</span></code>;
+all group members restore the same portable token with independent future streams.
+Exact GRPO recovery requires reproducible group starts. Evaluation factories must
+create independent adapters. The <a class="reference external" href="https://github.com/0xideas/sequifier/blob/main/src/sequifier/rl/control.py"><span class="xref myst">control adapter</span></a>
+is a complete local example.</p>
+</section>
+<section id="initialize-ppo-and-iql-from-a-pretrained-history-encoder">
+<h2>Initialize PPO and IQL from a pretrained history encoder<a class="headerlink" href="#initialize-ppo-and-iql-from-a-pretrained-history-encoder" title="Permalink to this heading">¶</a></h2>
+<p>Set <code class="docutils literal notranslate"><span class="pre">history_initialization:</span> <span class="pre">phase_start_actor</span></code> on a PPO or IQL phase with
+<code class="docutils literal notranslate"><span class="pre">optimizer_state:</span> <span class="pre">reset</span></code>. PPO initializes its value encoder from the incoming
+actor. IQL initializes the value and both Q encoders from that same actor. Each
+network owns an independent copy of the transformer and input encoders. The
+scalar heads and the two Q action encoders start fresh, and each target Q starts
+as a copy of its corresponding critic.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">initialize_from</span></code>, the first phase receives the pretrained actor. Later
+phases use the actor selected at the preceding handoff. The default
+<code class="docutils literal notranslate"><span class="pre">history_initialization:</span> <span class="pre">random</span></code> uses fresh value and Q encoders. A phase with
+<code class="docutils literal notranslate"><span class="pre">optimizer_state:</span> <span class="pre">continue</span></code> restores the preceding networks and optimizer state.</p>
+<p>The transferred history parameters follow the phase’s usual trainability rules.
+An optimizer plan can fine-tune the backbone at a lower rate than the heads.
+For example, put the following under a PPO or IQL phase’s <code class="docutils literal notranslate"><span class="pre">optimization</span></code> and
+use the same grouping for <code class="docutils literal notranslate"><span class="pre">actor</span></code> or IQL’s <code class="docutils literal notranslate"><span class="pre">critic</span></code> role as needed.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">value</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">optimizer</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">groups</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">backbone</span>
+<span class="w">      </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">module</span><span class="p">:</span><span class="w"> </span><span class="nv">backbone</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">optimizer</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">Adam</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">learning_rate</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.00003</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">remaining</span>
+<span class="w">      </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">otherwise</span>
+<span class="w">      </span><span class="nt">optimizer</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">Adam</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">learning_rate</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0003</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="supervised-policy-learning.html"><span class="std std-doc">supervised models and policy learning</span></a> for
+initialization from artifacts whose decoder predicts different targets.</p>
+</section>
+<section id="ppo-and-grpo">
+<h2>PPO and GRPO<a class="headerlink" href="#ppo-and-grpo" title="Permalink to this heading">¶</a></h2>
+<p>PPO seals one rollout generation, computes boundary-aware GAE, then optimizes
+clipped actor and independent V objectives. Truncation bootstraps from the final
+successor without carrying GAE across reset. Collection horizons retain live history.
+Defaults: <code class="docutils literal notranslate"><span class="pre">optimization_epochs:</span> <span class="pre">4</span></code>, <code class="docutils literal notranslate"><span class="pre">batch_size:</span> <span class="pre">64</span></code>, <code class="docutils literal notranslate"><span class="pre">accumulation_batches:</span> <span class="pre">1</span></code>,
+<code class="docutils literal notranslate"><span class="pre">gamma:</span> <span class="pre">0.99</span></code>, <code class="docutils literal notranslate"><span class="pre">gae_lambda:</span> <span class="pre">0.95</span></code>, <code class="docutils literal notranslate"><span class="pre">clip_epsilon:</span> <span class="pre">0.2</span></code>, <code class="docutils literal notranslate"><span class="pre">value_coefficient:</span> <span class="pre">0.5</span></code>,
+<code class="docutils literal notranslate"><span class="pre">entropy_coefficient:</span> <span class="pre">0.01</span></code>, <code class="docutils literal notranslate"><span class="pre">normalize_advantages:</span> <span class="pre">true</span></code>, <code class="docutils literal notranslate"><span class="pre">reward_scale:</span> <span class="pre">1</span></code>.
+Optional <code class="docutils literal notranslate"><span class="pre">value_clip_delta</span></code> clips V changes; <code class="docutils literal notranslate"><span class="pre">old_policy_target_kl</span></code> stops old-policy drift.
+<code class="docutils literal notranslate"><span class="pre">allow_partial_rollout:</span> <span class="pre">true</span></code> executes the remaining budget exactly; false requires
+divisibility. Set <code class="docutils literal notranslate"><span class="pre">collection.output:</span> <span class="pre">{}</span></code> to publish a sequence manifest and its
+Parquet parts. A later phase using <code class="docutils literal notranslate"><span class="pre">type:</span> <span class="pre">rollout</span></code> can also consume the rows
+privately when you omit <code class="docutils literal notranslate"><span class="pre">collection.output</span></code>.
+Set <code class="docutils literal notranslate"><span class="pre">collection.output.include_scores:</span> <span class="pre">true</span></code> to include PPO or GRPO scores in the
+<code class="docutils literal notranslate"><span class="pre">__collection</span></code> column.
+If raw observations need a wider numeric type across checkpoints or ranks,
+publication writes compatible copies of the affected parts. Earlier checkpoints
+keep their original parts. Conversions that would lose integer precision fail.</p>
+<p>GRPO seals complete same-start groups before updating an actor-only model.
+Scores sum scaled rewards through termination, truncation or <code class="docutils literal notranslate"><span class="pre">max_steps</span></code>.
+PPO and GRPO accumulate targets and scores and normalize advantages in double
+precision. Tied scores give exactly zero centered advantages. The optimizer
+receives FP32 targets and advantages.
+<code class="docutils literal notranslate"><span class="pre">A_i</span> <span class="pre">=</span> <span class="pre">(R_i-mean(R))/(population_std(R)+advantage_epsilon)</span></code>.
+Its loss averages equally over trajectories, then over their decisions:
+<code class="docutils literal notranslate"><span class="pre">-min(r*A,</span> <span class="pre">clip(r)*A)</span> <span class="pre">+</span> <span class="pre">reference_kl_coefficient*(exp(d)-d-1)</span></code>, where
+<code class="docutils literal notranslate"><span class="pre">r=exp(log_pi-log_pi_old)</span></code> and <code class="docutils literal notranslate"><span class="pre">d=log_pi_ref-log_pi</span></code>.
+Defaults: <code class="docutils literal notranslate"><span class="pre">collection.group_size:</span> <span class="pre">4</span></code>, <code class="docutils literal notranslate"><span class="pre">collection.groups_per_iteration:</span> <span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">optimization_epochs:</span> <span class="pre">4</span></code>,
+<code class="docutils literal notranslate"><span class="pre">advantage_epsilon:</span> <span class="pre">1e-6</span></code>, <code class="docutils literal notranslate"><span class="pre">clip_epsilon:</span> <span class="pre">0.2</span></code>, <code class="docutils literal notranslate"><span class="pre">reference_kl_coefficient:</span> <span class="pre">0.04</span></code>,
+<code class="docutils literal notranslate"><span class="pre">reward_scale:</span> <span class="pre">1</span></code>, <code class="docutils literal notranslate"><span class="pre">scoring_chunk_size:</span> <span class="pre">64</span></code>. Optional <code class="docutils literal notranslate"><span class="pre">old_policy_target_kl</span></code> limits
+old-policy drift separately. The sampled reference penalty is not exact current-policy KL.
+Before the first update on each rollout, PPO and GRPO check that every replayed
+action’s log probability differs from its collected value by at most <code class="docutils literal notranslate"><span class="pre">1e-4</span></code>.</p>
+<p><code class="docutils literal notranslate"><span class="pre">budget.max_env_steps</span></code> uses a conservative complete-group bound. GRPO discards a
+failed collection without retrying it. When ranks coordinate a collection failure,
+the error reports the total actions attempted across all ranks, including those
+that finished their groups. Both online algorithms
+default to <code class="docutils literal notranslate"><span class="pre">collection.max_buffer_bytes:</span> <span class="pre">536870912</span></code> and reject stale/reused buffers.</p>
+<p>Image encoders accept <code class="docutils literal notranslate"><span class="pre">microbatch_size</span></code> (default <code class="docutils literal notranslate"><span class="pre">16</span></code>) independently of GRPO’s
+<code class="docutils literal notranslate"><span class="pre">scoring_chunk_size</span></code>. Smaller image microbatches reduce peak frozen-backbone
+activation memory without changing policy optimizer-step boundaries. GRPO
+collection runs sequentially in the training process. Iteration metrics report
+collection seconds, collected environment steps per second, update seconds and
+evaluation seconds.</p>
+<p>GRPO collects in-process by default. Set <code class="docutils literal notranslate"><span class="pre">collection.parallel.workers</span></code> to two or more to spawn persistent simulator processes and batch actor/reference encoding. Active workers are capped at
+<code class="docutils literal notranslate"><span class="pre">groups_per_iteration</span> <span class="pre">*</span> <span class="pre">group_size</span></code>; <code class="docutils literal notranslate"><span class="pre">parallel.inference_batch_size</span></code> (default <code class="docutils literal notranslate"><span class="pre">32</span></code>)
+caps each inference call. <code class="docutils literal notranslate"><span class="pre">parallel.threads_per_worker</span></code> (default <code class="docutils literal notranslate"><span class="pre">1</span></code>) bounds PyTorch intra-op
+threads per simulator, and <code class="docutils literal notranslate"><span class="pre">parallel.timeout_seconds</span></code> (default <code class="docutils literal notranslate"><span class="pre">120</span></code>) sets response
+deadlines from dispatch. Worker factories/configurations must be importable and
+picklable; custom Python entry points require a <code class="docutils literal notranslate"><span class="pre">__main__</span></code> guard.</p>
+<p>PPO accepts the same <code class="docutils literal notranslate"><span class="pre">collection.parallel</span></code> settings. Each rank keeps up to
+<code class="docutils literal notranslate"><span class="pre">workers</span></code> live environments, capped by its share of the iteration horizon.
+The learner batches action and value inference, computes advantages within each
+trajectory, and normalizes over the collection. Exact checkpoints retain each
+slot’s environment snapshot, history, and action RNG state.</p>
+<p>A GRPO adapter must explicitly declare <code class="docutils literal notranslate"><span class="pre">supports_parallel_group_start</span> <span class="pre">=</span> <span class="pre">True</span></code> before
+workers can be enabled. This promises that a portable group token restores the
+same scenario in an independent adapter instance and that <code class="docutils literal notranslate"><span class="pre">create_group_start</span></code>
+depends on its seed/configuration, not the live trajectory. Existing adapters
+remain valid with one worker. Construction/worker errors abort instead of silently
+falling back or retrying issued actions. Pending groups are never checkpointed.
+Pools close on all exit paths; unresponsive processes are terminated after a
+bounded cleanup period.</p>
+<p>Each sample has independent seed streams for actions and the environment.
+Neither GRPO collector computes entropy or draws entropy samples. All samples
+in an iteration use the same actor weights. Collection seals every complete
+group before optimization.
+Both collectors use the same group ordering, trajectory weighting, optimizer
+boundaries and replay checks.
+Floating-point results may vary with inference batch shape; cross-device or
+cross-configuration bitwise equivalence is not promised.</p>
+<p>Frozen image feature caching is independently opt-in through
+<code class="docutils literal notranslate"><span class="pre">image_feature_cache_bytes</span></code>; see the training reference. Caches are transient,
+memory-bounded and scoped to a phase. Metrics include actual simulator count and,
+when caching is active, cumulative cache hits/misses and retained feature bytes.
+The default disabled options are omitted from serialized contracts to preserve
+existing plan/artifact identities. Enabled options are part of the resume plan.</p>
+<p>These options do not guarantee a speedup for every workload or machine. Compare
+collection steps/second, update time and peak memory against the default paths.
+Increasing groups per iteration changes update frequency; compare equivalent
+learning budgets. Additional workers and caches require CPU/GPU memory headroom.</p>
+<p>Evaluation uses independent seeds/adapters, restores training modes and RNG, and
+requires <code class="docutils literal notranslate"><span class="pre">environment</span></code>, <code class="docutils literal notranslate"><span class="pre">seeds</span></code>, <code class="docutils literal notranslate"><span class="pre">max_episode_steps</span></code>, <code class="docutils literal notranslate"><span class="pre">timeout_seconds</span></code> and the
+main-thread POSIX timer. <code class="docutils literal notranslate"><span class="pre">action_selection</span></code> defaults to deterministic. PPO’s default
+monitor is <code class="docutils literal notranslate"><span class="pre">mean_completed_return</span></code>/<code class="docutils literal notranslate"><span class="pre">max</span></code>; <code class="docutils literal notranslate"><span class="pre">mean_completed_length</span></code> and <code class="docutils literal notranslate"><span class="pre">success_rate</span></code>
+are supported. Censored episodes and unavailable metrics are explicit. GRPO
+defaults to maximizing <code class="docutils literal notranslate"><span class="pre">score_mean</span></code>. Each episode sums individually scaled
+rewards through its evaluation horizon or environment boundary, just as in training.
+The mean requires a score for every seed. If the overall evaluation deadline
+expires, PPO and GRPO retain episode diagnostics and continue with scheduled
+checkpoints. The evaluation cannot update the best weights or advance early
+stopping, regardless of the monitor. A <code class="docutils literal notranslate"><span class="pre">best</span></code> handoff still requires at least
+one finite evaluation.
+Online intervals count completed collection/update iterations.</p>
+<p>For parallel seeded PPO or GRPO evaluation, set <code class="docutils literal notranslate"><span class="pre">evaluation.parallel</span></code> to
+<code class="docutils literal notranslate"><span class="pre">{workers:</span> <span class="pre">4,</span> <span class="pre">inference_batch_size:</span> <span class="pre">4}</span></code>. It accepts the same per-worker
+thread and response timeout settings as <code class="docutils literal notranslate"><span class="pre">collection.parallel</span></code>. Each active
+seed has its own simulator slot, history and action RNG. The actor batches
+their decisions on the evaluation device and the report lists episodes in seed
+order. The overall <code class="docutils literal notranslate"><span class="pre">evaluation.timeout_seconds</span></code> includes worker startup.</p>
+</section>
+<section id="policy-input-tensors">
+<h2>Policy input tensors<a class="headerlink" href="#policy-input-tensors" title="Permalink to this heading">¶</a></h2>
+<p>In Python, <code class="docutils literal notranslate"><span class="pre">act</span></code>, <code class="docutils literal notranslate"><span class="pre">evaluate_actions</span></code> and <code class="docutils literal notranslate"><span class="pre">predict_actions</span></code> interpret plain
+<code class="docutils literal notranslate"><span class="pre">SequifierInputs</span></code> the same way. Supply real features in their original units
+and categorical features as integer IDs from the fitted input vocabulary.
+The encoder applies the fitted statistics and casts to the stored feature
+dtypes. A window built by <code class="docutils literal notranslate"><span class="pre">PolicyWindowView</span></code> carries its encoding state so
+the policy can reuse already transformed values.</p>
+<p>Use boolean masks of shape <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">context_length]</span></code>. A false
+<code class="docutils literal notranslate"><span class="pre">attention_valid_mask</span></code> entry marks left padding. A true <code class="docutils literal notranslate"><span class="pre">observation_mask</span></code>
+entry hides the measurements at a valid position. Hidden real measurements
+become zero in model units, hidden scalar categories use the mask ID, and
+depth slots and image frames become unavailable. Static inputs, recorded
+feedback and return budgets remain available.</p>
+<p>Supply dense image tensors as <code class="docutils literal notranslate"><span class="pre">uint8</span></code> and frame masks as <code class="docutils literal notranslate"><span class="pre">bool</span></code>. In nested
+table rows and environment observations, pixel values must be integers
+between 0 and 255 inclusive. Frame masks accept booleans or 0 and 1.</p>
+<p>When the interface includes <code class="docutils literal notranslate"><span class="pre">incomingActionPresent</span></code>, supply its fitted IDs
+for a categorical flag or zero and one for a real flag. At a reset the
+encoder uses the configured initial feedback. Without a flag, a dense
+history must supply its feedback values at every valid position.</p>
+</section>
+<section id="onnx-export">
+<h2>ONNX export<a class="headerlink" href="#onnx-export" title="Permalink to this heading">¶</a></h2>
+<p>To publish the selected actor after imitation learning, IQL, PPO, GRPO, DPO, or a mixed
+training plan, add this setting to the training YAML.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">export</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">prediction</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">onnx</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+</pre></div>
+</div>
+<p>With the default model path, a single policy interface produces
+<code class="docutils literal notranslate"><span class="pre">models/&lt;model_name&gt;.onnx</span></code> alongside the canonical PT model. Multiple bound
+interfaces produce one graph per interface, named <code class="docutils literal notranslate"><span class="pre">&lt;model_stem&gt;-&lt;interface&gt;.onnx</span></code>.
+The run manifest lists the published files. Select the graph under
+<code class="docutils literal notranslate"><span class="pre">artifact.paths</span></code> in a <code class="docutils literal notranslate"><span class="pre">task:</span> <span class="pre">policy</span></code> inference or rollout config. Both
+<code class="docutils literal notranslate"><span class="pre">action_selection:</span> <span class="pre">deterministic</span></code> and <code class="docutils literal notranslate"><span class="pre">action_selection:</span> <span class="pre">stochastic</span></code> use the
+same evaluation-mode graph. PT and ONNX use different sampling procedures, so
+the same seed can produce different trajectories across backends.</p>
+<p>For direct ONNX Runtime use, supply model-encoded histories in the input order
+and types described by <code class="docutils literal notranslate"><span class="pre">sequifier.execution_schema</span></code> in the graph metadata.
+The additional Float64 input <code class="docutils literal notranslate"><span class="pre">policy_draws</span></code> has shape <code class="docutils literal notranslate"><span class="pre">[batch,</span> <span class="pre">1</span> <span class="pre">+</span> <span class="pre">2</span> <span class="pre">*</span> <span class="pre">actions]</span></code>.
+For deterministic inference, fill it with zeros. For stochastic inference,
+set column zero to one. For each action at zero-based index <code class="docutils literal notranslate"><span class="pre">i</span></code> in the binding’s
+declared order, supply an independent uniform draw in <code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">1)</span></code> at column
+<code class="docutils literal notranslate"><span class="pre">1</span> <span class="pre">+</span> <span class="pre">2*i</span></code> and a standard normal draw at column <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">+</span> <span class="pre">2*i</span></code>. Sequifier’s CLI
+prepares these inputs automatically.</p>
+<p>Output <code class="docutils literal notranslate"><span class="pre">action_i</span></code> is a zero-based index into the field’s declared values for a
+categorical action, or a real value in physical units. The graph also emits the
+joint log probability, conditional categorical probability vectors, and real
+latents and mixture components for replay. The model metadata contains the
+binding, field order, units and input transforms.</p>
+</section>
+<section id="checkpoints-and-inference">
+<h2>Checkpoints and inference<a class="headerlink" href="#checkpoints-and-inference" title="Permalink to this heading">¶</a></h2>
+<p>Policy runs use the shared <code class="docutils literal notranslate"><span class="pre">RUN_CHECKPOINT</span></code> envelope with a <code class="docutils literal notranslate"><span class="pre">POLICY_RECOVERY</span></code>
+payload and a <code class="docutils literal notranslate"><span class="pre">POLICY_PHASE_STATE</span></code> record for the live phase. The embedded model owns
+the execution configuration. Recovery records the active interface and verifies
+the ordered execution contract on load. Checkpoints also retain plan, source,
+partition and adapter identities, selected phase results and transaction bindings, RNG and live phase
+networks/optimization/sampler/selection state. Training and evaluation histories
+are journaled under each native phase directory. Keep the journal and committed
+phase models with the checkpoint so reports can be regenerated from the recorded
+positions. Mixed plans also retain their phase completion receipts. See
+<a class="reference internal" href="artifacts.html"><span class="std std-doc">Training artifacts</span></a>.</p>
+<p>Recovery tracks input file versions by filesystem metadata.
+Atomic publication precedes checkpoint advancement, so completed phases never rerun.</p>
+<p><code class="docutils literal notranslate"><span class="pre">resume.mode:</span> <span class="pre">exact</span></code> validates simulator snapshots or reproducible group starts.
+<code class="docutils literal notranslate"><span class="pre">reset_environments</span></code> preserves updates but reports a trajectory discontinuity.
+Offline resume restores sampler/order and optimizer transactions. Neither online
+mode reuses partial groups or stale samples. Final portable artifacts contain
+actor execution, codecs, normalization, policy and units, without critics or references.</p>
+<p><code class="docutils literal notranslate"><span class="pre">load_train_config(path,</span> <span class="pre">{},</span> <span class="pre">False)</span></code> loads/resolves the common schema;
+<code class="docutils literal notranslate"><span class="pre">sequifier.train.run_training</span></code> dispatches its phases. Python APIs and environment
+contracts are exported by <code class="docutils literal notranslate"><span class="pre">sequifier.rl_api</span></code> and <code class="docutils literal notranslate"><span class="pre">sequifier.training_api</span></code>.
+For prediction, task routing, probability outputs and policy rollout, use the
+<a class="reference internal" href="infer.html#policy-model-interfaces"><span class="std std-ref">inference reference</span></a> and
+<a class="reference internal" href="rollout.html"><span class="std std-doc">rollout guide</span></a>. Deterministic execution, action selection and RNG seed
+are independent settings; reproducibility also depends on runtime/device/order.</p>
+<p>Model scale parameters and policy action behavior use separate schemas; see
+<a class="reference internal" href="train.html#model-prediction-parameters-and-policy-actions"><span class="std std-ref">model prediction parameters and policy actions</span></a>.
+Normalization is global or inherited from the artifact and cannot be configured
+on an individual phase.</p>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="supervised-policy-learning.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Supervised models and policy learning</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="resource-controls.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Training resource controls</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2025, Leon Luithlen
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Policy learning</a><ul>
+<li><a class="reference internal" href="#first-offline-policy-on-cpu">First offline policy on CPU</a></li>
+<li><a class="reference internal" href="#authoring-and-optimization">Authoring and optimization</a></li>
+<li><a class="reference internal" href="#offline-data">Offline data</a></li>
+<li><a class="reference internal" href="#dpo-preferences">DPO preferences</a></li>
+<li><a class="reference internal" href="#online-adapters">Online adapters</a></li>
+<li><a class="reference internal" href="#initialize-ppo-and-iql-from-a-pretrained-history-encoder">Initialize PPO and IQL from a pretrained history encoder</a></li>
+<li><a class="reference internal" href="#ppo-and-grpo">PPO and GRPO</a></li>
+<li><a class="reference internal" href="#policy-input-tensors">Policy input tensors</a></li>
+<li><a class="reference internal" href="#onnx-export">ONNX export</a></li>
+<li><a class="reference internal" href="#checkpoints-and-inference">Checkpoints and inference</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
+    <script src="../_static/doctools.js?v=888ff710"></script>
+    <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    </body>
+</html>

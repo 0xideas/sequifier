@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/helpers.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.helpers - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.helpers - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -295,15 +296,12 @@
         </div>
         <article role="main" id="furo-main-content">
           <h1>Source code for sequifier.helpers</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">csv</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">glob</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">random</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">datetime</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -313,20 +311,18 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">ValidationError</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Tensor</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.logging_paths</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">dataset_artifact_prefix</span><span class="p">,</span>
-    <span class="n">model_artifact_path</span><span class="p">,</span>
-    <span class="n">model_log_directory</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.categorical</span><span class="w"> </span><span class="kn">import</span> <span class="n">inverse_id_map</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.tensors</span><span class="w"> </span><span class="kn">import</span> <span class="n">gather_tensor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.logging_paths</span><span class="w"> </span><span class="kn">import</span> <span class="n">model_log_directory</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.objectives</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">ALLOWED_OBJECTIVE_NAMES</span><span class="p">,</span>
     <span class="n">OBJECTIVE_NAME_MESSAGE</span><span class="p">,</span>
     <span class="n">get_objective_class</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.special_tokens</span><span class="w"> </span><span class="kn">import</span> <span class="n">SPECIAL_TOKEN_IDS</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
 
-<span class="n">_LOGGER_CONFIGURATION</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+<span class="n">_LOGGER_CONFIGURATION</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
 <span class="n">PANDAS_TO_TORCH_TYPES</span> <span class="o">=</span> <span class="p">{</span>
     <span class="s2">"Float64"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
@@ -367,11 +363,7 @@
     <span class="s2">"UInt8"</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">UInt8</span><span class="p">,</span>
 <span class="p">}</span>
 
-<span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span> <span class="o">=</span> <span class="p">{</span>
-    <span class="n">alias</span><span class="p">:</span> <span class="n">canonical</span>
-    <span class="k">for</span> <span class="n">canonical</span> <span class="ow">in</span> <span class="n">POLARS_NUMERIC_DTYPES</span>
-    <span class="k">for</span> <span class="n">alias</span> <span class="ow">in</span> <span class="p">(</span><span class="n">canonical</span><span class="p">,</span> <span class="n">canonical</span><span class="o">.</span><span class="n">lower</span><span class="p">())</span>
-<span class="p">}</span>
+<span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="o">.</span><span class="n">lower</span><span class="p">():</span> <span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">POLARS_NUMERIC_DTYPES</span><span class="p">}</span>
 
 <span class="n">FLOAT_TYPE_ORDER</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"Float16"</span><span class="p">,</span> <span class="s2">"Float32"</span><span class="p">,</span> <span class="s2">"Float64"</span><span class="p">)</span>
 <span class="n">INTEGER_TYPE_ORDER</span> <span class="o">=</span> <span class="p">(</span>
@@ -409,12 +401,12 @@
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">canonicalize_polars_dtype_name</span><span class="p">(</span><span class="n">dtype_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
     <span class="n">dtype_name</span> <span class="o">=</span> <span class="n">dtype_name</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
-    <span class="k">if</span> <span class="n">dtype_name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+    <span class="k">if</span> <span class="n">dtype_name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"Unsupported column type '</span><span class="si">{</span><span class="n">dtype_name</span><span class="si">}</span><span class="s2">'. "</span>
             <span class="sa">f</span><span class="s2">"Supported types are: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">POLARS_NUMERIC_DTYPES</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
-    <span class="k">return</span> <span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span><span class="p">[</span><span class="n">dtype_name</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">POLARS_NUMERIC_DTYPE_ALIASES</span><span class="p">[</span><span class="n">dtype_name</span><span class="o">.</span><span class="n">lower</span><span class="p">()]</span>
 
 
 <span class="nd">@beartype</span>
@@ -427,12 +419,20 @@
     <span class="n">sequence_id</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">split_ratios</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Deterministically assign one sequenceId to a split index."""</span>
-    <span class="n">digest</span> <span class="o">=</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">seed</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">sequence_id</span><span class="si">}</span><span class="s2">"</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s2">"utf-8"</span><span class="p">))</span><span class="o">.</span><span class="n">digest</span><span class="p">()</span>
-    <span class="n">hash_value</span> <span class="o">=</span> <span class="nb">int</span><span class="o">.</span><span class="n">from_bytes</span><span class="p">(</span><span class="n">digest</span><span class="p">[:</span><span class="mi">8</span><span class="p">],</span> <span class="n">byteorder</span><span class="o">=</span><span class="s2">"big"</span><span class="p">,</span> <span class="n">signed</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span><span class="o">**</span><span class="mi">64</span>
-    <span class="n">split_index</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
-        <span class="n">np</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">split_ratios</span><span class="p">),</span> <span class="n">hash_value</span><span class="p">,</span> <span class="n">side</span><span class="o">=</span><span class="s2">"right"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">split_for_rank</span><span class="p">(</span>
+        <span class="n">sequence_split_rank</span><span class="p">(</span><span class="n">sequence_id</span><span class="p">,</span> <span class="n">seed</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="n">split_ratios</span><span class="p">)</span>
+    <span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">sequence_split_rank</span><span class="p">(</span><span class="n">sequence_id</span><span class="p">,</span> <span class="n">seed</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">seed</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">sequence_id</span><span class="si">}</span><span class="s2">"</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">digest</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">split_for_rank</span><span class="p">(</span><span class="n">digest</span><span class="p">,</span> <span class="n">thresholds</span><span class="p">):</span>
+    <span class="n">fraction</span> <span class="o">=</span> <span class="nb">int</span><span class="o">.</span><span class="n">from_bytes</span><span class="p">(</span><span class="n">digest</span><span class="p">[:</span><span class="mi">8</span><span class="p">],</span> <span class="s2">"big"</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span><span class="o">**</span><span class="mi">64</span>
+    <span class="k">return</span> <span class="nb">min</span><span class="p">(</span>
+        <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">thresholds</span><span class="p">,</span> <span class="n">fraction</span><span class="p">,</span> <span class="n">side</span><span class="o">=</span><span class="s2">"right"</span><span class="p">)),</span> <span class="nb">len</span><span class="p">(</span><span class="n">thresholds</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span>
     <span class="p">)</span>
-    <span class="k">return</span> <span class="nb">min</span><span class="p">(</span><span class="n">split_index</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">split_ratios</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span></div>
 
 
 <span class="nd">@beartype</span>
@@ -444,6 +444,14 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">is_integer_dtype_name</span><span class="p">(</span><span class="n">dtype_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
     <span class="n">canonical</span> <span class="o">=</span> <span class="n">canonicalize_polars_dtype_name</span><span class="p">(</span><span class="n">dtype_name</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">canonical</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"Int"</span><span class="p">)</span> <span class="ow">or</span> <span class="n">canonical</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"UInt"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">validate_categorical_dtype</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">dtype</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">last_id</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">INTEGER_TYPE_INFO</span> <span class="ow">or</span> <span class="n">last_id</span> <span class="o">&gt;</span> <span class="n">INTEGER_TYPE_INFO</span><span class="p">[</span><span class="n">dtype</span><span class="p">]</span><span class="o">.</span><span class="n">max</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> requires an integer output dtype that can hold ID </span><span class="si">{</span><span class="n">last_id</span><span class="si">}</span><span class="s2">, "</span>
+            <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="n">dtype</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
 
 
 <span class="nd">@beartype</span>
@@ -524,14 +532,9 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">StoredWindowLayout</span><span class="p">:</span>
     <span class="n">window_length</span><span class="p">:</span> <span class="nb">int</span>
     <span class="n">max_target_offset</span><span class="p">:</span> <span class="nb">int</span>
-    <span class="n">version</span><span class="p">:</span> <span class="nb">int</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">__post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">version</span> <span class="o">!=</span> <span class="mi">2</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"stored_window_layout_version must be 2, got </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">version</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_length</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"window_length must be a positive integer"</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_target_offset</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
@@ -588,15 +591,38 @@
 
     <span class="n">resolved_view</span><span class="p">:</span> <span class="n">ResolvedWindowView</span>
     <span class="n">stride</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">generation_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">__post_init__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"window_stride must be a positive integer"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">view</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span>
+            <span class="n">storage</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">storage</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="o">&lt;</span> <span class="mi">1</span> <span class="ow">or</span> <span class="n">view</span><span class="o">.</span><span class="n">target_offset</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Autoregressive generation requires positive steps and target_offset=1"</span>
+                <span class="p">)</span>
+            <span class="n">required</span> <span class="o">=</span> <span class="n">view</span><span class="o">.</span><span class="n">context_length</span> <span class="o">+</span> <span class="nb">max</span><span class="p">(</span>
+                <span class="n">storage</span><span class="o">.</span><span class="n">max_target_offset</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">required</span> <span class="o">&gt;</span> <span class="n">storage</span><span class="o">.</span><span class="n">window_length</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Autoregressive generation requires window_length &gt;= </span><span class="si">{</span><span class="n">required</span><span class="si">}</span><span class="s2">, got </span><span class="si">{</span><span class="n">storage</span><span class="o">.</span><span class="n">window_length</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">target_positions</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Target offsets relative to the start of the input window."""</span>
+        <span class="n">view</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">view</span><span class="o">.</span><span class="n">context_length</span> <span class="o">+</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">view</span><span class="o">.</span><span class="n">target_offset</span> <span class="o">+</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">view</span><span class="o">.</span><span class="n">context_length</span><span class="p">)</span>
 
     <span class="nd">@property</span>
     <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">legacy_single_window</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">single_window</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="kc">None</span>
 
     <span class="nd">@property</span>
@@ -605,6 +631,10 @@
         <span class="n">start</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">input_slice</span><span class="o">.</span><span class="n">start</span>
         <span class="k">if</span> <span class="n">start</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Resolved input slice must have a concrete start"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">start</span> <span class="o">-=</span> <span class="nb">max</span><span class="p">(</span>
+                <span class="mi">0</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">storage</span><span class="o">.</span><span class="n">max_target_offset</span>
+            <span class="p">)</span>
         <span class="k">return</span> <span class="n">start</span>
 
     <span class="nd">@property</span>
@@ -612,111 +642,65 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">candidate_input_starts</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return chronological starts, anchored to include the rightmost view."""</span>
         <span class="n">max_start</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_input_start</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">legacy_single_window</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">single_window</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="n">max_start</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
 
-        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="n">first_start</span> <span class="o">=</span> <span class="n">max_start</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span>
+        <span class="n">stride</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">or</span> <span class="mi">1</span>
+        <span class="n">first_start</span> <span class="o">=</span> <span class="n">max_start</span> <span class="o">%</span> <span class="n">stride</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
             <span class="n">first_start</span><span class="p">,</span>
             <span class="n">max_start</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">stride</span><span class="p">,</span>
+            <span class="n">stride</span><span class="p">,</span>
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
         <span class="p">)</span>
 
-<div class="viewcode-block" id="ModelWindowSamplingPlan.first_eligible_start_indices"><a class="viewcode-back" href="../../api.html#sequifier.helpers.ModelWindowSamplingPlan.first_eligible_start_indices">[docs]</a>    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">first_eligible_start_indices</span><span class="p">(</span>
+<div class="viewcode-block" id="ModelWindowSamplingPlan.eligible_range"><a class="viewcode-back" href="../../api.html#sequifier.helpers.ModelWindowSamplingPlan.eligible_range">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">eligible_range</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
-        <span class="n">left_pad_lengths</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">target_valid_from_offsets</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return the first candidate with at least one valid target position."""</span>
-        <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">left_pad_lengths</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
-        <span class="n">target_valid_from</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">=</span> <span class="n">left_pad_lengths</span>
-        <span class="k">if</span> <span class="n">target_valid_from_offsets</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">target_valid_from</span> <span class="o">=</span> <span class="n">target_valid_from_offsets</span><span class="o">.</span><span class="n">to</span><span class="p">(</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">target_valid_from</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">left_pad_lengths</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"target_valid_from_offsets must match left_pad_lengths"</span>
-                <span class="p">)</span>
-            <span class="n">target_valid_from</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">target_valid_from</span><span class="p">,</span> <span class="n">left_pad_lengths</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">legacy_single_window</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">)</span>
+        <span class="n">starts</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">padding</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">valid_from</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">valid_end</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return the first candidate index and number of eligible seeds per row."""</span>
+        <span class="n">context</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">context_length</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">padding</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">padding</span><span class="p">)</span>
+            <span class="n">last_target</span> <span class="o">=</span> <span class="n">context</span> <span class="o">-</span> <span class="mi">1</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">target_offset</span>
+            <span class="n">begin</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">starts</span><span class="p">,</span> <span class="n">valid_from</span> <span class="o">-</span> <span class="n">last_target</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">begin</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">starts</span><span class="p">)</span> <span class="o">-</span> <span class="n">begin</span>
 
-        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="n">first_candidate</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_input_start</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span>
-        <span class="n">candidate_count</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_input_start</span> <span class="o">//</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="o">+</span> <span class="mi">1</span>
-        <span class="n">target_last_offset</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">target_offset</span>
-            <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">context_length</span>
-            <span class="o">-</span> <span class="mi">1</span>
-        <span class="p">)</span>
-        <span class="n">minimum_starts</span> <span class="o">=</span> <span class="n">target_valid_from</span> <span class="o">-</span> <span class="n">target_last_offset</span>
-        <span class="n">first_indices</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">div</span><span class="p">(</span>
-            <span class="n">minimum_starts</span> <span class="o">-</span> <span class="n">first_candidate</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">stride</span><span class="p">,</span>
-            <span class="n">rounding_mode</span><span class="o">=</span><span class="s2">"floor"</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">first_indices</span><span class="o">.</span><span class="n">clamp</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">candidate_count</span><span class="p">)</span></div>
+        <span class="k">if</span> <span class="n">valid_end</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Autoregressive sampling requires split end coordinates"</span><span class="p">)</span>
+        <span class="c1"># The seed must end on a real item and its whole future must lie in the split.</span>
+        <span class="n">earliest</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">padding</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">valid_from</span><span class="p">)</span> <span class="o">-</span> <span class="n">context</span>
+        <span class="n">latest</span> <span class="o">=</span> <span class="n">valid_end</span> <span class="o">-</span> <span class="n">context</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">generation_steps</span>
+        <span class="n">begin</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">starts</span><span class="p">,</span> <span class="n">earliest</span><span class="p">)</span>
+        <span class="n">end</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">starts</span><span class="p">,</span> <span class="n">latest</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">begin</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">begin</span><span class="p">,</span> <span class="n">end</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">begin</span><span class="p">,</span> <span class="p">(</span><span class="n">end</span> <span class="o">-</span> <span class="n">begin</span><span class="p">)</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span></div>
 
-<div class="viewcode-block" id="ModelWindowSamplingPlan.sample_counts"><a class="viewcode-back" href="../../api.html#sequifier.helpers.ModelWindowSamplingPlan.sample_counts">[docs]</a>    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">sample_counts</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">left_pad_lengths</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
-        <span class="n">target_valid_from_offsets</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Return the number of usable logical samples in each stored row."""</span>
-        <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">left_pad_lengths</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">legacy_single_window</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">)</span>
-
-        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="n">candidate_count</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_input_start</span> <span class="o">//</span> <span class="bp">self</span><span class="o">.</span><span class="n">stride</span> <span class="o">+</span> <span class="mi">1</span>
-        <span class="n">first_indices</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">first_eligible_start_indices</span><span class="p">(</span>
-            <span class="n">left_pad_lengths</span><span class="p">,</span> <span class="n">target_valid_from_offsets</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">candidate_count</span> <span class="o">-</span> <span class="n">first_indices</span><span class="p">)</span><span class="o">.</span><span class="n">clamp_min</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span></div>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">sample_count_for_left_pad</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">left_pad_length</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="n">count</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">sample_counts</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="n">left_pad_length</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">))</span>
-        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">count</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">sample_count_from_histogram</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">histogram</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span>
-            <span class="nb">int</span><span class="p">(</span><span class="n">frequency</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">sample_count_for_left_pad</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">left_pad_length</span><span class="p">))</span>
-            <span class="k">for</span> <span class="n">left_pad_length</span><span class="p">,</span> <span class="n">frequency</span> <span class="ow">in</span> <span class="n">histogram</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-        <span class="p">)</span>
-
-    <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">sample_count_from_target_valid_from_histogram</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">histogram</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">histogram</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
-        <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span>
-            <span class="nb">int</span><span class="p">(</span><span class="n">frequency</span><span class="p">)</span>
-            <span class="o">*</span> <span class="nb">int</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">sample_counts</span><span class="p">(</span>
-                    <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="mi">0</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">),</span>
-                    <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="nb">int</span><span class="p">(</span><span class="n">offset</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">),</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">offset</span><span class="p">,</span> <span class="n">frequency</span> <span class="ow">in</span> <span class="n">histogram</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="n">offsets</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">([</span><span class="nb">int</span><span class="p">(</span><span class="n">key</span><span class="p">)</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">histogram</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">frequencies</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">histogram</span><span class="o">.</span><span class="n">values</span><span class="p">()),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>
+        <span class="n">_</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">eligible_range</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">candidate_input_starts</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="n">offsets</span><span class="p">,</span> <span class="kc">None</span>
         <span class="p">)</span>
+        <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">counts</span><span class="p">,</span> <span class="n">frequencies</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">())</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">build_index</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">left_pad_lengths</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">target_valid_from_offsets</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">target_valid_end_offsets</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"WindowSampleIndex"</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">WindowSampleIndex</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">left_pad_lengths</span><span class="p">,</span> <span class="n">target_valid_from_offsets</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">WindowSampleIndex</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span> <span class="n">left_pad_lengths</span><span class="p">,</span> <span class="n">target_valid_from_offsets</span><span class="p">,</span> <span class="n">target_valid_end_offsets</span>
+        <span class="p">)</span>
 
 <div class="viewcode-block" id="ModelWindowSamplingPlan.gather"><a class="viewcode-back" href="../../api.html#sequifier.helpers.ModelWindowSamplingPlan.gather">[docs]</a>    <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">gather</span><span class="p">(</span>
@@ -730,15 +714,13 @@
 <span class="w">        </span><span class="sd">"""Gather input or target windows without materializing all overlaps."""</span>
         <span class="n">stored_row_indices</span> <span class="o">=</span> <span class="n">stored_row_indices</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
         <span class="n">input_starts</span> <span class="o">=</span> <span class="n">input_starts</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
-        <span class="n">relative_positions</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">context_length</span><span class="p">,</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+        <span class="n">offsets</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">target_positions</span>
+            <span class="k">if</span> <span class="n">target</span>
+            <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">context_length</span><span class="p">)</span>
         <span class="p">)</span>
-        <span class="n">position_offset</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">target_offset</span> <span class="k">if</span> <span class="n">target</span> <span class="k">else</span> <span class="mi">0</span>
-        <span class="n">positions</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">input_starts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">position_offset</span> <span class="o">+</span> <span class="n">relative_positions</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="n">tensor</span><span class="p">[</span><span class="n">stored_row_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">positions</span><span class="p">]</span></div>
+        <span class="n">positions</span> <span class="o">=</span> <span class="n">input_starts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">offsets</span>
+        <span class="k">return</span> <span class="n">gather_tensor</span><span class="p">(</span><span class="n">tensor</span><span class="p">,</span> <span class="p">(</span><span class="n">stored_row_indices</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span> <span class="n">positions</span><span class="p">))</span></div>
 
 <div class="viewcode-block" id="ModelWindowSamplingPlan.build_masks"><a class="viewcode-back" href="../../api.html#sequifier.helpers.ModelWindowSamplingPlan.build_masks">[docs]</a>    <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">build_masks</span><span class="p">(</span>
@@ -754,7 +736,7 @@
             <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">input_positions</span> <span class="o">=</span> <span class="n">input_starts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="n">relative_positions</span><span class="p">[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:]</span>
-        <span class="n">target_positions</span> <span class="o">=</span> <span class="n">input_positions</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolved_view</span><span class="o">.</span><span class="n">view</span><span class="o">.</span><span class="n">target_offset</span>
+        <span class="n">target_positions</span> <span class="o">=</span> <span class="n">input_starts</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_positions</span>
         <span class="k">return</span> <span class="p">{</span>
             <span class="s2">"attention_valid_mask"</span><span class="p">:</span> <span class="n">input_positions</span> <span class="o">&gt;=</span> <span class="n">left_pad_lengths</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span>
             <span class="s2">"target_valid_mask"</span><span class="p">:</span> <span class="n">target_positions</span> <span class="o">&gt;=</span> <span class="n">left_pad_lengths</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">],</span>
@@ -770,6 +752,7 @@
         <span class="n">plan</span><span class="p">:</span> <span class="n">ModelWindowSamplingPlan</span><span class="p">,</span>
         <span class="n">left_pad_lengths</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
         <span class="n">target_valid_from_offsets</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Tensor</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">target_valid_end_offsets</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">plan</span> <span class="o">=</span> <span class="n">plan</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">left_pad_lengths</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cpu"</span><span class="p">)</span>
@@ -784,11 +767,11 @@
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_valid_from_offsets</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">left_pad_lengths</span><span class="o">.</span><span class="n">shape</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"target_valid_from_offsets must match left_pad_lengths"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">starts</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">candidate_input_starts</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">first_start_indices</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">first_eligible_start_indices</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">left_pad_lengths</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_valid_from_offsets</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">counts</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">sample_counts</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">left_pad_lengths</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_valid_from_offsets</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">first_start_indices</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">counts</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">eligible_range</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">starts</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">left_pad_lengths</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">target_valid_from_offsets</span><span class="p">,</span>
+            <span class="n">target_valid_end_offsets</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">cumulative_counts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cumsum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">counts</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 
@@ -884,17 +867,22 @@
     <span class="n">storage</span><span class="p">:</span> <span class="n">StoredWindowLayout</span><span class="p">,</span>
     <span class="n">view</span><span class="p">:</span> <span class="n">ModelWindowView</span><span class="p">,</span>
     <span class="n">window_stride</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+    <span class="n">generation_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ModelWindowSamplingPlan</span><span class="p">:</span>
     <span class="k">return</span> <span class="n">ModelWindowSamplingPlan</span><span class="p">(</span>
         <span class="n">resolved_view</span><span class="o">=</span><span class="n">resolve_window_view</span><span class="p">(</span><span class="n">storage</span><span class="p">,</span> <span class="n">view</span><span class="p">),</span>
         <span class="n">stride</span><span class="o">=</span><span class="n">window_stride</span><span class="p">,</span>
+        <span class="n">generation_steps</span><span class="o">=</span><span class="n">generation_steps</span><span class="p">,</span>
     <span class="p">)</span>
 
 
 <div class="viewcode-block" id="configured_window_stride"><a class="viewcode-back" href="../../api.html#sequifier.helpers.configured_window_stride">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">configured_window_stride</span><span class="p">(</span><span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Read the optional stride from validated configs or legacy test doubles."""</span>
-    <span class="n">value</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="s2">"window_stride"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+<span class="w">    </span><span class="sd">"""Read the optional stride from dataset or inference settings."""</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">value</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">window_stride</span>
+    <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
     <span class="k">return</span> <span class="n">value</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">int</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span></div>
 
 
@@ -912,7 +900,6 @@
     <span class="k">return</span> <span class="n">StoredWindowLayout</span><span class="p">(</span>
         <span class="n">window_length</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"window_length"</span><span class="p">]),</span>
         <span class="n">max_target_offset</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"max_target_offset"</span><span class="p">]),</span>
-        <span class="n">version</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">metadata</span><span class="p">[</span><span class="s2">"stored_window_layout_version"</span><span class="p">]),</span>
     <span class="p">)</span>
 
 
@@ -921,9 +908,7 @@
     <span class="n">config_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">PydanticClass</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">config_values</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
 <span class="p">):</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">PydanticClass</span><span class="p">(</span>
-            <span class="o">**</span><span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">v</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">config_values</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">k</span> <span class="o">!=</span> <span class="s2">"skip_metadata"</span><span class="p">}</span>
-        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">PydanticClass</span><span class="p">(</span><span class="o">**</span><span class="n">config_values</span><span class="p">)</span>
     <span class="k">except</span> <span class="n">ValidationError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
         <span class="c1"># Filter the errors to find only the "extra fields"</span>
         <span class="n">extra_fields</span> <span class="o">=</span> <span class="p">[</span>
@@ -931,11 +916,18 @@
         <span class="p">]</span>
 
         <span class="k">if</span> <span class="n">extra_fields</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">extra_fields</span><span class="p">)</span><span class="si">}</span><span class="s2"> unrecognized configuration keys: </span><span class="si">{</span><span class="n">extra_fields</span><span class="si">}</span><span class="s2">"</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">config_path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">extra_fields</span><span class="p">)</span><span class="si">}</span><span class="s2"> unrecognized configuration keys: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="n">extra_fields</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
 
         <span class="k">raise</span> <span class="n">e</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_CategoryLabels</span><span class="p">(</span><span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span><span class="p">]):</span>
+<span class="w">    </span><span class="sd">"""Sparse vocabularies can predict IDs without a fitted label."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__missing__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">token</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">"other"</span>
 
 
 <div class="viewcode-block" id="construct_index_maps"><a class="viewcode-back" href="../../api.html#sequifier.helpers.construct_index_maps">[docs]</a><span class="nd">@beartype</span>
@@ -943,22 +935,21 @@
     <span class="n">id_maps</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="nb">int</span><span class="p">]]],</span>
     <span class="n">target_columns_index_map</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
     <span class="n">decode_categories</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">],</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]]:</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">label_types</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""Build index-to-ID maps, including reserved token labels."""</span>
-    <span class="n">index_map</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">if</span> <span class="n">decode_categories</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">decode_categories</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">id_maps</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"id_maps cannot be None when decode_categories is True"</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">target_column</span> <span class="ow">in</span> <span class="n">target_columns_index_map</span><span class="p">:</span>
-            <span class="n">map_</span> <span class="o">=</span> <span class="p">{</span><span class="n">v</span><span class="p">:</span> <span class="n">k</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">id_maps</span><span class="p">[</span><span class="n">target_column</span><span class="p">]</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
-            <span class="n">val</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">map_</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">val</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">)):</span>
-                <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Expected string or integer ID in map, got </span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">val</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="n">map_</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">SPECIAL_TOKEN_IDS</span><span class="o">.</span><span class="n">labels_by_id</span><span class="p">)</span>
-            <span class="n">index_map</span><span class="p">[</span><span class="n">target_column</span><span class="p">]</span> <span class="o">=</span> <span class="n">map_</span>
-    <span class="k">return</span> <span class="n">index_map</span></div>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">decode_categories</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">{}</span>
+    <span class="k">if</span> <span class="n">id_maps</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"id_maps cannot be None when decode_categories is True"</span><span class="p">)</span>
+    <span class="n">label_types</span> <span class="o">=</span> <span class="n">label_types</span> <span class="ow">or</span> <span class="p">{}</span>
+    <span class="k">return</span> <span class="p">{</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">_CategoryLabels</span><span class="p">(</span>
+            <span class="n">inverse_id_map</span><span class="p">(</span><span class="n">id_maps</span><span class="p">[</span><span class="n">name</span><span class="p">],</span> <span class="n">label_types</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">),</span> <span class="n">column</span><span class="o">=</span><span class="n">name</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">target_columns_index_map</span>
+    <span class="p">}</span></div>
 
 
 <div class="viewcode-block" id="read_data"><a class="viewcode-back" href="../../api.html#sequifier.helpers.read_data">[docs]</a><span class="nd">@beartype</span>
@@ -1000,95 +991,7 @@
     <span class="n">data</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span> <span class="n">pl</span><span class="o">.</span><span class="n">LazyFrame</span><span class="p">],</span> <span class="n">input_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span> <span class="n">pl</span><span class="o">.</span><span class="n">LazyFrame</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Keep long-format rows whose inputCol is selected."""</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span> <span class="n">pl</span><span class="o">.</span><span class="n">LazyFrame</span><span class="p">)):</span>
-        <span class="k">return</span> <span class="n">data</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"inputCol"</span><span class="p">)</span><span class="o">.</span><span class="n">is_in</span><span class="p">(</span><span class="n">input_columns</span><span class="p">))</span>
-
-    <span class="n">column_filters</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="p">(</span><span class="n">data</span><span class="p">[</span><span class="s2">"inputCol"</span><span class="p">]</span><span class="o">.</span><span class="n">values</span> <span class="o">==</span> <span class="n">input_col</span><span class="p">)</span> <span class="k">for</span> <span class="n">input_col</span> <span class="ow">in</span> <span class="n">input_columns</span>
-    <span class="p">]</span>
-    <span class="n">filter_</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">logical_or</span><span class="o">.</span><span class="n">reduce</span><span class="p">(</span><span class="n">column_filters</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">data</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="n">filter_</span><span class="p">,</span> <span class="p">:]</span></div>
-
-
-<div class="viewcode-block" id="numpy_to_pytorch"><a class="viewcode-back" href="../../api.html#sequifier.helpers.numpy_to_pytorch">[docs]</a><span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">numpy_to_pytorch</span><span class="p">(</span>
-    <span class="n">data</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span>
-    <span class="n">column_data_types</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
-    <span class="n">all_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
-    <span class="n">resolved_view</span><span class="p">:</span> <span class="n">ResolvedWindowView</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">]]:</span>
-<span class="w">    </span><span class="sd">"""Convert long-format Polars windows to tensors plus masks."""</span>
-    <span class="n">input_seq_cols</span> <span class="o">=</span> <span class="n">columns_from_slice</span><span class="p">(</span>
-        <span class="n">resolved_view</span><span class="o">.</span><span class="n">input_slice</span><span class="p">,</span> <span class="n">resolved_view</span><span class="o">.</span><span class="n">storage</span><span class="o">.</span><span class="n">window_length</span>
-    <span class="p">)</span>
-    <span class="n">target_seq_cols</span> <span class="o">=</span> <span class="n">columns_from_slice</span><span class="p">(</span>
-        <span class="n">resolved_view</span><span class="o">.</span><span class="n">target_slice</span><span class="p">,</span> <span class="n">resolved_view</span><span class="o">.</span><span class="n">storage</span><span class="o">.</span><span class="n">window_length</span>
-    <span class="p">)</span>
-
-    <span class="n">unified_tensors</span> <span class="o">=</span> <span class="p">{}</span>
-
-    <span class="k">for</span> <span class="n">col_name</span> <span class="ow">in</span> <span class="n">all_columns</span><span class="p">:</span>
-        <span class="n">input_tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="n">data</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"inputCol"</span><span class="p">)</span> <span class="o">==</span> <span class="n">col_name</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">select</span><span class="p">(</span><span class="n">input_seq_cols</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">to_numpy</span><span class="p">(),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">column_data_types</span><span class="p">[</span><span class="n">col_name</span><span class="p">],</span>
-        <span class="p">)</span>
-        <span class="n">unified_tensors</span><span class="p">[</span><span class="n">col_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">input_tensor</span>
-
-        <span class="n">target_tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="n">data</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"inputCol"</span><span class="p">)</span> <span class="o">==</span> <span class="n">col_name</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">select</span><span class="p">(</span><span class="n">target_seq_cols</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">to_numpy</span><span class="p">(),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">column_data_types</span><span class="p">[</span><span class="n">col_name</span><span class="p">],</span>
-        <span class="p">)</span>
-        <span class="n">unified_tensors</span><span class="p">[</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">col_name</span><span class="si">}</span><span class="s2">_target"</span><span class="p">]</span> <span class="o">=</span> <span class="n">target_tensor</span>
-
-    <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">get_left_pad_lengths_from_preprocessed_data</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
-    <span class="n">metadata</span> <span class="o">=</span> <span class="n">resolved_view</span><span class="o">.</span><span class="n">build_masks</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">unified_tensors</span><span class="p">,</span> <span class="n">metadata</span></div>
-
-
-<div class="viewcode-block" id="numpy_storage_to_pytorch"><a class="viewcode-back" href="../../api.html#sequifier.helpers.numpy_storage_to_pytorch">[docs]</a><span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">numpy_storage_to_pytorch</span><span class="p">(</span>
-    <span class="n">data</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span>
-    <span class="n">column_data_types</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">],</span>
-    <span class="n">all_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
-    <span class="n">window_length</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
-    <span class="n">sort_rows</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Tensor</span><span class="p">],</span> <span class="n">Tensor</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Convert complete stored windows to tensors for virtual window sampling."""</span>
-    <span class="n">sequence_columns</span> <span class="o">=</span> <span class="n">columns_from_slice</span><span class="p">(</span>
-        <span class="nb">slice</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">window_length</span><span class="p">),</span>
-        <span class="n">window_length</span><span class="p">,</span>
-    <span class="p">)</span>
-    <span class="n">tensors</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">column_name</span> <span class="ow">in</span> <span class="n">all_columns</span><span class="p">:</span>
-        <span class="n">column_data</span> <span class="o">=</span> <span class="n">data</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"inputCol"</span><span class="p">)</span> <span class="o">==</span> <span class="n">column_name</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">column_data</span><span class="o">.</span><span class="n">is_empty</span><span class="p">():</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Column not found in preprocessed data: </span><span class="si">{</span><span class="n">column_name</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">sort_rows</span><span class="p">:</span>
-            <span class="n">column_data</span> <span class="o">=</span> <span class="n">column_data</span><span class="o">.</span><span class="n">sort</span><span class="p">([</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"subsequenceId"</span><span class="p">])</span>
-        <span class="n">tensors</span><span class="p">[</span><span class="n">column_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="n">column_data</span><span class="o">.</span><span class="n">select</span><span class="p">(</span><span class="n">sequence_columns</span><span class="p">)</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">column_data_types</span><span class="p">[</span><span class="n">column_name</span><span class="p">],</span>
-        <span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">sort_rows</span><span class="p">:</span>
-        <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">get_left_pad_lengths_from_preprocessed_data</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">left_pad_values</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">data</span><span class="o">.</span><span class="n">group_by</span><span class="p">([</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"subsequenceId"</span><span class="p">],</span> <span class="n">maintain_order</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">)</span><span class="o">.</span><span class="n">first</span><span class="p">()</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">))</span>
-            <span class="o">.</span><span class="n">get_column</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span>
-            <span class="n">left_pad_values</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(),</span>
-            <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
-        <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">tensors</span><span class="p">,</span> <span class="n">left_pad_lengths</span></div>
+    <span class="k">return</span> <span class="n">data</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"inputCol"</span><span class="p">)</span><span class="o">.</span><span class="n">is_in</span><span class="p">(</span><span class="n">input_columns</span><span class="p">))</span></div>
 
 
 <div class="viewcode-block" id="build_valid_mask"><a class="viewcode-back" href="../../api.html#sequifier.helpers.build_valid_mask">[docs]</a><span class="nd">@beartype</span>
@@ -1116,38 +1019,13 @@
     <span class="p">]</span>
 
 
-<div class="viewcode-block" id="get_left_pad_lengths_from_preprocessed_data"><a class="viewcode-back" href="../../api.html#sequifier.helpers.get_left_pad_lengths_from_preprocessed_data">[docs]</a><span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_left_pad_lengths_from_preprocessed_data</span><span class="p">(</span><span class="n">data</span><span class="p">:</span> <span class="n">pl</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""One leftPadLength per long-format subsequence."""</span>
-    <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"itemPosition"</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">schema</span><span class="p">:</span>
-            <span class="k">assert</span> <span class="n">data</span><span class="o">.</span><span class="n">schema</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">is_integer</span><span class="p">(),</span> <span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">column</span><span class="si">}</span><span class="s2"> must have an integer dtype in preprocessed data; "</span>
-                <span class="sa">f</span><span class="s2">"found </span><span class="si">{</span><span class="n">data</span><span class="o">.</span><span class="n">schema</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="si">}</span><span class="s2">."</span>
-            <span class="p">)</span>
-    <span class="k">if</span> <span class="s2">"leftPadLength"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">columns</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"Dataset layout v1 does not contain explicit padding metadata. "</span>
-            <span class="s2">"Please re-run preprocessing."</span>
-        <span class="p">)</span>
-    <span class="k">assert</span> <span class="p">{</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"subsequenceId"</span><span class="p">}</span><span class="o">.</span><span class="n">issubset</span><span class="p">(</span><span class="n">data</span><span class="o">.</span><span class="n">columns</span><span class="p">)</span>
-
-    <span class="n">lengths</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">data</span><span class="o">.</span><span class="n">group_by</span><span class="p">([</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"subsequenceId"</span><span class="p">],</span> <span class="n">maintain_order</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-        <span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">)</span><span class="o">.</span><span class="n">first</span><span class="p">()</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">))</span>
-        <span class="o">.</span><span class="n">sort</span><span class="p">([</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"subsequenceId"</span><span class="p">])</span>
-        <span class="o">.</span><span class="n">get_column</span><span class="p">(</span><span class="s2">"leftPadLength"</span><span class="p">)</span>
-    <span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">lengths</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span></div>
-
-
 <div class="viewcode-block" id="normalize_path"><a class="viewcode-back" href="../../api.html#sequifier.helpers.normalize_path">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">normalize_path</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return path rooted under project_root."""</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isabs</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">path</span>
     <span class="n">project_root_normalized</span> <span class="o">=</span> <span class="p">(</span><span class="n">project_root</span> <span class="o">+</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">sep</span> <span class="o">+</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">sep</span><span class="p">)</span>
-    <span class="n">path2</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">project_root</span><span class="p">,</span> <span class="n">path</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">project_root_normalized</span><span class="p">,</span> <span class="s2">""</span><span class="p">))</span>
-    <span class="k">return</span> <span class="n">path2</span></div>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">project_root</span><span class="p">,</span> <span class="n">path</span><span class="o">.</span><span class="n">removeprefix</span><span class="p">(</span><span class="n">project_root_normalized</span><span class="p">))</span></div>
 
 
 <div class="viewcode-block" id="metadata_config_path_from_preprocessing_data_path"><a class="viewcode-back" href="../../api.html#sequifier.helpers.metadata_config_path_from_preprocessing_data_path">[docs]</a><span class="nd">@beartype</span>
@@ -1155,12 +1033,12 @@
     <span class="n">preprocessing_data_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return the metadata path generated for a preprocessing input path."""</span>
-    <span class="n">data_name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">splitext</span><span class="p">(</span>
-        <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">normpath</span><span class="p">(</span><span class="n">preprocessing_data_path</span><span class="p">))</span>
-    <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.preprocessing_workspace</span><span class="w"> </span><span class="kn">import</span> <span class="n">window_data_name</span>
+
+    <span class="n">data_name</span> <span class="o">=</span> <span class="n">window_data_name</span><span class="p">(</span><span class="n">preprocessing_data_path</span><span class="p">)</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">data_name</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"preprocessing_data_path must have a non-empty basename"</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">"configs"</span><span class="p">,</span> <span class="s2">"metadata_configs"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">data_name</span><span class="si">}</span><span class="s2">.json"</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="s2">"data"</span><span class="p">,</span> <span class="n">data_name</span><span class="p">,</span> <span class="s2">"metadata.json"</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="derive_target_column_types"><a class="viewcode-back" href="../../api.html#sequifier.helpers.derive_target_column_types">[docs]</a><span class="nd">@beartype</span>
@@ -1193,10 +1071,10 @@
     <span class="n">model_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">rank</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">dataset_names</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(),</span>
     <span class="n">rank_specific</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">study_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Configure canonical model/dataset operational log files."""</span>
+<span class="w">    </span><span class="sd">"""Configure one operational log per model and rank."""</span>
     <span class="k">global</span> <span class="n">_LOGGER_CONFIGURATION</span>
     <span class="n">normalized_rank</span> <span class="o">=</span> <span class="mi">0</span> <span class="k">if</span> <span class="n">rank</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">rank</span>
     <span class="n">configuration</span> <span class="o">=</span> <span class="p">(</span>
@@ -1204,10 +1082,13 @@
         <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="n">project_root</span><span class="p">),</span>
         <span class="n">model_name</span><span class="p">,</span>
         <span class="n">normalized_rank</span><span class="p">,</span>
-        <span class="n">dataset_names</span><span class="p">,</span>
+        <span class="n">study_name</span><span class="p">,</span>
         <span class="n">rank_specific</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="k">if</span> <span class="n">_LOGGER_CONFIGURATION</span> <span class="o">==</span> <span class="n">configuration</span><span class="p">:</span>
+    <span class="n">directory</span> <span class="o">=</span> <span class="n">model_log_directory</span><span class="p">(</span><span class="n">project_root</span><span class="p">,</span> <span class="n">model_name</span><span class="p">,</span> <span class="n">study_name</span><span class="p">)</span>
+    <span class="n">rank_suffix</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"-rank</span><span class="si">{</span><span class="n">normalized_rank</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">rank_specific</span> <span class="k">else</span> <span class="s2">""</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="n">directory</span> <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">model_name</span><span class="si">}{</span><span class="n">rank_suffix</span><span class="si">}</span><span class="s2">.log"</span>
+    <span class="k">if</span> <span class="n">_LOGGER_CONFIGURATION</span> <span class="o">==</span> <span class="n">configuration</span> <span class="ow">and</span> <span class="n">path</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
         <span class="k">return</span> <span class="n">logger</span>
 
     <span class="n">logger</span><span class="o">.</span><span class="n">remove</span><span class="p">()</span>
@@ -1219,22 +1100,17 @@
             <span class="n">level</span><span class="o">=</span><span class="s2">"INFO"</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="n">names</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="n">dataset_names</span> <span class="ow">or</span> <span class="p">(</span><span class="kc">None</span><span class="p">,)</span>
-    <span class="k">for</span> <span class="n">dataset_name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">:</span>
-        <span class="n">dataset_suffix</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"-</span><span class="si">{</span><span class="n">dataset_name</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">names</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="s2">""</span>
-        <span class="n">rank_suffix</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"-rank</span><span class="si">{</span><span class="n">normalized_rank</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">rank_specific</span> <span class="k">else</span> <span class="s2">""</span>
-        <span class="n">path</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">model_log_directory</span><span class="p">(</span><span class="n">project_root</span><span class="p">,</span> <span class="n">model_name</span><span class="p">)</span>
-            <span class="o">/</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">model_name</span><span class="si">}{</span><span class="n">dataset_suffix</span><span class="si">}{</span><span class="n">rank_suffix</span><span class="si">}</span><span class="s2">.log"</span>
-        <span class="p">)</span>
-        <span class="n">path</span><span class="o">.</span><span class="n">parent</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-        <span class="n">logger</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="nb">str</span><span class="p">(</span><span class="n">path</span><span class="p">),</span>
-            <span class="n">level</span><span class="o">=</span><span class="s2">"DEBUG"</span><span class="p">,</span>
-            <span class="nb">format</span><span class="o">=</span><span class="s2">"{time:YYYY-MM-DD HH:mm:ss} | </span><span class="si">{level}</span><span class="s2"> | </span><span class="si">{message}</span><span class="s2">"</span><span class="p">,</span>
-            <span class="n">enqueue</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-            <span class="n">mode</span><span class="o">=</span><span class="s2">"a"</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="n">path</span><span class="o">.</span><span class="n">parent</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">logger</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="nb">str</span><span class="p">(</span><span class="n">path</span><span class="p">),</span>
+        <span class="nb">filter</span><span class="o">=</span><span class="k">lambda</span> <span class="n">record</span><span class="p">:</span> <span class="ow">not</span> <span class="n">record</span><span class="p">[</span><span class="s2">"extra"</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"training_preflight"</span><span class="p">,</span> <span class="kc">False</span><span class="p">),</span>
+        <span class="n">level</span><span class="o">=</span><span class="s2">"DEBUG"</span><span class="p">,</span>
+        <span class="nb">format</span><span class="o">=</span><span class="k">lambda</span> <span class="n">record</span><span class="p">:</span> <span class="s2">"{time:YYYY-MM-DD HH:mm:ss} | </span><span class="si">{level}</span><span class="s2"> | "</span>
+        <span class="o">+</span> <span class="p">(</span><span class="s2">"[</span><span class="si">{extra[dataset]}</span><span class="s2">] "</span> <span class="k">if</span> <span class="n">record</span><span class="p">[</span><span class="s2">"extra"</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dataset"</span><span class="p">)</span> <span class="k">else</span> <span class="s2">""</span><span class="p">)</span>
+        <span class="o">+</span> <span class="s2">"</span><span class="si">{message}</span><span class="se">\n</span><span class="si">{exception}</span><span class="s2">"</span><span class="p">,</span>
+        <span class="n">enqueue</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">mode</span><span class="o">=</span><span class="s2">"a"</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="n">_LOGGER_CONFIGURATION</span> <span class="o">=</span> <span class="n">configuration</span>
     <span class="k">return</span> <span class="n">logger</span></div>
 
@@ -1242,6 +1118,9 @@
 <div class="viewcode-block" id="configure_determinism"><a class="viewcode-back" href="../../api.html#sequifier.helpers.configure_determinism">[docs]</a><span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">configure_determinism</span><span class="p">(</span><span class="n">seed</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">strict</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Enforces deterministic execution for reproducibility."""</span>
+    <span class="k">if</span> <span class="n">strict</span><span class="p">:</span>
+        <span class="c1"># Set before CUDA RNG initialization can create a cuBLAS context.</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"CUBLAS_WORKSPACE_CONFIG"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">":4096:8"</span>
     <span class="n">random</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
     <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
     <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
@@ -1249,10 +1128,7 @@
 
     <span class="n">torch</span><span class="o">.</span><span class="n">backends</span><span class="o">.</span><span class="n">cudnn</span><span class="o">.</span><span class="n">benchmark</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">torch</span><span class="o">.</span><span class="n">backends</span><span class="o">.</span><span class="n">cudnn</span><span class="o">.</span><span class="n">deterministic</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="k">if</span> <span class="n">strict</span><span class="p">:</span>
-        <span class="n">torch</span><span class="o">.</span><span class="n">use_deterministic_algorithms</span><span class="p">(</span><span class="kc">True</span><span class="p">,</span> <span class="n">warn_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-        <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"CUBLAS_WORKSPACE_CONFIG"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">":4096:8"</span></div>
+    <span class="n">torch</span><span class="o">.</span><span class="n">use_deterministic_algorithms</span><span class="p">(</span><span class="n">strict</span><span class="p">,</span> <span class="n">warn_only</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="get_torch_dtype"><a class="viewcode-back" href="../../api.html#sequifier.helpers.get_torch_dtype">[docs]</a><span class="nd">@beartype</span>
@@ -1263,13 +1139,9 @@
         <span class="s2">"float16"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span>
         <span class="s2">"bfloat16"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">,</span>
         <span class="s2">"float64"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
+        <span class="s2">"float8_e4m3fn"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float8_e4m3fn</span><span class="p">,</span>
+        <span class="s2">"float8_e5m2"</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float8_e5m2</span><span class="p">,</span>
     <span class="p">}</span>
-
-    <span class="c1"># Add float8 support if available in this PyTorch version</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">torch</span><span class="p">,</span> <span class="s2">"float8_e4m3fn"</span><span class="p">):</span>
-        <span class="n">dtype_map</span><span class="p">[</span><span class="s2">"float8_e4m3fn"</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float8_e4m3fn</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">torch</span><span class="p">,</span> <span class="s2">"float8_e5m2"</span><span class="p">):</span>
-        <span class="n">dtype_map</span><span class="p">[</span><span class="s2">"float8_e5m2"</span><span class="p">]</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float8_e5m2</span>
 
     <span class="k">if</span> <span class="n">dtype_str</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">dtype_map</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -1277,81 +1149,6 @@
         <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">dtype_map</span><span class="p">[</span><span class="n">dtype_str</span><span class="p">]</span></div>
-
-
-<div class="viewcode-block" id="get_best_model_path"><a class="viewcode-back" href="../../api.html#sequifier.helpers.get_best_model_path">[docs]</a><span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_best_model_path</span><span class="p">(</span>
-    <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
-    <span class="n">run_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
-    <span class="n">model_type</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
-    <span class="o">*</span><span class="p">,</span>
-    <span class="n">dataset_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">dataset_count</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
-<span class="w">    </span><span class="sd">"""Return the highest-epoch canonical best-model path."""</span>
-    <span class="n">search_pattern</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span>
-        <span class="n">model_artifact_path</span><span class="p">(</span>
-            <span class="n">project_root</span><span class="p">,</span>
-            <span class="n">run_name</span><span class="p">,</span>
-            <span class="s2">"best-*"</span><span class="p">,</span>
-            <span class="n">model_type</span><span class="p">,</span>
-            <span class="n">dataset_name</span><span class="o">=</span><span class="n">dataset_name</span><span class="p">,</span>
-            <span class="n">dataset_count</span><span class="o">=</span><span class="n">dataset_count</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">matching_models</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">candidate</span> <span class="ow">in</span> <span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="n">search_pattern</span><span class="p">):</span>
-        <span class="n">stem</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">splitext</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">candidate</span><span class="p">))[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">epoch_text</span> <span class="o">=</span> <span class="n">stem</span><span class="o">.</span><span class="n">rsplit</span><span class="p">(</span><span class="s2">"-best-"</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
-        <span class="k">if</span> <span class="n">epoch_text</span><span class="o">.</span><span class="n">isdigit</span><span class="p">():</span>
-            <span class="n">matching_models</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">candidate</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">epoch_text</span><span class="p">)))</span>
-
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">matching_models</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"Could not find an exported 'best' model matching: </span><span class="si">{</span><span class="n">search_pattern</span><span class="si">}</span><span class="s2">"</span>
-        <span class="p">)</span>
-
-    <span class="n">best_model_path</span><span class="p">,</span> <span class="n">last_epoch</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
-        <span class="n">matching_models</span><span class="p">,</span>
-        <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">candidate</span><span class="p">:</span> <span class="n">candidate</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span>
-    <span class="p">)</span>
-    <span class="k">return</span> <span class="n">best_model_path</span><span class="p">,</span> <span class="n">last_epoch</span></div>
-
-
-<div class="viewcode-block" id="get_last_training_batch_timedelta"><a class="viewcode-back" href="../../api.html#sequifier.helpers.get_last_training_batch_timedelta">[docs]</a><span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_last_training_batch_timedelta</span><span class="p">(</span>
-    <span class="n">model_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">rank</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"."</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Return seconds between the last two structured train observations."""</span>
-    <span class="n">metrics_path</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">dataset_artifact_prefix</span><span class="p">(</span><span class="n">project_root</span><span class="p">,</span><span class="w"> </span><span class="n">model_name</span><span class="p">)</span><span class="si">}</span><span class="s2">-training-full.csv"</span>
-    <span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">metrics_path</span><span class="p">):</span>
-        <span class="n">observations</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">metrics_path</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">,</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">,</span> <span class="n">newline</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span> <span class="k">as</span> <span class="n">file</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="n">file</span><span class="p">):</span>
-                <span class="k">if</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"metric"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"loss"</span> <span class="ow">or</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"target"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"__total__"</span><span class="p">:</span>
-                    <span class="k">continue</span>
-                <span class="n">timestamp</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"timestamp_utc"</span><span class="p">)</span>
-                <span class="n">session_id</span> <span class="o">=</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"session_id"</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">timestamp</span> <span class="ow">and</span> <span class="n">session_id</span><span class="p">:</span>
-                    <span class="n">observations</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">session_id</span><span class="p">,</span> <span class="n">timestamp</span><span class="p">))</span>
-
-        <span class="n">latest_session</span> <span class="o">=</span> <span class="n">observations</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">observations</span> <span class="k">else</span> <span class="kc">None</span>
-        <span class="n">timestamps</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">datetime</span><span class="o">.</span><span class="n">fromisoformat</span><span class="p">(</span><span class="n">timestamp</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"Z"</span><span class="p">,</span> <span class="s2">"+00:00"</span><span class="p">))</span>
-            <span class="k">for</span> <span class="n">session_id</span><span class="p">,</span> <span class="n">timestamp</span> <span class="ow">in</span> <span class="n">observations</span>
-            <span class="k">if</span> <span class="n">session_id</span> <span class="o">==</span> <span class="n">latest_session</span>
-        <span class="p">]</span>
-
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">timestamps</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Not enough structured training observations found to calculate "</span>
-                <span class="s2">"a timedelta."</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">timestamps</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">timestamps</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">])</span><span class="o">.</span><span class="n">total_seconds</span><span class="p">()</span>
-    <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Training metrics file not found: </span><span class="si">{</span><span class="n">metrics_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span></div>
 </pre></div>
         </article>
       </div>
@@ -1384,7 +1181,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../" id="documentation_options" src="../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../_static/doctools.js?v=888ff710"></script>
     <script src="../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

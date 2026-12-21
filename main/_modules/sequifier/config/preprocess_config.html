@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/config/preprocess_config.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.config.preprocess_config - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.config.preprocess_config - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -297,139 +298,246 @@
           <h1>Source code for sequifier.config.preprocess_config</h1><div class="highlight"><pre>
 <span></span><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">date</span><span class="p">,</span> <span class="n">datetime</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">AliasChoices</span><span class="p">,</span>
-    <span class="n">BaseModel</span><span class="p">,</span>
-    <span class="n">ConfigDict</span><span class="p">,</span>
-    <span class="n">Field</span><span class="p">,</span>
-    <span class="n">field_validator</span><span class="p">,</span>
-    <span class="n">model_validator</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigDict</span><span class="p">,</span> <span class="n">Field</span><span class="p">,</span> <span class="n">PrivateAttr</span><span class="p">,</span> <span class="n">field_validator</span><span class="p">,</span> <span class="n">model_validator</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.cardinality</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">CardinalityHashingModel</span> <span class="k">as</span> <span class="n">CardinalityHashingModel</span><span class="p">,</span>
 <span class="p">)</span>
-
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.cardinality</span><span class="w"> </span><span class="kn">import</span> <span class="n">CardinalityLimitModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.column_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_action_columns</span><span class="p">,</span> <span class="n">validate_column_names</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.command_ownership</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">CommandRunSettings</span><span class="p">,</span>
+    <span class="n">PreprocessingRunSettings</span><span class="p">,</span>
+    <span class="n">bind_request_seed</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.composition</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">load_composed_yaml_config</span><span class="p">,</span>
     <span class="n">merge_config_fragments</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.depth_layout</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepthLayoutRegistryModel</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.helpers</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">canonicalize_polars_dtype_name</span><span class="p">,</span>
-    <span class="n">is_float_dtype_name</span><span class="p">,</span>
-    <span class="n">is_integer_dtype_name</span><span class="p">,</span>
-    <span class="n">try_catch_excess_keys</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.discretization</span><span class="w"> </span><span class="kn">import</span> <span class="n">DiscretizationRule</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.image_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">ImageSourceConfig</span><span class="p">,</span> <span class="n">PreconditioningImageConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.naming</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.sequence_import_config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">PreparePolicyConfig</span><span class="p">,</span>
+    <span class="n">SequenceImportConfig</span><span class="p">,</span>
+    <span class="n">select_policy_input</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.splits</span><span class="w"> </span><span class="kn">import</span> <span class="n">SequencePreprocessingSettings</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.splits</span><span class="w"> </span><span class="kn">import</span> <span class="n">WindowSplit</span> <span class="k">as</span> <span class="n">WindowSplit</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.helpers</span><span class="w"> </span><span class="kn">import</span> <span class="n">try_catch_excess_keys</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
 
 
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">load_preprocessor_config</span><span class="p">(</span>
-    <span class="n">config_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">args_config</span><span class="p">:</span> <span class="nb">dict</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PreprocessorModel"</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Load preprocessing YAML plus CLI overrides."""</span>
-    <span class="n">config_values</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="n">config_path</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">preprocessing_request</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">args_config</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">input_paths</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">config_values</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">input_paths</span><span class="o">=</span><span class="n">input_paths</span><span class="p">)</span>
 
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.command_ownership</span><span class="w"> </span><span class="kn">import</span> <span class="n">apply_run_overrides</span>
+
+    <span class="n">config_values</span><span class="p">,</span> <span class="n">args_config</span> <span class="o">=</span> <span class="n">apply_run_overrides</span><span class="p">(</span><span class="n">config_values</span><span class="p">,</span> <span class="n">args_config</span><span class="p">)</span>
     <span class="n">config_values</span> <span class="o">=</span> <span class="n">merge_config_fragments</span><span class="p">((</span><span class="n">config_values</span><span class="p">,</span> <span class="n">args_config</span><span class="p">))</span>
 
-    <span class="k">return</span> <span class="n">try_catch_excess_keys</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">PreprocessorModel</span><span class="p">,</span> <span class="n">config_values</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">config_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"operation"</span><span class="p">)</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"import_sequences"</span><span class="p">,</span> <span class="s2">"prepare_policy"</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="s2">"preprocessing_data_path"</span> <span class="ow">in</span> <span class="n">args_config</span>
+    <span class="p">):</span>
+        <span class="c1"># Keep the authored folder itself. The resolver discovers its current members.</span>
+        <span class="n">source</span> <span class="o">=</span> <span class="n">config_values</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"source"</span><span class="p">,</span> <span class="p">{})</span>
+        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"paths"</span><span class="p">,</span> <span class="s2">"split"</span><span class="p">,</span> <span class="s2">"manifest_path"</span><span class="p">):</span>
+            <span class="n">source</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">config_values</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">CardinalityHashingModel</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Hash non-retained categorical values into a bounded set of buckets."""</span>
-
-    <span class="n">model_config</span> <span class="o">=</span> <span class="n">ConfigDict</span><span class="p">(</span><span class="n">extra</span><span class="o">=</span><span class="s2">"forbid"</span><span class="p">,</span> <span class="n">populate_by_name</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="n">num_buckets</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span>
-        <span class="n">ge</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-        <span class="n">validation_alias</span><span class="o">=</span><span class="n">AliasChoices</span><span class="p">(</span><span class="s2">"num_buckets"</span><span class="p">,</span> <span class="s2">"buckets"</span><span class="p">),</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">load_preprocessor_config</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">args_config</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">resolve_preprocessing_request</span><span class="p">(</span>
+        <span class="n">preprocessing_request</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">args_config</span><span class="p">),</span> <span class="n">config_path</span>
     <span class="p">)</span>
-    <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">CardinalityLimitModel</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Bound the vocabulary produced for one categorical column."""</span>
-
-    <span class="n">model_config</span> <span class="o">=</span> <span class="n">ConfigDict</span><span class="p">(</span><span class="n">extra</span><span class="o">=</span><span class="s2">"forbid"</span><span class="p">,</span> <span class="n">populate_by_name</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="n">min_freq</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span>
-        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-        <span class="n">ge</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-        <span class="n">validation_alias</span><span class="o">=</span><span class="n">AliasChoices</span><span class="p">(</span><span class="s2">"min_freq"</span><span class="p">,</span> <span class="s2">"min_count"</span><span class="p">),</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">rollout_preprocessing_config</span><span class="p">(</span>
+    <span class="n">config_path</span><span class="p">,</span> <span class="n">manifest</span><span class="p">,</span> <span class="n">directory</span><span class="p">,</span> <span class="n">root</span><span class="p">,</span> <span class="n">seed</span><span class="p">,</span> <span class="n">config_files</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Bind a preprocessing recipe to committed sequences and its destination."""</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">config_path</span><span class="p">),</span> <span class="n">input_paths</span><span class="o">=</span><span class="n">config_files</span><span class="p">)</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">bind_request_seed</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">seed</span><span class="p">)</span>
+    <span class="n">values</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="p">{})[</span><span class="s2">"project_root"</span><span class="p">]</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">root</span><span class="p">)</span>
+    <span class="n">values</span><span class="p">[</span><span class="s2">"read_format"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"sequence"</span>
+    <span class="k">if</span> <span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"operation"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"prepare_policy"</span><span class="p">:</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"output_path"</span><span class="p">]</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">directory</span><span class="p">)</span>
+        <span class="n">select_policy_input</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">manifest</span><span class="p">,</span> <span class="n">source_format</span><span class="o">=</span><span class="s2">"sequifier.sequence-data"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">PreparePolicyConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+    <span class="n">values</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
+        <span class="n">storage</span><span class="o">=</span><span class="s2">"indexed"</span><span class="p">,</span>
+        <span class="n">output_path</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">directory</span><span class="p">),</span>
+        <span class="n">preprocessing_data_path</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">manifest</span><span class="p">),</span>
     <span class="p">)</span>
-    <span class="n">top_k</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span>
-        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-        <span class="n">ge</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-        <span class="n">validation_alias</span><span class="o">=</span><span class="n">AliasChoices</span><span class="p">(</span><span class="s2">"top_k"</span><span class="p">,</span> <span class="s2">"k"</span><span class="p">,</span> <span class="s2">"max_categories"</span><span class="p">),</span>
+    <span class="k">return</span> <span class="n">PreprocessorModel</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">resolve_preprocessing_request</span><span class="p">(</span><span class="n">config_values</span><span class="p">,</span> <span class="n">config_path</span><span class="p">):</span>
+    <span class="n">operation</span> <span class="o">=</span> <span class="n">config_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"operation"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">operation</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"import_sequences"</span><span class="p">,</span> <span class="s2">"prepare_policy"</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">operation</span> <span class="o">==</span> <span class="s2">"import_sequences"</span><span class="p">:</span>
+            <span class="k">if</span> <span class="s2">"preprocessing_data_path"</span> <span class="ow">in</span> <span class="n">config_values</span><span class="p">:</span>
+                <span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span>
+
+                <span class="n">config_values</span> <span class="o">=</span> <span class="n">deepcopy</span><span class="p">(</span><span class="n">config_values</span><span class="p">)</span>
+                <span class="n">select_policy_input</span><span class="p">(</span>
+                    <span class="n">config_values</span><span class="p">,</span> <span class="n">config_values</span><span class="p">[</span><span class="s2">"preprocessing_data_path"</span><span class="p">]</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="n">SequenceImportConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="n">config_values</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">try_catch_excess_keys</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">PreparePolicyConfig</span><span class="p">,</span> <span class="n">config_values</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">config_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"operation"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"export_metadata"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">try_catch_excess_keys</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">ExportMetadataConfig</span><span class="p">,</span> <span class="n">config_values</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">config_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"operation"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"prepare_inference"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">try_catch_excess_keys</span><span class="p">(</span><span class="n">config_path</span><span class="p">,</span> <span class="n">PrepareInferenceConfig</span><span class="p">,</span> <span class="n">config_values</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">try_catch_excess_keys</span><span class="p">(</span>
+        <span class="n">config_path</span><span class="p">,</span>
+        <span class="n">PreprocessorModel</span><span class="p">,</span>
+        <span class="n">config_values</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">hashing</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">CardinalityHashingModel</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">ExportMetadataConfig</span><span class="p">(</span><span class="n">ConfigModel</span><span class="p">):</span>
+    <span class="n">operation</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"export_metadata"</span><span class="p">]</span>
+    <span class="n">run</span><span class="p">:</span> <span class="n">CommandRunSettings</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="n">CommandRunSettings</span><span class="p">)</span>
+    <span class="n">model_path</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">model_interface</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">output_path</span><span class="p">:</span> <span class="nb">str</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">PrepareInferenceConfig</span><span class="p">(</span><span class="n">ConfigModel</span><span class="p">):</span>
+    <span class="n">_published_directory</span><span class="p">:</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">PrivateAttr</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+
+    <span class="n">operation</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"prepare_inference"</span><span class="p">]</span>
+    <span class="n">run</span><span class="p">:</span> <span class="n">PreprocessingRunSettings</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="n">PreprocessingRunSettings</span><span class="p">)</span>
+    <span class="n">preprocessing_data_path</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">metadata_config_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">model_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">model_interface</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">output_path</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">read_format</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"csv"</span><span class="p">,</span> <span class="s2">"parquet"</span><span class="p">,</span> <span class="s2">"sequence"</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">static_data_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">action_columns</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
+    <span class="n">passthrough_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">list</span><span class="p">)</span>
+    <span class="n">image_paths</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
+    <span class="n">preconditioning_image_paths</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">mask_column</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_options</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CardinalityLimitModel"</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">min_freq</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">top_k</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_column_roles</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model_path</span><span class="p">)</span> <span class="o">==</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">metadata_config_path</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"top_k and min_freq are mutually exclusive cardinality limits"</span>
+                <span class="s2">"Provide exactly one of metadata_config_path and model_path"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">min_freq</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">top_k</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashing</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"cardinality configuration requires top_k, min_freq, or hashing"</span>
-            <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_interface</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_path</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"model_interface requires model_path"</span><span class="p">)</span>
+        <span class="n">validate_action_columns</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">action_columns</span><span class="p">)</span>
+        <span class="n">validate_column_names</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">passthrough_columns</span><span class="p">,</span>
+            <span class="s2">"passthrough_columns"</span><span class="p">,</span>
+            <span class="n">allowed</span><span class="o">=</span><span class="p">(</span><span class="s2">"__collection"</span><span class="p">,),</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span><span class="p">:</span>
+            <span class="n">validate_column_names</span><span class="p">([</span><span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span><span class="p">],</span> <span class="s2">"mask_column"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span>
 
 
-<div class="viewcode-block" id="PreprocessorModel"><a class="viewcode-back" href="../../../api.html#sequifier.config.preprocess_config.PreprocessorModel">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">PreprocessorModel</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+<div class="viewcode-block" id="PreprocessorModel"><a class="viewcode-back" href="../../../api.html#sequifier.config.preprocess_config.PreprocessorModel">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">PreprocessorModel</span><span class="p">(</span><span class="n">SequencePreprocessingSettings</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Top-level preprocessing config."""</span>
 
     <span class="n">model_config</span> <span class="o">=</span> <span class="n">ConfigDict</span><span class="p">(</span><span class="n">arbitrary_types_allowed</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">extra</span><span class="o">=</span><span class="s2">"forbid"</span><span class="p">)</span>
 
+    <span class="n">_published_directory</span><span class="p">:</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">PrivateAttr</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+
     <span class="n">depth_layouts</span><span class="p">:</span> <span class="n">DepthLayoutRegistryModel</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span>
         <span class="n">default_factory</span><span class="o">=</span><span class="n">DepthLayoutRegistryModel</span>
     <span class="p">)</span>
-    <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">run</span><span class="p">:</span> <span class="n">PreprocessingRunSettings</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="n">PreprocessingRunSettings</span><span class="p">)</span>
     <span class="n">preprocessing_data_path</span><span class="p">:</span> <span class="nb">str</span>
     <span class="n">static_data_path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">image_sources</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">ImageSourceConfig</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
+    <span class="n">time_alignment_column</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">preconditioning_image</span><span class="p">:</span> <span class="n">PreconditioningImageConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">static_categorical_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">list</span><span class="p">)</span>
     <span class="n">static_real_columns</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">list</span><span class="p">)</span>
+
     <span class="n">read_format</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"csv"</span>
     <span class="n">write_format</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"parquet"</span>
+    <span class="n">output_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">storage</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"windows"</span><span class="p">,</span> <span class="s2">"indexed"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"windows"</span>
+    <span class="n">embed_media</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">indexed_passthrough</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">list</span><span class="p">)</span>
     <span class="n">merge_output</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="n">allow_sequence_splitting</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">selected_columns</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">categorical_columns</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">real_columns</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">column_data_types</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">normalize_real_columns</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">normalize_on_all_data</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
 
-    <span class="n">split_ratios</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">split_method</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="s2">"within_sequence"</span><span class="p">)</span>
-    <span class="n">split_column</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">split_values</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="n">date</span><span class="p">,</span> <span class="n">datetime</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">window_length</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">window_lengths</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">max_target_offset</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">window_stride</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">prediction_aligned_splits</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">list</span><span class="p">)</span>
-    <span class="n">prediction_length</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">prediction_alignment_steps</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">target_offset</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
     <span class="n">max_rows</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1010</span>
-    <span class="n">n_cores</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">batches_per_file</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1024</span>
     <span class="n">process_by_file</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
-    <span class="n">continue_preprocessing</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+
     <span class="n">use_precomputed_maps</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">discretization_config</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">DiscretizationRule</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
     <span class="n">cardinality_config</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">CardinalityLimitModel</span><span class="p">]</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
-    <span class="n">metadata_config_path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">mask_column</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">curriculum_column</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">project_root</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">seed</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">reproducibility</span><span class="o">.</span><span class="n">seed</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">num_workers</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">execution</span><span class="o">.</span><span class="n">data_loading</span><span class="o">.</span><span class="n">num_workers</span>
+
+    <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_resources</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.splits</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_preprocessing_columns</span>
+
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="s2">"read_format"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_fields_set</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">preprocessing_data_path</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s2">".json"</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="ow">not</span> <span class="n">Path</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">preprocessing_data_path</span><span class="p">)</span><span class="o">.</span><span class="n">is_dir</span><span class="p">()</span>
+        <span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">read_format</span> <span class="o">=</span> <span class="s2">"sequence"</span>
+        <span class="n">validate_preprocessing_columns</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mask_column</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">==</span> <span class="s2">"indexed"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">output_path</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Indexed preprocessing requires output_path"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">==</span> <span class="s2">"windows"</span> <span class="ow">and</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">embed_media</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">indexed_passthrough</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"embed_media and indexed_passthrough require indexed storage"</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"image_sources"</span><span class="p">)</span>
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_image_source_names</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">sources</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="n">name</span><span class="o">.</span><span class="n">isidentifier</span><span class="p">()</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">sources</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Image view names must be identifiers"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">sources</span>
+
+    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"time_alignment_column"</span><span class="p">)</span>
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_time_alignment_column</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">column</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"itemPosition"</span><span class="p">}:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"time_alignment_column must name a separate input column"</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">column</span>
 
     <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_static_source</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_data_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span>
+            <span class="p">)</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">read_format</span> <span class="o">!=</span> <span class="s2">"sequence"</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Static column roles require static_data_path"</span><span class="p">)</span>
             <span class="k">return</span> <span class="bp">self</span>
         <span class="n">path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_data_path</span>
@@ -437,49 +545,23 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"static_data_path must name an existing CSV or Parquet file"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">)</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Static categorical and real columns must be disjoint"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span>
-            <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">)</span>
-        <span class="p">)</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">)):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Static column roles must not contain duplicates"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="ow">not</span> <span class="n">name</span> <span class="ow">or</span> <span class="n">name</span> <span class="o">==</span> <span class="s2">"sequenceId"</span>
-            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Static column roles cannot name sequenceId or an empty column"</span>
-            <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span>
 
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"curriculum_column"</span><span class="p">)</span>
+    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"preprocessing_data_path"</span><span class="p">,</span> <span class="s2">"static_data_path"</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"before"</span><span class="p">)</span>
     <span class="nd">@classmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_curriculum_columns</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">value</span><span class="p">):</span>
-        <span class="n">columns</span> <span class="o">=</span> <span class="p">[</span><span class="n">value</span><span class="p">]</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="k">else</span> <span class="n">value</span>
-        <span class="k">if</span> <span class="n">columns</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="ow">not</span> <span class="n">columns</span>
-            <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="n">column</span> <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">columns</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-                <span class="n">column</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"__sequifier_curriculum_value_"</span><span class="p">)</span> <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">columns</span>
-            <span class="p">)</span>
-            <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">columns</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">columns</span><span class="p">))</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"curriculum_column must contain unique, non-empty names"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">value</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">resolve_input_path</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">info</span><span class="p">):</span>
+        <span class="n">run</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"run"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">run</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">run</span><span class="o">.</span><span class="n">project_root</span> <span class="o">!=</span> <span class="s2">"."</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.helpers</span><span class="w"> </span><span class="kn">import</span> <span class="n">normalize_path</span>
 
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"preprocessing_data_path"</span><span class="p">)</span>
-    <span class="nd">@classmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_preprocessing_data_path</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">v</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">v</span><span class="si">}</span><span class="s2"> does not exist"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">v</span>
+            <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="n">normalize_path</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">))</span>
+        <span class="k">return</span> <span class="n">value</span>
 
     <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"read_format"</span><span class="p">)</span>
     <span class="nd">@classmethod</span>
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_read_format</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="n">supported_formats</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"csv"</span><span class="p">,</span> <span class="s2">"parquet"</span><span class="p">]</span>
+        <span class="n">supported_formats</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"csv"</span><span class="p">,</span> <span class="s2">"parquet"</span><span class="p">,</span> <span class="s2">"sequence"</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">supported_formats</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"Currently only </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">supported_formats</span><span class="p">)</span><span class="si">}</span><span class="s2"> are supported "</span>
@@ -503,6 +585,8 @@
     <span class="nd">@classmethod</span>
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_format2</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">info</span><span class="p">:</span> <span class="n">Any</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"storage"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"indexed"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">v</span>
         <span class="n">write_format</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"write_format"</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">write_format</span> <span class="o">==</span> <span class="s2">"pt"</span> <span class="ow">and</span> <span class="n">v</span> <span class="ow">is</span> <span class="kc">True</span><span class="p">:</span>
@@ -510,7 +594,11 @@
                 <span class="s2">"With write_format 'pt', merge_output must be set to False"</span>
             <span class="p">)</span>
 
-        <span class="k">if</span> <span class="n">write_format</span> <span class="o">==</span> <span class="s2">"parquet"</span> <span class="ow">and</span> <span class="n">v</span> <span class="ow">is</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">write_format</span> <span class="o">==</span> <span class="s2">"parquet"</span>
+            <span class="ow">and</span> <span class="n">v</span> <span class="ow">is</span> <span class="kc">True</span>
+            <span class="ow">and</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"storage"</span><span class="p">)</span> <span class="o">!=</span> <span class="s2">"indexed"</span>
+        <span class="p">):</span>
             <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                 <span class="s2">"Training on distributed data in parquet format takes significantly more CPU per GPU than with 'pt'. Inferring on distributed data in parquet is less efficient than with 'pt'"</span>
             <span class="p">)</span>
@@ -527,36 +615,15 @@
     <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_output_format</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="c1"># Field validators do not run for an omitted, defaulted merge_output.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">write_format</span> <span class="o">==</span> <span class="s2">"pt"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">merge_output</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">!=</span> <span class="s2">"indexed"</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">write_format</span> <span class="o">==</span> <span class="s2">"pt"</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">merge_output</span>
+        <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"With write_format 'pt', merge_output must be set to False"</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span>
-
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"split_ratios"</span><span class="p">)</span>
-    <span class="nd">@classmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_proportions_sum</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]]</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]]:</span>
-        <span class="k">if</span> <span class="n">v</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">v</span><span class="p">),</span> <span class="mf">1.0</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"split_ratios must sum to 1.0, but sums to </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">v</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span><span class="n">p</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">v</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"All split_ratios must be positive: </span><span class="si">{</span><span class="n">v</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">v</span>
-
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"split_method"</span><span class="p">)</span>
-    <span class="nd">@classmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_split_method</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">v</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"within_sequence"</span><span class="p">,</span> <span class="s2">"between_sequence"</span><span class="p">,</span> <span class="s2">"value_cutoff"</span><span class="p">]:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"split_method must be one of 'within_sequence', "</span>
-                <span class="s2">"'between_sequence', 'value_cutoff'"</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="n">v</span>
 
     <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"batches_per_file"</span><span class="p">)</span>
     <span class="nd">@classmethod</span>
@@ -572,194 +639,120 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_column_types</span><span class="p">(</span>
         <span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]],</span> <span class="n">info</span><span class="p">:</span> <span class="n">Any</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">v</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.column_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">normalize_column_dtypes</span>
 
-        <span class="n">normalized</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">column</span><span class="p">:</span> <span class="p">(</span>
-                <span class="n">dtype</span>
-                <span class="k">if</span> <span class="n">dtype</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"Date"</span><span class="p">,</span> <span class="s2">"Datetime"</span><span class="p">))</span>
-                <span class="k">else</span> <span class="n">canonicalize_polars_dtype_name</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">dtype</span> <span class="ow">in</span> <span class="n">v</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">normalize_column_dtypes</span><span class="p">(</span>
+            <span class="n">v</span><span class="p">,</span>
+            <span class="n">temporal_columns</span><span class="o">=</span><span class="p">(</span>
+                <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"split_column"</span><span class="p">),</span>
+                <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"time_alignment_column"</span><span class="p">),</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_discretization</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">rules</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">rules</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.column_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">INCOMING_ACTION_PRESENT</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.io.sample_order</span><span class="w"> </span><span class="kn">import</span> <span class="n">curriculum_columns</span>
+
+        <span class="n">validate_column_names</span><span class="p">(</span><span class="n">rules</span><span class="p">,</span> <span class="s2">"discretization_config"</span><span class="p">)</span>
+        <span class="n">excluded</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">""</span><span class="p">,</span>
+            <span class="n">INCOMING_ACTION_PRESENT</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">time_alignment_column</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span><span class="p">,</span>
+            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">indexed_passthrough</span><span class="p">,</span>
+            <span class="o">*</span><span class="n">curriculum_columns</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span><span class="p">),</span>
+            <span class="o">*</span><span class="p">(</span><span class="n">layout</span><span class="o">.</span><span class="n">position_column</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">layout</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">items</span><span class="p">()),</span>
         <span class="p">}</span>
-        <span class="n">selected_columns</span> <span class="o">=</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"selected_columns"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">selected_columns</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">missing_columns</span> <span class="o">=</span> <span class="p">[</span>
-                <span class="n">column</span> <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">selected_columns</span> <span class="k">if</span> <span class="n">column</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">normalized</span>
-            <span class="p">]</span>
-            <span class="k">if</span> <span class="n">missing_columns</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"column_data_types must include every selected column. "</span>
-                    <span class="sa">f</span><span class="s2">"Missing: </span><span class="si">{</span><span class="n">missing_columns</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-
-        <span class="k">return</span> <span class="n">normalized</span>
-
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"categorical_columns"</span><span class="p">,</span> <span class="s2">"real_columns"</span><span class="p">)</span>
-    <span class="nd">@classmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_column_roles</span><span class="p">(</span>
-        <span class="bp">cls</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]],</span> <span class="n">info</span><span class="p">:</span> <span class="n">Any</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]:</span>
-        <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="n">column</span> <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">value</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">value</span><span class="p">)):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">info</span><span class="o">.</span><span class="n">field_name</span><span class="si">}</span><span class="s2"> must contain unique, non-empty names"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">value</span>
-
-    <span class="nd">@field_validator</span><span class="p">(</span><span class="s2">"continue_preprocessing"</span><span class="p">)</span>
-    <span class="nd">@classmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_continue_preprocessing</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">info</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">v</span> <span class="ow">and</span> <span class="n">info</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"merge_output"</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"'continue_preprocessing' can only be set to true if "</span>
-                <span class="s2">"merge_output is False, not single files"</span>
+        <span class="k">if</span> <span class="n">invalid</span> <span class="o">:=</span> <span class="n">excluded</span><span class="o">.</span><span class="n">intersection</span><span class="p">(</span><span class="n">rules</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"discretization_config requires feature columns: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">invalid</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
-        <span class="k">return</span> <span class="n">v</span>
+        <span class="k">for</span> <span class="n">field</span> <span class="ow">in</span> <span class="p">(</span>
+            <span class="s2">"real_columns"</span><span class="p">,</span>
+            <span class="s2">"static_real_columns"</span><span class="p">,</span>
+            <span class="s2">"cardinality_config"</span><span class="p">,</span>
+            <span class="s2">"use_precomputed_maps"</span><span class="p">,</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">overlap</span> <span class="o">:=</span> <span class="nb">set</span><span class="p">(</span><span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">field</span><span class="p">)</span> <span class="ow">or</span> <span class="p">())</span><span class="o">.</span><span class="n">intersection</span><span class="p">(</span><span class="n">rules</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"discretization_config conflicts with </span><span class="si">{</span><span class="n">field</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">overlap</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">rule</span> <span class="ow">in</span> <span class="n">rules</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="n">rule</span><span class="o">.</span><span class="n">validate_output</span><span class="p">(</span>
+                <span class="n">name</span><span class="p">,</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="s2">"Int64"</span><span class="p">)</span>
+            <span class="p">)</span>
 
     <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
     <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_mask_column_requires_metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PreprocessorModel"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_preprocessing_settings</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"PreprocessorModel"</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">validate_discretization</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">discretization_config</span><span class="p">)</span>
         <span class="n">categorical</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">categorical_columns</span> <span class="ow">or</span> <span class="p">[])</span>
+        <span class="n">missing</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">discretization_config</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span>
+            <span class="o">-</span> <span class="n">categorical</span>
+            <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">missing</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="s2">"discretization_config columns must be listed in categorical_columns "</span>
+                <span class="sa">f</span><span class="s2">"or static_categorical_columns for static features. Missing: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
         <span class="n">real</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">real_columns</span> <span class="ow">or</span> <span class="p">[])</span>
-        <span class="n">overlap</span> <span class="o">=</span> <span class="n">categorical</span> <span class="o">&amp;</span> <span class="n">real</span>
-        <span class="k">if</span> <span class="n">overlap</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Columns cannot be both categorical and real: "</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">overlap</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-
         <span class="n">declared</span> <span class="o">=</span> <span class="n">categorical</span> <span class="o">|</span> <span class="n">real</span>
-        <span class="n">cardinality_columns</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">cardinality_config</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">cardinality_columns</span> <span class="o">&amp;</span> <span class="n">real</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"cardinality_config may only reference categorical columns. "</span>
-                <span class="sa">f</span><span class="s2">"Real columns: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">cardinality_columns</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="n">real</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">categorical</span> <span class="ow">and</span> <span class="n">cardinality_columns</span> <span class="o">-</span> <span class="n">categorical</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"When categorical_columns is set, cardinality_config columns must "</span>
-                <span class="sa">f</span><span class="s2">"be categorical. Invalid: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">cardinality_columns</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">categorical</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.column_names</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_feature_rules</span>
+
+        <span class="n">validate_feature_rules</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">categorical_columns</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">real_columns</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">cardinality_config</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">use_precomputed_maps</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">temporal_limits</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">cardinality_config</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">static_categorical_columns</span>
+        <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">unselected_cardinality</span> <span class="o">=</span> <span class="n">cardinality_columns</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span><span class="p">)</span>
+            <span class="n">unselected_cardinality</span> <span class="o">=</span> <span class="n">temporal_limits</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">unselected_cardinality</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
                     <span class="s2">"cardinality_config columns must be selected columns. "</span>
-                    <span class="sa">f</span><span class="s2">"Not selected: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unselected_cardinality</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                    <span class="sa">f</span><span class="s2">"Not selected: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unselected_cardinality</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
                 <span class="p">)</span>
-        <span class="n">precomputed_overlap</span> <span class="o">=</span> <span class="n">cardinality_columns</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">use_precomputed_maps</span> <span class="ow">or</span> <span class="p">[])</span>
-        <span class="k">if</span> <span class="n">precomputed_overlap</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"cardinality_config cannot be combined with precomputed maps "</span>
-                <span class="s2">"(use_precomputed_maps) for the same columns: "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">precomputed_overlap</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">unknown</span> <span class="o">=</span> <span class="n">declared</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
                     <span class="s2">"categorical_columns and real_columns must be selected columns. "</span>
-                    <span class="sa">f</span><span class="s2">"Not selected: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                    <span class="sa">f</span><span class="s2">"Not selected: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
                 <span class="p">)</span>
 
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">missing_types</span> <span class="o">=</span> <span class="n">declared</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">missing_types</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"column_data_types must include every explicitly classified "</span>
-                    <span class="sa">f</span><span class="s2">"column. Missing: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing_types</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="n">categorical_with_non_integer_types</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
-                <span class="n">column</span>
-                <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">categorical</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="n">is_integer_dtype_name</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span><span class="p">[</span><span class="n">column</span><span class="p">])</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">categorical_with_non_integer_types</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Categorical columns require integer column_data_types. "</span>
-                    <span class="sa">f</span><span class="s2">"Invalid: </span><span class="si">{</span><span class="n">categorical_with_non_integer_types</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-            <span class="n">real_with_non_float_types</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
-                <span class="n">column</span>
-                <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">real</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="n">is_float_dtype_name</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span><span class="p">[</span><span class="n">column</span><span class="p">])</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">real_with_non_float_types</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Real columns require floating-point column_data_types. "</span>
-                    <span class="sa">f</span><span class="s2">"Invalid: </span><span class="si">{</span><span class="n">real_with_non_float_types</span><span class="si">}</span><span class="s2">"</span>
-                <span class="p">)</span>
-
-        <span class="k">if</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">split_values</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">split_ratios</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Exactly one of split_values and split_ratios must be set"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_method</span> <span class="o">==</span> <span class="s2">"value_cutoff"</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"split_column must be set when split_method is 'value_cutoff'"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_values</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"split_values must be set when split_method is 'value_cutoff'"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_ratios</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"split_ratios must be null when split_method is 'value_cutoff'"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"itemPosition"</span><span class="p">}:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"split_column cannot be sequenceId or itemPosition"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span> <span class="o">==</span> <span class="s2">"__sequifier_split_value"</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"split_column cannot use reserved name "</span> <span class="s2">"'__sequifier_split_value'"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"split_column cannot also be mask_column"</span><span class="p">)</span>
-            <span class="n">curriculum_columns</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span><span class="p">]</span>
-                <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
-                <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span> <span class="ow">or</span> <span class="p">[]</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span> <span class="ow">in</span> <span class="n">curriculum_columns</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"split_column cannot also be a curriculum_column"</span><span class="p">)</span>
-            <span class="n">temporal_columns</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="n">column</span>
-                <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-                <span class="k">if</span> <span class="n">dtype</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"Date"</span><span class="p">,</span> <span class="s2">"Datetime"</span><span class="p">))</span>
-            <span class="p">}</span>
-            <span class="k">if</span> <span class="n">temporal_columns</span> <span class="o">-</span> <span class="p">{</span><span class="bp">self</span><span class="o">.</span><span class="n">split_column</span><span class="p">}:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Only split_column may have a timestamp column_data_type"</span>
-                <span class="p">)</span>
-        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_values</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"split_values may only be set when split_method is 'value_cutoff'"</span>
-            <span class="p">)</span>
-        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_ratios</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"split_ratios must be set for ratio-based split methods"</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"split_column is only valid when split_method is 'value_cutoff'"</span>
-            <span class="p">)</span>
-        <span class="k">elif</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">dtype</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"Date"</span><span class="p">,</span> <span class="s2">"Datetime"</span><span class="p">))</span>
-            <span class="k">for</span> <span class="n">dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">validate_split_method</span><span class="p">()</span>
+        <span class="n">cutoff</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_column</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">cutoff</span>
+            <span class="ow">and</span> <span class="n">cutoff</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">time_alignment_column</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">cutoff</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">or</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">cutoff</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"Date"</span><span class="p">)</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Timestamp columns are only supported as value_cutoff split_column"</span>
+                <span class="sa">f</span><span class="s2">"Remove column_data_types.</span><span class="si">{</span><span class="n">cutoff</span><span class="si">}</span><span class="s2">. The timestamp dtype "</span>
+                <span class="s2">"of a retained value_cutoff column is inferred from the source."</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="p">:</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_method</span> <span class="o">==</span> <span class="s2">"value_cutoff"</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"value_cutoff splitting is not supported with depth_layouts"</span>
                 <span class="p">)</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">write_format</span> <span class="o">!=</span> <span class="s2">"pt"</span>
-                <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">merge_output</span>
-                <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">storage</span> <span class="o">!=</span> <span class="s2">"indexed"</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">write_format</span> <span class="o">!=</span> <span class="s2">"pt"</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">merge_output</span>
             <span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Depth preprocessing requires write_format: pt, merge_output: false, and no mask_column"</span>
+                    <span class="s2">"Depth preprocessing requires write_format: pt and merge_output: false"</span>
                 <span class="p">)</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">root</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Raw preprocessing currently accepts one depth layout"</span><span class="p">)</span>
@@ -770,114 +763,18 @@
             <span class="n">positions</span> <span class="o">=</span> <span class="p">{</span>
                 <span class="n">layout</span><span class="o">.</span><span class="n">position_column</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">layout</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
             <span class="p">}</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span> <span class="ow">in</span> <span class="p">{</span><span class="o">*</span><span class="n">positions</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">deep_columns</span><span class="p">}:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"mask_column cannot be a depth position or depth feature"</span>
+                <span class="p">)</span>
             <span class="k">if</span> <span class="n">positions</span><span class="o">.</span><span class="n">intersection</span><span class="p">(</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">selected_columns</span> <span class="ow">or</span> <span class="p">[]</span>
             <span class="p">)</span> <span class="ow">or</span> <span class="n">positions</span><span class="o">.</span><span class="n">intersection</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">column_data_types</span> <span class="ow">or</span> <span class="p">{}):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"Depth position columns are coordinates, not selected features or column_data_types"</span>
                 <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">metadata_config_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"metadata_config_path must be set when mask_column is set"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"itemPosition"</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"mask_column cannot be sequenceId or itemPosition"</span><span class="p">)</span>
-        <span class="n">curriculum_columns</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span><span class="p">]</span>
-            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
-            <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">curriculum_column</span> <span class="ow">or</span> <span class="p">[]</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">curriculum_columns</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">{</span><span class="s2">"sequenceId"</span><span class="p">,</span> <span class="s2">"itemPosition"</span><span class="p">}:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"curriculum_column cannot be sequenceId or itemPosition"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">curriculum_columns</span> <span class="ow">and</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">mask_column</span> <span class="ow">in</span> <span class="n">curriculum_columns</span>
-            <span class="ow">or</span> <span class="nb">set</span><span class="p">(</span><span class="n">curriculum_columns</span><span class="p">)</span>
-            <span class="o">&amp;</span> <span class="p">{</span><span class="n">layout</span><span class="o">.</span><span class="n">position_column</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">layout</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
-            <span class="ow">or</span> <span class="nb">set</span><span class="p">(</span><span class="n">curriculum_columns</span><span class="p">)</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">deep_columns</span><span class="p">)</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"curriculum_column cannot also be a mask or depth feature/position "</span>
-                <span class="s2">"column"</span>
-            <span class="p">)</span>
-        <span class="n">n_splits</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">split_ratios</span><span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_ratios</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">split_values</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">split_values</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="mi">0</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">window_length</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span> <span class="o">==</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">window_lengths</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Specify exactly one of window_length or window_lengths"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_alignment_steps</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_lengths</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"window_lengths must be set when prediction_alignment_steps &gt; 1"</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_lengths</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">widths</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_lengths</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_length</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"window_length is required when window_lengths is absent"</span>
-                <span class="p">)</span>
-            <span class="n">widths</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">window_length</span><span class="p">]</span> <span class="o">*</span> <span class="n">n_splits</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">widths</span><span class="p">)</span> <span class="o">!=</span> <span class="n">n_splits</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="nb">isinstance</span><span class="p">(</span><span class="n">width</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">width</span><span class="p">,</span> <span class="nb">int</span><span class="p">)</span>
-            <span class="ow">or</span> <span class="n">width</span> <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_target_offset</span>
-            <span class="k">for</span> <span class="n">width</span> <span class="ow">in</span> <span class="n">widths</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"window_lengths must contain one valid width per split"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">window_lengths</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="n">width</span> <span class="o">!=</span> <span class="n">widths</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_alignment_steps</span> <span class="o">-</span> <span class="mi">1</span>
-            <span class="k">for</span> <span class="n">width</span> <span class="ow">in</span> <span class="n">widths</span><span class="p">[</span><span class="mi">2</span><span class="p">:]</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"All splits after the first two must have window_lengths equal to "</span>
-                <span class="s2">"window_lengths[0] + (prediction_alignment_steps - 1)"</span>
-            <span class="p">)</span>
-        <span class="n">aligned</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_aligned_splits</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">aligned</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">aligned</span><span class="p">))</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="nb">isinstance</span><span class="p">(</span><span class="n">index</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span> <span class="ow">or</span> <span class="n">index</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">index</span> <span class="o">&gt;=</span> <span class="n">n_splits</span>
-            <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="n">aligned</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"prediction_aligned_splits must contain unique valid split indices"</span>
-            <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">prediction_aligned_splits</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">aligned</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">aligned</span><span class="p">:</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_length</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_offset</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"prediction_aligned_splits requires prediction_length and target_offset"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_offset</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_target_offset</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Aligned placement requires target_offset == max_target_offset"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">prediction_alignment_steps</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_length</span>
-                <span class="o">&gt;</span> <span class="n">widths</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">max_target_offset</span>
-                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">aligned</span>
-            <span class="p">):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Aligned window width cannot hold all prediction steps "</span>
-                    <span class="s2">"after max_target_offset"</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">allow_sequence_splitting</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"Aligned placement requires allow_sequence_splitting: false"</span>
-                <span class="p">)</span>
-        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">prediction_length</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">target_offset</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"prediction_length and target_offset require prediction_aligned_splits"</span>
-            <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"window_stride"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">kwargs</span><span class="p">[</span><span class="s2">"window_stride"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"window_length"</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="p">(</span><span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"window_lengths"</span><span class="p">)</span> <span class="ow">or</span> <span class="p">[</span><span class="kc">None</span><span class="p">])[</span><span class="mi">0</span><span class="p">]</span>
-            <span class="p">)</span>
-        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">)</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">validate_window_placement</span><span class="p">()</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
 </pre></div>
         </article>
       </div>
@@ -910,7 +807,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

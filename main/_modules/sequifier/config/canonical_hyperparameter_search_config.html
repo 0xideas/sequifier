@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/config/canonical_hyperparameter_search_config.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.config.canonical_hyperparameter_search_config - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.config.canonical_hyperparameter_search_config - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -306,45 +307,48 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">lru_cache</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">BaseModel</span><span class="p">,</span>
-    <span class="n">ConfigDict</span><span class="p">,</span>
-    <span class="n">Field</span><span class="p">,</span>
-    <span class="n">PrivateAttr</span><span class="p">,</span>
-    <span class="n">ValidationError</span><span class="p">,</span>
-    <span class="n">model_validator</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigDict</span><span class="p">,</span> <span class="n">Field</span><span class="p">,</span> <span class="n">PrivateAttr</span><span class="p">,</span> <span class="n">ValidationError</span><span class="p">,</span> <span class="n">model_validator</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.composition</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_composed_yaml_config</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.train_config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">SequifierConfig</span><span class="p">,</span>
-    <span class="n">load_train_config_with_source</span><span class="p">,</span>
-    <span class="n">normalize_train_config_parameter_surface</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.composition</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ComponentPath</span><span class="p">,</span>
+    <span class="n">changes_component_variant</span><span class="p">,</span>
+    <span class="n">component_discriminator</span><span class="p">,</span>
+    <span class="n">load_composed_yaml_config</span><span class="p">,</span>
+    <span class="n">merge_component_patch</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.naming</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigModel</span><span class="p">,</span> <span class="n">RunSeed</span><span class="p">,</span> <span class="n">StudyName</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.train_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">SequifierConfig</span><span class="p">,</span> <span class="n">load_train_config_with_source</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.training_resolution</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_view_members</span><span class="p">,</span>
+    <span class="n">dataset_interface_name</span><span class="p">,</span>
+    <span class="n">initialization_model_config</span><span class="p">,</span>
+    <span class="n">phase_interface</span><span class="p">,</span>
+    <span class="n">preference_manifest_paths</span><span class="p">,</span>
+    <span class="n">resolve_execution_settings</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span><span class="p">,</span> <span class="n">validation_message</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.planning.artifacts</span><span class="w"> </span><span class="kn">import</span> <span class="n">ProjectFiles</span><span class="p">,</span> <span class="n">setting_difference</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.trajectory.preferences</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_preferences</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
 
-<span class="n">ConfigPath</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span>
 <span class="n">_MISSING</span> <span class="o">=</span> <span class="nb">object</span><span class="p">()</span>
 <span class="n">_DISTRIBUTION_KEYS</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">({</span><span class="s2">"low"</span><span class="p">,</span> <span class="s2">"high"</span><span class="p">,</span> <span class="s2">"step"</span><span class="p">,</span> <span class="s2">"log"</span><span class="p">,</span> <span class="s2">"type"</span><span class="p">})</span>
 <span class="n">_PRIMITIVE_CATEGORICAL_TYPES</span> <span class="o">=</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="nb">type</span><span class="p">(</span><span class="kc">None</span><span class="p">))</span>
-<span class="n">_NAME_DISCRIMINATOR_PATHS</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">(</span>
-    <span class="p">{</span>
-        <span class="p">(</span><span class="s2">"global_training"</span><span class="p">,</span> <span class="s2">"optimizer"</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"global_training"</span><span class="p">,</span> <span class="s2">"scheduler"</span><span class="p">),</span>
-    <span class="p">}</span>
-<span class="p">)</span>
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return a stable, readable Optuna parameter name."""</span>
 
     <span class="n">value</span> <span class="o">=</span> <span class="s2">""</span>
@@ -372,7 +376,7 @@
 
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_SearchSpace</span><span class="p">:</span>
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span>
+    <span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span>
     <span class="n">kind</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"categorical"</span><span class="p">,</span> <span class="s2">"int"</span><span class="p">,</span> <span class="s2">"float"</span><span class="p">]</span>
     <span class="n">choices</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
     <span class="n">low</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -520,6 +524,9 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">materialize</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">NotImplementedError</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">materialize_against</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">current</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
+
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">spaces</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">_SearchSpace</span><span class="p">]:</span>
         <span class="k">return</span> <span class="p">[]</span>
@@ -549,9 +556,10 @@
 
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_MappingValue</span><span class="p">(</span><span class="n">_CompiledValue</span><span class="p">):</span>
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span>
+    <span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span>
     <span class="n">base</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
     <span class="n">children</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_CompiledValue</span><span class="p">]</span>
+    <span class="n">variants</span><span class="p">:</span> <span class="n">_SampledValue</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">materialize</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
@@ -563,142 +571,37 @@
         <span class="n">current</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
         <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
-        <span class="n">result</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">current</span><span class="p">)</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="p">{}</span>
-        <span class="n">discriminator</span> <span class="o">=</span> <span class="n">_component_discriminator</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
-        <span class="n">discriminator_child</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">discriminator</span> <span class="ow">or</span> <span class="s2">""</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">discriminator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">discriminator_child</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">selected</span> <span class="o">=</span> <span class="n">discriminator_child</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">selected</span> <span class="o">!=</span> <span class="n">result</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">discriminator</span><span class="p">,</span> <span class="n">_MISSING</span><span class="p">):</span>
-                <span class="n">result</span> <span class="o">=</span> <span class="p">{}</span>
-            <span class="n">result</span><span class="p">[</span><span class="n">discriminator</span><span class="p">]</span> <span class="o">=</span> <span class="n">selected</span>
-
-        <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">child</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="k">if</span> <span class="n">key</span> <span class="o">!=</span> <span class="n">discriminator</span><span class="p">:</span>
-                <span class="n">result</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">_materialize_against</span><span class="p">(</span>
-                    <span class="n">child</span><span class="p">,</span>
-                    <span class="n">result</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">_MISSING</span><span class="p">),</span>
-                    <span class="n">trial</span><span class="p">,</span>
-                <span class="p">)</span>
-        <span class="k">return</span> <span class="n">result</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">spaces</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">_SearchSpace</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">[</span><span class="n">space</span> <span class="k">for</span> <span class="n">child</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">values</span><span class="p">()</span> <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">child</span><span class="o">.</span><span class="n">spaces</span><span class="p">()]</span>
-
-
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_component_discriminator</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Return the discriminator for a typed component mapping, if any."""</span>
-
-    <span class="k">if</span> <span class="n">path</span> <span class="ow">in</span> <span class="n">_NAME_DISCRIMINATOR_PATHS</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"name"</span>
-    <span class="k">if</span> <span class="n">path</span> <span class="ow">and</span> <span class="n">path</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"weight"</span><span class="p">,</span> <span class="s2">"bias"</span><span class="p">}</span> <span class="ow">and</span> <span class="s2">"initialization"</span> <span class="ow">in</span> <span class="n">path</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"method"</span>
-    <span class="k">if</span> <span class="n">path</span> <span class="o">==</span> <span class="p">(</span><span class="s2">"global_training"</span><span class="p">,</span> <span class="s2">"bert_spec"</span><span class="p">,</span> <span class="s2">"span_masking"</span><span class="p">):</span>
-        <span class="k">return</span> <span class="s2">"type"</span>
-    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">4</span> <span class="ow">or</span> <span class="n">path</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span> <span class="o">!=</span> <span class="p">(</span><span class="s2">"model"</span><span class="p">,</span> <span class="s2">"interfaces"</span><span class="p">):</span>
-        <span class="k">return</span> <span class="kc">None</span>
-
-    <span class="n">component_path</span> <span class="o">=</span> <span class="n">path</span><span class="p">[</span><span class="mi">3</span><span class="p">:]</span>
-    <span class="k">if</span> <span class="n">component_path</span> <span class="ow">in</span> <span class="p">{(</span><span class="s2">"ingestion"</span><span class="p">,),</span> <span class="p">(</span><span class="s2">"decoder"</span><span class="p">,)}:</span>
-        <span class="k">return</span> <span class="s2">"type"</span>
-    <span class="k">if</span> <span class="n">component_path</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"ingestion"</span><span class="p">,</span> <span class="s2">"decoder"</span><span class="p">}:</span>
-        <span class="k">return</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">component_path</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span> <span class="ow">and</span> <span class="n">component_path</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"branches"</span><span class="p">:</span>
-        <span class="k">return</span> <span class="s2">"type"</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="nb">len</span><span class="p">(</span><span class="n">component_path</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span>
-        <span class="ow">and</span> <span class="n">component_path</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"processing_blocks"</span>
-        <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">component_path</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="nb">int</span><span class="p">)</span>
-    <span class="p">):</span>
-        <span class="k">return</span> <span class="s2">"type"</span>
-    <span class="k">return</span> <span class="kc">None</span>
-
-
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_changes_discriminator</span><span class="p">(</span>
-    <span class="n">base</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
-    <span class="n">patch</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Return whether a patch selects a different component variant."""</span>
-
-    <span class="n">discriminator</span> <span class="o">=</span> <span class="n">_component_discriminator</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-    <span class="k">return</span> <span class="p">(</span>
-        <span class="n">discriminator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="ow">and</span> <span class="n">discriminator</span> <span class="ow">in</span> <span class="n">patch</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">patch</span><span class="p">[</span><span class="n">discriminator</span><span class="p">],</span> <span class="p">(</span><span class="nb">dict</span><span class="p">,</span> <span class="nb">list</span><span class="p">))</span>
-        <span class="ow">and</span> <span class="n">patch</span><span class="p">[</span><span class="n">discriminator</span><span class="p">]</span> <span class="o">!=</span> <span class="n">base</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">discriminator</span><span class="p">)</span>
-    <span class="p">)</span>
-
-
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_merge_fixed_patch</span><span class="p">(</span><span class="n">base</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">patch</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Merge one fixed partial variant using canonical component semantics."""</span>
-
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">patch</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">patch</span><span class="p">)</span>
-
-    <span class="n">result</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">base</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">_changes_discriminator</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">patch</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-        <span class="n">result</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">patch</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="n">child_key</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="n">result</span><span class="p">[</span><span class="n">child_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">_merge_fixed_patch</span><span class="p">(</span>
-            <span class="n">result</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">child_key</span><span class="p">,</span> <span class="n">_MISSING</span><span class="p">),</span>
-            <span class="n">value</span><span class="p">,</span>
-            <span class="p">(</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="n">child_key</span><span class="p">),</span>
+        <span class="n">base</span> <span class="o">=</span> <span class="n">current</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="p">{}</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">merge_component_patch</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span>
+            <span class="k">else</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">base</span><span class="p">)</span>
         <span class="p">)</span>
-    <span class="k">return</span> <span class="n">result</span>
-
-
-<span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_materialize_against</span><span class="p">(</span>
-    <span class="n">compiled</span><span class="p">:</span> <span class="n">_CompiledValue</span><span class="p">,</span>
-    <span class="n">current</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
-    <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Materialize a compiled override against a dynamically selected variant."""</span>
-
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">compiled</span><span class="p">,</span> <span class="n">_MappingValue</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">compiled</span><span class="o">.</span><span class="n">materialize_against</span><span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="n">trial</span><span class="p">)</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">compiled</span><span class="p">,</span> <span class="n">_ListValue</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">compiled</span><span class="o">.</span><span class="n">materialize_against</span><span class="p">(</span><span class="n">current</span><span class="p">,</span> <span class="n">trial</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">compiled</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
-
-
-<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">_VariantMappingValue</span><span class="p">(</span><span class="n">_CompiledValue</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""A partial paired variant followed by independent sibling parameters."""</span>
-
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span>
-    <span class="n">base</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
-    <span class="n">variants</span><span class="p">:</span> <span class="n">_SampledValue</span>
-    <span class="n">children</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_CompiledValue</span><span class="p">]</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">materialize</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">trial</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
-        <span class="n">variant</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
-        <span class="n">result</span> <span class="o">=</span> <span class="n">_merge_fixed_patch</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">base</span><span class="p">,</span> <span class="n">variant</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+        <span class="n">discriminator</span> <span class="o">=</span> <span class="n">component_discriminator</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">)</span>
+        <span class="n">selectors</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">discriminator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">discriminator</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="p">:</span>
+            <span class="n">selectors</span><span class="p">[</span><span class="n">discriminator</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="p">[</span><span class="n">discriminator</span><span class="p">]</span><span class="o">.</span><span class="n">materialize</span><span class="p">(</span><span class="n">trial</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">changes_component_variant</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="n">selectors</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">):</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">child</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="n">result</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">_materialize_against</span><span class="p">(</span>
-                <span class="n">child</span><span class="p">,</span>
-                <span class="n">result</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">_MISSING</span><span class="p">),</span>
-                <span class="n">trial</span><span class="p">,</span>
+            <span class="n">result</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">selectors</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+                <span class="k">if</span> <span class="n">key</span> <span class="o">==</span> <span class="n">discriminator</span>
+                <span class="k">else</span> <span class="n">child</span><span class="o">.</span><span class="n">materialize_against</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">_MISSING</span><span class="p">),</span> <span class="n">trial</span><span class="p">)</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">result</span>
 
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">spaces</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">_SearchSpace</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="p">[</span>
-            <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="o">.</span><span class="n">spaces</span><span class="p">(),</span>
-            <span class="o">*</span><span class="p">(</span><span class="n">space</span> <span class="k">for</span> <span class="n">child</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">values</span><span class="p">()</span> <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">child</span><span class="o">.</span><span class="n">spaces</span><span class="p">()),</span>
+        <span class="n">spaces</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span><span class="o">.</span><span class="n">spaces</span><span class="p">()</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">variants</span> <span class="k">else</span> <span class="p">[]</span>
+        <span class="k">return</span> <span class="n">spaces</span> <span class="o">+</span> <span class="p">[</span>
+            <span class="n">space</span> <span class="k">for</span> <span class="n">child</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">children</span><span class="o">.</span><span class="n">values</span><span class="p">()</span> <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">child</span><span class="o">.</span><span class="n">spaces</span><span class="p">()</span>
         <span class="p">]</span>
 
 
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_ListValue</span><span class="p">(</span><span class="n">_CompiledValue</span><span class="p">):</span>
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span>
+    <span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span>
     <span class="n">base</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
     <span class="n">children</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">_CompiledValue</span><span class="p">]</span>
 
@@ -720,7 +623,7 @@
                     <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2"> index </span><span class="si">{</span><span class="n">index</span><span class="si">}</span><span class="s2"> is outside the "</span>
                     <span class="sa">f</span><span class="s2">"selected variant list of length </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">result</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
                 <span class="p">)</span>
-            <span class="n">result</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">_materialize_against</span><span class="p">(</span><span class="n">child</span><span class="p">,</span> <span class="n">result</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="n">trial</span><span class="p">)</span>
+            <span class="n">result</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">child</span><span class="o">.</span><span class="n">materialize_against</span><span class="p">(</span><span class="n">result</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="n">trial</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">result</span>
 
     <span class="nd">@beartype</span>
@@ -729,7 +632,7 @@
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">,</span> <span class="n">choices</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_SampledValue</span><span class="p">:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span><span class="p">,</span> <span class="n">choices</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_SampledValue</span><span class="p">:</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">choices</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">choices</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2"> choices must be a non-empty list"</span><span class="p">)</span>
     <span class="n">identities</span> <span class="o">=</span> <span class="p">[</span><span class="n">_candidate_identity</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">choices</span><span class="p">]</span>
@@ -742,7 +645,7 @@
 
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_distribution_space</span><span class="p">(</span>
-    <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">,</span>
+    <span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span><span class="p">,</span>
     <span class="n">expression</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span>
     <span class="n">base</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_SampledValue</span><span class="p">:</span>
@@ -849,27 +752,32 @@
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_compile_value</span><span class="p">(</span><span class="n">expression</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">base</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="n">ConfigPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompiledValue</span><span class="p">:</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="ow">in</span> <span class="p">({</span><span class="s2">"choices"</span><span class="p">},</span> <span class="p">{</span><span class="s2">"$choices"</span><span class="p">})</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">expression</span><span class="p">))</span> <span class="ow">in</span> <span class="n">base</span><span class="p">)</span>
-    <span class="p">):</span>
-        <span class="n">key</span> <span class="o">=</span> <span class="s2">"choices"</span> <span class="k">if</span> <span class="s2">"choices"</span> <span class="ow">in</span> <span class="n">expression</span> <span class="k">else</span> <span class="s2">"$choices"</span>
-        <span class="k">return</span> <span class="n">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expression</span><span class="p">[</span><span class="n">key</span><span class="p">])</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="ow">in</span> <span class="p">({</span><span class="s2">"fixed"</span><span class="p">},</span> <span class="p">{</span><span class="s2">"$fixed"</span><span class="p">})</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">expression</span><span class="p">))</span> <span class="ow">in</span> <span class="n">base</span><span class="p">)</span>
-    <span class="p">):</span>
-        <span class="n">key</span> <span class="o">=</span> <span class="s2">"fixed"</span> <span class="k">if</span> <span class="s2">"fixed"</span> <span class="ow">in</span> <span class="n">expression</span> <span class="k">else</span> <span class="s2">"$fixed"</span>
-        <span class="k">return</span> <span class="n">_LiteralValue</span><span class="p">(</span><span class="n">expression</span><span class="p">[</span><span class="n">key</span><span class="p">])</span>
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">_is_distribution</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
-    <span class="p">):</span>
-        <span class="k">return</span> <span class="n">_distribution_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expression</span><span class="p">,</span> <span class="n">base</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_compile_value</span><span class="p">(</span><span class="n">expression</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">base</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="n">ComponentPath</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_CompiledValue</span><span class="p">:</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"$choices"</span><span class="p">}:</span>
+            <span class="k">return</span> <span class="n">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expression</span><span class="p">[</span><span class="s2">"$choices"</span><span class="p">])</span>
+        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"$fixed"</span><span class="p">}:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">[</span><span class="s2">"$fixed"</span><span class="p">],</span> <span class="p">(</span><span class="nb">dict</span><span class="p">,</span> <span class="nb">list</span><span class="p">)):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">: use primitive scalars directly"</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">_LiteralValue</span><span class="p">(</span><span class="n">expression</span><span class="p">[</span><span class="s2">"$fixed"</span><span class="p">])</span>
+        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"$range"</span><span class="p">}:</span>
+            <span class="n">spec</span> <span class="o">=</span> <span class="n">expression</span><span class="p">[</span><span class="s2">"$range"</span><span class="p">]</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">spec</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">_is_distribution</span><span class="p">(</span><span class="n">spec</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">.$range requires low, high and optional step/log/type"</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="n">_distribution_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">spec</span><span class="p">,</span> <span class="n">base</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">_is_distribution</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">: wrap numeric distributions in $range"</span>
+            <span class="p">)</span>
+        <span class="n">unsupported</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">key</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">expression</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="n">key</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"$"</span><span class="p">)</span>
+        <span class="p">}</span> <span class="o">-</span> <span class="p">{</span><span class="s2">"$variants"</span><span class="p">}</span>
+        <span class="k">if</span> <span class="n">unsupported</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">: invalid search operator combination </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unsupported</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
 
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
         <span class="n">indexed</span> <span class="o">=</span> <span class="n">_list_index_mapping</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
@@ -889,14 +797,9 @@
 
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
         <span class="n">base_mapping</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">base</span><span class="p">)</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="p">{}</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">and</span> <span class="n">_changes_discriminator</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">expression</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">and</span> <span class="n">changes_component_variant</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="n">expression</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
             <span class="n">base_mapping</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="n">variant_keys</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"variants"</span><span class="p">,</span> <span class="s2">"$variants"</span><span class="p">}</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">variant_keys</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2"> cannot configure both variants and $variants"</span>
-            <span class="p">)</span>
-        <span class="n">variant_key</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">variant_keys</span><span class="p">),</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">variant_key</span> <span class="o">=</span> <span class="s2">"$variants"</span> <span class="k">if</span> <span class="s2">"$variants"</span> <span class="ow">in</span> <span class="n">expression</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="n">child_expressions</span> <span class="o">=</span> <span class="p">{</span>
             <span class="n">key</span><span class="p">:</span> <span class="n">value</span> <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">expression</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">key</span> <span class="o">!=</span> <span class="n">variant_key</span>
         <span class="p">}</span>
@@ -921,31 +824,224 @@
                     <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">variant_key</span><span class="si">}</span><span class="s2"> must be a non-empty list "</span>
                     <span class="s2">"of partial mappings"</span>
                 <span class="p">)</span>
-            <span class="k">return</span> <span class="n">_VariantMappingValue</span><span class="p">(</span>
+            <span class="k">return</span> <span class="n">_MappingValue</span><span class="p">(</span>
                 <span class="n">path</span><span class="p">,</span>
                 <span class="n">base_mapping</span><span class="p">,</span>
-                <span class="n">_categorical_space</span><span class="p">((</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="s2">"__variant"</span><span class="p">),</span> <span class="n">variants</span><span class="p">),</span>
                 <span class="n">mapping_children</span><span class="p">,</span>
+                <span class="n">_categorical_space</span><span class="p">((</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="s2">"__variant"</span><span class="p">),</span> <span class="n">variants</span><span class="p">),</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">_MappingValue</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">base_mapping</span><span class="p">,</span> <span class="n">mapping_children</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">base</span> <span class="ow">is</span> <span class="n">_MISSING</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">_LiteralValue</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
-            <span class="c1"># A list of lists is the established shorthand for selecting a</span>
-            <span class="c1"># complete list-valued field (for example input_columns).  Other</span>
-            <span class="c1"># list-valued parameters are fixed replacements; ``choices`` is the</span>
-            <span class="c1"># unambiguous form for sampling arbitrary list values.</span>
-            <span class="k">if</span> <span class="n">expression</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">expression</span><span class="p">):</span>
-                <span class="k">return</span> <span class="n">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expression</span><span class="p">)</span>
-            <span class="k">return</span> <span class="n">_LiteralValue</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_categorical_space</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">expression</span><span class="p">)</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">_path_name</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="si">}</span><span class="s2">: use $choices to sample or $fixed to replace a list"</span>
+        <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">_LiteralValue</span><span class="p">(</span><span class="n">expression</span><span class="p">)</span>
 
 
-<div class="viewcode-block" id="CanonicalHyperparameterSearchConfig"><a class="viewcode-back" href="../../../api.html#sequifier.config.hyperparameter_search_config.CanonicalHyperparameterSearchConfig">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">CanonicalHyperparameterSearchConfig</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">SearchRunSettings</span><span class="p">(</span><span class="n">ConfigModel</span><span class="p">):</span>
+    <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">study_name</span><span class="p">:</span> <span class="n">StudyName</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_validate_run_overrides</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="p">()):</span>
+<span class="w">    </span><span class="sd">"""Inspect patches and literal replacements before study-owned values are set."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">expression</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+        <span class="k">return</span>
+    <span class="n">reserved</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="p">(</span><span class="s2">"run"</span><span class="p">,):</span> <span class="p">{</span><span class="s2">"project_root"</span><span class="p">,</span> <span class="s2">"model_name"</span><span class="p">,</span> <span class="s2">"study_name"</span><span class="p">},</span>
+        <span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="s2">"outputs"</span><span class="p">):</span> <span class="p">{</span><span class="s2">"model_path"</span><span class="p">},</span>
+    <span class="p">}</span>
+    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">expression</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">reserved</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="p">()):</span>
+            <span class="n">field</span> <span class="o">=</span> <span class="n">_path_name</span><span class="p">((</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Search parameters cannot set run-controlled field </span><span class="si">{</span><span class="n">field</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"$choices"</span><span class="p">,</span> <span class="s2">"$variants"</span><span class="p">}</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
+            <span class="k">for</span> <span class="n">option</span> <span class="ow">in</span> <span class="n">value</span><span class="p">:</span>
+                <span class="n">_validate_run_overrides</span><span class="p">(</span><span class="n">option</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="n">key</span> <span class="o">==</span> <span class="s2">"$fixed"</span><span class="p">:</span>
+            <span class="n">_validate_run_overrides</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="p">(</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="n">key</span><span class="p">)</span> <span class="ow">in</span> <span class="n">reserved</span><span class="p">:</span>
+            <span class="n">_validate_run_overrides</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="p">(</span><span class="o">*</span><span class="n">path</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_scoring_settings</span><span class="p">(</span><span class="n">candidate</span><span class="p">,</span> <span class="n">phase</span><span class="p">,</span> <span class="n">monitor</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Identify what is scored, independently of training-only losses and model size."""</span>
+    <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"supervised"</span><span class="p">:</span>
+        <span class="n">dataset</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">datasets</span><span class="p">[</span><span class="n">monitor</span><span class="o">.</span><span class="n">dataset</span><span class="p">]</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">dataset_interface_name</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">interfaces</span><span class="p">)</span>
+        <span class="n">learning</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">learning</span>
+        <span class="n">settings</span> <span class="o">=</span> <span class="n">learning</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="p">{</span><span class="s2">"datasets"</span><span class="p">})</span>
+        <span class="n">settings</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">learning</span><span class="o">.</span><span class="n">datasets</span><span class="p">[</span><span class="n">monitor</span><span class="o">.</span><span class="n">dataset</span><span class="p">]</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">))</span>
+        <span class="n">settings</span><span class="p">[</span><span class="s2">"prediction_view"</span><span class="p">]</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">training_objective</span>
+        <span class="n">settings</span><span class="p">[</span><span class="s2">"target_offset"</span><span class="p">]</span> <span class="o">=</span> <span class="n">execution</span><span class="o">.</span><span class="n">target_offset</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">phase_interface</span><span class="p">(</span><span class="n">candidate</span><span class="p">,</span> <span class="n">phase</span><span class="p">,</span> <span class="n">interfaces</span><span class="o">=</span><span class="n">model</span><span class="o">.</span><span class="n">interfaces</span><span class="p">)</span>
+        <span class="n">binding</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">policy_bindings</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">binding</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="n">candidate</span><span class="o">.</span><span class="n">actor_initialization</span> <span class="o">==</span> <span class="s2">"attach"</span>
+        <span class="p">):</span>
+            <span class="n">binding</span> <span class="o">=</span> <span class="n">source</span><span class="o">.</span><span class="n">interface</span><span class="p">(</span><span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">policy</span>
+        <span class="n">settings</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"policy"</span><span class="p">:</span> <span class="n">binding</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span> <span class="k">if</span> <span class="n">binding</span> <span class="k">else</span> <span class="kc">None</span><span class="p">}</span>
+        <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"policy_imitation"</span><span class="p">:</span>
+            <span class="n">settings</span><span class="p">[</span><span class="s2">"loss"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">loss</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">evaluation_lookback</span> <span class="o">:=</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation_lookback</span><span class="p">:</span>
+                <span class="n">lookback</span><span class="p">,</span> <span class="n">lag</span> <span class="o">=</span> <span class="n">evaluation_lookback</span>
+                <span class="n">settings</span><span class="p">[</span><span class="s2">"lookback"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+                    <span class="s2">"lag"</span><span class="p">:</span> <span class="n">lag</span><span class="p">,</span>
+                    <span class="s2">"columns"</span><span class="p">:</span> <span class="n">lookback</span><span class="o">.</span><span class="n">columns</span><span class="p">,</span>
+                    <span class="s2">"views"</span><span class="p">:</span> <span class="n">lookback</span><span class="o">.</span><span class="n">views</span><span class="p">,</span>
+                <span class="p">}</span>
+        <span class="k">elif</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"dpo"</span><span class="p">:</span>
+            <span class="n">settings</span><span class="p">[</span><span class="s2">"beta"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">beta</span>
+            <span class="n">settings</span><span class="p">[</span><span class="s2">"reference"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">reference</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="p">,</span> <span class="s2">"environment"</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">settings</span>
+
+    <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">interfaces</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown scoring interface </span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">interface</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">interfaces</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
+    <span class="n">targets</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span>
+        <span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">,</span>
+        <span class="n">include</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"target_columns"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+            <span class="s2">"categorical_decoder_special_tokens"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+            <span class="s2">"categorical_hashing"</span><span class="p">:</span> <span class="nb">set</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">target_columns</span><span class="p">),</span>
+            <span class="s2">"input_contract"</span><span class="p">:</span> <span class="p">{</span>
+                <span class="s2">"normalization"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                <span class="s2">"metadata_config_path"</span><span class="p">:</span> <span class="kc">True</span><span class="p">,</span>
+                <span class="s2">"cardinality_config"</span><span class="p">:</span> <span class="nb">set</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">target_columns</span><span class="p">),</span>
+            <span class="p">},</span>
+        <span class="p">},</span>
+    <span class="p">)</span>
+    <span class="n">targets</span><span class="p">[</span><span class="s2">"decoder"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"prediction_length"</span><span class="p">:</span> <span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">prediction_length</span><span class="p">}</span>
+    <span class="n">settings</span><span class="p">[</span><span class="s2">"targets"</span><span class="p">]</span> <span class="o">=</span> <span class="n">targets</span>
+    <span class="k">return</span> <span class="n">settings</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_preference_episode_sources</span><span class="p">(</span><span class="n">candidate</span><span class="p">,</span> <span class="n">references</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Pin the episode declarations used by both branches of held-out pairs."""</span>
+    <span class="n">root</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">candidate</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+    <span class="n">manifests</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">path</span>
+        <span class="k">for</span> <span class="n">ref</span> <span class="ow">in</span> <span class="n">references</span>
+        <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="n">preference_manifest_paths</span><span class="p">(</span><span class="n">candidate</span><span class="o">.</span><span class="n">datasets</span><span class="p">[</span><span class="n">ref</span><span class="o">.</span><span class="n">dataset</span><span class="p">],</span> <span class="n">ref</span><span class="p">)</span>
+    <span class="p">}</span>
+    <span class="n">sources</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">manifests</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">manifest</span> <span class="o">=</span> <span class="n">load_preferences</span><span class="p">(</span><span class="n">root</span> <span class="o">/</span> <span class="n">path</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Cannot read DPO evaluation manifest </span><span class="si">{</span><span class="n">path</span><span class="si">!r}</span><span class="s2">: </span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+        <span class="k">for</span> <span class="n">pair</span> <span class="ow">in</span> <span class="n">manifest</span><span class="o">.</span><span class="n">pairs</span><span class="p">:</span>
+            <span class="n">sources</span><span class="o">.</span><span class="n">update</span><span class="p">((</span><span class="n">pair</span><span class="o">.</span><span class="n">chosen</span><span class="o">.</span><span class="n">source</span><span class="p">,</span> <span class="n">pair</span><span class="o">.</span><span class="n">rejected</span><span class="o">.</span><span class="n">source</span><span class="p">))</span>
+
+    <span class="n">episodes</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">source</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">sources</span><span class="p">):</span>
+        <span class="n">name</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">member</span> <span class="o">=</span> <span class="n">source</span><span class="o">.</span><span class="n">partition</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
+        <span class="n">dataset</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">datasets</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">dataset</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown preference episode source </span><span class="si">{</span><span class="n">source</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">dataset</span><span class="o">.</span><span class="n">uses_metadata_views</span><span class="p">:</span>
+            <span class="c1"># Implicit split names are the intersection across all metadata files.</span>
+            <span class="n">episodes</span><span class="p">[</span><span class="n">source</span><span class="p">]</span> <span class="o">=</span> <span class="n">dataset</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+            <span class="k">continue</span>
+        <span class="c1"># Spans may address a physical source outside the named views.</span>
+        <span class="n">part</span><span class="p">,</span> <span class="n">split</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span>
+            <span class="p">(</span>
+                <span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">view</span><span class="o">.</span><span class="n">split</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">alias</span><span class="p">,</span> <span class="n">view</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">views</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                <span class="k">for</span> <span class="n">expanded</span><span class="p">,</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">_view_members</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="n">alias</span><span class="p">,</span> <span class="n">view</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">expanded</span> <span class="o">==</span> <span class="n">member</span>
+            <span class="p">),</span>
+            <span class="p">(</span><span class="n">member</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">part</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">sources</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unknown preference episode source </span><span class="si">{</span><span class="n">source</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">episodes</span><span class="p">[</span><span class="n">source</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">"model_interface"</span><span class="p">:</span> <span class="n">dataset</span><span class="o">.</span><span class="n">model_interface</span><span class="p">,</span>
+            <span class="s2">"part"</span><span class="p">:</span> <span class="n">part</span><span class="p">,</span>
+            <span class="s2">"split"</span><span class="p">:</span> <span class="n">split</span><span class="p">,</span>
+            <span class="s2">"source"</span><span class="p">:</span> <span class="n">dataset</span><span class="o">.</span><span class="n">sources</span><span class="p">[</span><span class="n">part</span><span class="p">]</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">),</span>
+        <span class="p">}</span>
+    <span class="k">return</span> <span class="n">episodes</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_monitor_identity</span><span class="p">(</span>
+    <span class="n">candidate</span><span class="p">,</span> <span class="n">phase</span><span class="p">,</span> <span class="n">monitor</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">default_objective</span>
+<span class="p">):</span>
+    <span class="n">identity</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="s2">"algorithm"</span><span class="p">:</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span><span class="p">,</span>
+        <span class="s2">"monitor"</span><span class="p">:</span> <span class="n">monitor</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">),</span>
+        <span class="s2">"scoring"</span><span class="p">:</span> <span class="n">_scoring_settings</span><span class="p">(</span>
+            <span class="n">candidate</span><span class="p">,</span> <span class="n">phase</span><span class="p">,</span> <span class="n">monitor</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span>
+        <span class="p">),</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">default_objective</span><span class="p">:</span>
+        <span class="n">identity</span><span class="p">[</span><span class="s2">"model_selection"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">model_selection</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="p">,</span> <span class="s2">"environment"</span><span class="p">):</span>
+        <span class="n">environment</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="o">.</span><span class="n">environment</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">environment</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+            <span class="n">environment</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">environments</span><span class="p">[</span><span class="n">environment</span><span class="p">]</span>
+        <span class="n">identity</span><span class="p">[</span><span class="s2">"environment"</span><span class="p">]</span> <span class="o">=</span> <span class="n">environment</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+        <span class="n">identity</span><span class="p">[</span><span class="s2">"episodes"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span>
+            <span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">,</span>
+            <span class="n">include</span><span class="o">=</span><span class="p">{</span>
+                <span class="s2">"seeds"</span><span class="p">,</span>
+                <span class="s2">"max_episode_steps"</span><span class="p">,</span>
+                <span class="s2">"timeout_seconds"</span><span class="p">,</span>
+                <span class="s2">"action_selection"</span><span class="p">,</span>
+            <span class="p">},</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"grpo"</span> <span class="ow">and</span> <span class="n">monitor</span><span class="o">.</span><span class="n">metric</span> <span class="o">==</span> <span class="s2">"score_mean"</span><span class="p">:</span>
+            <span class="n">identity</span><span class="p">[</span><span class="s2">"reward_scale"</span><span class="p">]</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">reward_scale</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"supervised"</span><span class="p">:</span>
+            <span class="n">references</span> <span class="o">=</span> <span class="p">[</span><span class="n">monitor</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">references</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="o">.</span><span class="n">sources</span>
+        <span class="n">sources</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">ref</span> <span class="ow">in</span> <span class="n">references</span><span class="p">:</span>
+            <span class="n">dataset</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">datasets</span><span class="p">[</span><span class="n">ref</span><span class="o">.</span><span class="n">dataset</span><span class="p">]</span>
+            <span class="n">view</span> <span class="o">=</span> <span class="n">dataset</span><span class="o">.</span><span class="n">views</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">ref</span><span class="o">.</span><span class="n">part</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">dataset</span><span class="o">.</span><span class="n">partition</span><span class="p">:</span>
+                <span class="n">seed</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">reproducibility</span><span class="o">.</span><span class="n">seed</span>
+                <span class="k">if</span> <span class="n">seed</span> <span class="o">==</span> <span class="s2">"random"</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                        <span class="s2">"A generated evaluation partition requires a fixed run seed for search"</span>
+                    <span class="p">)</span>
+                <span class="n">identity</span><span class="p">[</span><span class="s2">"partition_seed"</span><span class="p">]</span> <span class="o">=</span> <span class="n">seed</span>
+            <span class="c1"># Partition membership depends on the entire population before view filtering.</span>
+            <span class="n">parts</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">view</span><span class="o">.</span><span class="n">parts</span>
+                <span class="k">if</span> <span class="n">view</span> <span class="ow">and</span> <span class="n">view</span><span class="o">.</span><span class="n">parts</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">dataset</span><span class="o">.</span><span class="n">partition</span>
+                <span class="k">else</span> <span class="n">dataset</span><span class="o">.</span><span class="n">sources</span>
+            <span class="p">)</span>
+            <span class="n">sources</span><span class="p">[</span><span class="n">ref</span><span class="o">.</span><span class="n">source</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="s2">"view"</span><span class="p">:</span> <span class="n">view</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span> <span class="k">if</span> <span class="n">view</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+                <span class="s2">"partition"</span><span class="p">:</span> <span class="n">dataset</span><span class="o">.</span><span class="n">partition</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">dataset</span><span class="o">.</span><span class="n">partition</span>
+                <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+                <span class="s2">"parts"</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="n">key</span><span class="p">:</span> <span class="n">dataset</span><span class="o">.</span><span class="n">sources</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"json"</span><span class="p">)</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">parts</span>
+                <span class="p">},</span>
+            <span class="p">}</span>
+        <span class="n">identity</span><span class="p">[</span><span class="s2">"sources"</span><span class="p">]</span> <span class="o">=</span> <span class="n">sources</span>
+        <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"dpo"</span><span class="p">:</span>
+            <span class="n">identity</span><span class="p">[</span><span class="s2">"episode_sources"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_preference_episode_sources</span><span class="p">(</span>
+                <span class="n">candidate</span><span class="p">,</span> <span class="n">references</span>
+            <span class="p">)</span>
+    <span class="k">return</span> <span class="n">identity</span>
+
+
+<div class="viewcode-block" id="CanonicalHyperparameterSearchConfig"><a class="viewcode-back" href="../../../api.html#sequifier.config.hyperparameter_search_config.CanonicalHyperparameterSearchConfig">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">CanonicalHyperparameterSearchConfig</span><span class="p">(</span><span class="n">ConfigModel</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Search controls and a recursive sampler over one canonical train config."""</span>
 
     <span class="n">model_config</span> <span class="o">=</span> <span class="n">ConfigDict</span><span class="p">(</span>
@@ -956,46 +1052,75 @@
 
     <span class="n">base_config_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
     <span class="n">parameters</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
-    <span class="n">project_root</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-
-    <span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">method</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"bayesian"</span><span class="p">,</span> <span class="s2">"sample"</span><span class="p">,</span> <span class="s2">"grid"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"bayesian"</span>
-    <span class="n">global_seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">run</span><span class="p">:</span> <span class="n">SearchRunSettings</span>
+    <span class="n">method</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"bayesian"</span><span class="p">,</span> <span class="s2">"random"</span><span class="p">,</span> <span class="s2">"grid"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"bayesian"</span>
+    <span class="n">sampler_seed</span><span class="p">:</span> <span class="n">RunSeed</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">trials</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">gt</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
     <span class="n">prune_trials</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">pruning_warmup_epochs</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
     <span class="n">pruning_warmup_batches</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">model_config_write_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_length</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">pruning_warmup_iterations</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 
-    <span class="n">evaluation_inference_config</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">evaluation_script</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="n">evaluation_metric_directions</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"minimize"</span><span class="p">,</span> <span class="s2">"maximize"</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">evaluation_inference_config_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">evaluation_script_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">evaluation_metric_directions</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Literal</span><span class="p">[</span><span class="s2">"min"</span><span class="p">,</span> <span class="s2">"max"</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">evaluation_metrics</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">_compiled_config</span><span class="p">:</span> <span class="n">_CompiledValue</span> <span class="o">=</span> <span class="n">PrivateAttr</span><span class="p">()</span>
+    <span class="n">_objective_identity</span><span class="p">:</span> <span class="nb">dict</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">PrivateAttr</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">evaluation_inference_path</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="n">root</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+        <span class="k">return</span> <span class="p">(</span><span class="n">root</span> <span class="o">/</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config_path</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">objective_identity</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="p">:</span>
+            <span class="n">root</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+            <span class="n">script</span> <span class="o">=</span> <span class="p">(</span><span class="n">root</span> <span class="o">/</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+            <span class="n">identity</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="s2">"script"</span><span class="p">:</span> <span class="n">ProjectFiles</span><span class="p">(</span><span class="n">root</span><span class="p">)</span><span class="o">.</span><span class="n">name</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="p">),</span>
+                <span class="s2">"script_sha256"</span><span class="p">:</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">script</span><span class="o">.</span><span class="n">read_bytes</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">(),</span>
+                <span class="s2">"metrics"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">,</span>
+            <span class="p">}</span>
+            <span class="k">if</span> <span class="n">path</span> <span class="o">:=</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_path</span><span class="p">:</span>
+                <span class="n">identity</span><span class="p">[</span><span class="s2">"inference_config"</span><span class="p">]</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">path</span><span class="p">))</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">identity</span><span class="p">[</span><span class="s2">"pruning_monitor"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span>
+            <span class="k">return</span> <span class="n">identity</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span>
 
     <span class="nd">@model_validator</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"after"</span><span class="p">)</span>
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">validate_search_controls</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="n">reserved_parameters</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"model_name"</span><span class="p">,</span> <span class="s2">"project_root"</span><span class="p">}</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">parameters</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">reserved_parameters</span><span class="p">:</span>
+        <span class="n">_validate_run_overrides</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">parameters</span><span class="p">)</span>
+        <span class="n">warmups</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_batches</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_iterations</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">sum</span><span class="p">(</span><span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">warmups</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Search parameters cannot set run-controlled "</span>
-                <span class="sa">f</span><span class="s2">"fields: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">reserved_parameters</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="s2">"Select exactly one pruning warmup unit when configuring warmup"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_batches</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Only one of pruning_warmup_epochs and pruning_warmup_batches "</span>
-                <span class="s2">"can be set."</span>
-            <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"The final phase monitor requires one optimization direction"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"evaluation_script_path requires evaluation_metrics"</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metrics</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"evaluation_metrics cannot be empty"</span><span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"evaluation_script must be provided if evaluation_metrics "</span>
+                    <span class="s2">"evaluation_script_path must be provided if evaluation_metrics "</span>
                     <span class="s2">"is defined."</span>
                 <span class="p">)</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -1008,28 +1133,24 @@
                     <span class="s2">"evaluation_metrics and evaluation_metric_directions must have "</span>
                     <span class="s2">"the same number of values"</span>
                 <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-                    <span class="s2">"Please provide evaluation_inference_config if your "</span>
-                    <span class="s2">"evaluation_script requires inference outputs"</span><span class="p">,</span>
+                    <span class="s2">"Please provide evaluation_inference_config_path if your "</span>
+                    <span class="s2">"evaluation_script_path requires inference outputs"</span><span class="p">,</span>
                     <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
                 <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span>
-            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="p">)</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"evaluation_script </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script</span><span class="si">!r}</span><span class="s2"> does not exist "</span>
-                <span class="sa">f</span><span class="s2">"under project_root </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">project_root</span><span class="si">!r}</span><span class="s2">"</span>
+                <span class="sa">f</span><span class="s2">"evaluation_script_path </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span><span class="si">!r}</span><span class="s2"> does not exist "</span>
+                <span class="sa">f</span><span class="s2">"under run.project_root </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="si">!r}</span><span class="s2">"</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">inference_path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isabs</span><span class="p">(</span><span class="n">inference_path</span><span class="p">):</span>
-                <span class="n">inference_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">project_root</span><span class="p">,</span> <span class="n">inference_path</span><span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">exists</span><span class="p">(</span><span class="n">inference_path</span><span class="p">):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"evaluation_inference_config </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_config</span><span class="si">!r}</span><span class="s2"> "</span>
-                    <span class="s2">"does not exist"</span>
-                <span class="p">)</span>
+        <span class="n">inference_path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_inference_path</span>
+        <span class="k">if</span> <span class="n">inference_path</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">inference_path</span><span class="o">.</span><span class="n">is_file</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"evaluation_inference_config_path </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">inference_path</span><span class="p">)</span><span class="si">!r}</span><span class="s2"> does not exist"</span>
+            <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span>
 
     <span class="nd">@property</span>
@@ -1041,38 +1162,147 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">grid_size</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">prod</span><span class="p">(</span><span class="n">space</span><span class="o">.</span><span class="n">grid_size</span><span class="p">()</span> <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">search_spaces</span><span class="p">)</span>
 
-<div class="viewcode-block" id="CanonicalHyperparameterSearchConfig.validate_compiled_search"><a class="viewcode-back" href="../../../api.html#sequifier.config.hyperparameter_search_config.CanonicalHyperparameterSearchConfig.validate_compiled_search">[docs]</a>    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">validate_compiled_search</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Validate the representative candidate and finite-grid controls."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_training_candidate</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">load_model_config</span><span class="o">=</span><span class="n">initialization_model_config</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">SequifierConfig</span><span class="p">:</span>
+        <span class="n">candidate</span> <span class="o">=</span> <span class="n">SequifierConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+        <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span> <span class="o">=</span> <span class="n">resolve_execution_settings</span><span class="p">(</span>
+            <span class="n">candidate</span><span class="o">.</span><span class="n">model_copy</span><span class="p">(</span><span class="n">deep</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span> <span class="n">load_model_config</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_trial_objective</span><span class="p">(</span><span class="n">candidate</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">candidate</span>
 
-        <span class="n">spaces</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">search_spaces</span>
-        <span class="n">baseline_params</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">name</span><span class="p">:</span> <span class="n">value</span>
-            <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">spaces</span>
-            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">space</span><span class="o">.</span><span class="n">validation_parameters</span><span class="p">()[:</span><span class="mi">1</span><span class="p">]</span>
-        <span class="p">}</span>
-        <span class="n">candidates</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_ValidationTrial</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="p">(</span><span class="s2">"the baseline candidate"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="p">]</span>
-        <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">spaces</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">parameter_name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">space</span><span class="o">.</span><span class="n">validation_parameters</span><span class="p">():</span>
-                <span class="n">parameters</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">baseline_params</span><span class="p">)</span>
-                <span class="n">parameters</span><span class="p">[</span><span class="n">parameter_name</span><span class="p">]</span> <span class="o">=</span> <span class="n">value</span>
-                <span class="n">candidates</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">space</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">"</span><span class="p">,</span>
-                        <span class="n">_ValidationTrial</span><span class="p">(</span><span class="n">parameters</span><span class="p">),</span>
-                    <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_trial_objective</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">candidate</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">execution</span><span class="p">,</span> <span class="n">source</span><span class="p">):</span>
+        <span class="n">phase</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">ordered_phases</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">prune_trials</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="p">)</span> <span class="ow">and</span> <span class="s2">"full"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">candidate</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">logging</span><span class="o">.</span><span class="n">metric_tables</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Search with a training monitor requires full metric tables"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">prune_trials</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_iterations</span>
+            <span class="ow">and</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">==</span> <span class="s2">"supervised"</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"pruning_warmup_iterations requires a policy objective phase"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">prune_trials</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_batches</span>
+            <span class="ow">and</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span> <span class="o">!=</span> <span class="s2">"supervised"</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Use pruning_warmup_iterations for policy updates"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">prune_trials</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">pruning_warmup_epochs</span>
+            <span class="ow">and</span> <span class="n">phase</span><span class="o">.</span><span class="n">algorithm</span>
+            <span class="ow">not</span> <span class="ow">in</span> <span class="p">{</span>
+                <span class="s2">"supervised"</span><span class="p">,</span>
+                <span class="s2">"policy_imitation"</span><span class="p">,</span>
+            <span class="p">}</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Epoch warmup requires a supervised or imitation learning objective phase"</span>
+            <span class="p">)</span>
+        <span class="n">monitor</span> <span class="o">=</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span><span class="o">.</span><span class="n">monitor</span> <span class="k">if</span> <span class="n">phase</span><span class="o">.</span><span class="n">evaluation</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">direction</span> <span class="o">=</span> <span class="n">monitor</span><span class="o">.</span><span class="n">direction</span> <span class="k">if</span> <span class="n">monitor</span> <span class="k">else</span> <span class="s2">"min"</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">monitor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Search requires a final phase evaluation monitor "</span>
+                    <span class="s2">"or a custom evaluation script"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="o">=</span> <span class="p">[</span><span class="n">direction</span><span class="p">]</span>
+            <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="o">!=</span> <span class="p">[</span><span class="n">direction</span><span class="p">]:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"search direction must match the final phase evaluation monitor"</span>
                 <span class="p">)</span>
 
-        <span class="k">for</span> <span class="n">description</span><span class="p">,</span> <span class="n">trial</span> <span class="ow">in</span> <span class="n">candidates</span><span class="p">:</span>
+        <span class="k">elif</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">prune_trials</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metrics</span> <span class="ow">or</span> <span class="p">())</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">return</span>
+
+        <span class="c1"># A custom single score can still use the training metric for pruning.</span>
+        <span class="n">identity</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">_monitor_identity</span><span class="p">(</span>
+                <span class="n">candidate</span><span class="p">,</span>
+                <span class="n">phase</span><span class="p">,</span>
+                <span class="n">monitor</span><span class="p">,</span>
+                <span class="n">model</span><span class="p">,</span>
+                <span class="n">execution</span><span class="p">,</span>
+                <span class="n">source</span><span class="p">,</span>
+                <span class="n">default_objective</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">evaluation_script_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">monitor</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">evaluation_metric_directions</span> <span class="o">==</span> <span class="p">[</span><span class="n">direction</span><span class="p">]</span>
+            <span class="k">else</span> <span class="p">{</span><span class="s2">"enabled"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span> <span class="o">=</span> <span class="n">identity</span>
+        <span class="k">elif</span> <span class="n">diff</span> <span class="o">:=</span> <span class="n">setting_difference</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_objective_identity</span><span class="p">,</span> <span class="n">identity</span><span class="p">,</span> <span class="n">ordered</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Search candidates must use the same objective metric, evaluation "</span>
+                <span class="sa">f</span><span class="s2">"source and scoring settings: </span><span class="si">{</span><span class="n">diff</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
+
+<div class="viewcode-block" id="CanonicalHyperparameterSearchConfig.validate_compiled_search"><a class="viewcode-back" href="../../../api.html#sequifier.config.hyperparameter_search_config.CanonicalHyperparameterSearchConfig.validate_compiled_search">[docs]</a>    <span class="nd">@beartype</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">validate_compiled_search</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Check scoring and effective overrides one search dimension at a time."""</span>
+
+        <span class="n">spaces</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">search_spaces</span>
+        <span class="n">load_model_config</span> <span class="o">=</span> <span class="n">lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span><span class="p">)(</span><span class="n">initialization_model_config</span><span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">validate</span><span class="p">(</span><span class="n">description</span><span class="p">,</span> <span class="n">trial</span><span class="p">):</span>
             <span class="k">try</span><span class="p">:</span>
-                <span class="n">SequifierConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_materialized_values</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="mi">0</span><span class="p">))</span>
-            <span class="k">except</span> <span class="n">ValidationError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_training_candidate</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_materialized_values</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="n">load_model_config</span>
+                <span class="p">)</span>
+            <span class="k">except</span> <span class="p">(</span><span class="n">ValidationError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"Search parameters produce an invalid "</span>
-                    <span class="sa">f</span><span class="s2">"training config for </span><span class="si">{</span><span class="n">description</span><span class="si">}</span><span class="s2">:</span><span class="se">\n</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span>
+                    <span class="sa">f</span><span class="s2">"training config for </span><span class="si">{</span><span class="n">description</span><span class="si">}</span><span class="s2">:</span><span class="se">\n</span><span class="si">{</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
                 <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">trial_signature</span><span class="p">(</span><span class="n">candidate</span><span class="p">):</span>
+            <span class="n">values</span> <span class="o">=</span> <span class="n">candidate</span><span class="o">.</span><span class="n">model_dump_json</span><span class="p">(</span><span class="n">exclude_unset</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">values</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">digest</span><span class="p">()</span>
+
+        <span class="n">baseline</span> <span class="o">=</span> <span class="n">validate</span><span class="p">(</span><span class="s2">"the baseline candidate"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="n">active_phases</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">baseline</span><span class="o">.</span><span class="n">plan</span><span class="p">)</span>
+        <span class="n">baseline_signature</span> <span class="o">=</span> <span class="n">trial_signature</span><span class="p">(</span><span class="n">baseline</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">spaces</span><span class="p">:</span>
+            <span class="c1"># Unspecified suggestions on a validation trial use the baseline.</span>
+            <span class="n">alternatives</span> <span class="o">=</span> <span class="n">space</span><span class="o">.</span><span class="n">validation_parameters</span><span class="p">()[</span><span class="mi">1</span><span class="p">:]</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">alternatives</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">space</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2"> has only one possible value. Use a fixed override."</span>
+                <span class="p">)</span>
+            <span class="n">signatures</span> <span class="o">=</span> <span class="p">{</span><span class="n">baseline_signature</span><span class="p">}</span>
+            <span class="k">for</span> <span class="n">parameter_name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">alternatives</span><span class="p">:</span>
+                <span class="n">candidate</span> <span class="o">=</span> <span class="n">validate</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">space</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">"</span><span class="p">,</span>
+                    <span class="n">_ValidationTrial</span><span class="p">({</span><span class="n">parameter_name</span><span class="p">:</span> <span class="n">value</span><span class="p">}),</span>
+                <span class="p">)</span>
+                <span class="n">active_phases</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">candidate</span><span class="o">.</span><span class="n">plan</span><span class="p">)</span>
+                <span class="n">signature</span> <span class="o">=</span> <span class="n">trial_signature</span><span class="p">(</span><span class="n">candidate</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">signature</span> <span class="ow">in</span> <span class="n">signatures</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">space</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2"> produces the same training "</span>
+                        <span class="s2">"configuration as another choice. Check for overlapping overrides."</span>
+                    <span class="p">)</span>
+                <span class="n">signatures</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">signature</span><span class="p">)</span>
+
+        <span class="k">for</span> <span class="n">space</span> <span class="ow">in</span> <span class="n">spaces</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="nb">len</span><span class="p">(</span><span class="n">space</span><span class="o">.</span><span class="n">path</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span>
+                <span class="ow">and</span> <span class="n">space</span><span class="o">.</span><span class="n">path</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"phases"</span>
+                <span class="ow">and</span> <span class="n">space</span><span class="o">.</span><span class="n">path</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">active_phases</span>
+                <span class="ow">and</span> <span class="n">space</span><span class="o">.</span><span class="n">path</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="s2">"__variant"</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">space</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2"> targets a phase never selected by plan"</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">method</span> <span class="o">==</span> <span class="s2">"grid"</span><span class="p">:</span>
             <span class="n">combinations</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">grid_size</span><span class="p">()</span>
@@ -1099,17 +1329,22 @@
             <span class="k">if</span> <span class="p">(</span>
                 <span class="nb">isinstance</span><span class="p">(</span><span class="n">architecture_override</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span>
                 <span class="ow">and</span> <span class="s2">"position_encoding"</span> <span class="ow">in</span> <span class="n">architecture_override</span>
-                <span class="ow">and</span> <span class="s2">"positional_encoding_scope"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">architecture_override</span>
+                <span class="ow">and</span> <span class="s2">"position_encoding_scope"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">architecture_override</span>
             <span class="p">):</span>
                 <span class="n">architecture</span> <span class="o">=</span> <span class="n">values</span><span class="p">[</span><span class="s2">"model"</span><span class="p">][</span><span class="s2">"backbone"</span><span class="p">][</span><span class="s2">"architecture"</span><span class="p">]</span>
                 <span class="k">if</span> <span class="n">architecture</span><span class="p">[</span><span class="s2">"position_encoding"</span><span class="p">][</span><span class="s2">"type"</span><span class="p">]</span> <span class="ow">in</span> <span class="p">{</span>
                     <span class="s2">"range"</span><span class="p">,</span>
                     <span class="s2">"range_concat"</span><span class="p">,</span>
                 <span class="p">}:</span>
-                    <span class="n">architecture</span><span class="p">[</span><span class="s2">"positional_encoding_scope"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"global"</span>
-        <span class="n">values</span><span class="p">[</span><span class="s2">"project_root"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">project_root</span>
+                    <span class="n">architecture</span><span class="p">[</span><span class="s2">"position_encoding_scope"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"global"</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">][</span><span class="s2">"project_root"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span>
         <span class="n">trial_count</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">trials</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">trials</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">grid_size</span><span class="p">()</span>
-        <span class="n">values</span><span class="p">[</span><span class="s2">"model_name"</span><span class="p">]</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">}</span><span class="s2">-run-</span><span class="si">{</span><span class="n">run_index</span><span class="si">:</span><span class="s2">0</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">trial_count</span><span class="p">))</span><span class="si">}</span><span class="s2">d</span><span class="si">}</span><span class="s2">"</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">][</span><span class="s2">"model_name"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">study_name</span><span class="si">}</span><span class="s2">-run-</span><span class="si">{</span><span class="n">run_index</span><span class="si">:</span><span class="s2">0</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">trial_count</span><span class="p">))</span><span class="si">}</span><span class="s2">d</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">][</span><span class="s2">"study_name"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">study_name</span>
+        <span class="c1"># Trial outputs use the study layout. An explicit resume checkpoint is an input.</span>
+        <span class="n">values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"outputs"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"model_path"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">values</span>
 
 <div class="viewcode-block" id="CanonicalHyperparameterSearchConfig.sample_trial"><a class="viewcode-back" href="../../../api.html#sequifier.config.hyperparameter_search_config.CanonicalHyperparameterSearchConfig.sample_trial">[docs]</a>    <span class="nd">@beartype</span>
@@ -1118,12 +1353,16 @@
 
         <span class="n">values</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_materialized_values</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="n">run_index</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">SequifierConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
-        <span class="k">except</span> <span class="n">ValidationError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
-            <span class="n">parameters</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">trial</span><span class="p">,</span> <span class="s2">"params"</span><span class="p">,</span> <span class="p">{})</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Sampled hyperparameters produce an invalid canonical training "</span>
-                <span class="sa">f</span><span class="s2">"config for parameters </span><span class="si">{</span><span class="n">parameters</span><span class="si">!r}</span><span class="s2">:</span><span class="se">\n</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_training_candidate</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+        <span class="k">except</span> <span class="p">(</span><span class="n">ValidationError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">parameters</span> <span class="o">=</span> <span class="n">trial</span><span class="o">.</span><span class="n">params</span>
+            <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
+                <span class="n">parameters</span> <span class="o">=</span> <span class="p">{}</span>
+            <span class="n">sample</span> <span class="o">=</span> <span class="n">brief</span><span class="p">(</span><span class="n">parameters</span><span class="p">,</span> <span class="n">render</span><span class="o">=</span><span class="k">lambda</span> <span class="n">key</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">key</span><span class="si">}</span><span class="s2">=</span><span class="si">{</span><span class="n">parameters</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Invalid training config for run </span><span class="si">{</span><span class="n">run_index</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">sample</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="s1">'no sampled parameters'</span><span class="si">}</span><span class="s2">).</span><span class="se">\n</span><span class="s2">"</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span></div></div>
 
 
@@ -1158,7 +1397,7 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="n">base_config</span> <span class="o">=</span> <span class="n">load_train_config_with_source</span><span class="p">(</span>
                 <span class="n">base_config_path</span><span class="p">,</span>
-                <span class="p">{},</span>
+                <span class="p">{</span><span class="s2">"project_root"</span><span class="p">:</span> <span class="n">config_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"project_root"</span><span class="p">)},</span>
                 <span class="kc">False</span><span class="p">,</span>
             <span class="p">)</span><span class="o">.</span><span class="n">config</span>
     <span class="k">except</span> <span class="n">ValidationError</span><span class="p">:</span>
@@ -1171,17 +1410,14 @@
 
     <span class="n">search_values</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">config_values</span><span class="p">)</span>
     <span class="n">search_values</span><span class="p">[</span><span class="s2">"base_config_path"</span><span class="p">]</span> <span class="o">=</span> <span class="n">base_config_path</span>
-    <span class="n">search_values</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"project_root"</span><span class="p">,</span> <span class="n">base_config</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">search_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"run"</span><span class="p">),</span> <span class="nb">dict</span><span class="p">):</span>
+        <span class="n">search_values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">]</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"project_root"</span><span class="p">,</span> <span class="n">base_config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span><span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="n">base_values</span> <span class="o">=</span> <span class="n">base_config</span><span class="o">.</span><span class="n">model_dump</span><span class="p">(</span><span class="n">mode</span><span class="o">=</span><span class="s2">"python"</span><span class="p">)</span>
-        <span class="n">search_values</span><span class="p">[</span><span class="s2">"parameters"</span><span class="p">]</span> <span class="o">=</span> <span class="n">normalize_train_config_parameter_surface</span><span class="p">(</span>
-            <span class="n">search_values</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"parameters"</span><span class="p">),</span>
-            <span class="n">base_values</span><span class="p">,</span>
-        <span class="p">)</span>
+        <span class="n">base_values</span> <span class="o">=</span> <span class="n">load_composed_yaml_config</span><span class="p">(</span><span class="n">base_config_path</span><span class="p">)</span>
         <span class="n">search_config</span> <span class="o">=</span> <span class="n">CanonicalHyperparameterSearchConfig</span><span class="o">.</span><span class="n">model_validate</span><span class="p">(</span>
             <span class="n">search_values</span>
         <span class="p">)</span>
-        <span class="n">base_values</span><span class="p">[</span><span class="s2">"project_root"</span><span class="p">]</span> <span class="o">=</span> <span class="n">search_config</span><span class="o">.</span><span class="n">project_root</span>
+        <span class="n">base_values</span><span class="p">[</span><span class="s2">"run"</span><span class="p">][</span><span class="s2">"project_root"</span><span class="p">]</span> <span class="o">=</span> <span class="n">search_config</span><span class="o">.</span><span class="n">run</span><span class="o">.</span><span class="n">project_root</span>
         <span class="n">search_config</span><span class="o">.</span><span class="n">_compiled_config</span> <span class="o">=</span> <span class="n">_compile_value</span><span class="p">(</span>
             <span class="n">search_config</span><span class="o">.</span><span class="n">parameters</span><span class="p">,</span>
             <span class="n">base_values</span><span class="p">,</span>
@@ -1189,8 +1425,8 @@
         <span class="p">)</span>
         <span class="n">search_config</span><span class="o">.</span><span class="n">validate_compiled_search</span><span class="p">()</span>
     <span class="k">except</span> <span class="p">(</span><span class="n">ValidationError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">,</span> <span class="ne">TypeError</span><span class="p">)</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"Invalid canonical hyperparameter search config </span><span class="si">{</span><span class="n">config_path</span><span class="si">!r}</span><span class="s2">:</span><span class="se">\n</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span>
+        <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Invalid canonical hyperparameter search config </span><span class="si">{</span><span class="n">config_path</span><span class="si">!r}</span><span class="s2">:</span><span class="se">\n</span><span class="si">{</span><span class="n">validation_message</span><span class="p">(</span><span class="n">error</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
     <span class="k">return</span> <span class="n">search_config</span></div>
 
@@ -1232,7 +1468,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

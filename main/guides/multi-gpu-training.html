@@ -3,11 +3,11 @@
   <head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Training runtime architecture" href="runtime-architecture.html"><link rel="prev" title="Visualize Training Command Guide" href="visualize-training.html">
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Training resource controls" href="resource-controls.html"><link rel="prev" title="Visualize Training Command Guide" href="visualize-training.html">
         <link rel="canonical" href="https://www.sequifier.com/guides/multi-gpu-training.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>Distributed and Multi-Node Training in Sequifier - sequifier v3.1.2.0 documentation</title>
+        <title>Distributed and Multi-Node Training in Sequifier - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -162,7 +162,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -183,7 +183,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -193,13 +193,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -207,15 +216,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -304,40 +305,89 @@
           <section id="distributed-and-multi-node-training-in-sequifier">
 <h1>Distributed and Multi-Node Training in Sequifier<a class="headerlink" href="#distributed-and-multi-node-training-in-sequifier" title="Permalink to this heading">¶</a></h1>
 <p>Sequifier natively supports multi-GPU and multi-node training using PyTorch’s <code class="docutils literal notranslate"><span class="pre">DistributedDataParallel</span></code> (DDP) and <code class="docutils literal notranslate"><span class="pre">FullyShardedDataParallel</span></code> (FSDP).</p>
-<section id="prerequisites-preprocessing-for-distributed-training">
-<h2>1. Prerequisites: Preprocessing for Distributed Training<a class="headerlink" href="#prerequisites-preprocessing-for-distributed-training" title="Permalink to this heading">¶</a></h2>
-<p>To use distributed training, your data must be sharded into multiple files so that different GPUs can read different chunks simultaneously without memory bottlenecks.</p>
-<p>In your <code class="docutils literal notranslate"><span class="pre">preprocess.yaml</span></code>, you <strong>must</strong> write sharded output:</p>
+<section id="policy-and-mixed-plans">
+<h2>Policy and mixed plans<a class="headerlink" href="#policy-and-mixed-plans" title="Permalink to this heading">¶</a></h2>
+<p>Set <code class="docutils literal notranslate"><span class="pre">run.execution.distribution</span></code> to configure the whole plan. The existing
+<code class="docutils literal notranslate"><span class="pre">run.execution.supervised.distribution</span></code> setting also applies to every phase
+of a mixed plan. When both settings are present they must agree.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+<span class="w">    </span><span class="nt">distribution</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">strategy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ddp</span>
+<span class="w">      </span><span class="nt">world_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">      </span><span class="nt">backend</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nccl</span>
+</pre></div>
+</div>
+<p>For FSDP2, set <code class="docutils literal notranslate"><span class="pre">strategy:</span> <span class="pre">fsdp</span></code> and supply <code class="docutils literal notranslate"><span class="pre">cpu_offload:</span> <span class="pre">true</span></code> or
+<code class="docutils literal notranslate"><span class="pre">cpu_offload:</span> <span class="pre">false</span></code>. Supervised phases retain their existing compilation
+settings. NCCL jobs use a Gloo group on the same ranks for CPU rollout data and
+recovery metadata. All hosts need shared access to input and artifact paths.</p>
+<p>Policy batch sizes, environment-step budgets and group counts apply to the <strong>whole job</strong>.
+Each rank independently enforces <code class="docutils literal notranslate"><span class="pre">collection.max_buffer_bytes</span></code> on its local rollout.
+Four active ranks can therefore retain up to four times that configured rollout estimate. Imitation learning
+divides a seeded decision order across ranks. DPO assigns both alternatives of a
+pair to one rank. IQL partitions each draw by position, preserving repeats.
+PPO divides each horizon across persistent per-rank simulator streams and
+computes GAE within each stream. GRPO assigns complete same-start groups,
+including their simulator workers, to the owning rank. Rank zero evaluates the
+prescribed online seeds. Sharded peers participate in the required model forwards.</p>
+<p>Resume with the same world size. The native policy checkpoint includes shared
+model and optimizer state and each rank’s RNG and simulator state. Rank zero
+publishes the selected actor, sequence output and run manifest. Each phase summary
+includes per-rank timing for the current session, working-storage estimates and
+the process peak CUDA allocation. Scoring time measures host time inside active
+model forwards and overlaps collection and updates.</p>
+<p>The ten policy algorithm and strategy combinations await update-parity, recovery,
+and hardware qualification.</p>
+</section>
+<section id="preprocessing-for-distributed-supervised-training">
+<h2>1. Preprocessing for Distributed Supervised Training<a class="headerlink" href="#preprocessing-for-distributed-supervised-training" title="Permalink to this heading">¶</a></h2>
+<p>For materialized windows, use a folder of PT or Parquet shards for each
+split. Single-file CSV and Parquet parts are rejected. For PT shards, add
+both settings to <code class="docutils literal notranslate"><span class="pre">configs/preprocess.yaml</span></code> and rerun preprocessing.</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">merge_output</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="nt">write_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span>
 </pre></div>
 </div>
-<p>For production multi-GPU training, use PyTorch tensor shards:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">write_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span>
-</pre></div>
-</div>
-<p><em>Note: Distributed training is not supported if your data is kept as a single <code class="docutils literal notranslate"><span class="pre">csv</span></code> or <code class="docutils literal notranslate"><span class="pre">parquet</span></code> file. You must use <code class="docutils literal notranslate"><span class="pre">merge_output:</span> <span class="pre">false</span></code> to generate a folder of sharded files.</em></p>
-<blockquote>
-<div><p><strong>Beta Notice for Parquet in Distributed Training:</strong>
-While <code class="docutils literal notranslate"><span class="pre">write_format:</span> <span class="pre">parquet</span></code> is supported for distributed training, it is currently considered <strong>Beta</strong>. Because Parquet chunk reading relies on Polars’ multi-threading, using it alongside PyTorch’s multiprocess <code class="docutils literal notranslate"><span class="pre">DataLoader</span></code> in heavy multi-GPU environments can lead to CPU thread contention, high RAM usage, or NCCL timeouts.
-<strong>Recommendation:</strong> For production multi-GPU runs, use <code class="docutils literal notranslate"><span class="pre">write_format:</span> <span class="pre">pt</span></code>. It relies on native PyTorch serialization and is significantly more stable under heavy hardware loads.</p>
-</div></blockquote>
+<p>For Parquet shards set <code class="docutils literal notranslate"><span class="pre">write_format:</span> <span class="pre">parquet</span></code> with <code class="docutils literal notranslate"><span class="pre">merge_output:</span> <span class="pre">false</span></code>.
+Monitor CPU and RAM use when combining Polars threads with multiple workers
+per rank. Indexed datasets use their own loader and do not require conversion
+to window shards. See <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">docs</span> <span class="pre">resource-controls</span></code> for per-rank budgeting.</p>
 </section>
 <section id="configuration-train-yaml">
 <h2>2. Configuration: <code class="docutils literal notranslate"><span class="pre">train.yaml</span></code><a class="headerlink" href="#configuration-train-yaml" title="Permalink to this heading">¶</a></h2>
-<p>Once your data is preprocessed into <code class="docutils literal notranslate"><span class="pre">.pt</span></code> shards, or beta <code class="docutils literal notranslate"><span class="pre">.parquet</span></code> shards, you need to tell the Sequifier training engine to expect a distributed environment.</p>
-<p>In your <code class="docutils literal notranslate"><span class="pre">train.yaml</span></code>, configure the canonical <code class="docutils literal notranslate"><span class="pre">global_training</span></code> block:</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global_training</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">read_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span><span class="w">             </span><span class="c1"># or parquet for beta sharded Parquet loading</span>
-<span class="w">  </span><span class="nt">distributed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<span class="w">  </span><span class="nt">data_parallelism</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fsdp</span><span class="w"> </span><span class="c1"># or ddp</span>
-<span class="w">  </span><span class="nt">fsdp_cpu_offload</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span><span class="w">   </span><span class="c1"># omit if using ddp; set true to offload FSDP parameters to CPU RAM</span>
-<span class="w">  </span><span class="nt">layer_type_dtypes</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">null</span><span class="w">    </span><span class="c1"># required for FSDP; use layer_autocast for mixed precision</span>
-<span class="w">  </span><span class="nt">torch_compile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">inner</span><span class="w">       </span><span class="c1"># use inner or none for FSDP; use outer or none for DDP</span>
-<span class="w">  </span><span class="nt">world_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">32</span><span class="w">       </span><span class="c1"># The TOTAL number of GPUs across all nodes (e.g., 8 nodes * 4 GPUs = 32)</span>
-<span class="w">  </span><span class="nt">backend</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nccl</span><span class="w">        </span><span class="c1"># 'nccl' is the standard and most efficient backend for NVIDIA GPUs</span>
+<p>This fragment shows four GPUs using FSDP and PT shards. Set <code class="docutils literal notranslate"><span class="pre">world_size</span></code> to the total number of worker processes for your job.</p>
+<p>In your <code class="docutils literal notranslate"><span class="pre">train.yaml</span></code>, configure <code class="docutils literal notranslate"><span class="pre">run.execution.supervised.distribution</span></code> and each prepared part’s <code class="docutils literal notranslate"><span class="pre">read_format</span></code>:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cuda</span>
+<span class="w">    </span><span class="nt">supervised</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">distribution</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">strategy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fsdp</span>
+<span class="w">        </span><span class="nt">cpu_offload</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">        </span><span class="nt">world_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">        </span><span class="nt">backend</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nccl</span>
+<span class="w">      </span><span class="nt">compilation</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">torch_compile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">inner</span>
+<span class="nt">datasets</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">events</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">sources</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">train</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">read_format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pt</span>
+<span class="w">        </span><span class="nt">metadata_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/events/metadata.json</span>
+<span class="w">        </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">prepared</span>
 </pre></div>
 </div>
-<p>When shards do not divide evenly across ranks, Sequifier automatically pads shorter ranks with repeated samples for step alignment. Those repeats are masked out of loss calculation, so each real sample contributes once.</p>
+<p>When shards do not divide evenly across ranks, Sequifier pads shorter ranks
+with repeated samples to align steps. Padding is masked out of the loss.</p>
+<p>For DDP, change <code class="docutils literal notranslate"><span class="pre">strategy</span></code> to <code class="docutils literal notranslate"><span class="pre">ddp</span></code>, remove <code class="docutils literal notranslate"><span class="pre">cpu_offload</span></code> and choose
+<code class="docutils literal notranslate"><span class="pre">torch_compile:</span> <span class="pre">none</span></code> or <code class="docutils literal notranslate"><span class="pre">outer</span></code>. FSDP accepts <code class="docutils literal notranslate"><span class="pre">none</span></code> or <code class="docutils literal notranslate"><span class="pre">inner</span></code>. With
+<a class="reference internal" href="train.html#proportional-source-mixing"><span class="std std-ref">proportional mixing</span></a>, all
+ranks select the same view at each microbatch. The synchronized microbatch
+counts once toward <code class="docutils literal notranslate"><span class="pre">budget.batches_per_epoch</span></code>, regardless of world size.
+If a view starts another pass to meet its quota, real samples from that
+pass contribute to the loss again.</p>
 </section>
 <section id="launching-the-training-job">
 <h2>3. Launching the Training Job<a class="headerlink" href="#launching-the-training-job" title="Permalink to this heading">¶</a></h2>
@@ -346,7 +396,7 @@ While <code class="docutils literal notranslate"><span class="pre">write_format:
 <h3>Scenario A: Single-Node, Multi-GPU<a class="headerlink" href="#scenario-a-single-node-multi-gpu" title="Permalink to this heading">¶</a></h3>
 <p>If you are running on a single machine that has multiple GPUs (e.g., an AWS EC2 instance with 4x A100s), Sequifier can handle process generation internally using <code class="docutils literal notranslate"><span class="pre">torch.multiprocessing.spawn</span></code>.</p>
 <p>You simply run the standard command:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sequifier<span class="w"> </span>train<span class="w"> </span>--config-path<span class="w"> </span>configs/train.yaml
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sequifier<span class="w"> </span>train<span class="w"> </span>configs/train.yaml
 </pre></div>
 </div>
 <p>Sequifier will read the <code class="docutils literal notranslate"><span class="pre">world_size</span></code> config parameter and automatically spawn that exact number of worker processes.</p>
@@ -355,22 +405,27 @@ While <code class="docutils literal notranslate"><span class="pre">write_format:
 <h3>Scenario B: Multi-Node, Multi-GPU (HPC / Slurm)<a class="headerlink" href="#scenario-b-multi-node-multi-gpu-hpc-slurm" title="Permalink to this heading">¶</a></h3>
 <p>Sequifier cannot automatically spawn Python processes across physical network boundaries. For multi-node training, you must use an external cluster manager (like Slurm) combined with PyTorch’s <code class="docutils literal notranslate"><span class="pre">torchrun</span></code> utility.</p>
 <p>When <code class="docutils literal notranslate"><span class="pre">sequifier</span></code> detects <code class="docutils literal notranslate"><span class="pre">torchrun</span></code> environment variables (like <code class="docutils literal notranslate"><span class="pre">RANK</span></code> and <code class="docutils literal notranslate"><span class="pre">WORLD_SIZE</span></code>), it bypasses its internal spawner and attaches to the distributed network established by the cluster. In that mode, the environment <code class="docutils literal notranslate"><span class="pre">WORLD_SIZE</span></code> is used.</p>
-<p>Here is a standard <code class="docutils literal notranslate"><span class="pre">sbatch</span></code> script template for launching Sequifier across multiple nodes:</p>
+<p>For example, allocate two nodes with four GPUs each in Slurm. Use one
+<code class="docutils literal notranslate"><span class="pre">torchrun</span></code> launcher per node and four workers per launcher. Set <code class="docutils literal notranslate"><span class="pre">world_size:</span> <span class="pre">8</span></code>
+in the training configuration and supply a reachable <code class="docutils literal notranslate"><span class="pre">MASTER_PORT</span></code> for this job.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
-<span class="c1">#[SBATCH COMMANDS]</span>
+<span class="c1">#SBATCH --nodes=2</span>
+<span class="c1">#SBATCH --ntasks-per-node=1</span>
+<span class="c1">#SBATCH --gpus-per-node=4</span>
 
-<span class="nv">MASTER_NODE</span><span class="o">=</span><span class="k">$(</span>scontrol<span class="w"> </span>show<span class="w"> </span>hostnames<span class="w"> </span><span class="nv">$SLURM_JOB_NODELIST</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-n<span class="w"> </span><span class="m">1</span><span class="k">)</span>
-
-srun<span class="w"> </span>torchrun<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="o">[</span>--<span class="w"> </span>torchrun<span class="w"> </span>args<span class="o">]</span>...
-<span class="w">    </span><span class="k">$(</span>which<span class="w"> </span>sequifier<span class="k">)</span><span class="w"> </span>train<span class="w"> </span>--config-path<span class="o">=</span>configs/train.yaml
+<span class="nv">master_host</span><span class="o">=</span><span class="k">$(</span>scontrol<span class="w"> </span>show<span class="w"> </span>hostnames<span class="w"> </span><span class="s2">"</span><span class="nv">$SLURM_JOB_NODELIST</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-n<span class="w"> </span><span class="m">1</span><span class="k">)</span>
+srun<span class="w"> </span>--ntasks<span class="o">=</span><span class="s2">"</span><span class="nv">$SLURM_NNODES</span><span class="s2">"</span><span class="w"> </span>--ntasks-per-node<span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>torchrun<span class="w"> </span>--nnodes<span class="o">=</span><span class="s2">"</span><span class="nv">$SLURM_NNODES</span><span class="s2">"</span><span class="w"> </span>--nproc-per-node<span class="o">=</span><span class="m">4</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rdzv-backend<span class="o">=</span>c10d<span class="w"> </span>--rdzv-id<span class="o">=</span><span class="s2">"</span><span class="nv">$SLURM_JOB_ID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rdzv-endpoint<span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">master_host</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">MASTER_PORT</span><span class="p">:?set a reachable job port</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--no-python<span class="w"> </span>sequifier<span class="w"> </span>train<span class="w"> </span>configs/train.yaml
 </pre></div>
 </div>
 </section>
 <section id="important-considerations-for-multi-node">
 <h3>Important Considerations for Multi-Node<a class="headerlink" href="#important-considerations-for-multi-node" title="Permalink to this heading">¶</a></h3>
 <ul class="simple">
-<li><p><strong>Batch Size:</strong> The <code class="docutils literal notranslate"><span class="pre">batch_size</span></code> in your <code class="docutils literal notranslate"><span class="pre">train.yaml</span></code> is the <strong>per-process</strong> batch size. If <code class="docutils literal notranslate"><span class="pre">batch_size</span></code> is 100 and <code class="docutils literal notranslate"><span class="pre">world_size</span></code> is 32, each synchronized backward pass covers 3,200 samples. With gradient accumulation, the samples per optimizer update are <code class="docutils literal notranslate"><span class="pre">batch_size</span> <span class="pre">*</span> <span class="pre">world_size</span> <span class="pre">*</span> <span class="pre">accumulation_steps</span></code> (apart from a final partial accumulation window).</p></li>
+<li><p><strong>Batch size</strong> in supervised phases is per process. If <code class="docutils literal notranslate"><span class="pre">batch_size</span></code> is 100 and <code class="docutils literal notranslate"><span class="pre">world_size</span></code> is 32, a full synchronized backward pass covers 3,200 samples. A full update covers <code class="docutils literal notranslate"><span class="pre">batch_size</span> <span class="pre">*</span> <span class="pre">world_size</span> <span class="pre">*</span> <span class="pre">accumulation_batches</span></code> samples. Dataset changes and epoch ends can close a partial accumulation group.</p></li>
 <li><p><strong>Learning Rate:</strong> You may need to scale your <code class="docutils literal notranslate"><span class="pre">learning_rate</span></code> up if you drastically increase your global batch size via distributed training.</p></li>
 <li><p><strong>Data Access:</strong> All nodes must have access to the same shared filesystem (e.g., NFS, GPFS) where the <code class="docutils literal notranslate"><span class="pre">project_root</span></code> and the sharded preprocessing output are stored.</p></li>
 </ul>
@@ -383,12 +438,12 @@ srun<span class="w"> </span>torchrun<span class="w"> </span><span class="se">\</
       <footer>
         
         <div class="related-pages">
-          <a class="next-page" href="runtime-architecture.html">
+          <a class="next-page" href="resource-controls.html">
               <div class="page-info">
                 <div class="context">
                   <span>Next</span>
                 </div>
-                <div class="title">Training runtime architecture</div>
+                <div class="title">Training resource controls</div>
               </div>
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
             </a>
@@ -434,7 +489,8 @@ srun<span class="w"> </span>torchrun<span class="w"> </span><span class="se">\</
           <div class="toc-tree">
             <ul>
 <li><a class="reference internal" href="#">Distributed and Multi-Node Training in Sequifier</a><ul>
-<li><a class="reference internal" href="#prerequisites-preprocessing-for-distributed-training">1. Prerequisites: Preprocessing for Distributed Training</a></li>
+<li><a class="reference internal" href="#policy-and-mixed-plans">Policy and mixed plans</a></li>
+<li><a class="reference internal" href="#preprocessing-for-distributed-supervised-training">1. Preprocessing for Distributed Supervised Training</a></li>
 <li><a class="reference internal" href="#configuration-train-yaml">2. Configuration: <code class="docutils literal notranslate"><span class="pre">train.yaml</span></code></a></li>
 <li><a class="reference internal" href="#launching-the-training-job">3. Launching the Training Job</a><ul>
 <li><a class="reference internal" href="#scenario-a-single-node-multi-gpu">Scenario A: Single-Node, Multi-GPU</a></li>
@@ -453,7 +509,7 @@ srun<span class="w"> </span>torchrun<span class="w"> </span><span class="se">\</
       
     </aside>
   </div>
-</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../_static/doctools.js?v=888ff710"></script>
     <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>

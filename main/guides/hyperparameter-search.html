@@ -3,11 +3,11 @@
   <head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Visualize Training Command Guide" href="visualize-training.html"><link rel="prev" title="Infer Command Guide" href="infer.html">
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Configuration naming reference" href="naming.html"><link rel="prev" title="Infer Command Guide" href="infer.html">
         <link rel="canonical" href="https://www.sequifier.com/guides/hyperparameter-search.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>Hyperparameter Search Command Guide - sequifier v3.1.2.0 documentation</title>
+        <title>Hyperparameter Search Command Guide - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -162,7 +162,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -183,7 +183,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -193,13 +193,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
 <li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -207,15 +216,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -306,51 +307,183 @@
 <p><code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">hyperparameter-search</span></code> searches over complete canonical training
 configurations with Optuna. It supports Bayesian optimization, random sampling,
 finite grid search, cooperative pruning, and custom single- or multi-objective
-evaluation.</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier hyperparameter-search --config-path configs/hyperparameter-search.yaml</span>
+evaluation. Supervised, policy, and mixed plans use the final phase’s selected
+monitor value and optimization direction by default. See
+<a class="reference internal" href="artifacts.html"><span class="std std-doc">Training artifacts</span></a>.</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="go">sequifier hyperparameter-search configs/hyperparameter-search.yaml</span>
 </pre></div>
 </div>
-<section id="minimal-search-configuration">
-<h2>Minimal search configuration<a class="headerlink" href="#minimal-search-configuration" title="Permalink to this heading">¶</a></h2>
+<section id="first-search-with-the-generated-project">
+<h2>First search with the generated project<a class="headerlink" href="#first-search-with-the-generated-project" title="Permalink to this heading">¶</a></h2>
+<p>After <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">preprocess</span></code> in the <a class="reference internal" href="workflows.html"><span class="std std-doc">CPU quickstart</span></a>, save the following as
+<code class="docutils literal notranslate"><span class="pre">configs/hyperparameter-search.yaml</span></code>. The scaffold supplies the base
+<code class="docutils literal notranslate"><span class="pre">configs/train.yaml</span></code>. This search runs one trial for one epoch.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">base_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">train.yaml</span>
+<span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">study_name</span><span class="p">:</span><span class="w"> </span><span class="nv">pilot</span><span class="p p-Indicator">}</span>
+<span class="nt">method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">random</span>
+<span class="nt">trials</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">parameters</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">phases</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">fit</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">budget</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">epochs</span><span class="p">:</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">batch_size</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">$choices</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">16</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">32</span><span class="p p-Indicator">]}</span>
+</pre></div>
+</div>
+<p>Run <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">hyperparameter-search</span></code>. The single validation source in <code class="docutils literal notranslate"><span class="pre">fit</span></code>
+provides the loss to minimize. With multiple evaluation sources, set an explicit
+monitor. Increase <code class="docutils literal notranslate"><span class="pre">trials</span></code> to 2 to try both batch sizes. The budget counts
+completed or pruned trials across invocations.</p>
+</section>
+<section id="larger-search-spaces">
+<h2>Larger search spaces<a class="headerlink" href="#larger-search-spaces" title="Permalink to this heading">¶</a></h2>
 <p>Every search starts from a canonical training config named by
 <code class="docutils literal notranslate"><span class="pre">base_config_path</span></code>. The <code class="docutils literal notranslate"><span class="pre">parameters</span></code> tree describes fixed replacements and
-search spaces using the same paths as the training schema.</p>
+search spaces using the same paths as the training schema. The following
+example needs prepared windows wide enough for a context of 128 plus the
+target offset, and a backbone with matching capacity. The scaffold’s
+49-item windows are too short.</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">base_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">train.yaml</span>
-<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">transformer-width-search</span>
-<span class="nt">model_config_write_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">configs/hp-search</span>
+<span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">study_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">transformer-width-search</span>
 <span class="nt">method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bayesian</span>
 <span class="nt">trials</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">40</span>
-
 <span class="nt">parameters</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">global_training</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">context_length</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">64</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">128</span><span class="p p-Indicator">]</span>
-<span class="w">    </span><span class="nt">batch_size</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">16</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">32</span><span class="p p-Indicator">]</span>
-<span class="w">    </span><span class="nt">learning_rate</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">low</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0001</span>
-<span class="w">      </span><span class="nt">high</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.001</span>
-<span class="w">      </span><span class="nt">log</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">execution</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">context_length</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">$choices</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">64</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
 <span class="w">    </span><span class="nt">backbone</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">architecture</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">low</span><span class="p">:</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">,</span><span class="nt"> high</span><span class="p">:</span><span class="w"> </span><span class="nv">8</span><span class="p p-Indicator">,</span><span class="nt"> step</span><span class="p">:</span><span class="w"> </span><span class="nv">2</span><span class="p p-Indicator">}</span>
-<span class="w">  </span><span class="nt">training_plan</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">epochs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">]</span>
+<span class="w">        </span><span class="nt">num_layers</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">$range</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">low</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">            </span><span class="nt">high</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
+<span class="w">            </span><span class="nt">step</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="w">  </span><span class="nt">phases</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">fit</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">batch_size</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">$choices</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">32</span>
+<span class="w">      </span><span class="nt">optimization</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">model</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">learning_rate</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">$range</span><span class="p">:</span>
+<span class="w">              </span><span class="nt">low</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0001</span>
+<span class="w">              </span><span class="nt">high</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.001</span>
+<span class="w">              </span><span class="nt">log</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">      </span><span class="nt">budget</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">epochs</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">$choices</span><span class="p">:</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">base_config_path</span></code> resolves relative to the hyperparameter-search entry file.
 The base may itself be a composed training config. If the search config supplies
-<code class="docutils literal notranslate"><span class="pre">project_root</span></code>, that value is used in every generated trial; otherwise the base
+<code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>, that value is used in every generated trial; otherwise the base
 training config’s root is inherited.</p>
-<p>For a singleton base, use <code class="docutils literal notranslate"><span class="pre">model.interface</span></code>, <code class="docutils literal notranslate"><span class="pre">dataset.part</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">training_plan.epochs</span></code>. Named paths remain available for multi-value bases.</p>
+<p>Use the same named paths as the training base: <code class="docutils literal notranslate"><span class="pre">model.interfaces.&lt;name&gt;</span></code>,
+<code class="docutils literal notranslate"><span class="pre">datasets.&lt;name&gt;.sources.&lt;name&gt;</span></code>, and <code class="docutils literal notranslate"><span class="pre">phases.&lt;name&gt;</span></code>.</p>
 <p>The historical self-contained search schema and historical flat training base
 configs are not accepted. Every generated trial is validated as an authored
 canonical <code class="docutils literal notranslate"><span class="pre">SequifierConfig</span></code> before training begins, so unknown paths, invalid
 references, incompatible component types, and cross-field violations fail with
 their canonical validation paths.</p>
-<p><code class="docutils literal notranslate"><span class="pre">model_name</span></code> and <code class="docutils literal notranslate"><span class="pre">project_root</span></code> cannot appear in <code class="docutils literal notranslate"><span class="pre">parameters</span></code>. Generated model
-names use <code class="docutils literal notranslate"><span class="pre">[name]-run-[index]</span></code>, and <code class="docutils literal notranslate"><span class="pre">project_root</span></code> is controlled by the
-top-level search field.</p>
+<p>Search owns <code class="docutils literal notranslate"><span class="pre">run.model_name</span></code>, <code class="docutils literal notranslate"><span class="pre">run.study_name</span></code>, <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code> and
+<code class="docutils literal notranslate"><span class="pre">run.outputs.model_path</span></code>. Setting any of these in <code class="docutils literal notranslate"><span class="pre">parameters</span></code> is an error,
+including inside a replacement or variant. Generated model names use
+<code class="docutils literal notranslate"><span class="pre">[study_name]-run-[index]</span></code>. A model output path in the base training config
+is ignored so each trial publishes under its own name.</p>
+</section>
+<section id="policy-and-mixed-plans">
+<h2>Policy and mixed plans<a class="headerlink" href="#policy-and-mixed-plans" title="Permalink to this heading">¶</a></h2>
+<p>Use the phase names and role names from the base training config. For example,
+to tune a PPO phase named <code class="docutils literal notranslate"><span class="pre">online_control</span></code> after supervised pretraining:</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">base_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">train-supervised-ppo.yaml</span>
+<span class="nt">run</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">study_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">control-search</span>
+<span class="nt">method</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bayesian</span>
+<span class="nt">trials</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20</span>
+<span class="nt">pruning_warmup_iterations</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3</span>
+<span class="nt">parameters</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">phases</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">online_control</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">clip_epsilon</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">$choices</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">0.1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">0.2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">0.3</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">optimization</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">actor</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">learning_rate</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">$range</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">low</span><span class="p">:</span><span class="w"> </span><span class="nv">0.00001</span><span class="p p-Indicator">,</span><span class="nt"> high</span><span class="p">:</span><span class="w"> </span><span class="nv">0.001</span><span class="p p-Indicator">,</span><span class="nt"> log</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="p p-Indicator">}</span>
+</pre></div>
+</div>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Final phase</p></th>
+<th class="head"><p>Default search objective</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Supervised</p></td>
+<td><p>Loss on the monitored evaluation source</p></td>
+</tr>
+<tr class="row-odd"><td><p>Imitation learning</p></td>
+<td><p>Minimize the configured validation action loss</p></td>
+</tr>
+<tr class="row-even"><td><p>IQL</p></td>
+<td><p>Minimize held-out action negative log-likelihood</p></td>
+</tr>
+<tr class="row-odd"><td><p>DPO</p></td>
+<td><p>Minimize held-out preference loss</p></td>
+</tr>
+<tr class="row-even"><td><p>PPO</p></td>
+<td><p>Maximize mean completed return by default, or use the configured episode monitor</p></td>
+</tr>
+<tr class="row-odd"><td><p>GRPO</p></td>
+<td><p>Maximize mean score</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Intermediate values come from the final phase. Policy trials report at phase-local
+iteration numbers, so changing the length of an earlier phase does not shift the
+pruner’s comparison points. For offline policy phases with multiple evaluation
+sources, pruning uses the same pooled metric as model selection. Individual
+source metrics remain available in the full validation table.
+Unavailable evaluations, such as a return with no
+completed episodes, supply no intermediate value. The default objective requires
+a finite selected metric in the run manifest’s final phase summary. The phase’s <code class="docutils literal notranslate"><span class="pre">best</span></code> or <code class="docutils literal notranslate"><span class="pre">last</span></code>
+handoff determines which actor and score are selected.</p>
+<p>All trials using the default objective must use the same final algorithm,
+monitor, evaluation source and model selection settings. Search also compares
+the settings that define the score after applying each trial’s overrides.</p>
+<ul class="simple">
+<li><p>Supervised scoring fixes the monitored dataset’s loss criteria, target and
+class weights, learning objective, window stride, generation steps, prediction
+view and target offset. Earlier phases and training-only datasets may use
+different losses.</p></li>
+<li><p>Dataset-based scores keep the same target columns, prediction length,
+target encoding and declared normalization. Model width, depth and context
+length remain searchable.</p></li>
+<li><p>Policy scoring fixes the policy binding. Imitation learning also fixes the
+loss and evaluation lookback. DPO fixes <code class="docutils literal notranslate"><span class="pre">beta</span></code>, the reference configuration
+and the episode sources behind both branches of evaluation pairs. For a
+generated partition, this includes every manifest used to form the split.</p></li>
+</ul>
+<p>Online trials use the same evaluation seeds, step and time limits, and
+action selection. A GRPO score monitor also fixes the reward scale. Generated
+evaluation partitions require the same numeric run seed across trials because
+that seed determines the held-out episodes or preference pairs.</p>
+<p>Search drivers for the same study run serially and share its total trial budget.
+Resuming a study requires the same objective and scoring settings. Use a new
+study name to change them. Policy trials have ten minutes to checkpoint after
+a pruning request before the search terminates the worker.</p>
+<p>Collection output manifests and their part directories are scoped to each trial.
+Later phases can consume those outputs through the base plan’s <code class="docutils literal notranslate"><span class="pre">type:</span> <span class="pre">rollout</span></code>
+source and producer phase name.</p>
 </section>
 <section id="parameter-expressions">
 <h2>Parameter expressions<a class="headerlink" href="#parameter-expressions" title="Permalink to this heading">¶</a></h2>
@@ -364,56 +497,72 @@ have these forms:</p>
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p>Scalar</p></td>
+<tr class="row-even"><td><p>Primitive scalar</p></td>
 <td><p>Fixed replacement.</p></td>
 </tr>
-<tr class="row-odd"><td><p>List on a scalar field</p></td>
-<td><p>Categorical choices.</p></td>
+<tr class="row-odd"><td><p>Ordinary mapping</p></td>
+<td><p>Recursive patch.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{low,</span> <span class="pre">high,</span> <span class="pre">step?,</span> <span class="pre">log?,</span> <span class="pre">type?}</span></code></p></td>
-<td><p>Integer or float distribution. <code class="docutils literal notranslate"><span class="pre">type</span></code> may be <code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">float</span></code>; otherwise the base value and bounds determine it.</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{$range:</span> <span class="pre">{low,</span> <span class="pre">high,</span> <span class="pre">step?,</span> <span class="pre">log?,</span> <span class="pre">type?}}</span></code></p></td>
+<td><p>Numeric distribution; <code class="docutils literal notranslate"><span class="pre">type</span></code> is <code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">float</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">{choices:</span> <span class="pre">[...]}</span></code> or <code class="docutils literal notranslate"><span class="pre">{$choices:</span> <span class="pre">[...]}</span></code></p></td>
-<td><p>Categorical choices for an entire value, including mappings and lists.</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">{$choices:</span> <span class="pre">[...]}</span></code></p></td>
+<td><p>Categorical selection of any scalar, list, or mapping value.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{fixed:</span> <span class="pre">value}</span></code> or <code class="docutils literal notranslate"><span class="pre">{$fixed:</span> <span class="pre">value}</span></code></p></td>
-<td><p>Unambiguous fixed replacement for a mapping or list.</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{$fixed:</span> <span class="pre">value}</span></code></p></td>
+<td><p>Complete mapping or list replacement.</p></td>
 </tr>
-<tr class="row-odd"><td><p>Numeric keys under a base list</p></td>
+<tr class="row-odd"><td><p>Integer keys under a base list</p></td>
 <td><p>Recursive replacement of zero-based list entries.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{variants:</span> <span class="pre">[...]}</span></code> or <code class="docutils literal notranslate"><span class="pre">{$variants:</span> <span class="pre">[...]}</span></code></p></td>
-<td><p>Paired partial mapping variants, optionally followed by independently sampled sibling fields.</p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">{$variants:</span> <span class="pre">[...]}</span></code></p></td>
+<td><p>Partial mapping variants, optionally with independently sampled sibling fields.</p></td>
 </tr>
 </tbody>
 </table>
 </div>
+<p>Bare lists, unprefixed operators, and bare numeric distribution mappings are
+rejected. <code class="docutils literal notranslate"><span class="pre">$</span></code> is reserved for search operators; their meaning does not depend on
+the base value’s type.</p>
+<p>Each sampled field must have at least two possible values. Use a scalar or
+<code class="docutils literal notranslate"><span class="pre">$fixed</span></code> for constants. Search checks each choice and each range endpoint
+against the other fields’ baseline values. It rejects alternatives that produce
+identical trial configs, including variants masked by sibling overrides, and
+parameters in phases that the plan never selects.</p>
 <p>Integer ranges default to <code class="docutils literal notranslate"><span class="pre">step:</span> <span class="pre">1</span></code>. Grid search requires a <code class="docutils literal notranslate"><span class="pre">step</span></code> for float
 ranges because an unstepped float interval is infinite. Logarithmic integer
 ranges require <code class="docutils literal notranslate"><span class="pre">step:</span> <span class="pre">1</span></code>; logarithmic float ranges cannot use <code class="docutils literal notranslate"><span class="pre">step</span></code>.</p>
-<p>A direct list of lists samples a complete list-valued field. Prefer the explicit
-<code class="docutils literal notranslate"><span class="pre">choices</span></code> wrapper for mapping or list candidates:</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">$choices</span></code> to sample complete scalar, mapping, or list values:</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">parameters</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">backbone</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">architecture</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">choices</span><span class="p">:</span>
-<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">dim_model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
-<span class="w">            </span><span class="nt">max_context_length</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">512</span>
-<span class="w">            </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
-<span class="w">            </span><span class="nt">attention</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">mha</span><span class="p p-Indicator">,</span><span class="nt"> n_heads</span><span class="p">:</span><span class="w"> </span><span class="nv">8</span><span class="p p-Indicator">}</span>
-<span class="w">            </span><span class="nt">feed_forward</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">dim</span><span class="p">:</span><span class="w"> </span><span class="nv">512</span><span class="p p-Indicator">,</span><span class="nt"> activation</span><span class="p">:</span><span class="w"> </span><span class="nv">swiglu</span><span class="p p-Indicator">}</span>
-<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">dim_model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">256</span>
-<span class="w">            </span><span class="nt">max_context_length</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">512</span>
-<span class="w">            </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6</span>
-<span class="w">            </span><span class="nt">attention</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">gqa</span><span class="p p-Indicator">,</span><span class="nt"> n_heads</span><span class="p">:</span><span class="w"> </span><span class="nv">16</span><span class="p p-Indicator">,</span><span class="nt"> n_kv_heads</span><span class="p">:</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">}</span>
-<span class="w">            </span><span class="nt">feed_forward</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">dim</span><span class="p">:</span><span class="w"> </span><span class="nv">1024</span><span class="p p-Indicator">,</span><span class="nt"> activation</span><span class="p">:</span><span class="w"> </span><span class="nv">swiglu</span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="s">"$choices"</span><span class="p p-Indicator">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">model_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
+<span class="w">          </span><span class="nt">max_context_length</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">512</span>
+<span class="w">          </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">          </span><span class="nt">attention</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mha</span>
+<span class="w">            </span><span class="nt">num_heads</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
+<span class="w">          </span><span class="nt">feed_forward</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">activation</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">swiglu</span>
+<span class="w">            </span><span class="nt">hidden_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">512</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">model_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">256</span>
+<span class="w">          </span><span class="nt">max_context_length</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">512</span>
+<span class="w">          </span><span class="nt">num_layers</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6</span>
+<span class="w">          </span><span class="nt">attention</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gqa</span>
+<span class="w">            </span><span class="nt">num_heads</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
+<span class="w">            </span><span class="nt">num_kv_heads</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">          </span><span class="nt">feed_forward</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">activation</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">swiglu</span>
+<span class="w">            </span><span class="nt">hidden_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1024</span>
 </pre></div>
 </div>
 <p>Each choice replaces the complete overridden subtree, keeping coupled values
 valid. The same mechanism can select complete ingestion or decoder components,
 training phases, or other canonical subtrees.</p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">variants</span></code> when candidates should patch the base mapping and other sibling
+<p>Use <code class="docutils literal notranslate"><span class="pre">$variants</span></code> when candidates should patch the base mapping and other sibling
 fields should remain independent. A variant that changes a component’s <code class="docutils literal notranslate"><span class="pre">type</span></code>
 starts from that new component shape rather than retaining fields belonging to
 the old type.</p>
@@ -422,10 +571,15 @@ the old type.</p>
 <span class="w">    </span><span class="nt">interfaces</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">event_prediction</span><span class="p">:</span>
 <span class="w">        </span><span class="nt">ingestion</span><span class="p">:</span>
-<span class="w">          </span><span class="nt">variants</span><span class="p">:</span>
-<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">embedding</span><span class="p p-Indicator">,</span><span class="nt"> output_dim</span><span class="p">:</span><span class="w"> </span><span class="nv">128</span><span class="p p-Indicator">}</span>
-<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">passthrough</span><span class="p p-Indicator">,</span><span class="nt"> output_dim</span><span class="p">:</span><span class="w"> </span><span class="nv">128</span><span class="p p-Indicator">}</span>
-<span class="w">          </span><span class="nt">dropout</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">0.0</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">0.1</span><span class="p p-Indicator">]</span>
+<span class="w">          </span><span class="s">"$variants"</span><span class="p p-Indicator">:</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">embedding</span>
+<span class="w">            </span><span class="nt">output_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
+<span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">passthrough</span>
+<span class="w">            </span><span class="nt">output_dim</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">128</span>
+<span class="w">          </span><span class="nt">dropout</span><span class="p">:</span>
+<span class="w">            </span><span class="s">"$choices"</span><span class="p p-Indicator">:</span>
+<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span>
+<span class="w">            </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.1</span>
 </pre></div>
 </div>
 </section>
@@ -454,65 +608,65 @@ the old type.</p>
 <td><p>-</p></td>
 <td><p>Recursive fixed values and search spaces. May be empty.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">project_root</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.project_root</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>No</p></td>
 <td><p>Base value</p></td>
-<td><p>Root written to every generated training config.</p></td>
+<td><p>Root used by the search and written to every generated training config.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">additional_config_paths</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code>, <code class="docutils literal notranslate"><span class="pre">list[str]</span></code>, or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Complementary direct fragments of the search config. Relative paths resolve against the entry config’s <code class="docutils literal notranslate"><span class="pre">project_root</span></code>; recursive composition and duplicate fields are rejected.</p></td>
+<td><p>Complementary direct fragments of the search config. Relative paths resolve against the entry config’s <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code> (or <code class="docutils literal notranslate"><span class="pre">.</span></code> if omitted); recursive composition and duplicate fields are rejected.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">name</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">run.study_name</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p>-</p></td>
 <td><p>Study name and generated-run prefix.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">model_config_write_path</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
-<td><p>Yes</p></td>
-<td><p>-</p></td>
-<td><p>Directory, under <code class="docutils literal notranslate"><span class="pre">project_root</span></code>, for generated trial configs.</p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">method</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">bayesian</span></code>, <code class="docutils literal notranslate"><span class="pre">sample</span></code>, or <code class="docutils literal notranslate"><span class="pre">grid</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">method</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">bayesian</span></code>, <code class="docutils literal notranslate"><span class="pre">random</span></code>, or <code class="docutils literal notranslate"><span class="pre">grid</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">bayesian</span></code></p></td>
 <td><p>Optuna TPE, random, or exhaustive finite-grid sampling.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">trials</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">trials</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code></p></td>
 <td><p>Except grid</p></td>
 <td><p>-</p></td>
 <td><p>Target total number of completed or pruned runs in the persisted study.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">global_seed</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sampler_seed</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">random</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Sampler seed. Training seeds belong in canonical <code class="docutils literal notranslate"><span class="pre">parameters</span></code>.</p></td>
+<td><p>Sampler seed. Training uses the base run seed unless overridden in <code class="docutils literal notranslate"><span class="pre">parameters.run.reproducibility.seed</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">prune_trials</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">prune_trials</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">bool</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Enables cooperative pruning. Distributed pruning remains experimental.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">pruning_warmup_epochs</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pruning_warmup_epochs</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Complete epochs before pruning may begin. Mutually exclusive with batch warmup.</p></td>
+<td><p>Completed epochs before pruning a supervised or imitation learning objective phase.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pruning_warmup_batches</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">pruning_warmup_batches</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Training batches before pruning may begin. Mutually exclusive with epoch warmup.</p></td>
+<td><p>Global training steps before pruning a supervised objective phase.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">pruning_warmup_iterations</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">int</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p>No</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p>Updates completed in the policy objective phase before pruning. Choose one warmup unit per search.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_metrics</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">list[str]</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
@@ -521,18 +675,18 @@ the old type.</p>
 <td><p>Metric names expected from a custom evaluation script.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_metric_directions</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">list[minimize|maximize]</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">list[min|max]</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>With metrics</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>One optimization direction per metric.</p></td>
+<td><p>One direction per custom metric. Without a script, an explicit direction must match the final phase monitor.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_script</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_script_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>With metrics</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
-<td><p>Script invoked with the best exported model’s evaluation ID.</p></td>
+<td><p>Script invoked with the selected model’s evaluation ID.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_inference_config</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">evaluation_inference_config_path</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">str</span></code> or <code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
 <td><p>No</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">null</span></code></p></td>
@@ -541,30 +695,53 @@ the old type.</p>
 </tbody>
 </table>
 </div>
-<p>For grid search, omitting <code class="docutils literal notranslate"><span class="pre">trials</span></code> runs the complete finite grid. If it is
-provided, it must exactly equal the grid size. For Bayesian and random search,
-<code class="docutils literal notranslate"><span class="pre">trials</span></code> is a target total across invocations of the persisted study. If an
-identical completed or pruned parameter set is proposed again, it is recorded
-as a failed duplicate and does not consume a generated run number or count
-toward the target.</p>
+<p>For grid search, omitting <code class="docutils literal notranslate"><span class="pre">trials</span></code> runs the complete finite grid. If provided,
+it must exactly equal the grid size. Rerunning the same study skips combinations
+that already completed or were pruned. Failed or interrupted combinations remain
+eligible. Once every combination has a result, rerunning starts no new trials.</p>
+<p>For Bayesian and random search, <code class="docutils literal notranslate"><span class="pre">trials</span></code> is a target total across invocations
+of the persisted study. If the sampler proposes a completed or pruned parameter
+set again, Sequifier records a failed duplicate. It does not consume a generated
+run number or count toward the target.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">method:</span> <span class="pre">random</span></code> and a fixed <code class="docutils literal notranslate"><span class="pre">sampler_seed</span></code>, each proposal has a
+deterministic random stream. Resuming the study continues at the next
+proposal, including failed attempts and duplicates in the count.</p>
+<p>If evaluation fails after training, rerun the search with the same study name.
+The failed attempt keeps its run number, model, and generated config. The next
+attempt gets a new number, and the failed attempt does not count toward <code class="docutils literal notranslate"><span class="pre">trials</span></code>.</p>
 </section>
 <section id="custom-evaluation">
 <h2>Custom evaluation<a class="headerlink" href="#custom-evaluation" title="Permalink to this heading">¶</a></h2>
-<p>Without custom metrics, Sequifier minimizes the best validation loss. With one
-metric it performs single-objective optimization; with several it records the
-Pareto front.</p>
-<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">evaluation_metrics</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">accuracy</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">latency_ms</span><span class="p p-Indicator">]</span>
-<span class="nt">evaluation_metric_directions</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">maximize</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">minimize</span><span class="p p-Indicator">]</span>
-<span class="nt">evaluation_inference_config</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">configs/infer-validation.yaml</span>
-<span class="nt">evaluation_script</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scripts/evaluate.py</span>
+<p>A custom evaluation script scores the published model with the metrics and
+directions you specify. Multi-objective studies record a Pareto front.
+Intermediate pruning uses the training monitor for a single objective with
+a matching direction. When that monitor drives pruning, its scoring settings
+must also stay fixed, including the numeric run seed for generated evaluation
+partitions. To tune a training loss that would change the monitored
+score, use a consistent external metric and set <code class="docutils literal notranslate"><span class="pre">prune_trials:</span> <span class="pre">false</span></code>.</p>
+<div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">evaluation_metrics</span><span class="p">:</span>
+<span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">accuracy</span>
+<span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">latency_ms</span>
+<span class="nt">evaluation_metric_directions</span><span class="p">:</span>
+<span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">max</span>
+<span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">min</span>
+<span class="nt">evaluation_inference_config_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">configs/infer-validation.yaml</span>
+<span class="nt">evaluation_script_path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">scripts/evaluate.py</span>
 </pre></div>
 </div>
+<p>Relative paths for the inference config and evaluation script resolve under
+the search’s <code class="docutils literal notranslate"><span class="pre">run.project_root</span></code>. Each trial passes the published model’s absolute
+path to inference. Default table destinations already include the model name.
+For an explicit <code class="docutils literal notranslate"><span class="pre">output.path</span></code> or <code class="docutils literal notranslate"><span class="pre">rollout.output.manifest_path</span></code>, search appends
+the evaluation ID to the filename stem. With ID <code class="docutils literal notranslate"><span class="pre">study-run-0</span></code>, a table path of
+<code class="docutils literal notranslate"><span class="pre">reports/scores.csv</span></code> produces <code class="docutils literal notranslate"><span class="pre">reports/scores-study-run-0/scores-study-run-0-part-000.csv</span></code>.</p>
 <p>The evaluation script receives the exported model’s evaluation ID, formatted
-as <code class="docutils literal notranslate"><span class="pre">&lt;run-name&gt;-best-&lt;epoch&gt;</span></code>, as its only
+as the filename stem of the run manifest’s <code class="docutils literal notranslate"><span class="pre">model_path</span></code>, as its only
 argument. It must write
 <code class="docutils literal notranslate"><span class="pre">outputs/evaluations/[evaluation-id].json</span></code> under <code class="docutils literal notranslate"><span class="pre">project_root</span></code>, containing all
-configured metric names. Extra metrics are allowed but produce a warning and
-are ignored by the optimization.</p>
+configured metric names. Every requested score must be finite. A null, NaN,
+or infinite score fails the trial. The optimizer warns about extra metrics
+and ignores them.</p>
 </section>
 <section id="cli-and-outputs">
 <h2>CLI and outputs<a class="headerlink" href="#cli-and-outputs" title="Permalink to this heading">¶</a></h2>
@@ -572,10 +749,20 @@ are ignored by the optimization.</p>
 configuration-related command flag: it validates the canonical base without
 loading metadata-derived values, so all required authored fields must already
 be present.</p>
-<p>Generated canonical training configs are written below
-<code class="docutils literal notranslate"><span class="pre">model_config_write_path</span></code>. The Optuna SQLite study is persisted at
-<code class="docutils literal notranslate"><span class="pre">state/optuna/[name].db</span></code> under <code class="docutils literal notranslate"><span class="pre">project_root</span></code>, allowing later
-invocations to continue toward the configured total.</p>
+<p>The search writes each sampled config to <code class="docutils literal notranslate"><span class="pre">configs/&lt;study&gt;/&lt;trial&gt;.yaml</span></code>.
+Replaying it with <code class="docutils literal notranslate"><span class="pre">sequifier</span> <span class="pre">train</span></code> uses the same <code class="docutils literal notranslate"><span class="pre">logs/&lt;study&gt;/&lt;trial&gt;/</span></code>
+directory, published model under <code class="docutils literal notranslate"><span class="pre">models/&lt;study&gt;/</span></code>, and checkpoints under
+<code class="docutils literal notranslate"><span class="pre">checkpoints/&lt;study&gt;/&lt;trial&gt;/</span></code>. An explicit <code class="docutils literal notranslate"><span class="pre">run.recovery.resume.checkpoint_path</span></code>
+keeps its original location as a recovery input. The checkpoint must be
+compatible with the trial. See <a class="reference internal" href="artifacts.html"><span class="std std-doc">training artifacts</span></a>
+for individual filenames. The Optuna database and lock live at
+<code class="docutils literal notranslate"><span class="pre">state/optuna/&lt;study&gt;.db</span></code> and <code class="docutils literal notranslate"><span class="pre">state/optuna/&lt;study&gt;.db.lock</span></code>.</p>
+<p>Trials using the same <code class="docutils literal notranslate"><span class="pre">model.backbone.repository.backbone_id</span></code> share the
+project’s latest backbone revision. To start each trial from the same
+pretrained weights, use <code class="docutils literal notranslate"><span class="pre">load_policy:</span> <span class="pre">required</span></code> and <code class="docutils literal notranslate"><span class="pre">publish:</span> <span class="pre">false</span></code> and
+keep the repository unchanged during the search. Omit <code class="docutils literal notranslate"><span class="pre">repository</span></code> for
+independent initialization.</p>
+<p>Each scored Optuna trial records its training publication ID in the <code class="docutils literal notranslate"><span class="pre">sequifier_training_publication</span></code> user attribute.</p>
 </section>
 </section>
 
@@ -584,12 +771,12 @@ invocations to continue toward the configured total.</p>
       <footer>
         
         <div class="related-pages">
-          <a class="next-page" href="visualize-training.html">
+          <a class="next-page" href="naming.html">
               <div class="page-info">
                 <div class="context">
                   <span>Next</span>
                 </div>
-                <div class="title">Visualize Training Command Guide</div>
+                <div class="title">Configuration naming reference</div>
               </div>
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
             </a>
@@ -635,7 +822,9 @@ invocations to continue toward the configured total.</p>
           <div class="toc-tree">
             <ul>
 <li><a class="reference internal" href="#">Hyperparameter Search Command Guide</a><ul>
-<li><a class="reference internal" href="#minimal-search-configuration">Minimal search configuration</a></li>
+<li><a class="reference internal" href="#first-search-with-the-generated-project">First search with the generated project</a></li>
+<li><a class="reference internal" href="#larger-search-spaces">Larger search spaces</a></li>
+<li><a class="reference internal" href="#policy-and-mixed-plans">Policy and mixed plans</a></li>
 <li><a class="reference internal" href="#parameter-expressions">Parameter expressions</a></li>
 <li><a class="reference internal" href="#search-controls">Search controls</a></li>
 <li><a class="reference internal" href="#custom-evaluation">Custom evaluation</a></li>
@@ -651,7 +840,7 @@ invocations to continue toward the configured total.</p>
       
     </aside>
   </div>
-</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../_static/doctools.js?v=888ff710"></script>
     <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>

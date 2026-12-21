@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/model/parameter_catalog.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.model.parameter_catalog - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.model.parameter_catalog - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -297,20 +298,67 @@
           <h1>Source code for sequifier.model.parameter_catalog</h1><div class="highlight"><pre>
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Set</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fnmatch</span><span class="w"> </span><span class="kn">import</span> <span class="n">fnmatchcase</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">cached_property</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">itertools</span><span class="w"> </span><span class="kn">import</span> <span class="n">pairwise</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">nn</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.state_dict</span><span class="w"> </span><span class="kn">import</span> <span class="n">canonical_parameter_name</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_groups</span><span class="w"> </span><span class="kn">import</span> <span class="n">semantic_parameter_groups</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_groups</span><span class="w"> </span><span class="kn">import</span> <span class="n">semantic_batches</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
+
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.parameter_selection</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParameterSelector</span>
 
 <span class="n">ParameterComponent</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"ingestion"</span><span class="p">,</span> <span class="s2">"backbone"</span><span class="p">,</span> <span class="s2">"decoder"</span><span class="p">]</span>
 <span class="n">ParameterKind</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"weight"</span><span class="p">,</span> <span class="s2">"bias"</span><span class="p">,</span> <span class="s2">"other"</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_unwrapped</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+    <span class="n">parts</span> <span class="o">=</span> <span class="n">name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
+    <span class="k">while</span> <span class="nb">len</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">and</span> <span class="p">(</span><span class="n">parts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"network"</span> <span class="ow">or</span> <span class="n">parts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">isdigit</span><span class="p">()):</span>
+        <span class="n">parts</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="s2">"."</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_module_paths</span><span class="p">(</span><span class="n">alias</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Ancestor module paths of a single alias, with and without role wrappers."""</span>
+    <span class="n">paths</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="n">alias</span><span class="p">,</span> <span class="n">_unwrapped</span><span class="p">(</span><span class="n">alias</span><span class="p">)):</span>
+        <span class="k">while</span> <span class="s2">"."</span> <span class="ow">in</span> <span class="n">name</span><span class="p">:</span>
+            <span class="n">name</span> <span class="o">=</span> <span class="n">name</span><span class="o">.</span><span class="n">rsplit</span><span class="p">(</span><span class="s2">"."</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+            <span class="n">paths</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">paths</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_branch_path</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+    <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span>
+        <span class="n">part</span> <span class="k">for</span> <span class="n">parent</span><span class="p">,</span> <span class="n">part</span> <span class="ow">in</span> <span class="n">pairwise</span><span class="p">(</span><span class="n">name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">))</span> <span class="k">if</span> <span class="n">parent</span> <span class="o">==</span> <span class="s2">"branches"</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">parameter_component</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ParameterComponent</span><span class="p">:</span>
+    <span class="n">parts</span> <span class="o">=</span> <span class="n">_unwrapped</span><span class="p">(</span><span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
+    <span class="n">root</span> <span class="o">=</span> <span class="n">parts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">route_component</span> <span class="o">=</span> <span class="n">parts</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="k">if</span> <span class="n">root</span> <span class="o">==</span> <span class="s2">"interfaces"</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">root</span>
+    <span class="k">if</span> <span class="n">route_component</span> <span class="ow">in</span> <span class="p">{</span>
+        <span class="s2">"ingestion"</span><span class="p">,</span>
+        <span class="s2">"ingestion_adapter"</span><span class="p">,</span>
+        <span class="s2">"static_condition_encoder"</span><span class="p">,</span>
+        <span class="s2">"preconditioning_image_encoder"</span><span class="p">,</span>
+        <span class="s2">"prefix_projection"</span><span class="p">,</span>
+        <span class="s2">"action_embedding"</span><span class="p">,</span>
+    <span class="p">}:</span>
+        <span class="k">return</span> <span class="s2">"ingestion"</span>
+    <span class="k">if</span> <span class="n">route_component</span> <span class="ow">in</span> <span class="p">{</span><span class="s2">"decoder"</span><span class="p">,</span> <span class="s2">"prediction_scales"</span><span class="p">,</span> <span class="s2">"head"</span><span class="p">}:</span>
+        <span class="k">return</span> <span class="s2">"decoder"</span>
+    <span class="k">return</span> <span class="s2">"backbone"</span>
 
 
 <div class="viewcode-block" id="ParameterDescriptor"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterDescriptor">[docs]</a><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -325,57 +373,103 @@
     <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span>
     <span class="n">shared_parameter_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
     <span class="n">depth_parameter</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
-    <span class="n">branch_path</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span></div>
+    <span class="n">branch_path</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
+    <span class="n">semantic_aliases</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>
+
+    <span class="nd">@cached_property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">module_paths</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">frozenset</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">_module_paths</span><span class="p">(</span><span class="n">alias</span><span class="p">)</span> <span class="k">for</span> <span class="n">alias</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">aliases</span><span class="p">)</span>
+
+<div class="viewcode-block" id="ParameterDescriptor.in_scope"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterDescriptor.in_scope">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">in_scope</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">selector</span><span class="p">:</span> <span class="n">ParameterSelector</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Evaluate all structural conditions on the same path to the parameter."""</span>
+        <span class="k">if</span> <span class="n">selector</span><span class="o">.</span><span class="n">parameter_kind</span> <span class="ow">and</span> <span class="n">selector</span><span class="o">.</span><span class="n">parameter_kind</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">parameter_kind</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">if</span> <span class="n">selector</span><span class="o">.</span><span class="n">ndim</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">selector</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">shape</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">branch</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">branch_path</span> <span class="ow">or</span> <span class="p">())</span>
+        <span class="n">matches</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="p">(</span><span class="ow">not</span> <span class="n">selector</span><span class="o">.</span><span class="n">component</span> <span class="ow">or</span> <span class="n">selector</span><span class="o">.</span><span class="n">component</span> <span class="o">==</span> <span class="n">parameter_component</span><span class="p">(</span><span class="n">alias</span><span class="p">))</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="ow">not</span> <span class="n">branch</span> <span class="ow">or</span> <span class="n">branch</span> <span class="o">==</span> <span class="n">_branch_path</span><span class="p">(</span><span class="n">alias</span><span class="p">)[:</span> <span class="nb">len</span><span class="p">(</span><span class="n">branch</span><span class="p">)])</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="ow">not</span> <span class="n">selector</span><span class="o">.</span><span class="n">module</span> <span class="ow">or</span> <span class="n">selector</span><span class="o">.</span><span class="n">module</span> <span class="ow">in</span> <span class="n">paths</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="ow">not</span> <span class="n">selector</span><span class="o">.</span><span class="n">interface</span> <span class="ow">or</span> <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">selector</span><span class="o">.</span><span class="n">interface</span><span class="si">}</span><span class="s2">"</span> <span class="ow">in</span> <span class="n">paths</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">paths</span><span class="o">.</span><span class="n">isdisjoint</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">exclude_modules</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">alias</span><span class="p">,</span> <span class="n">paths</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">aliases</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">module_paths</span><span class="p">,</span> <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">matches</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">matches</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">True</span>
+        <span class="c1"># A semantic filter can select only the branch's private parameters.</span>
+        <span class="k">if</span> <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">matching_patterns</span><span class="p">(</span>
+            <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">matching_patterns</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">exclude_semantic_groups</span><span class="p">):</span>
+            <span class="k">return</span> <span class="kc">True</span>  <span class="c1"># Count the matching exclusion during pattern validation.</span>
+        <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Selector matches only some aliases of shared parameter "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">parameter_id</span><span class="si">!r}</span><span class="s2">: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">aliases</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span></div>
+
+<div class="viewcode-block" id="ParameterDescriptor.matching_patterns"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterDescriptor.matching_patterns">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">matching_patterns</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">patterns</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="p">{</span>
+            <span class="n">pattern</span>
+            <span class="k">for</span> <span class="n">pattern</span> <span class="ow">in</span> <span class="n">patterns</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">fnmatchcase</span><span class="p">(</span><span class="n">group</span><span class="p">,</span> <span class="n">pattern</span><span class="p">)</span> <span class="k">for</span> <span class="n">group</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">semantic_aliases</span><span class="p">)</span>
+        <span class="p">}</span></div></div>
 
 
 <div class="viewcode-block" id="ParameterCatalog"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterCatalog">[docs]</a><span class="k">class</span><span class="w"> </span><span class="nc">ParameterCatalog</span><span class="p">:</span>
     <span class="nd">@beartype</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">model</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">model</span> <span class="o">=</span> <span class="n">model</span>
-        <span class="n">grouped</span> <span class="o">=</span> <span class="n">semantic_parameter_groups</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
-        <span class="n">semantic_by_identity</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="nb">id</span><span class="p">(</span><span class="n">parameter</span><span class="p">):</span> <span class="n">group</span>
-            <span class="k">for</span> <span class="n">group</span><span class="p">,</span> <span class="n">parameters</span> <span class="ow">in</span> <span class="n">grouped</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-            <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">parameters</span>
-        <span class="p">}</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.depth_ingestion</span><span class="w"> </span><span class="kn">import</span> <span class="n">DepthTransformerIngestion</span>
 
-        <span class="n">aliases_by_identity</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="n">parameter_by_identity</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">roles</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">batch</span> <span class="ow">in</span> <span class="n">semantic_batches</span><span class="p">(</span><span class="n">model</span><span class="p">):</span>
+            <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">batch</span><span class="o">.</span><span class="n">parameters</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">parameter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">roles</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">parameter</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">batch</span><span class="o">.</span><span class="n">group</span><span class="p">,</span> <span class="n">batch</span><span class="o">.</span><span class="n">kind</span><span class="p">)</span>
+
+        <span class="n">depth_parameters</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">parameter</span>
+            <span class="k">for</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">modules</span><span class="p">()</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">DepthTransformerIngestion</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span>
+        <span class="p">}</span>
+        <span class="n">aliases_by_parameter</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">named_parameters</span><span class="p">(</span><span class="n">remove_duplicate</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
-            <span class="n">identity</span> <span class="o">=</span> <span class="nb">id</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
-            <span class="n">parameter_by_identity</span><span class="p">[</span><span class="n">identity</span><span class="p">]</span> <span class="o">=</span> <span class="n">parameter</span>
+            <span class="n">names</span> <span class="o">=</span> <span class="n">aliases_by_parameter</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">parameter</span><span class="p">,</span> <span class="p">[])</span>
             <span class="n">canonical</span> <span class="o">=</span> <span class="n">canonical_parameter_name</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">canonical</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">aliases_by_identity</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">identity</span><span class="p">,</span> <span class="p">[]):</span>
-                <span class="n">aliases_by_identity</span><span class="p">[</span><span class="n">identity</span><span class="p">]</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">canonical</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">canonical</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">names</span><span class="p">:</span>
+                <span class="n">names</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">canonical</span><span class="p">)</span>
 
         <span class="n">descriptors</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">ParameterDescriptor</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="n">parameters</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="n">aliases</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="k">for</span> <span class="n">identity</span><span class="p">,</span> <span class="n">names</span> <span class="ow">in</span> <span class="n">aliases_by_identity</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="n">parameter</span> <span class="o">=</span> <span class="n">parameter_by_identity</span><span class="p">[</span><span class="n">identity</span><span class="p">]</span>
+        <span class="k">for</span> <span class="n">parameter</span><span class="p">,</span> <span class="n">names</span> <span class="ow">in</span> <span class="n">aliases_by_parameter</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
             <span class="n">canonical_name</span> <span class="o">=</span> <span class="n">names</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-            <span class="n">component</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_component</span><span class="p">(</span><span class="n">canonical_name</span><span class="p">)</span>
             <span class="n">parameter_id</span> <span class="o">=</span> <span class="n">canonical_name</span>
+            <span class="n">groups</span> <span class="o">=</span> <span class="n">roles</span><span class="p">[</span><span class="n">parameter</span><span class="p">]</span>
+            <span class="n">primary</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">groups</span><span class="p">))</span>
             <span class="n">descriptor</span> <span class="o">=</span> <span class="n">ParameterDescriptor</span><span class="p">(</span>
                 <span class="n">parameter_id</span><span class="o">=</span><span class="n">parameter_id</span><span class="p">,</span>
                 <span class="n">canonical_name</span><span class="o">=</span><span class="n">canonical_name</span><span class="p">,</span>
                 <span class="n">aliases</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">names</span><span class="p">),</span>
-                <span class="n">component</span><span class="o">=</span><span class="n">component</span><span class="p">,</span>
-                <span class="n">semantic_group</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span>
-                    <span class="n">semantic_by_identity</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">identity</span><span class="p">,</span> <span class="s2">"free_parameter"</span><span class="p">)</span>
-                <span class="p">),</span>
-                <span class="n">parameter_kind</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_kind</span><span class="p">(</span><span class="n">canonical_name</span><span class="p">),</span>
-                <span class="n">shape</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">parameter</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
+                <span class="n">component</span><span class="o">=</span><span class="n">parameter_component</span><span class="p">(</span><span class="n">canonical_name</span><span class="p">),</span>
+                <span class="n">semantic_group</span><span class="o">=</span><span class="n">primary</span><span class="p">,</span>
+                <span class="n">semantic_aliases</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">groups</span><span class="p">)),</span>
+                <span class="n">parameter_kind</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_kind</span><span class="p">(</span><span class="n">canonical_name</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">primary</span> <span class="o">==</span> <span class="s2">"free_parameter"</span>
+                <span class="k">else</span> <span class="n">groups</span><span class="p">[</span><span class="n">primary</span><span class="p">],</span>
+                <span class="c1"># A learned scale has scalar semantics in saved selectors.</span>
+                <span class="n">shape</span><span class="o">=</span><span class="p">()</span>
+                <span class="k">if</span> <span class="s2">".prediction_scales.log_scales."</span> <span class="ow">in</span> <span class="n">canonical_name</span>
+                <span class="k">else</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">parameter</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
                 <span class="n">dtype</span><span class="o">=</span><span class="n">parameter</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
                 <span class="n">shared_parameter_id</span><span class="o">=</span><span class="n">parameter_id</span> <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">names</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
-                <span class="n">depth_parameter</span><span class="o">=</span><span class="nb">bool</span><span class="p">(</span>
-                    <span class="nb">getattr</span><span class="p">(</span><span class="n">parameter</span><span class="p">,</span> <span class="s2">"_sequifier_depth_parameter"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
-                <span class="p">),</span>
-                <span class="n">branch_path</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span>
-                    <span class="n">part</span>
-                    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">part</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">canonical_name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">))</span>
-                    <span class="k">if</span> <span class="n">i</span> <span class="ow">and</span> <span class="n">canonical_name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"branches"</span>
-                <span class="p">),</span>
+                <span class="n">depth_parameter</span><span class="o">=</span><span class="n">parameter</span> <span class="ow">in</span> <span class="n">depth_parameters</span><span class="p">,</span>
+                <span class="n">branch_path</span><span class="o">=</span><span class="n">_branch_path</span><span class="p">(</span><span class="n">canonical_name</span><span class="p">),</span>
             <span class="p">)</span>
             <span class="n">descriptors</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">descriptor</span><span class="p">)</span>
             <span class="n">parameters</span><span class="p">[</span><span class="n">parameter_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">parameter</span>
@@ -384,22 +478,14 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_descriptors</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">descriptors</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_parameters</span> <span class="o">=</span> <span class="n">parameters</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_aliases</span> <span class="o">=</span> <span class="n">aliases</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_component</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ParameterComponent</span><span class="p">:</span>
-        <span class="n">parts</span> <span class="o">=</span> <span class="n">name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
-        <span class="n">root</span> <span class="o">=</span> <span class="n">parts</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="n">route_component</span> <span class="o">=</span> <span class="n">parts</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="k">if</span> <span class="n">root</span> <span class="o">==</span> <span class="s2">"interfaces"</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">parts</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="k">else</span> <span class="n">root</span>
-        <span class="k">if</span> <span class="n">route_component</span> <span class="ow">in</span> <span class="p">{</span>
-            <span class="s2">"ingestion"</span><span class="p">,</span>
-            <span class="s2">"ingestion_adapter"</span><span class="p">,</span>
-            <span class="s2">"static_condition_encoder"</span><span class="p">,</span>
-        <span class="p">}:</span>
-            <span class="k">return</span> <span class="s2">"ingestion"</span>
-        <span class="k">if</span> <span class="n">route_component</span> <span class="o">==</span> <span class="s2">"decoder"</span><span class="p">:</span>
-            <span class="k">return</span> <span class="s2">"decoder"</span>
-        <span class="k">return</span> <span class="s2">"backbone"</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ids</span> <span class="o">=</span> <span class="p">{</span><span class="n">parameter</span><span class="p">:</span> <span class="n">key</span> <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">parameters</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+        <span class="n">module_names</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">canonical_parameter_name</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">named_modules</span><span class="p">(</span><span class="n">remove_duplicate</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_modules</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">spelling</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">module_names</span> <span class="k">for</span> <span class="n">spelling</span> <span class="ow">in</span> <span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">_unwrapped</span><span class="p">(</span><span class="n">name</span><span class="p">))</span>
+        <span class="p">}</span>
 
     <span class="nd">@staticmethod</span>
     <span class="nd">@beartype</span>
@@ -436,12 +522,63 @@
             <span class="n">descriptor</span>
             <span class="k">for</span> <span class="n">descriptor</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_descriptors</span>
             <span class="k">if</span> <span class="p">(</span><span class="n">component</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">component</span> <span class="o">==</span> <span class="n">component</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="p">(</span><span class="n">semantic_group</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">semantic_group</span> <span class="o">==</span> <span class="n">semantic_group</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">semantic_group</span> <span class="ow">is</span> <span class="kc">None</span>
+                <span class="ow">or</span> <span class="n">semantic_group</span>
+                <span class="ow">in</span> <span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">semantic_aliases</span> <span class="ow">or</span> <span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">semantic_group</span><span class="p">,))</span>
+            <span class="p">)</span>
         <span class="p">)</span></div>
 
-<div class="viewcode-block" id="ParameterCatalog.fingerprint"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterCatalog.fingerprint">[docs]</a>    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">fingerprint</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-        <span class="n">payload</span> <span class="o">=</span> <span class="p">[</span>
+<div class="viewcode-block" id="ParameterCatalog.parameter_ids"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterCatalog.parameter_ids">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">parameter_ids</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">parameters</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_ids</span><span class="p">[</span><span class="n">parameter</span><span class="p">]</span> <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">parameters</span><span class="p">}</span>
+        <span class="k">except</span> <span class="ne">KeyError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Parameter is outside the model parameter catalog"</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span></div>
+
+<div class="viewcode-block" id="ParameterCatalog.matching_ids"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterCatalog.matching_ids">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">matching_ids</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">selector</span><span class="p">:</span> <span class="n">ParameterSelector</span><span class="p">,</span> <span class="n">eligible</span><span class="p">:</span> <span class="n">Set</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Resolve a selector and validate its globs within the eligible parameters."""</span>
+        <span class="n">paths</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">exclude_modules</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">selector</span><span class="o">.</span><span class="n">module</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">paths</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">module</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">unknown</span> <span class="o">:=</span> <span class="n">paths</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">_modules</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"unknown selector modules: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+        <span class="n">included_patterns</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="n">excluded_patterns</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="n">selected</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">descriptor</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_descriptors</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">eligible</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">in_scope</span><span class="p">(</span>
+                <span class="n">selector</span>
+            <span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span><span class="p">:</span>
+                <span class="n">matched</span> <span class="o">=</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">matching_patterns</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span><span class="p">)</span>
+                <span class="n">included_patterns</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">matched</span><span class="p">)</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">matched</span><span class="p">:</span>
+                    <span class="k">continue</span>
+            <span class="n">excluded</span> <span class="o">=</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">matching_patterns</span><span class="p">(</span><span class="n">selector</span><span class="o">.</span><span class="n">exclude_semantic_groups</span><span class="p">)</span>
+            <span class="n">excluded_patterns</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">excluded</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">excluded</span><span class="p">:</span>
+                <span class="n">selected</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">field</span><span class="p">,</span> <span class="n">patterns</span><span class="p">,</span> <span class="n">matched</span> <span class="ow">in</span> <span class="p">(</span>
+            <span class="p">(</span><span class="s2">"semantic_groups"</span><span class="p">,</span> <span class="n">selector</span><span class="o">.</span><span class="n">semantic_groups</span><span class="p">,</span> <span class="n">included_patterns</span><span class="p">),</span>
+            <span class="p">(</span>
+                <span class="s2">"exclude_semantic_groups"</span><span class="p">,</span>
+                <span class="n">selector</span><span class="o">.</span><span class="n">exclude_semantic_groups</span><span class="p">,</span>
+                <span class="n">excluded_patterns</span><span class="p">,</span>
+            <span class="p">),</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">missing</span> <span class="o">:=</span> <span class="nb">set</span><span class="p">(</span><span class="n">patterns</span> <span class="ow">or</span> <span class="p">())</span> <span class="o">-</span> <span class="n">matched</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">field</span><span class="si">}</span><span class="s2"> patterns </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing</span><span class="p">))</span><span class="si">}</span><span class="s2"> matched no parameters in the selector's eligible scope"</span>
+                <span class="p">)</span>
+        <span class="k">return</span> <span class="n">selected</span></div>
+
+<div class="viewcode-block" id="ParameterCatalog.parameter_descriptors"><a class="viewcode-back" href="../../../api.html#sequifier.api.ParameterCatalog.parameter_descriptors">[docs]</a>    <span class="nd">@beartype</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">parameter_descriptors</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="p">[</span>
             <span class="p">{</span>
                 <span class="s2">"id"</span><span class="p">:</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span><span class="p">,</span>
                 <span class="s2">"aliases"</span><span class="p">:</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">aliases</span><span class="p">,</span>
@@ -450,9 +587,7 @@
                 <span class="s2">"group"</span><span class="p">:</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">semantic_group</span><span class="p">,</span>
             <span class="p">}</span>
             <span class="k">for</span> <span class="n">descriptor</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_descriptors</span>
-        <span class="p">]</span>
-        <span class="n">encoded</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">payload</span><span class="p">,</span> <span class="n">sort_keys</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s2">"utf-8"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">encoded</span><span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span></div></div>
+        <span class="p">]</span></div></div>
 
 
 <span class="nd">@beartype</span>
@@ -465,7 +600,9 @@
             <span class="k">return</span> <span class="s2">"decoder.embedding"</span>
         <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"attention."</span><span class="p">,</span> <span class="s2">"feed_forward."</span><span class="p">,</span> <span class="s2">"normalization"</span><span class="p">)):</span>
             <span class="k">return</span> <span class="sa">f</span><span class="s2">"decoder.</span><span class="si">{</span><span class="n">group</span><span class="si">}</span><span class="s2">"</span>
-    <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"attention."</span><span class="p">,</span> <span class="s2">"feed_forward."</span><span class="p">,</span> <span class="s2">"normalization"</span><span class="p">)):</span>
+    <span class="k">if</span> <span class="n">group</span> <span class="o">==</span> <span class="s2">"normalization"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">descriptor</span><span class="o">.</span><span class="n">component</span><span class="si">}</span><span class="s2">.normalization"</span>
+    <span class="k">if</span> <span class="n">group</span><span class="o">.</span><span class="n">startswith</span><span class="p">((</span><span class="s2">"attention."</span><span class="p">,</span> <span class="s2">"feed_forward."</span><span class="p">)):</span>
         <span class="k">return</span> <span class="p">(</span>
             <span class="sa">f</span><span class="s2">"ingestion.</span><span class="si">{</span><span class="n">group</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">depth_parameter</span> <span class="k">else</span> <span class="sa">f</span><span class="s2">"backbone.</span><span class="si">{</span><span class="n">group</span><span class="si">}</span><span class="s2">"</span>
         <span class="p">)</span>
@@ -480,19 +617,16 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">semantic_optimizer_groups</span><span class="p">(</span>
     <span class="n">catalog</span><span class="p">:</span> <span class="n">ParameterCatalog</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">parameters</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">parameters</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">options</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]:</span>
     <span class="n">grouped</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Parameter</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="n">seen</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
     <span class="k">for</span> <span class="n">descriptor</span> <span class="ow">in</span> <span class="n">catalog</span><span class="o">.</span><span class="n">descriptors</span><span class="p">():</span>
-        <span class="n">parameter</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">parameter</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span><span class="p">)</span>
-        <span class="n">identity</span> <span class="o">=</span> <span class="nb">id</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">identity</span> <span class="ow">in</span> <span class="n">seen</span> <span class="ow">or</span> <span class="p">(</span><span class="n">parameters</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">identity</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">parameters</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">parameters</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">parameters</span><span class="p">:</span>
             <span class="k">continue</span>
+        <span class="n">parameter</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">parameter</span><span class="p">(</span><span class="n">descriptor</span><span class="o">.</span><span class="n">parameter_id</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">parameter</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
             <span class="k">continue</span>
-        <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">identity</span><span class="p">)</span>
         <span class="n">grouped</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">optimizer_group_id</span><span class="p">(</span><span class="n">descriptor</span><span class="p">),</span> <span class="p">[])</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">parameter</span><span class="p">)</span>
 
     <span class="n">base_options</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">options</span> <span class="ow">or</span> <span class="p">{})</span>
@@ -532,7 +666,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

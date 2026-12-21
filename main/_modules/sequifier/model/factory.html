@@ -6,7 +6,7 @@
         <link rel="canonical" href="https://www.sequifier.com/_modules/sequifier/model/factory.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>sequifier.model.factory - sequifier v3.1.2.0 documentation</title>
+        <title>sequifier.model.factory - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -161,7 +161,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../../../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../../../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -182,7 +182,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -192,13 +192,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1"><a class="reference internal" href="../../../guides/runtime-architecture.html">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../guides/artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -206,15 +215,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../../../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -299,78 +300,45 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">cast</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">nn</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.artifacts.state_dict</span><span class="w"> </span><span class="kn">import</span> <span class="n">canonical_parameter_name</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.initialization_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModelInitializationConfig</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.diagnostics</span><span class="w"> </span><span class="kn">import</span> <span class="n">InputError</span><span class="p">,</span> <span class="n">brief</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.helpers</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_torch_dtype</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.backbone</span><span class="w"> </span><span class="kn">import</span> <span class="n">TransformerBackbone</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.decoders</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_target_decoding</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">ModelExecution</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.horizontal</span><span class="w"> </span><span class="kn">import</span> <span class="n">horizontal_layout</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.images</span><span class="w"> </span><span class="kn">import</span> <span class="n">LoRAConv2d</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.ingestion_compiler</span><span class="w"> </span><span class="kn">import</span> <span class="n">compile_feature_ingestion</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.ingestions</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseFeatureIngestion</span><span class="p">,</span> <span class="n">IngestionOutputProjection</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.initialization</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">initialize_model_weights</span><span class="p">,</span>
     <span class="n">initialize_owned_ingestion</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.initialization_seed</span><span class="w"> </span><span class="kn">import</span> <span class="n">derived_seed</span><span class="p">,</span> <span class="n">isolated_initialization</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.layers</span><span class="w"> </span><span class="kn">import</span> <span class="n">RMSNorm</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.layers</span><span class="w"> </span><span class="kn">import</span> <span class="n">SequifierEncoderLayer</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.network</span><span class="w"> </span><span class="kn">import</span> <span class="n">ComposableTransformerNetwork</span><span class="p">,</span> <span class="n">ModelInterfaceModule</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">parameter_component</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.parameter_groups</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">CONVOLUTIONS</span><span class="p">,</span>
+    <span class="n">NORMALIZATIONS</span><span class="p">,</span>
+    <span class="n">ParameterAssignments</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.static_conditioning</span><span class="w"> </span><span class="kn">import</span> <span class="n">StaticConditionEncoder</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.objectives</span><span class="w"> </span><span class="kn">import</span> <span class="n">CausalObjective</span><span class="p">,</span> <span class="n">create_objective</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.special_tokens</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_categorical_decoder_ids</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.objectives</span><span class="w"> </span><span class="kn">import</span> <span class="n">BERTObjective</span><span class="p">,</span> <span class="n">CausalObjective</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.typechecking</span><span class="w"> </span><span class="kn">import</span> <span class="n">beartype</span>
-
-
-<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">InterfaceRuntimeMetadata</span><span class="p">:</span>
-    <span class="n">target_decoder_ids</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span>
-    <span class="n">target_n_classes</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span>
-    <span class="n">target_global_to_decoder</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span>
-
-
-<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">ModelRuntimeMetadata</span><span class="p">:</span>
-    <span class="n">interfaces</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">InterfaceRuntimeMetadata</span><span class="p">]</span>
-    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span>
-
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">_only</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">InterfaceRuntimeMetadata</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">interfaces</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"A model interface selection is required"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">interfaces</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
-
-    <span class="nd">@property</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">target_decoder_ids</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_only</span><span class="p">()</span><span class="o">.</span><span class="n">target_decoder_ids</span>
-
-    <span class="nd">@property</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">target_n_classes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_only</span><span class="p">()</span><span class="o">.</span><span class="n">target_n_classes</span>
-
-    <span class="nd">@property</span>
-    <span class="nd">@beartype</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">target_global_to_decoder</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]]:</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_only</span><span class="p">()</span><span class="o">.</span><span class="n">target_global_to_decoder</span>
-
-
-<span class="nd">@dataclass</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">BuiltModel</span><span class="p">:</span>
-    <span class="n">network</span><span class="p">:</span> <span class="n">ComposableTransformerNetwork</span>
-    <span class="n">objectives</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span>
-    <span class="n">runtime_metadata</span><span class="p">:</span> <span class="n">ModelRuntimeMetadata</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">validate_hash_contracts</span><span class="p">(</span><span class="n">network</span><span class="p">:</span> <span class="n">ComposableTransformerNetwork</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Check persisted codec buffers after weights are restored."""</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.ingestions</span><span class="w"> </span><span class="kn">import</span> <span class="n">EmbeddingFeatureIngestion</span><span class="p">,</span> <span class="n">MultiHashEmbedding</span>
 
-    <span class="n">interfaces</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="n">dataset</span><span class="o">.</span><span class="n">model_interface</span><span class="p">:</span> <span class="n">dataset</span><span class="o">.</span><span class="n">interface</span>
-        <span class="k">for</span> <span class="n">dataset</span> <span class="ow">in</span> <span class="n">config</span><span class="o">.</span><span class="n">dataset_training</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
-    <span class="p">}</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">interfaces</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">ModelExecution</span><span class="o">.</span><span class="n">from_config</span><span class="p">(</span><span class="n">config</span><span class="p">)</span><span class="o">.</span><span class="n">interfaces</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
         <span class="n">route</span> <span class="o">=</span> <span class="n">network</span><span class="o">.</span><span class="n">resolve_interface</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">expected</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">categorical_hash_contracts</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
             <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.hash_codec</span><span class="w"> </span><span class="kn">import</span> <span class="n">CategoricalHashCodec</span>
@@ -385,7 +353,7 @@
                     <span class="sa">f</span><span class="s2">"Resolved hash contract for </span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2"> differs from its configuration"</span>
                 <span class="p">)</span>
             <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">target_decoder_ids</span><span class="p">:</span>
-                <span class="n">codec</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">hash_codecs</span><span class="p">[</span><span class="n">column</span><span class="p">]</span>
+                <span class="n">codec</span> <span class="o">=</span> <span class="n">route</span><span class="o">.</span><span class="n">require_decoder</span><span class="p">()</span><span class="o">.</span><span class="n">hash_codec</span><span class="p">(</span><span class="n">column</span><span class="p">)</span>
                 <span class="k">if</span> <span class="n">codec</span><span class="o">.</span><span class="n">contract</span><span class="p">()</span> <span class="o">!=</span> <span class="n">expected</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                         <span class="sa">f</span><span class="s2">"Persisted hash codec for </span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2"> differs from its resolved contract"</span>
@@ -408,69 +376,87 @@
 
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compile_unique_layers</span><span class="p">(</span><span class="n">layers</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Compile each distinct layer once while preserving shared-layer aliases."""</span>
-
-    <span class="n">compiled_layers</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">layers</span><span class="p">):</span>
-        <span class="n">layer_id</span> <span class="o">=</span> <span class="nb">id</span><span class="p">(</span><span class="n">layer</span><span class="p">)</span>
-        <span class="n">compiled_layer</span> <span class="o">=</span> <span class="n">compiled_layers</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">layer_id</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">compiled_layer</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">compiled_layer</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="n">layer</span><span class="p">)</span>
-            <span class="n">compiled_layers</span><span class="p">[</span><span class="n">layer_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">compiled_layer</span>
-        <span class="n">layers</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">compiled_layer</span>
+<span class="w">    </span><span class="sd">"""Compile distinct layers in place to preserve aliases and checkpoint keys."""</span>
+    <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">layers</span><span class="o">.</span><span class="n">children</span><span class="p">():</span>
+        <span class="n">layer</span><span class="o">.</span><span class="n">compile</span><span class="p">()</span>
 
 
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_apply_layer_dtypes</span><span class="p">(</span><span class="n">network</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="n">layer_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">layer_type_dtypes</span>
+    <span class="n">layer_config</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">layer_type_dtypes</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">layer_config</span><span class="p">:</span>
         <span class="k">return</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">network</span><span class="o">.</span><span class="n">named_modules</span><span class="p">():</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">):</span>
-            <span class="n">is_decoder</span> <span class="o">=</span> <span class="n">name</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"decoder."</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">".decoder."</span> <span class="ow">in</span> <span class="n">name</span>
-            <span class="k">if</span> <span class="n">is_decoder</span> <span class="ow">and</span> <span class="s2">"decoder"</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">:</span>
-                <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">layer_config</span><span class="p">[</span><span class="s2">"decoder"</span><span class="p">]))</span>
-            <span class="k">elif</span> <span class="s2">"linear"</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">:</span>
-                <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">layer_config</span><span class="p">[</span><span class="s2">"linear"</span><span class="p">]))</span>
-        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Embedding</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"embedding"</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">:</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">layer_config</span><span class="p">[</span><span class="s2">"embedding"</span><span class="p">]))</span>
-        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">Conv1d</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Conv2d</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Conv3d</span><span class="p">)):</span>
-            <span class="n">dtype_name</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">layer_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"conv"</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="n">layer_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"linear"</span><span class="p">)</span>
-                <span class="ow">or</span> <span class="n">layer_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"embedding"</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">dtype_name</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">dtype_name</span><span class="p">))</span>
-        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">MultiheadAttention</span><span class="p">)</span> <span class="ow">and</span> <span class="s2">"linear"</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">:</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">layer_config</span><span class="p">[</span><span class="s2">"linear"</span><span class="p">]))</span>
-        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">LayerNorm</span><span class="p">,</span> <span class="n">RMSNorm</span><span class="p">))</span> <span class="ow">and</span> <span class="s2">"norm"</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">:</span>
-            <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">layer_config</span><span class="p">[</span><span class="s2">"norm"</span><span class="p">]))</span>
+    <span class="n">owners</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="nb">set</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">requests</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">network</span><span class="o">.</span><span class="n">named_modules</span><span class="p">(</span><span class="n">remove_duplicate</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="n">parameter_component</span><span class="p">(</span><span class="n">canonical_parameter_name</span><span class="p">(</span><span class="n">name</span><span class="p">))</span> <span class="o">==</span> <span class="s2">"decoder"</span>
+        <span class="p">):</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"decoder"</span><span class="p">,</span> <span class="s2">"linear"</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="p">(</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">MultiheadAttention</span><span class="p">)):</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"linear"</span><span class="p">,)</span>
+        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Embedding</span><span class="p">):</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"embedding"</span><span class="p">,)</span>
+        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="p">(</span><span class="o">*</span><span class="n">CONVOLUTIONS</span><span class="p">,</span> <span class="n">LoRAConv2d</span><span class="p">)):</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"conv"</span><span class="p">,</span> <span class="s2">"linear"</span><span class="p">,</span> <span class="s2">"embedding"</span><span class="p">)</span>
+        <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">NORMALIZATIONS</span><span class="p">):</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"norm"</span><span class="p">,)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="c1"># Match the recursive scope of Module.to(), including attention.out_proj.</span>
+        <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">parameters</span><span class="p">():</span>
+            <span class="n">owners</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">parameter</span><span class="p">,</span> <span class="nb">set</span><span class="p">())</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">module</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">key</span> <span class="o">:=</span> <span class="nb">next</span><span class="p">((</span><span class="n">k</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">keys</span> <span class="k">if</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">layer_config</span><span class="p">),</span> <span class="kc">None</span><span class="p">):</span>
+            <span class="n">requests</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">module</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span>
+
+    <span class="c1"># A tied projection needs one dtype for its weight and bias. Follow ties</span>
+    <span class="c1"># through their owners before casting, even when only one alias has a rule.</span>
+    <span class="n">assignments</span> <span class="o">=</span> <span class="n">ParameterAssignments</span><span class="p">[</span><span class="nb">str</span><span class="p">](</span><span class="n">network</span><span class="p">,</span> <span class="s2">"layer_type_dtypes"</span><span class="p">)</span>
+    <span class="n">resolved</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">while</span> <span class="n">requests</span><span class="p">:</span>
+        <span class="n">module</span><span class="p">,</span> <span class="n">key</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">pop</span><span class="p">()</span>
+        <span class="n">dtype</span> <span class="o">=</span> <span class="n">layer_config</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+        <span class="n">assignments</span><span class="o">.</span><span class="n">assign</span><span class="p">(</span><span class="n">module</span><span class="o">.</span><span class="n">parameters</span><span class="p">(),</span> <span class="n">key</span><span class="p">,</span> <span class="n">dtype</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">module</span> <span class="ow">in</span> <span class="n">resolved</span><span class="p">:</span>
+            <span class="k">continue</span>
+        <span class="n">resolved</span><span class="p">[</span><span class="n">module</span><span class="p">]</span> <span class="o">=</span> <span class="n">dtype</span>
+        <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">parameters</span><span class="p">():</span>
+            <span class="k">for</span> <span class="n">owner</span> <span class="ow">in</span> <span class="n">owners</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">parameter</span><span class="p">,</span> <span class="p">()):</span>
+                <span class="k">if</span> <span class="n">owner</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">resolved</span><span class="p">:</span>
+                    <span class="n">requests</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">owner</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">module</span><span class="p">,</span> <span class="n">dtype</span> <span class="ow">in</span> <span class="n">resolved</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="n">module</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">get_torch_dtype</span><span class="p">(</span><span class="n">dtype</span><span class="p">))</span>
+
+
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_ComponentInitialization</span><span class="p">:</span>
+    <span class="n">module</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span>
+    <span class="n">policy</span><span class="p">:</span> <span class="n">ModelInitializationConfig</span>
+    <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
 
 <span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_initialize_components</span><span class="p">(</span>
-    <span class="n">components</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">Any</span><span class="p">]],</span> <span class="n">logger</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="n">components</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_ComponentInitialization</span><span class="p">],</span> <span class="n">logger</span><span class="p">:</span> <span class="n">Any</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
     <span class="n">configured_targets</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
     <span class="n">matched_targets</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]]</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-    <span class="k">for</span> <span class="n">module</span><span class="p">,</span> <span class="n">initialization</span> <span class="ow">in</span> <span class="n">components</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+    <span class="k">for</span> <span class="n">component</span> <span class="ow">in</span> <span class="n">components</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+        <span class="n">module</span><span class="p">,</span> <span class="n">initialization</span> <span class="o">=</span> <span class="n">component</span><span class="o">.</span><span class="n">module</span><span class="p">,</span> <span class="n">component</span><span class="o">.</span><span class="n">policy</span>
         <span class="n">configured_targets</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">initialization</span><span class="o">.</span><span class="n">configured_targets</span><span class="p">())</span>
-        <span class="n">initializer</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">initialize_owned_ingestion</span>
-            <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"_sequifier_initialization_config"</span><span class="p">)</span>
-            <span class="k">else</span> <span class="n">initialize_model_weights</span>
-        <span class="p">)</span>
-        <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span>
-            <span class="nb">getattr</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="s2">"_sequifier_initialization_seed"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-        <span class="p">):</span>
-            <span class="n">matched_targets</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
-                <span class="n">initializer</span><span class="p">(</span>
-                    <span class="n">module</span><span class="p">,</span>
-                    <span class="n">initialization</span><span class="p">,</span>
-                    <span class="n">warn_unmatched</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span><span class="n">component</span><span class="o">.</span><span class="n">seed</span><span class="p">):</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="nb">isinstance</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">BaseFeatureIngestion</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="n">module</span><span class="o">.</span><span class="n">initialization_config</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="p">):</span>
+                <span class="n">matched</span> <span class="o">=</span> <span class="n">initialize_owned_ingestion</span><span class="p">(</span>
+                    <span class="n">module</span><span class="p">,</span> <span class="n">initialization</span><span class="p">,</span> <span class="n">warn_unmatched</span><span class="o">=</span><span class="kc">False</span>
                 <span class="p">)</span>
-            <span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">matched</span> <span class="o">=</span> <span class="n">initialize_model_weights</span><span class="p">(</span>
+                    <span class="n">module</span><span class="p">,</span> <span class="n">initialization</span><span class="p">,</span> <span class="n">warn_unmatched</span><span class="o">=</span><span class="kc">False</span>
+                <span class="p">)</span>
+        <span class="n">matched_targets</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">matched</span><span class="p">)</span>
     <span class="n">unmatched</span> <span class="o">=</span> <span class="n">configured_targets</span><span class="o">.</span><span class="n">difference</span><span class="p">(</span><span class="n">matched_targets</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">unmatched</span><span class="p">:</span>
         <span class="n">targets</span> <span class="o">=</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">group</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">kind</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">group</span><span class="p">,</span> <span class="n">kind</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">unmatched</span><span class="p">))</span>
@@ -478,109 +464,46 @@
 
 
 <span class="nd">@beartype</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">_decoder_metadata</span><span class="p">(</span><span class="n">view</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">InterfaceRuntimeMetadata</span><span class="p">:</span>
-    <span class="n">categorical_targets</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="n">column</span>
-        <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">view</span><span class="o">.</span><span class="n">target_columns</span>
-        <span class="k">if</span> <span class="n">view</span><span class="o">.</span><span class="n">target_column_types</span><span class="p">[</span><span class="n">column</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"categorical"</span>
-    <span class="p">}</span>
-    <span class="n">persisted_decoder_ids</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">view</span><span class="p">,</span> <span class="s2">"target_decoder_ids"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">persisted_decoder_ids</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">persisted_decoder_ids</span><span class="p">)</span> <span class="o">!=</span> <span class="n">categorical_targets</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"Persisted target_decoder_ids must contain exactly the categorical "</span>
-                <span class="sa">f</span><span class="s2">"targets; expected </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">categorical_targets</span><span class="p">)</span><span class="si">}</span><span class="s2">, found "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">persisted_decoder_ids</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
-            <span class="p">)</span>
-        <span class="n">target_decoder_ids</span> <span class="o">=</span> <span class="p">{</span>
-            <span class="n">column</span><span class="p">:</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">global_id</span><span class="p">)</span> <span class="k">for</span> <span class="n">global_id</span> <span class="ow">in</span> <span class="n">persisted_decoder_ids</span><span class="p">[</span><span class="n">column</span><span class="p">]]</span>
-            <span class="k">for</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">view</span><span class="o">.</span><span class="n">target_columns</span>
-            <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">categorical_targets</span>
-        <span class="p">}</span>
-        <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">global_ids</span> <span class="ow">in</span> <span class="n">target_decoder_ids</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">global_ids</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Persisted target_decoder_ids[</span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2">] cannot be empty."</span>
-                <span class="p">)</span>
-            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">global_ids</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">global_ids</span><span class="p">)):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Persisted target_decoder_ids[</span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2">] contains duplicates."</span>
-                <span class="p">)</span>
-            <span class="n">invalid_ids</span> <span class="o">=</span> <span class="p">[</span>
-                <span class="n">global_id</span>
-                <span class="k">for</span> <span class="n">global_id</span> <span class="ow">in</span> <span class="n">global_ids</span>
-                <span class="k">if</span> <span class="n">global_id</span> <span class="o">&lt;</span> <span class="mi">0</span> <span class="ow">or</span> <span class="n">global_id</span> <span class="o">&gt;=</span> <span class="n">view</span><span class="o">.</span><span class="n">n_classes</span><span class="p">[</span><span class="n">column</span><span class="p">]</span>
-            <span class="p">]</span>
-            <span class="k">if</span> <span class="n">invalid_ids</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Persisted target_decoder_ids[</span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2">] contains IDs outside "</span>
-                    <span class="sa">f</span><span class="s2">"[0, </span><span class="si">{</span><span class="n">view</span><span class="o">.</span><span class="n">n_classes</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="si">}</span><span class="s2">): </span><span class="si">{</span><span class="n">invalid_ids</span><span class="si">}</span><span class="s2">."</span>
-                <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">target_decoder_ids</span> <span class="o">=</span> <span class="n">resolve_categorical_decoder_ids</span><span class="p">(</span>
-            <span class="n">view</span><span class="o">.</span><span class="n">target_columns</span><span class="p">,</span>
-            <span class="n">view</span><span class="o">.</span><span class="n">target_column_types</span><span class="p">,</span>
-            <span class="n">view</span><span class="o">.</span><span class="n">n_classes</span><span class="p">,</span>
-            <span class="n">view</span><span class="o">.</span><span class="n">categorical_decoder_special_tokens</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="n">target_n_classes</span> <span class="o">=</span> <span class="p">{</span><span class="n">column</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="n">ids</span><span class="p">)</span> <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">ids</span> <span class="ow">in</span> <span class="n">target_decoder_ids</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
-    <span class="n">target_global_to_decoder</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">ids</span> <span class="ow">in</span> <span class="n">target_decoder_ids</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="n">inverse</span> <span class="o">=</span> <span class="p">{</span><span class="n">global_id</span><span class="p">:</span> <span class="n">decoder_id</span> <span class="k">for</span> <span class="n">decoder_id</span><span class="p">,</span> <span class="n">global_id</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">ids</span><span class="p">)}</span>
-        <span class="n">target_global_to_decoder</span><span class="p">[</span><span class="n">column</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">inverse</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">global_id</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span> <span class="k">for</span> <span class="n">global_id</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">view</span><span class="o">.</span><span class="n">n_classes</span><span class="p">[</span><span class="n">column</span><span class="p">])</span>
-        <span class="p">]</span>
-    <span class="k">return</span> <span class="n">InterfaceRuntimeMetadata</span><span class="p">(</span>
-        <span class="n">target_decoder_ids</span><span class="o">=</span><span class="n">target_decoder_ids</span><span class="p">,</span>
-        <span class="n">target_n_classes</span><span class="o">=</span><span class="n">target_n_classes</span><span class="p">,</span>
-        <span class="n">target_global_to_decoder</span><span class="o">=</span><span class="n">target_global_to_decoder</span><span class="p">,</span>
-    <span class="p">)</span>
-
-
-<span class="nd">@beartype</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_composable_network</span><span class="p">(</span>
-    <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
+    <span class="n">config</span><span class="p">:</span> <span class="n">ModelExecution</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
     <span class="n">initialize</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="n">restored_history_interface</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">logger</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BuiltModel</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.config.train_config</span><span class="w"> </span><span class="kn">import</span> <span class="n">interface_build_view</span>
-
-    <span class="n">resolved_interfaces</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">dataset</span> <span class="ow">in</span> <span class="n">config</span><span class="o">.</span><span class="n">dataset_training</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
-        <span class="n">resolved_interfaces</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="n">dataset</span><span class="o">.</span><span class="n">model_interface</span><span class="p">,</span> <span class="n">dataset</span><span class="o">.</span><span class="n">interface</span><span class="p">)</span>
-    <span class="n">objectives</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">resolved_interfaces</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="n">objective_view</span> <span class="o">=</span> <span class="n">interface_build_view</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">interface</span><span class="p">)</span>
-        <span class="c1"># A lean inference bundle may omit next-occurrence loss metadata. Its</span>
-        <span class="c1"># forward attention policy remains the ordinary causal policy.</span>
-        <span class="k">if</span> <span class="p">(</span>
-            <span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">training_objective</span> <span class="o">==</span> <span class="s2">"next_occurrence"</span>
-            <span class="ow">and</span> <span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">next_occurrence_config</span> <span class="ow">is</span> <span class="kc">None</span>
-        <span class="p">):</span>
-            <span class="n">objectives</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">CausalObjective</span><span class="p">(</span><span class="n">objective_view</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">objectives</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">create_objective</span><span class="p">(</span><span class="n">objective_view</span><span class="p">)</span>
-    <span class="n">objective</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">objectives</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
-    <span class="n">backbone_seed</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">initialization_seed</span>
+    <span class="n">encoder_interface</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ComposableTransformerNetwork</span><span class="p">:</span>
+    <span class="n">interfaces</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">config</span><span class="o">.</span><span class="n">interfaces</span>
+        <span class="k">if</span> <span class="n">encoder_interface</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="k">else</span> <span class="p">{</span><span class="n">encoder_interface</span><span class="p">:</span> <span class="n">config</span><span class="o">.</span><span class="n">interface</span><span class="p">(</span><span class="n">encoder_interface</span><span class="p">)}</span>
+    <span class="p">)</span>
+    <span class="n">backbone_seed</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">initialization_seed</span>
     <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span><span class="n">derived_seed</span><span class="p">(</span><span class="n">backbone_seed</span><span class="p">,</span> <span class="p">(),</span> <span class="s2">"constructor"</span><span class="p">)):</span>
-        <span class="n">backbone</span> <span class="o">=</span> <span class="n">TransformerBackbone</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">architecture</span><span class="p">)</span>
-    <span class="n">backbone</span><span class="o">.</span><span class="n">_sequifier_initialization_seed</span> <span class="o">=</span> <span class="n">derived_seed</span><span class="p">(</span>
-        <span class="n">backbone_seed</span><span class="p">,</span> <span class="p">(),</span> <span class="s2">"initializer"</span>
+        <span class="n">backbone</span> <span class="o">=</span> <span class="n">TransformerBackbone</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">architecture</span><span class="p">)</span>
+    <span class="n">backbone_initialization</span> <span class="o">=</span> <span class="n">_ComponentInitialization</span><span class="p">(</span>
+        <span class="n">backbone</span><span class="p">,</span>
+        <span class="n">config</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+        <span class="n">derived_seed</span><span class="p">(</span><span class="n">backbone_seed</span><span class="p">,</span> <span class="p">(),</span> <span class="s2">"initializer"</span><span class="p">),</span>
     <span class="p">)</span>
 
     <span class="n">routes</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="n">runtime_metadata</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="n">route_initialization_components</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">resolved_interfaces</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="n">view</span> <span class="o">=</span> <span class="n">interface_build_view</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">interface</span><span class="p">)</span>
+    <span class="n">route_initialization_components</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_ComponentInitialization</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">interface</span> <span class="ow">in</span> <span class="n">interfaces</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="n">load_pretrained</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">initialize</span> <span class="ow">and</span> <span class="n">device</span><span class="o">.</span><span class="n">type</span> <span class="o">!=</span> <span class="s2">"meta"</span> <span class="ow">and</span> <span class="n">name</span> <span class="o">!=</span> <span class="n">restored_history_interface</span>
+        <span class="p">)</span>
         <span class="n">built_ingestion</span> <span class="o">=</span> <span class="n">compile_feature_ingestion</span><span class="p">(</span>
-            <span class="n">hparams</span><span class="o">=</span><span class="n">view</span><span class="p">,</span>
-            <span class="n">direct_real_dtype_provider</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span>
-                <span class="mi">0</span>
-            <span class="p">]</span><span class="o">.</span><span class="n">ff</span><span class="o">.</span><span class="n">get_first_layer_dtype</span><span class="p">(),</span>
-            <span class="n">device_max_concat_length</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">device_max_concat_length</span><span class="p">,</span>
+            <span class="n">hparams</span><span class="o">=</span><span class="n">interface</span><span class="p">,</span>
+            <span class="n">architecture</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">architecture</span><span class="p">,</span>
+            <span class="n">causal_attention</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">attention</span> <span class="o">==</span> <span class="s2">"causal"</span><span class="p">,</span>
+            <span class="n">direct_real_dtype_provider</span><span class="o">=</span><span class="p">(</span>
+                <span class="n">cast</span><span class="p">(</span><span class="n">SequifierEncoderLayer</span><span class="p">,</span> <span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="o">.</span><span class="n">ff</span><span class="o">.</span><span class="n">get_first_layer_dtype</span>
+                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">backbone</span><span class="o">.</span><span class="n">layers</span><span class="p">)</span>
+                <span class="k">else</span> <span class="kc">None</span>
+            <span class="p">),</span>
+            <span class="n">max_concat_tensors</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">max_concat_tensors</span><span class="p">,</span>
+            <span class="n">load_pretrained</span><span class="o">=</span><span class="n">load_pretrained</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.ingestions</span><span class="w"> </span><span class="kn">import</span> <span class="n">EmbeddingFeatureIngestion</span>
 
@@ -594,113 +517,165 @@
             <span class="nb">set</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">categorical_hashing</span><span class="p">)</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">input_columns</span><span class="p">)</span>
         <span class="p">)</span> <span class="o">-</span> <span class="n">applied_hash_columns</span>
         <span class="k">if</span> <span class="n">missing_hash_inputs</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="k">raise</span> <span class="n">InputError</span><span class="p">(</span>
                 <span class="s2">"categorical_hashing input columns require an embedding ingestion "</span>
-                <span class="sa">f</span><span class="s2">"branch: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing_hash_inputs</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="sa">f</span><span class="s2">"branch: </span><span class="si">{</span><span class="n">brief</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">missing_hash_inputs</span><span class="p">))</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
+        <span class="n">ingestion_seed</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization_seed</span>
         <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span>
-            <span class="n">derived_seed</span><span class="p">(</span>
-                <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"adapter"</span><span class="p">,),</span> <span class="s2">"constructor"</span>
-            <span class="p">)</span>
+            <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"adapter"</span><span class="p">,),</span> <span class="s2">"constructor"</span><span class="p">)</span>
         <span class="p">):</span>
             <span class="n">adapter</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="n">nn</span><span class="o">.</span><span class="n">Identity</span><span class="p">()</span>
                 <span class="k">if</span> <span class="n">built_ingestion</span><span class="o">.</span><span class="n">width</span> <span class="o">==</span> <span class="n">backbone</span><span class="o">.</span><span class="n">input_dim</span>
-                <span class="k">else</span> <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">built_ingestion</span><span class="o">.</span><span class="n">width</span><span class="p">,</span> <span class="n">backbone</span><span class="o">.</span><span class="n">input_dim</span><span class="p">)</span>
-            <span class="p">)</span>
-        <span class="n">adapter</span><span class="o">.</span><span class="n">_sequifier_initialization_seed</span> <span class="o">=</span> <span class="n">derived_seed</span><span class="p">(</span>
-            <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"adapter"</span><span class="p">,),</span> <span class="s2">"initializer"</span>
-        <span class="p">)</span>
-        <span class="n">adapter</span><span class="o">.</span><span class="n">_sequifier_layer_group</span> <span class="o">=</span> <span class="s2">"ingestion.output_projection"</span>  <span class="c1"># type: ignore[attr-defined]</span>
-        <span class="n">metadata</span> <span class="o">=</span> <span class="n">_decoder_metadata</span><span class="p">(</span><span class="n">view</span><span class="p">)</span>
-        <span class="n">decoder</span> <span class="o">=</span> <span class="n">build_target_decoding</span><span class="p">(</span>
-            <span class="n">view</span><span class="p">,</span>
-            <span class="n">target_n_classes</span><span class="o">=</span><span class="n">metadata</span><span class="o">.</span><span class="n">target_n_classes</span><span class="p">,</span>
-            <span class="n">target_global_to_decoder</span><span class="o">=</span><span class="n">metadata</span><span class="o">.</span><span class="n">target_global_to_decoder</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">expected</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">categorical_hash_contracts</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="n">actual</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">decoder</span><span class="o">.</span><span class="n">hash_codecs</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">contract</span><span class="p">()</span>
-                <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">decoder</span><span class="o">.</span><span class="n">hash_codecs</span>
-                <span class="k">else</span> <span class="kc">None</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">target_decoder_ids</span> <span class="ow">and</span> <span class="n">actual</span> <span class="o">!=</span> <span class="n">expected</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Persisted categorical hash contract for </span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2"> differs "</span>
-                    <span class="s2">"from the resolved decoder codec."</span>
+                <span class="k">else</span> <span class="n">IngestionOutputProjection</span><span class="p">(</span>
+                    <span class="n">built_ingestion</span><span class="o">.</span><span class="n">width</span><span class="p">,</span> <span class="n">backbone</span><span class="o">.</span><span class="n">input_dim</span>
                 <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="n">decoder</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">encoder_interface</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">decoder</span> <span class="o">=</span> <span class="n">build_target_decoding</span><span class="p">(</span><span class="n">interface</span><span class="p">,</span> <span class="n">model_dim</span><span class="o">=</span><span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">column</span><span class="p">,</span> <span class="n">expected</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">categorical_hash_contracts</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">actual</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">decoder</span><span class="o">.</span><span class="n">hash_codecs</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">contract</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">decoder</span><span class="o">.</span><span class="n">hash_codecs</span>
+                    <span class="k">else</span> <span class="kc">None</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="n">column</span> <span class="ow">in</span> <span class="n">interface</span><span class="o">.</span><span class="n">target_decoder_ids</span> <span class="ow">and</span> <span class="n">actual</span> <span class="o">!=</span> <span class="n">expected</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                        <span class="sa">f</span><span class="s2">"Persisted categorical hash contract for </span><span class="si">{</span><span class="n">column</span><span class="si">!r}</span><span class="s2"> differs "</span>
+                        <span class="s2">"from the resolved decoder codec."</span>
+                    <span class="p">)</span>
         <span class="n">static_encoder</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">interface</span><span class="o">.</span><span class="n">static_conditioning</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">static_seed</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization_seed</span>
             <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span>
-                <span class="n">derived_seed</span><span class="p">(</span><span class="n">static_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"static_conditioning"</span><span class="p">,),</span> <span class="s2">"constructor"</span><span class="p">)</span>
+                <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"static_conditioning"</span><span class="p">,),</span> <span class="s2">"constructor"</span><span class="p">)</span>
             <span class="p">):</span>
                 <span class="n">static_encoder</span> <span class="o">=</span> <span class="n">StaticConditionEncoder</span><span class="p">(</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">static_conditioning</span><span class="o">.</span><span class="n">columns</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">static_categorical_columns</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">static_real_columns</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">n_classes</span><span class="p">,</span>
-                    <span class="n">backbone</span><span class="o">.</span><span class="n">dim_model</span><span class="p">,</span>
-                    <span class="n">interface</span><span class="o">.</span><span class="n">static_conditioning</span><span class="o">.</span><span class="n">embedding_size</span><span class="p">,</span>
+                    <span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span>
+                    <span class="n">interface</span><span class="o">.</span><span class="n">static_conditioning</span><span class="o">.</span><span class="n">total_embedding_dim</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">static_conditioning</span><span class="o">.</span><span class="n">feature_embedding_dims</span><span class="p">,</span>
                 <span class="p">)</span>
-            <span class="n">static_encoder</span><span class="o">.</span><span class="n">_sequifier_initialization_seed</span> <span class="o">=</span> <span class="n">derived_seed</span><span class="p">(</span>
-                <span class="n">static_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"static_conditioning"</span><span class="p">,),</span> <span class="s2">"initializer"</span>
-            <span class="p">)</span>
+        <span class="n">image_prefix_encoder</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">interface</span><span class="o">.</span><span class="n">preconditioning_image_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.images</span><span class="w"> </span><span class="kn">import</span> <span class="n">ImagePrefixEncoder</span>
+
+            <span class="n">image_source</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">preconditioning_image</span>
+            <span class="k">if</span> <span class="n">image_source</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Metadata lacks the configured preconditioning image source"</span>
+                <span class="p">)</span>
+            <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span>
+                <span class="n">derived_seed</span><span class="p">(</span>
+                    <span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"preconditioning_image_encoder"</span><span class="p">,),</span> <span class="s2">"constructor"</span>
+                <span class="p">)</span>
+            <span class="p">):</span>
+                <span class="n">image_prefix_encoder</span> <span class="o">=</span> <span class="n">ImagePrefixEncoder</span><span class="p">(</span>
+                    <span class="n">interface</span><span class="o">.</span><span class="n">preconditioning_image_encoder</span><span class="p">,</span>
+                    <span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span>
+                    <span class="nb">len</span><span class="p">(</span><span class="n">image_source</span><span class="o">.</span><span class="n">views</span><span class="p">),</span>
+                    <span class="n">load_pretrained</span><span class="p">,</span>
+                <span class="p">)</span>
+        <span class="n">prefix_projection</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">static_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">image_prefix_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">with</span> <span class="n">isolated_initialization</span><span class="p">(</span>
+                <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"prefix_projection"</span><span class="p">,),</span> <span class="s2">"constructor"</span><span class="p">)</span>
+            <span class="p">):</span>
+                <span class="n">prefix_projection</span> <span class="o">=</span> <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span>
+                    <span class="mi">2</span> <span class="o">*</span> <span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span> <span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span>
+                <span class="p">)</span>
         <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">ModelInterfaceModule</span><span class="p">(</span>
+            <span class="n">horizontal</span><span class="o">=</span><span class="n">horizontal_layout</span><span class="p">(</span><span class="n">interface</span><span class="p">,</span> <span class="n">config</span><span class="o">.</span><span class="n">interface_storage</span><span class="p">[</span><span class="n">name</span><span class="p">]),</span>
             <span class="n">ingestion</span><span class="o">=</span><span class="n">built_ingestion</span><span class="o">.</span><span class="n">module</span><span class="p">,</span>
             <span class="n">ingestion_adapter</span><span class="o">=</span><span class="n">adapter</span><span class="p">,</span>
             <span class="n">decoder</span><span class="o">=</span><span class="n">decoder</span><span class="p">,</span>
-            <span class="n">decoder_input_width</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">support</span> <span class="o">*</span> <span class="n">backbone</span><span class="o">.</span><span class="n">dim_model</span><span class="p">,</span>
-            <span class="n">decoding_support</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">support</span><span class="p">,</span>
+            <span class="n">decoder_input_width</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">decoder_support_tokens</span> <span class="o">*</span> <span class="n">backbone</span><span class="o">.</span><span class="n">model_dim</span><span class="p">,</span>
+            <span class="n">decoding_support</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">support_length</span><span class="p">,</span>
             <span class="n">prediction_length</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">prediction_length</span><span class="p">,</span>
             <span class="n">target_columns</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">target_columns</span><span class="p">),</span>
             <span class="n">target_column_types</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">target_column_types</span><span class="p">),</span>
             <span class="n">static_condition_encoder</span><span class="o">=</span><span class="n">static_encoder</span><span class="p">,</span>
+            <span class="n">preconditioning_image_encoder</span><span class="o">=</span><span class="n">image_prefix_encoder</span><span class="p">,</span>
+            <span class="n">prefix_projection</span><span class="o">=</span><span class="n">prefix_projection</span><span class="p">,</span>
+            <span class="n">depth_layouts</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">depth_layouts</span><span class="o">.</span><span class="n">relevant_layouts</span><span class="p">(</span>
+                <span class="n">interface</span><span class="o">.</span><span class="n">input_columns</span>
+            <span class="p">),</span>
+            <span class="n">input_columns</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">input_columns</span><span class="p">),</span>
+            <span class="n">generation_inputs</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">generation_inputs</span><span class="p">,</span>
+            <span class="n">prediction_links</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">prediction_links</span><span class="p">,</span>
+            <span class="n">image_views</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">feature_selection</span><span class="o">.</span><span class="n">images</span><span class="p">)),</span>
+            <span class="n">input_n_classes</span><span class="o">=</span><span class="n">interface</span><span class="o">.</span><span class="n">n_classes</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">depth_layouts</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">depth_layouts</span>
-        <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">input_columns</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">interface</span><span class="o">.</span><span class="n">input_columns</span><span class="p">)</span>
-        <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">input_n_classes</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">n_classes</span>
-        <span class="n">runtime_metadata</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">metadata</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">sequifier.model.prediction_distribution</span><span class="w"> </span><span class="kn">import</span> <span class="n">PredictionScales</span>
+
+        <span class="n">distributions</span> <span class="o">=</span> <span class="n">interface</span><span class="o">.</span><span class="n">prediction_distributions</span>
+        <span class="k">if</span> <span class="n">encoder_interface</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">distributions</span><span class="p">:</span>
+            <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">prediction_scales</span> <span class="o">=</span> <span class="n">PredictionScales</span><span class="p">(</span><span class="n">distributions</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="n">route_initialization_components</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
             <span class="p">{</span>
-                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion"</span><span class="p">:</span> <span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion"</span><span class="p">:</span> <span class="n">_ComponentInitialization</span><span class="p">(</span>
                     <span class="n">built_ingestion</span><span class="o">.</span><span class="n">module</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+                    <span class="n">built_ingestion</span><span class="o">.</span><span class="n">module</span><span class="o">.</span><span class="n">initialization_seed</span><span class="p">,</span>
                 <span class="p">),</span>
-                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion_adapter"</span><span class="p">:</span> <span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion_adapter"</span><span class="p">:</span> <span class="n">_ComponentInitialization</span><span class="p">(</span>
                     <span class="n">adapter</span><span class="p">,</span>
                     <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
-                <span class="p">),</span>
-                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.decoder"</span><span class="p">:</span> <span class="p">(</span>
-                    <span class="n">decoder</span><span class="p">,</span>
-                    <span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+                    <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"adapter"</span><span class="p">,),</span> <span class="s2">"initializer"</span><span class="p">),</span>
                 <span class="p">),</span>
             <span class="p">}</span>
         <span class="p">)</span>
-        <span class="k">if</span> <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">static_condition_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">decoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">route_initialization_components</span><span class="p">[</span><span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.decoder"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="n">_ComponentInitialization</span><span class="p">(</span>
+                    <span class="n">decoder</span><span class="p">,</span>
+                    <span class="n">interface</span><span class="o">.</span><span class="n">decoder</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">static_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">route_initialization_components</span><span class="p">[</span>
                 <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.static_condition_encoder"</span>
-            <span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">static_condition_encoder</span><span class="p">,</span>
+            <span class="p">]</span> <span class="o">=</span> <span class="n">_ComponentInitialization</span><span class="p">(</span>
+                <span class="n">static_encoder</span><span class="p">,</span>
                 <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+                <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="s2">"static_conditioning"</span><span class="p">,),</span> <span class="s2">"initializer"</span><span class="p">),</span>
             <span class="p">)</span>
+        <span class="k">for</span> <span class="n">component</span><span class="p">,</span> <span class="n">module</span> <span class="ow">in</span> <span class="p">(</span>
+            <span class="p">(</span><span class="s2">"preconditioning_image_encoder"</span><span class="p">,</span> <span class="n">image_prefix_encoder</span><span class="p">),</span>
+            <span class="p">(</span><span class="s2">"prefix_projection"</span><span class="p">,</span> <span class="n">prefix_projection</span><span class="p">),</span>
+        <span class="p">):</span>
+            <span class="k">if</span> <span class="n">module</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">route_initialization_components</span><span class="p">[</span><span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">component</span><span class="si">}</span><span class="s2">"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">_ComponentInitialization</span><span class="p">(</span>
+                        <span class="n">module</span><span class="p">,</span>
+                        <span class="n">interface</span><span class="o">.</span><span class="n">ingestion</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
+                        <span class="n">derived_seed</span><span class="p">(</span><span class="n">ingestion_seed</span><span class="p">,</span> <span class="p">(</span><span class="n">component</span><span class="p">,),</span> <span class="s2">"initializer"</span><span class="p">),</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
 
+    <span class="n">attention_objective</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">CausalObjective</span> <span class="k">if</span> <span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">attention</span> <span class="o">==</span> <span class="s2">"causal"</span> <span class="k">else</span> <span class="n">BERTObjective</span>
+    <span class="p">)</span>
+    <span class="n">length</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
+        <span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">context_length</span> <span class="o">*</span> <span class="n">route</span><span class="o">.</span><span class="n">group_count</span> <span class="o">+</span> <span class="n">route</span><span class="o">.</span><span class="n">tail</span>
+        <span class="k">for</span> <span class="n">route</span> <span class="ow">in</span> <span class="n">routes</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+    <span class="p">)</span>
     <span class="n">network</span> <span class="o">=</span> <span class="n">ComposableTransformerNetwork</span><span class="p">(</span>
         <span class="n">backbone</span><span class="o">=</span><span class="n">backbone</span><span class="p">,</span>
         <span class="n">interfaces</span><span class="o">=</span><span class="n">routes</span><span class="p">,</span>
-        <span class="n">attention_mask_policy</span><span class="o">=</span><span class="n">objective</span><span class="o">.</span><span class="n">build_attention_mask_policy</span><span class="p">(</span>
-            <span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">context_length</span>
+        <span class="n">attention_mask_policy</span><span class="o">=</span><span class="n">attention_objective</span><span class="o">.</span><span class="n">build_attention_mask_policy</span><span class="p">(</span><span class="n">length</span><span class="p">),</span>
+        <span class="n">attention_mask_policy_with_prefix</span><span class="o">=</span><span class="n">attention_objective</span><span class="o">.</span><span class="n">build_attention_mask_policy</span><span class="p">(</span>
+            <span class="n">length</span> <span class="o">+</span> <span class="mi">1</span>
         <span class="p">),</span>
-        <span class="n">attention_mask_policy_with_prefix</span><span class="o">=</span><span class="n">objective</span><span class="o">.</span><span class="n">build_attention_mask_policy</span><span class="p">(</span>
-            <span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">context_length</span> <span class="o">+</span> <span class="mi">1</span>
-        <span class="p">),</span>
-        <span class="n">context_length</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">global_training</span><span class="o">.</span><span class="n">context_length</span><span class="p">,</span>
+        <span class="n">context_length</span><span class="o">=</span><span class="n">config</span><span class="o">.</span><span class="n">options</span><span class="o">.</span><span class="n">context_length</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="k">if</span> <span class="n">initialize</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">routes</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="c1"># Preserve the legacy single-interface seeded initialization order.</span>
-            <span class="c1"># The order is observable because default initializers consume RNG.</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">config</span><span class="o">.</span><span class="n">interfaces</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="c1"># Single-interface initializers consume random draws in execution order.</span>
             <span class="n">name</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">routes</span><span class="p">))</span>
             <span class="n">initialization_components</span> <span class="o">=</span> <span class="p">{</span>
                 <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion"</span><span class="p">:</span> <span class="n">route_initialization_components</span><span class="p">[</span>
@@ -711,36 +686,28 @@
                         <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.ingestion_adapter"</span>
                     <span class="p">]</span>
                 <span class="p">),</span>
-                <span class="s2">"backbone"</span><span class="p">:</span> <span class="p">(</span>
-                    <span class="n">backbone</span><span class="p">,</span>
-                    <span class="n">config</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
-                <span class="p">),</span>
-                <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.decoder"</span><span class="p">:</span> <span class="n">route_initialization_components</span><span class="p">[</span>
-                    <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.decoder"</span>
-                <span class="p">],</span>
+                <span class="s2">"backbone"</span><span class="p">:</span> <span class="n">backbone_initialization</span><span class="p">,</span>
             <span class="p">}</span>
-            <span class="k">if</span> <span class="n">routes</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">static_condition_encoder</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">key</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.static_condition_encoder"</span>
-                <span class="n">initialization_components</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">route_initialization_components</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+            <span class="k">for</span> <span class="n">component</span> <span class="ow">in</span> <span class="p">(</span>
+                <span class="s2">"decoder"</span><span class="p">,</span>
+                <span class="s2">"static_condition_encoder"</span><span class="p">,</span>
+                <span class="s2">"preconditioning_image_encoder"</span><span class="p">,</span>
+                <span class="s2">"prefix_projection"</span><span class="p">,</span>
+            <span class="p">):</span>
+                <span class="n">key</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"interfaces.</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">.</span><span class="si">{</span><span class="n">component</span><span class="si">}</span><span class="s2">"</span>
+                <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">route_initialization_components</span><span class="p">:</span>
+                    <span class="n">initialization_components</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">route_initialization_components</span><span class="p">[</span>
+                        <span class="n">key</span>
+                    <span class="p">]</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">initialization_components</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="s2">"backbone"</span><span class="p">:</span> <span class="p">(</span>
-                    <span class="n">backbone</span><span class="p">,</span>
-                    <span class="n">config</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">backbone</span><span class="o">.</span><span class="n">initialization</span><span class="p">,</span>
-                <span class="p">),</span>
+                <span class="s2">"backbone"</span><span class="p">:</span> <span class="n">backbone_initialization</span><span class="p">,</span>
                 <span class="o">**</span><span class="n">route_initialization_components</span><span class="p">,</span>
             <span class="p">}</span>
         <span class="n">_initialize_components</span><span class="p">(</span><span class="n">initialization_components</span><span class="p">,</span> <span class="n">logger</span><span class="p">)</span>
     <span class="n">_apply_layer_dtypes</span><span class="p">(</span><span class="n">network</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
     <span class="n">network</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">BuiltModel</span><span class="p">(</span>
-        <span class="n">network</span><span class="o">=</span><span class="n">network</span><span class="p">,</span>
-        <span class="n">objectives</span><span class="o">=</span><span class="n">objectives</span><span class="p">,</span>
-        <span class="n">runtime_metadata</span><span class="o">=</span><span class="n">ModelRuntimeMetadata</span><span class="p">(</span>
-            <span class="n">interfaces</span><span class="o">=</span><span class="n">runtime_metadata</span><span class="p">,</span>
-            <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
-        <span class="p">),</span>
-    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">network</span>
 
 
 <div class="viewcode-block" id="build_transformer_network"><a class="viewcode-back" href="../../../api.html#sequifier.api.build_transformer_network">[docs]</a><span class="nd">@beartype</span>
@@ -749,17 +716,37 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
     <span class="n">initialize</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+    <span class="n">restored_history_interface</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">logger</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">BuiltModel</span><span class="p">:</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ComposableTransformerNetwork</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Build one shared backbone and every distinct named model interface."""</span>
 
     <span class="n">resolved_logger</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="n">logger</span> <span class="k">if</span> <span class="n">logger</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">_build_composable_network</span><span class="p">(</span>
-        <span class="n">config</span><span class="p">,</span>
+        <span class="n">ModelExecution</span><span class="o">.</span><span class="n">from_config</span><span class="p">(</span><span class="n">config</span><span class="p">),</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="n">initialize</span><span class="o">=</span><span class="n">initialize</span><span class="p">,</span>
+        <span class="n">restored_history_interface</span><span class="o">=</span><span class="n">restored_history_interface</span><span class="p">,</span>
         <span class="n">logger</span><span class="o">=</span><span class="n">resolved_logger</span><span class="p">,</span>
     <span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">build_history_encoder</span><span class="p">(</span>
+    <span class="n">config</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span>
+    <span class="n">interface_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
+    <span class="n">restored_history</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ComposableTransformerNetwork</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Build the selected ingestion path and backbone, using the actor's namespaces."""</span>
+    <span class="k">return</span> <span class="n">_build_composable_network</span><span class="p">(</span>
+        <span class="n">ModelExecution</span><span class="o">.</span><span class="n">from_config</span><span class="p">(</span><span class="n">config</span><span class="p">),</span>
+        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
+        <span class="n">initialize</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="n">restored_history_interface</span><span class="o">=</span><span class="n">interface_name</span> <span class="k">if</span> <span class="n">restored_history</span> <span class="k">else</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">logger</span><span class="o">=</span><span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">),</span>
+        <span class="n">encoder_interface</span><span class="o">=</span><span class="n">interface_name</span><span class="p">,</span>
+    <span class="p">)</span>
 </pre></div>
         </article>
       </div>
@@ -792,7 +779,7 @@
       
     </aside>
   </div>
-</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../../../" id="documentation_options" src="../../../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../../../_static/doctools.js?v=888ff710"></script>
     <script src="../../../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>

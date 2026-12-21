@@ -1,3 +1,6 @@
+Python API
+==========
+
 This page contains the auto-generated API reference documentation.
 
 Stable integration API
@@ -19,6 +22,7 @@ Update-aware integrations use ``sequifier.training_api`` for optimization,
 step identity, directives, distributed strategies, and run state.
 
 .. automodule:: sequifier.training_api
+   :exclude-members: ResolvedSequifierConfig
    :members:
    :undoc-members:
 
@@ -31,12 +35,15 @@ Preprocessing Config
 Training Config
 ---------------------
 .. automodule:: sequifier.config.train_config
-   :members: SequifierConfig, ResolvedSequifierConfig, TrainModel, GlobalTrainingSpecModel, ModelSpecModel, ModelInterfaceSpecModel, DatasetTrainingSpecModel, TrainingPlanModel, LoadedTrainConfig, load_train_config, load_train_config_with_source, resolve_sequifier_config
+   :members: SequifierConfig, ResolvedSequifierConfig, OwnedModelSpec, OwnedModelInterfaceSpec, DatasetTrainingSpecModel, LoadedTrainConfig, load_train_config, load_train_config_with_source, resolve_sequifier_config
 
 Inference Config
 ---------------------
+.. automodule:: sequifier.config.inference_request
+   :members: ForecastRequest, EmbeddingRequest, PolicyRequest
+
 .. automodule:: sequifier.config.infer_config
-   :members: InferenceConfig, ResolvedInferenceConfig, resolve_inference_config
+   :members: InferenceConfig, ResolvedInferenceConfig, load_inferer_config
 
 Config Composition and Metadata
 ---------------------------------
@@ -91,16 +98,10 @@ Internals
 .. automodule:: sequifier.io.yaml
    :members:
 
-.. automodule:: sequifier.io.sequifier_dataset_from_folder_pt
+.. automodule:: sequifier.io.folder_dataset
    :members:
 
-.. automodule:: sequifier.io.sequifier_dataset_from_folder_pt_lazy
-   :members:
-
-.. automodule:: sequifier.io.sequifier_dataset_from_folder_parquet
-   :members:
-
-.. automodule:: sequifier.io.sequifier_dataset_from_folder_parquet_lazy
+.. automodule:: sequifier.io.folder_shards
    :members:
 
 .. automodule:: sequifier.io.sequifier_dataset_from_file

@@ -3,11 +3,11 @@
   <head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Stable integration API" href="../api.html"><link rel="prev" title="Distributed and Multi-Node Training in Sequifier" href="multi-gpu-training.html">
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Training artifacts" href="artifacts.html"><link rel="prev" title="Learning architecture" href="learning-architecture.html">
         <link rel="canonical" href="https://www.sequifier.com/guides/runtime-architecture.html">
 
     <!-- Generated with Sphinx 7.1.2 and Furo 2025.12.19 -->
-        <title>Training runtime architecture - sequifier v3.1.2.0 documentation</title>
+        <title>Training runtime architecture - sequifier v4.0.0.0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
@@ -162,7 +162,7 @@
       </label>
     </div>
     <div class="header-center">
-      <a href="../index.html"><div class="brand">sequifier v3.1.2.0 documentation</div></a>
+      <a href="../index.html"><div class="brand">sequifier v4.0.0.0 documentation</div></a>
     </div>
     <div class="header-right">
       <div class="theme-toggle-container theme-toggle-header">
@@ -183,7 +183,7 @@
       
       <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
   
-  <span class="sidebar-brand-text">sequifier v3.1.2.0 documentation</span>
+  <span class="sidebar-brand-text">sequifier v4.0.0.0 documentation</span>
   
 </a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
   <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
@@ -193,13 +193,22 @@
 <div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
   <p class="caption" role="heading"><span class="caption-text">Guides</span></p>
 <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="workflows.html">Getting started and workflows</a></li>
 <li class="toctree-l1"><a class="reference internal" href="preprocess.html">Preprocessing</a></li>
 <li class="toctree-l1"><a class="reference internal" href="train.html">Training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="infer.html">Inference</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hyperparameter-search.html">Hyperparameter search</a></li>
+<li class="toctree-l1"><a class="reference internal" href="naming.html">Configuration naming</a></li>
+<li class="toctree-l1"><a class="reference internal" href="ownership.html">Configuration ownership</a></li>
 <li class="toctree-l1"><a class="reference internal" href="visualize-training.html">Visualizing training</a></li>
 <li class="toctree-l1"><a class="reference internal" href="multi-gpu-training.html">Distributed and multi-node training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="resource-controls.html">Resource controls</a></li>
+<li class="toctree-l1"><a class="reference internal" href="policy-learning.html">Policy learning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="supervised-policy-learning.html">Supervised and policy training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="rollout.html">Local rollouts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="learning-architecture.html">Learning architecture</a></li>
 <li class="toctree-l1 current current-page"><a class="current reference internal" href="#">Training runtime architecture</a></li>
+<li class="toctree-l1"><a class="reference internal" href="artifacts.html">Training artifacts</a></li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Project</span></p>
 <ul>
@@ -207,15 +216,7 @@
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Reference</span></p>
 <ul>
-<li class="toctree-l1"><a class="reference internal" href="../api.html">Stable integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#training-integration-api">Training integration API</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.preprocess_config">Preprocessing Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.train_config">Training Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.infer_config">Inference Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.composition">Config Composition and Metadata</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.config.hyperparameter_search_config">Hyperparameter Search Config</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.optimizers.ademamix">Non-standard Optimizers</a></li>
-<li class="toctree-l1"><a class="reference internal" href="../api.html#module-sequifier.sequifier">Internals</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Python API</a></li>
 </ul>
 
 </div>
@@ -346,7 +347,7 @@ settings. <code class="docutils literal notranslate"><span class="pre">Transform
 normalization, and optional captures. <code class="docutils literal notranslate"><span class="pre">TransformerBackbone</span></code> defers layer
 construction until after its temporal position modules, preserving the flat
 registration and constructor order. Its existing state keys and sorted
-architecture fingerprint fields remain intact. Depth encoders are owned by
+ordered architecture descriptors are available for inspection. Depth encoders are owned by
 interfaces and never enter the backbone repository.</p>
 <p><code class="docutils literal notranslate"><span class="pre">ExecutionSchema</span></code> defines ordered feature/mask descriptors and sequence-major
 outputs for warm-up, portable artifacts, export, and runtime validation. Host
@@ -354,27 +355,18 @@ validation precedes compiled training execution. Tensor <code class="docutils li
 precedes deep feature arithmetic in eager, compiled, and exported forwards.
 Unique layers in all temporal and depth stacks are compiled once with their
 shared aliases restored. Warm-up preserves the run RNG, including on failure.</p>
-<p>New portable model artifacts use format version 2; version 1 flat models remain
-readable. Tensor payload versions and stored-window versions remain separate.
-Run checkpoints record initialization-policy and seed-derivation versions in
-addition to resolved branch policies and the existing optimizer/scaler/RNG state.
-Inactive legacy layout/payload fields are normalized in resume comparisons.</p>
+<p>Sequifier validates portable model artifacts, tensor payloads, and stored-window
+layouts independently. Run checkpoints retain the initialization contract, resolved
+branch policies, and optimizer, scaler, and RNG state.
+Resume comparisons use the current layout and payload fields.</p>
 </section>
-<section id="export-preflight-and-publication">
-<h2>Export preflight and publication<a class="headerlink" href="#export-preflight-and-publication" title="Permalink to this heading">¶</a></h2>
-<p>Before depth training with ONNX enabled, rank zero runs capability preflight in
-a disposable subprocess; errors are communicated through the existing rank
-coordination. Successful graph/session/output validation is cached under
-<code class="docutils literal notranslate"><span class="pre">.sequifier/export-preflight</span></code>. Cache keys include the complete execution graph,
-depth and temporal architectures, composite order and widths, selected embedding
-sites, decoder/objective semantics, masks and capacities, dropout mode, FP32 and
-attention-lowering policy, exporter options, exact PyTorch and ONNX package
-versions, CPU execution provider/session identity, and protocol/seed policy.
-Training weights, paths, and epochs do not establish graph capability. Failed
-checks are never cached. The child does not receive the live training network
-or optimizer.</p>
-<p>Publication rebuilds a disposable network, preserves the parent’s RNG, converts
-parameters and buffers to FP32, and exports with opset 18 and the dynamo exporter.
+<section id="model-export">
+<h2>Model export<a class="headerlink" href="#model-export" title="Permalink to this heading">¶</a></h2>
+<p>Publication rebuilds a disposable network, preserves the parent’s RNG and
+exports with opset 18 and the dynamo exporter. Real-valued ONNX forecast
+outputs retain FP64 for a double-precision decoder, matching PT forecasts.
+Real inputs fitted as Float64 use FP64 in ONNX. Other real inputs,
+categorical scores and embeddings use FP32.
 An explicit attention lowering retains attention-weight dropout without altering
 ordinary eager SDPA. Stochastic publication checks retained ONNX Dropout nodes
 against the individually executed module scopes and call counts, including
@@ -382,7 +374,8 @@ shared-layer aliases; the graph stores that inventory. This structural check is
 separate from statistical acceptance of each dropout site’s effect.</p>
 <p>Every artifact passes graph-contract checking, ONNX checking, CPU session
 creation, and finite-output validation before publication. Evaluation export
-also compares its FP32 reference with <code class="docutils literal notranslate"><span class="pre">rtol=2e-4</span></code>, <code class="docutils literal notranslate"><span class="pre">atol=2e-5</span></code>. External tensor
+also compares outputs with the PyTorch reference using <code class="docutils literal notranslate"><span class="pre">rtol=2e-4</span></code> and
+<code class="docutils literal notranslate"><span class="pre">atol=2e-5</span></code>. External tensor
 files receive unique names and publish before an atomic graph replacement, so
 an existing graph stays usable if publication fails. Preserve its external
 tensor files when moving an ONNX artifact. Old external files from replaced
@@ -399,23 +392,23 @@ complete export and inference path in the intended deployment environment.</p>
       <footer>
         
         <div class="related-pages">
-          <a class="next-page" href="../api.html">
+          <a class="next-page" href="artifacts.html">
               <div class="page-info">
                 <div class="context">
                   <span>Next</span>
                 </div>
-                <div class="title">Stable integration API</div>
+                <div class="title">Training artifacts</div>
               </div>
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
             </a>
-          <a class="prev-page" href="multi-gpu-training.html">
+          <a class="prev-page" href="learning-architecture.html">
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
               <div class="page-info">
                 <div class="context">
                   <span>Previous</span>
                 </div>
                 
-                <div class="title">Distributed and Multi-Node Training in Sequifier</div>
+                <div class="title">Learning architecture</div>
                 
               </div>
             </a>
@@ -453,7 +446,7 @@ complete export and inference path in the intended deployment environment.</p>
 <li><a class="reference internal" href="#artifact-contracts">Artifact contracts</a></li>
 <li><a class="reference internal" href="#resume-ordering">Resume ordering</a></li>
 <li><a class="reference internal" href="#named-depth-execution">Named depth execution</a></li>
-<li><a class="reference internal" href="#export-preflight-and-publication">Export preflight and publication</a></li>
+<li><a class="reference internal" href="#model-export">Model export</a></li>
 </ul>
 </li>
 </ul>
@@ -465,7 +458,7 @@ complete export and inference path in the intended deployment environment.</p>
       
     </aside>
   </div>
-</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=2f7a7d39"></script>
+</div><script data-url_root="../" id="documentation_options" src="../_static/documentation_options.js?v=407b7ca7"></script>
     <script src="../_static/doctools.js?v=888ff710"></script>
     <script src="../_static/sphinx_highlight.js?v=4825356b"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
