@@ -1,11 +1,16 @@
 import math
 from abc import ABC
+from functools import lru_cache
 from typing import Any, ClassVar, Optional
 
 import numpy as np
 import torch
 from torch import Tensor
 
+from sequifier.config.column_names import NEXT_ACTION_OFFSET
+from sequifier.config.depth_layout import depth_mask_metadata_key
+from sequifier.io.tensors import gather_tensor
+from sequifier.runtime.random_streams import training_generator
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
 from sequifier.typechecking import beartype
 
@@ -122,12 +127,6 @@ class Objective(ABC):
             targets[target_column], SPECIAL_TOKEN_IDS.unknown
         ).transpose(0, 1)
 
-    @beartype
-    def baseline_target_values(
-        self, target_column: str, targets: dict[str, Tensor]
-    ) -> Tensor:
-        return targets[target_column]
-
     @classmethod
     @beartype
     def item_positions(
@@ -147,6 +146,28 @@ class CausalObjective(Objective):
     name = "causal"
 
 
+class PolicyObjective(CausalObjective):
+    """History through row i predicts the action recorded on row i + 1.
+
+    Episode-based learners supply this already-aligned action to the decoder.
+    Stored supervised windows gather it using the physical target offset.
+    """
+
+    name = "policy"
+
+    @classmethod
+    @beartype
+    def validate_window_view(cls, context_length: int, target_offset: int) -> None:
+        if target_offset != NEXT_ACTION_OFFSET:
+            raise ValueError("Policy views require target_offset=1")
+
+    @beartype
+    def build_loss_mask(self, metadata: dict[str, Tensor]) -> Tensor:
+        # A valid action target needs a real observation at the decision position.
+        valid = super().build_loss_mask(metadata)
+        return valid & metadata["attention_valid_mask"].bool()
+
+
 class FinalValueObjective(CausalObjective):
     name = "final_value"
 
@@ -164,16 +185,12 @@ class NextOccurrenceObjective(CausalObjective):
     @beartype
     def __init__(self, config: Any) -> None:
         super().__init__(config)
-        training = getattr(config, "global_training", None)
-        if training is None:
-            training = config.training_spec
-        next_occurrence_config = training.next_occurrence_config
+        next_occurrence_config = config.learning.next_occurrence_config
 
         self.next_occurrence_column = next_occurrence_config.column_name
-        id_map = config.id_maps[self.next_occurrence_column]
-        self.next_occurrence_target_ids = [
-            id_map[value] for value in next_occurrence_config.target_values
-        ]
+        self.next_occurrence_target_ids = next_occurrence_config.target_ids(
+            config.interface
+        )
 
     @beartype
     def transform_targets_for_loss(
@@ -181,15 +198,22 @@ class NextOccurrenceObjective(CausalObjective):
         targets: dict[str, Tensor],
         valid_mask: Tensor,
     ) -> tuple[dict[str, Tensor], Tensor]:
-        trigger_values = targets[self.next_occurrence_column]
+        column = self.next_occurrence_column
+        trigger_values = targets[column].long()
         target_ids = torch.tensor(
-            self.next_occurrence_target_ids,
-            device=trigger_values.device,
-            dtype=trigger_values.dtype,
+            self.next_occurrence_target_ids, device=trigger_values.device
         )
-        occurrence_mask = (
-            trigger_values.unsqueeze(-1) == target_ids.view(1, 1, -1)
-        ).any(dim=-1) & valid_mask.bool()
+        matches = (trigger_values.unsqueeze(-1) == target_ids).any(dim=-1)
+        if matches.ndim == 3:
+            if self.config is None:
+                raise ValueError("Depth-aware next occurrence targets require a config")
+            layout = self.config.depth_layouts.column_to_layout[column]
+            slots = targets[f"target_depth_valid_mask:{layout}"]
+            matches = (matches & slots).any(dim=-1)
+        occurrence_mask = matches & valid_mask.bool()
+        hidden = targets.get(f"target_observation_mask:{column}")
+        if hidden is not None:
+            occurrence_mask &= ~hidden
 
         batch_size, seq_len = occurrence_mask.shape
         position_ids = torch.arange(
@@ -212,9 +236,11 @@ class NextOccurrenceObjective(CausalObjective):
         next_occurrence_mask = valid_mask.bool() & has_next_occurrence
         gather_indices = next_positions.clamp_max(seq_len - 1)
 
-        projected_targets = {}
-        for target_column, target_tensor in targets.items():
-            projected_targets[target_column] = target_tensor.gather(1, gather_indices)
+        rows = torch.arange(batch_size, device=trigger_values.device)[:, None]
+        projected_targets = {
+            name: gather_tensor(tensor, (rows, gather_indices))
+            for name, tensor in targets.items()
+        }
 
         return projected_targets, next_occurrence_mask
 
@@ -223,6 +249,11 @@ class BERTObjective(Objective):
     name = "bert"
     forward_looking = False
     uses_causal_attention = False
+
+    @staticmethod
+    def can_mask(count: int, length: int, probability: float) -> bool:
+        """A probability of k / length must permit exactly k masked positions."""
+        return count / length <= probability
 
     @classmethod
     @beartype
@@ -301,12 +332,18 @@ class BERTObjective(Objective):
         targets: dict[str, Tensor],
         target_column_type: str,
     ) -> Tensor:
-        shifted_targets = torch.roll(targets[target_column], shifts=1, dims=1)
-        if target_column_type == "categorical":
-            shifted_targets[:, 0] = SPECIAL_TOKEN_IDS.unknown
-        else:
-            shifted_targets[:, 0] = 0.0
-        return shifted_targets.transpose(0, 1)
+        # Persistence can only copy the predecessor the model actually observed.
+        previous = (
+            super()
+            .baseline_prediction_values(
+                target_column, data, targets, target_column_type
+            )
+            .roll(1, dims=0)
+        )
+        previous[0] = (
+            SPECIAL_TOKEN_IDS.unknown if target_column_type == "categorical" else 0.0
+        )
+        return previous
 
     @classmethod
     @beartype
@@ -325,11 +362,14 @@ class BERTObjective(Objective):
 
 OBJECTIVE_REGISTRY: dict[str, type[Objective]] = {
     CausalObjective.name: CausalObjective,
+    PolicyObjective.name: PolicyObjective,
     BERTObjective.name: BERTObjective,
     FinalValueObjective.name: FinalValueObjective,
     NextOccurrenceObjective.name: NextOccurrenceObjective,
 }
-OBJECTIVE_NAME_MESSAGE = "'causal', 'bert', 'final_value', and 'next_occurrence'"
+OBJECTIVE_NAME_MESSAGE = (
+    "'causal', 'bert', 'policy', 'final_value', and 'next_occurrence'"
+)
 ALLOWED_OBJECTIVE_NAMES = frozenset(OBJECTIVE_REGISTRY)
 
 
@@ -365,6 +405,21 @@ def forward_objective_names() -> frozenset[str]:
     )
 
 
+@lru_cache(maxsize=8)
+def _bert_mask_budgets(
+    seq_len: int, probability: float, device: torch.device
+) -> Tensor:
+    # Each extra valid position can grow the budget by at most one. Compare
+    # shares as in preflight, then use only integer indexing on the device.
+    budgets = [0]
+    for length in range(1, seq_len + 1):
+        count = budgets[-1]
+        if BERTObjective.can_mask(count + 1, length, probability):
+            count += 1
+        budgets.append(count)
+    return torch.tensor(budgets, device=device, dtype=torch.long)
+
+
 @beartype
 def _build_bert_span_mask(
     valid_mask: Tensor,
@@ -379,9 +434,9 @@ def _build_bert_span_mask(
     device = valid_mask.device
 
     valid_lengths = valid_mask.sum(dim=1, dtype=torch.long)
-    budgets = (valid_lengths.to(torch.float32) * masking_probability).to(torch.long)
+    budgets = _bert_mask_budgets(seq_len, masking_probability, device)[valid_lengths]
 
-    max_spans = max(1, math.floor(seq_len * masking_probability) + 10)
+    max_spans = max(1, math.ceil(seq_len * masking_probability))
     sampled_lengths = span_distribution.sample(
         (batch_size, max_spans),
         device=device,
@@ -396,53 +451,18 @@ def _build_bert_span_mask(
     n_spans = (span_lengths > 0).sum(dim=1)
     total_gap_length = valid_lengths - budgets
 
-    gap_slot = torch.arange(max_spans + 1, device=device)
-    active_gap_slot = gap_slot[None, :] <= n_spans[:, None]
-
-    uniform = torch.rand(
-        (batch_size, max_spans + 1),
-        device=device,
-        dtype=torch.float32,
-        generator=generator,
-    )
-    uniform = uniform.clamp_min(torch.finfo(uniform.dtype).tiny)
-
-    gap_weights = torch.where(
-        active_gap_slot,
-        -torch.log(uniform),
-        torch.zeros_like(uniform),
-    )
-    cumulative_weights = gap_weights.cumsum(dim=1)
-    weight_totals = cumulative_weights[:, -1:].clamp_min(
-        torch.finfo(gap_weights.dtype).tiny
-    )
-
-    gap_edges = torch.floor(
-        cumulative_weights
-        / weight_totals
-        * total_gap_length[:, None].to(gap_weights.dtype)
-    ).to(torch.long)
-    gap_edges = torch.where(
-        gap_slot[None, :] >= n_spans[:, None],
-        total_gap_length[:, None],
-        gap_edges,
-    )
-
-    gaps = torch.diff(
-        torch.cat(
-            [
-                torch.zeros((batch_size, 1), dtype=torch.long, device=device),
-                gap_edges,
-            ],
-            dim=1,
-        ),
-        dim=1,
-    )
-
-    lengths_before = span_lengths.cumsum(dim=1) - span_lengths
-    gaps_through_current = gaps[:, :max_spans].cumsum(dim=1)
-
-    span_starts = lengths_before + gaps_through_current
+    # Uniformly permute the span markers among the unmasked tokens. Expanding
+    # each marker to its sampled length gives every legal gap allocation the
+    # same probability, including zero gaps at either end of the sequence.
+    slots = torch.arange(seq_len, device=device)
+    priorities = torch.rand((batch_size, seq_len), device=device, generator=generator)
+    priorities.masked_fill_(slots >= (total_gap_length + n_spans)[:, None], torch.inf)
+    order = priorities.argsort(dim=1)[:, :max_spans]
+    span_slot = torch.arange(order.shape[1], device=device)
+    marker_positions = order.masked_fill(span_slot >= n_spans[:, None], seq_len)
+    marker_positions = marker_positions.sort(dim=1).values
+    span_starts = marker_positions - span_slot + used_before
+    span_starts = span_starts.masked_fill(span_slot >= n_spans[:, None], seq_len)
     span_ends = span_starts + span_lengths
 
     compact_position = valid_mask.to(torch.long).cumsum(dim=1) - 1
@@ -478,28 +498,45 @@ def apply_bert_masking(
     batch_size, seq_len = valid_mask.shape
     device = valid_mask.device
 
+    depth_layouts = config.depth_layouts
+    depth_column_layout = depth_layouts.column_to_layout if depth_layouts else {}
+    target_layouts = set()
     for target_name, target in targets_batch.items():
-        if target.shape != valid_mask.shape:
+        expected = tuple(valid_mask.shape)
+        if target_name in depth_column_layout:
+            layout_name = depth_column_layout[target_name]
+            target_layouts.add(layout_name)
+            layout = depth_layouts[layout_name]
+            expected = (*expected, layout.max_depth_length)
+        if target.shape != expected:
             raise ValueError(
                 f"BERT target {target_name!r} has shape {target.shape}; "
-                f"expected {valid_mask.shape}"
+                f"expected {expected}"
             )
 
-    generator: Optional[torch.Generator] = None
-    if eval_seed is not None:
-        seeded_generator = torch.Generator(device=device)
-        seeded_generator.manual_seed(eval_seed)
-        generator = seeded_generator
+    generator = (
+        training_generator(device)
+        if eval_seed is None
+        else torch.Generator(device=device).manual_seed(eval_seed)
+    )
 
-    training = getattr(config, "global_training", None)
-    if training is None:
-        training = config.training_spec
-    bert_spec = training.bert_spec
+    bert_spec = config.learning.bert_spec
     if bert_spec is None:
         raise ValueError("bert_spec must be configured for BERT training")
 
+    # Spend the corruption budget only where at least one label is available.
+    eligible = valid_mask & metadata_batch.get("target_valid_mask", valid_mask).bool()
+    unavailable = None
+    for name in targets_batch:
+        hidden = metadata_batch.get(f"target_observation_mask:{name}")
+        if hidden is None:
+            break  # This target is available at every valid position.
+        unavailable = hidden if unavailable is None else unavailable & hidden
+    else:
+        if unavailable is not None:
+            eligible &= ~unavailable
     bert_mask = _build_bert_span_mask(
-        valid_mask,
+        eligible,
         bert_spec.masking_probability,
         bert_spec.span_masking,
         generator=generator,
@@ -522,47 +559,81 @@ def apply_bert_masking(
         & (replacement_probs < (p_masked + p_random))
     )
 
+    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
+    if target_layouts:
+        # A depth target includes occupancy. Corrupt every physical slot together
+        # so the input attention mask cannot reveal which children are labels.
+        replaced = mask_token_mask | random_token_mask
+        if "observation_mask" in metadata_batch:
+            replaced &= ~metadata_batch["observation_mask"]
+        for layout_name in target_layouts:
+            key = depth_mask_metadata_key(layout_name)
+            if key in output_metadata:
+                output_metadata[key] = output_metadata[key] | replaced.unsqueeze(-1)
+
     masked_data = dict(data_batch)
-
     for col, tensor in data_batch.items():
-        if col in config.categorical_columns:
+        if col.startswith("__image:"):
+            view = col.removeprefix("__image:")
+            frame_valid = metadata_batch[f"__image_mask:{view}"].bool()
             output = tensor.clone()
-
             if p_masked > 0.0:
-                output.masked_fill_(mask_token_mask, SPECIAL_TOKEN_IDS.mask)
+                masked_frames = mask_token_mask[:, :, None] & frame_valid
+                output[masked_frames] = 0
+            if p_random > 0.0:
+                random_pixels = torch.randint(
+                    0,
+                    256,
+                    tensor.shape,
+                    device=tensor.device,
+                    dtype=tensor.dtype,
+                    generator=generator,
+                )
+                random_frames = random_token_mask[:, :, None] & frame_valid
+                output = torch.where(
+                    random_frames[:, :, :, None, None, None], random_pixels, output
+                )
+            masked_data[col] = output
+            continue
 
+        masked = mask_token_mask
+        random = random_token_mask
+        hidden = metadata_batch.get(f"input_observation_mask:{col}")
+        if hidden is not None:
+            random = random & ~hidden
+        if col in depth_column_layout:
+            layout_name = depth_column_layout[col]
+            slot_valid = output_metadata[depth_mask_metadata_key(layout_name)].bool()
+            masked = masked[:, :, None] & slot_valid
+            random = random[:, :, None] & slot_valid
+
+        if col in config.categorical_columns:
+            # Torch does not implement masked writes for all unsigned storage dtypes.
+            output = tensor.to(torch.int64, copy=True)
+            if p_masked > 0.0:
+                output.masked_fill_(masked, SPECIAL_TOKEN_IDS.mask)
             if p_random > 0.0:
                 random_tokens = torch.randint(
-                    low=SPECIAL_TOKEN_IDS.user_start,
-                    high=config.n_classes[col],
-                    size=tensor.shape,
-                    device=device,
-                    dtype=tensor.dtype,
-                    generator=generator,
-                )
-                output[random_token_mask] = random_tokens[random_token_mask]
-
-            masked_data[col] = output
-
-        elif col in config.real_columns:
-            output = tensor.clone()
-
-            if p_masked > 0.0:
-                output.masked_fill_(mask_token_mask, 0.0)
-
-            if p_random > 0.0:
-                random_noise = torch.randn(
+                    SPECIAL_TOKEN_IDS.user_start,
+                    config.n_classes[col],
                     tensor.shape,
                     device=device,
-                    dtype=tensor.dtype,
                     generator=generator,
                 )
-                output[random_token_mask] = random_noise[random_token_mask]
-
+                output = torch.where(random, random_tokens, output)
+            masked_data[col] = output.to(tensor.dtype)
+        elif col in config.real_columns:
+            output = tensor.clone()
+            if p_masked > 0.0:
+                output.masked_fill_(masked, 0.0)
+            if p_random > 0.0:
+                random_noise = torch.randn(
+                    tensor.shape, device=device, dtype=tensor.dtype, generator=generator
+                )
+                output = torch.where(random, random_noise, output)
             masked_data[col] = output
 
     detached_targets = {col: tensor.detach() for col, tensor in targets_batch.items()}
-    output_metadata = {key: tensor.detach() for key, tensor in metadata_batch.items()}
     output_metadata["bert_mask"] = bert_mask
     output_metadata["attention_valid_mask"] = valid_mask
 

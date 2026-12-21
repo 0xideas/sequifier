@@ -1,42 +1,49 @@
 """Ordered, bounded preprocessing for one repeated-row depth layout."""
 
-import hashlib
 import heapq
-import json
 import math
-import os
 import pickle
 import tempfile
 from collections import Counter, deque
 from contextlib import closing
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import partial
 from pathlib import Path
 from typing import Generator
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from loguru import logger
 
-from sequifier.config.depth_layout import DepthLayoutRegistryModel
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT, OBSERVATION_MASK
+from sequifier.config.depth_layout import (
+    DepthLayoutModel,
+    DepthLayoutRegistryModel,
+    depth_mask_metadata_key,
+)
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import PANDAS_TO_TORCH_TYPES
+from sequifier.io.feature_fitting import (
+    FeatureStatistics,
+    FittedColumns,
+    FittingRules,
+    cast_input_columns,
+    mask_expression,
+    validate_cardinality_columns,
+    validate_cardinality_values,
+    validate_declared_column_roles,
+)
 from sequifier.io.pt_payload import (
     StoredTensorBatch,
     concatenate_pt_batches,
     save_pt_payload,
 )
 from sequifier.io.sample_order import curriculum_columns
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS, validate_special_token_ids
-
-
-@dataclass
-class CanonicalItemFrame:
-    """A bounded dense window: shallow scalars, depth arrays, and boolean masks."""
-
-    sequences: dict[str, torch.Tensor]
-    depth_valid_masks: dict[str, torch.Tensor]
+from sequifier.planning.artifacts import ProjectFiles, require_same_inputs
+from sequifier.trajectory.row_layout import ACTION_METADATA
 
 
 @dataclass
@@ -50,9 +57,15 @@ class RawItem:
 _MERGE_FAN_IN = 32
 
 
-@lru_cache(maxsize=4)
-def _parquet_file(path: str) -> pq.ParquetFile:
-    return pq.ParquetFile(path)
+def _parquet_batches(path, *, columns, row_groups, batch_size):
+    """Keep the reader local to this stream so a later build can replace the source."""
+    with pq.ParquetFile(path) as source:
+        yield from source.iter_batches(
+            batch_size=batch_size,
+            row_groups=row_groups,
+            columns=columns,
+            use_threads=False,
+        )
 
 
 def _file_items(
@@ -63,31 +76,35 @@ def _file_items(
     stop_key: tuple[int, int] | None = None,
     row_groups: list[int] | None = None,
     sequence_id: int | None = None,
+    projection: pl.LazyFrame | None = None,
+    csv_schema: dict | None = None,
 ) -> Generator[RawItem, None, None]:
     """Yield complete items, checking order even across read batch boundaries."""
 
     def source_rows():
-        if read_format == "csv":
-            if hasattr(pl.LazyFrame, "collect_batches"):
-                batches = (
-                    pl.scan_csv(filename)
-                    .select(columns)
-                    .collect_batches(chunk_size=1024)
+        if projection is not None:
+            for batch in projection.select(columns).collect_batches(chunk_size=1024):
+                yield from batch.iter_rows(named=True)
+        elif read_format == "csv":
+            frame = pl.scan_csv(filename, schema_overrides=csv_schema).select(columns)
+            try:
+                collect_batches = frame.collect_batches
+            except AttributeError:
+                reader = pl.read_csv_batched(
+                    filename,
+                    columns=columns,
+                    batch_size=1024,
+                    schema_overrides=csv_schema,
                 )
-                for batch in batches:
-                    yield from batch.iter_rows(named=True)
-            else:
-                reader = pl.read_csv_batched(filename, columns=columns, batch_size=1024)
                 while batches := reader.next_batches(1):
                     for batch in batches:
                         yield from batch.iter_rows(named=True)
+            else:
+                for batch in collect_batches(chunk_size=1024):
+                    yield from batch.iter_rows(named=True)
         else:
-            parquet = _parquet_file(filename)
-            for batch in parquet.iter_batches(
-                batch_size=1024,
-                row_groups=row_groups,
-                columns=columns,
-                use_threads=False,
+            for batch in _parquet_batches(
+                filename, columns=columns, row_groups=row_groups, batch_size=1024
             ):
                 yield from batch.to_pylist()
 
@@ -168,29 +185,34 @@ def _merged_items(
     columns: list[str],
     capacity: int,
     stop_key: tuple[int, int] | None = None,
+    projection: pl.LazyFrame | None = None,
+    csv_schema: dict | None = None,
 ) -> Generator[RawItem, None, None]:
-    """Merge sorted files, spilling intermediate runs only beyond the fan-in limit."""
-    if len(files) <= _MERGE_FAN_IN:
-        yield from _merge_streams(
-            [
-                _file_items(path, read_format, columns, capacity, stop_key)
-                for path in files
-            ]
+    if projection is not None:
+        yield from _file_items(
+            files[0], read_format, columns, capacity, stop_key, projection=projection
         )
         return
+    streams = [
+        _file_items(
+            path, read_format, columns, capacity, stop_key, csv_schema=csv_schema
+        )
+        for path in files
+    ]
+    yield from _bounded_merge(streams)
 
+
+def _bounded_merge(streams):
+    """Merge lazy generators, spilling only beyond the open-file limit."""
+    if len(streams) <= _MERGE_FAN_IN:
+        yield from _merge_streams(streams)
+        return
     with tempfile.TemporaryDirectory(prefix="depth-merge-") as directory:
         paths = []
-        for start in range(0, len(files), _MERGE_FAN_IN):
+        for start in range(0, len(streams), _MERGE_FAN_IN):
             path = Path(directory) / f"first-{start}.run"
-            group = files[start : start + _MERGE_FAN_IN]
             with path.open("wb") as file:
-                for item in _merge_streams(
-                    [
-                        _file_items(source, read_format, columns, capacity, stop_key)
-                        for source in group
-                    ]
-                ):
+                for item in _merge_streams(streams[start : start + _MERGE_FAN_IN]):
                     pickle.dump(item, file, protocol=pickle.HIGHEST_PROTOCOL)
             paths.append(path)
         generation = 0
@@ -222,30 +244,6 @@ def _coordinate(value, name):
     return value
 
 
-def _observation_types(data, columns, configured):
-    # Choose processing semantics without prematurely narrowing real values or
-    # raw integer categories to their eventual *encoded* storage dtype.
-    types = {}
-    for column in columns:
-        target = (configured or {}).get(column, str(data.schema[column]))
-        if "float" in target.lower():
-            types[column] = "Float64"
-        elif data.schema[column].is_float() and "int" in target.lower():
-            types[column] = "Int64"
-        else:
-            types[column] = str(data.schema[column])
-    # The existing helper supports numeric configuration types only; string
-    # categoricals are intentionally left alone.
-    return {
-        column: (
-            types[column]
-            if "float" in types[column].lower() or "int" in types[column].lower()
-            else "Int64"
-        )
-        for column in columns
-    }
-
-
 @dataclass
 class _RowGroupAudit:
     index: int
@@ -259,17 +257,16 @@ class _RowGroupAudit:
 
 def _audit_parquet_row_group(job):
     path, index, capacity = job
-    parquet = _parquet_file(path)
     counts = Counter()
     first_positions = {}
     first = last = None
     current_rows = 0
     first_item_rows = 0
-    for batch in parquet.iter_batches(
+    for batch in _parquet_batches(
+        path,
         row_groups=[index],
         columns=["sequenceId", "itemPosition"],
         batch_size=8192,
-        use_threads=False,
     ):
         ids, positions = (column.to_pylist() for column in batch.columns)
         for raw_sid, raw_pos in zip(ids, positions):
@@ -312,18 +309,17 @@ def _audit_parquet_row_group(job):
     )
 
 
-def _audit_parquet_groups(path, capacity, n_cores):
+def _audit_parquet_groups(path, capacity, num_workers, group_count):
     """Count complete items in parallel, joining row groups at item boundaries."""
     from sequifier.preprocess import _create_preprocess_pool
 
-    group_count = pq.ParquetFile(path).num_row_groups
     logger.info(
         "Depth audit: {} Parquet row groups across {} workers",
         group_count,
-        min(n_cores, group_count),
+        min(num_workers, group_count),
     )
     jobs = ((path, index, capacity) for index in range(group_count))
-    with _create_preprocess_pool(min(n_cores, group_count)) as pool:
+    with _create_preprocess_pool(min(num_workers, group_count)) as pool:
         audits = list(pool.imap(_audit_parquet_row_group, jobs))
     counts = Counter()
     first_positions = {}
@@ -366,7 +362,34 @@ def _audit_parquet_groups(path, capacity, n_cores):
     return dict(counts), first_positions, groups, audits
 
 
-def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
+@dataclass(frozen=True)
+class _ObservationPolicy:
+    """Apply one observation mask to every child while retaining arrival feedback."""
+
+    mask_column: str | None = None
+    actions: frozenset[str] = frozenset()
+
+    def hidden(self, item: RawItem) -> bool:
+        if self.mask_column is None:
+            return False
+        flag = item.rows[0][self.mask_column]
+        if flag not in (0, 1):
+            raise ValueError(f"{self.mask_column}: expected a boolean or 0/1 mask")
+        if any(row[self.mask_column] != flag for row in item.rows[1:]):
+            raise ValueError(
+                f"{self.mask_column}: mask values disagree for outer item "
+                f"{(item.sequence_id, item.position)}"
+            )
+        return bool(flag)
+
+    def observed(self, name: str, hidden: bool) -> bool:
+        return not hidden or name in self.actions or name == INCOMING_ACTION_PRESENT
+
+
+def _validated_item_rows(
+    item, columns, shallow, layout, curriculum_columns, policy=_ObservationPolicy()
+):
+    hidden = policy.hidden(item)
     values = []
     seen = set()
     sample_positions = set()
@@ -383,7 +406,9 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
             layout.position_column,
         )
         if not (
-            layout.position_base <= child < layout.position_base + layout.context_length
+            layout.position_base
+            <= child
+            < layout.position_base + layout.max_depth_length
         ):
             raise ValueError(f"Depth position {child} is outside layout capacity")
         slot = child - layout.position_base
@@ -393,12 +418,20 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
                 f"{(item.sequence_id, item.position, child)}"
             )
         seen.add(slot)
-        raw = {c: raw_row[c] for c in columns}
-        for column, value in raw.items():
+        raw = {}
+        for column in columns:
+            if not policy.observed(column, hidden):
+                raw[column] = None
+                continue
+            value = raw_row[column]
+            if value is None and column in policy.actions and item.position == 0:
+                raw[column] = None
+                continue
             if value is None or (isinstance(value, float) and not math.isfinite(value)):
                 raise ValueError(
                     f"{column}: selected observations must be non-null and finite"
                 )
+            raw[column] = value
         if values and any(raw[c] != values[0][1][c] for c in shallow):
             raise ValueError(
                 f"Shallow values disagree for outer item "
@@ -417,380 +450,472 @@ def _validated_item_rows(item, columns, shallow, layout, curriculum_columns):
     return (
         sorted(values),
         next(iter(sample_positions)) if sample_positions else None,
+        hidden,
     )
 
 
-def _fit_parquet_group(job):
-    from sequifier.preprocess import (
-        _apply_configured_input_casting,
-        _get_column_statistics,
-        _validate_cardinality_reserved_values,
-        assign_sequence_to_split,
-    )
+@dataclass(frozen=True)
+class DepthProjection:
+    name: str
+    layout: DepthLayoutModel
+    columns: list[str]
+    mask_columns: tuple[str, ...] = ()
 
-    (
-        path,
-        row_groups,
-        required,
-        columns,
-        shallow,
-        layout,
-        curriculum_columns,
-        schema_types,
-        configured_types,
-        normalize_on_all_data,
-        split_method,
-        split_ratios,
-        seed,
-        sequence_counts,
-        first_positions,
-        assignments,
-        precomputed,
-        cardinality_config,
-        categorical_columns,
-        real_columns,
-    ) = job
-    stats = {}
-    categorical_sets = {}
-    categorical_counts = {}
-    for item in _file_items(
-        path,
-        "parquet",
-        required,
-        layout.context_length,
-        row_groups=row_groups,
-    ):
-        sid, pos = item.sequence_id, item.position
-        rows, _ = _validated_item_rows(
-            item, columns, shallow, layout, curriculum_columns
+    def schema(self, source):
+        layout = self.layout
+        mask_key = depth_mask_metadata_key(self.name)
+        if mask_key in source.names:
+            raise ValueError(f"Raw child rows cannot also supply {mask_key}")
+        fields = [
+            pa.field(field.name, pa.list_(field.type))
+            if field.name in layout.columns
+            else field
+            for field in source
+            if field.name != layout.position_column
+        ]
+        return pa.schema([*fields, pa.field(mask_key, pa.list_(pa.bool_()))])
+
+    def collapse(self, frame):
+        """Group one episode's child rows before fitting or encoding its observations."""
+        from itertools import groupby
+        from operator import itemgetter
+
+        layout = self.layout
+        schema = self.schema(frame.to_arrow().schema)
+        coordinates = {"sequenceId", "itemPosition", layout.position_column}
+        shallow = [
+            name
+            for name in frame.columns
+            if name not in coordinates and name not in layout.columns
+        ]
+        mask_key = depth_mask_metadata_key(self.name)
+        policy = _ObservationPolicy()
+        if self.mask_columns:
+            flags = [
+                mask_expression(frame[name], frame.schema[name], name)
+                for name in self.mask_columns
+            ]
+            frame = frame.with_columns(pl.any_horizontal(flags).alias(OBSERVATION_MASK))
+            policy = _ObservationPolicy(OBSERVATION_MASK)
+        result = []
+        for (sequence, position), raw in groupby(
+            frame.iter_rows(named=True), key=itemgetter("sequenceId", "itemPosition")
+        ):
+            item = RawItem(sequence, position, list(raw), "policy depth")
+            children, _, hidden = _validated_item_rows(
+                item, layout.columns, (), layout, (), policy
+            )
+            row = {name: item.rows[0][name] for name in shallow}
+            if any(
+                any(child[name] != value for name, value in row.items())
+                for child in item.rows[1:]
+            ):
+                raise ValueError(
+                    f"Shallow values disagree for outer item {(sequence, position)}"
+                )
+            row.update(sequenceId=sequence, itemPosition=position)
+            for column in layout.columns:
+                values = [children[0][1][column]] * layout.max_depth_length
+                for slot, child in children:
+                    values[slot] = child[column]
+                row[column] = values
+            slots = set() if hidden else {slot for slot, _ in children}
+            row[mask_key] = [slot in slots for slot in range(layout.max_depth_length)]
+            result.append(row)
+        return pl.from_arrow(pa.Table.from_pylist(result, schema=schema))
+
+
+@dataclass(frozen=True)
+class DepthFitPlan:
+    layout: DepthLayoutModel
+    columns: list[str]
+    shallow: list[str]
+    curriculum: tuple[str, ...]
+    schema: dict
+    configured_types: dict | None
+    rules: FittingRules
+    fit_end: dict[int, int]
+    policy: _ObservationPolicy
+
+    def observe_items(self, items):
+        features = FeatureStatistics()
+        for item in items:
+            rows, _, hidden = _validated_item_rows(
+                item,
+                self.columns,
+                self.shallow,
+                self.layout,
+                self.curriculum,
+                self.policy,
+            )
+            end = self.fit_end.get(item.sequence_id)
+            fitting = end is not None and item.position < end
+            for name in self.columns if fitting else self.rules.cardinality:
+                if not self.policy.observed(name, hidden):
+                    continue
+                values = (
+                    [raw[name] for _, raw in rows]
+                    if name in self.layout.columns
+                    else [rows[0][1][name]]
+                )
+                if name in self.policy.actions and (
+                    values[0] is None or item.rows[0].get(INCOMING_ACTION_PRESENT) == 0
+                ):
+                    continue
+                frame = pl.DataFrame({name: values}, schema={name: self.schema[name]})
+                if name in self.rules.cardinality:
+                    validate_cardinality_values(
+                        frame, {name: self.rules.cardinality[name]}
+                    )
+                if fitting:
+                    frame = cast_input_columns(
+                        frame, [name], self.configured_types, self.rules.discretization
+                    )
+                    features.observe(frame, [name], self.rules)
+        return features
+
+    def fit_file(self, read_format, required, stop, path):
+        return self.observe_items(
+            _file_items(path, read_format, required, self.layout.max_depth_length, stop)
         )
-        for column in cardinality_config:
-            observations = (
-                [raw[column] for _, raw in rows]
-                if column in layout.columns
-                else [rows[0][1][column]]
+
+    def fit_parquet_group(self, path, required, group):
+        return self.observe_items(
+            _file_items(
+                path,
+                "parquet",
+                required,
+                self.layout.max_depth_length,
+                row_groups=group,
             )
-            _validate_cardinality_reserved_values(
-                pl.DataFrame(
-                    {column: observations}, schema={column: schema_types[column]}
-                ),
-                {column: cardinality_config[column]},
-            )
-        fit_on_item = normalize_on_all_data or (
-            assignments.get(sid, assign_sequence_to_split(sid, split_ratios, seed)) == 0
-            if split_method == "between_sequence"
-            else pos
-            < first_positions[sid] + int(split_ratios[0] * sequence_counts[sid])
         )
-        if not fit_on_item:
-            continue
-        for column in columns:
-            observations = (
-                [raw[column] for _, raw in rows]
-                if column in layout.columns
-                else [rows[0][1][column]]
-            )
-            data = pl.DataFrame(
-                {column: observations}, schema={column: schema_types[column]}
-            )
-            configured = _observation_types(data, [column], configured_types)
-            data = _apply_configured_input_casting(data, [column], configured)
-            _, stats = _get_column_statistics(
-                data,
-                [column],
-                {},
-                stats,
-                0,
-                precomputed,
-                categorical_value_sets=categorical_sets,
-                categorical_columns=categorical_columns,
-                real_columns=real_columns,
-                categorical_value_counts=categorical_counts,
-                cardinality_config=cardinality_config,
-            )
-    return stats, categorical_sets, categorical_counts
 
 
-def _render_parquet_sequence(job):
-    """Render one complete sequence in a worker with bounded window state."""
-    from sequifier.preprocess import (
-        _apply_column_statistics,
-        _apply_configured_input_casting,
-        _apply_output_type_casting,
-        get_subsequence_starts,
-    )
+@dataclass
+class DepthItemEncoder:
+    layout_name: str
+    layouts: DepthLayoutRegistryModel
+    features: FittedColumns
+    shallow: list[str]
+    curriculum: tuple[str, ...]
+    schema: dict
+    configured_types: dict
+    normalize: bool
+    cardinality: dict
+    policy: _ObservationPolicy
 
-    path = job["path"]
-    sid = job["sequence_id"]
-    count = job["count"]
-    first_position = job["first_position"]
-    layout = job["layout"]
-    layouts = job["layouts"]
-    name = job["layout_name"]
-    columns = job["columns"]
-    shallow = job["shallow"]
-    curriculum = job["curriculum_columns"]
-    schema_types = job["schema_types"]
-    col_types = job["col_types"]
-    n_classes = job["n_classes"]
-    split_paths = job["split_paths"]
-    scratch_root = Path(job["scratch_root"])
-    completed = job["completed"]
-    max_width = max(job["window_lengths"])
-    output = {i: [] for i in range(len(job["split_ratios"]))}
-    window_counts = Counter()
-    expected = set()
-    records = {}
-    encoded = {}
-    order = deque()
+    @property
+    def layout(self):
+        return self.layouts[self.layout_name]
+
+    def encode(self, item):
+        rows, curriculum, hidden = _validated_item_rows(
+            item,
+            self.features.data_columns,
+            self.shallow,
+            self.layout,
+            self.curriculum,
+            self.policy,
+        )
+        slots = [slot for slot, _ in rows]
+        data = pl.DataFrame([raw for _, raw in rows], schema=self.schema)
+        if self.policy.mask_column is not None:
+            data = data.with_columns(pl.lit(hidden).alias(self.policy.mask_column))
+        if self.features.feedback_columns:
+            row = item.rows[0]
+            flag = INCOMING_ACTION_PRESENT
+            if flag in row and any(child[flag] != row[flag] for child in item.rows[1:]):
+                raise ValueError(
+                    f"{flag}: values disagree for outer item {(item.sequence_id, item.position)}"
+                )
+            data = data.with_columns(
+                pl.lit(row[name]).alias(name)
+                for name in (*self.features.feedback_columns, flag, "itemPosition")
+                if name in row and name not in data.columns
+            )
+        data = self.features.transform(
+            data,
+            self.normalize,
+            self.cardinality,
+            self.policy.mask_column,
+            incoming_actions=self.policy.actions,
+            input_types=self.configured_types,
+        )
+        capacity = self.layout.max_depth_length
+        mask = np.zeros(capacity, dtype=bool)
+        mask[slots] = not hidden
+        values = {}
+        if INCOMING_ACTION_PRESENT in data.columns:
+            values[INCOMING_ACTION_PRESENT] = data[INCOMING_ACTION_PRESENT][0]
+        if self.features.executed_actions:
+            values[ACTION_METADATA] = data[ACTION_METADATA][0]
+        for column in self.features.data_columns:
+            if column in self.shallow:
+                values[column] = data[column][0]
+            elif column in self.features.raw_columns:
+                # Empty slots must also support original string and boolean labels.
+                dense = [None] * capacity
+                if not hidden:
+                    for slot, value in zip(slots, data[column], strict=True):
+                        dense[slot] = value
+                values[column] = dense
+            else:
+                observed = data[column].to_numpy()
+                dense = np.zeros(capacity, dtype=observed.dtype)
+                if not hidden:
+                    dense[slots] = observed
+                values[column] = dense
+        return values, mask, curriculum, hidden
+
+    def window(self, encoded, sid, subsequence, placement, start, pad):
+        width = placement.width
+        capacity = self.layout.max_depth_length
+        tensors = {
+            c: torch.zeros(
+                (1, width) if c in self.shallow else (1, width, capacity),
+                dtype=PANDAS_TO_TORCH_TYPES[self.features.col_types[c]],
+            )
+            for c in self.features.data_columns
+        }
+        mask = torch.zeros((1, width, capacity), dtype=torch.bool)
+        observation_mask = (
+            torch.zeros((1, width), dtype=torch.bool)
+            if self.policy.mask_column is not None
+            else None
+        )
+        sample_position = None
+        for time in range(pad, width):
+            position = start + time
+            if position not in encoded:
+                raise ValueError(
+                    f"Missing depth item {(sid, position)} in ordered stream"
+                )
+            values, valid, curriculum, hidden = encoded[position]
+            if observation_mask is not None:
+                observation_mask[0, time] = hidden
+            if sample_position is not None and sample_position != curriculum:
+                raise ValueError(
+                    f"Curriculum columns must agree within window {(sid, subsequence)}"
+                )
+            sample_position = curriculum
+            mask[0, time] = torch.from_numpy(valid)
+            for column, tensor in tensors.items():
+                tensor[0, time] = torch.as_tensor(values[column], dtype=tensor.dtype)
+        batch = StoredTensorBatch(
+            tensors,
+            torch.tensor([sid]),
+            torch.tensor([subsequence]),
+            torch.tensor([start]),
+            torch.tensor([pad]),
+            split_start_item_positions=torch.tensor([placement.low], dtype=torch.int64),
+            split_end_item_positions=torch.tensor([placement.high], dtype=torch.int64),
+            depth_valid_masks={self.layout_name: mask},
+            observation_mask=observation_mask,
+            sample_positions=torch.tensor([sample_position], dtype=torch.int64)
+            if sample_position is not None
+            else None,
+            curriculum_columns=self.curriculum,
+        )
+        batch.validate(self.layouts, n_classes=self.features.n_classes)
+        return batch
+
+
+def _render_depth_windows(
+    items,
+    sequences,
+    plan,
+    batches_per_file,
+    encoder,
+    scratch_root,
+    shard_path,
+):
+    """Stream ordered items once, retaining at most one window and one shard per split."""
+    output = [[] for _ in plan.widths]
+    counts = Counter()
+    max_width = max(plan.widths)
+
+    def flush(split, filename):
+        destination = scratch_root / filename
+        batch = concatenate_pt_batches(output[split])
+        save_pt_payload(
+            batch,
+            destination,
+            layouts=encoder.layouts,
+            n_classes=encoder.features.n_classes,
+        )
+        output[split].clear()
+
+    with closing(items):
+        item = next(items, None)
+        for sid, first, count, assigned in sequences:
+            encoded = {}
+            order = deque()
+            for split, interval in plan.ranges(first, count, assigned=assigned):
+                placement = interval.placement()
+                for subsequence, (start, pad) in enumerate(placement):
+                    filename = shard_path(split, counts[split] // batches_per_file)
+                    counts[split] += 1
+                    stop = start + placement.width
+                    # A wider aligned window in the next split may need earlier items.
+                    while item is not None and (item.sequence_id, item.position) < (
+                        sid,
+                        stop - max_width,
+                    ):
+                        item = next(items, None)
+                    while (
+                        item is not None
+                        and item.sequence_id == sid
+                        and item.position < stop
+                    ):
+                        encoded[item.position] = encoder.encode(item)
+                        order.append(item.position)
+                        if len(order) > max_width:
+                            del encoded[order.popleft()]
+                        item = next(items, None)
+                    output[split].append(
+                        encoder.window(encoded, sid, subsequence, placement, start, pad)
+                    )
+                    if len(output[split]) == batches_per_file:
+                        flush(split, filename)
+        for split, pending in enumerate(output):
+            if pending:
+                flush(split, shard_path(split, counts[split] // batches_per_file))
+
+
+def _index_source(job):
+    """Store each selected item once, retaining a byte range per sequence."""
+    path, destination, read_format, required, capacity, stop, csv_schema = job
+    ranges = {}
+    with destination.open("wb") as out:
+        for item in _file_items(
+            path, read_format, required, capacity, stop, csv_schema=csv_schema
+        ):
+            start = out.tell()
+            pickle.dump(item, out, protocol=pickle.HIGHEST_PROTOCOL)
+            if item.sequence_id not in ranges:
+                ranges[item.sequence_id] = [destination, start, 0]
+            ranges[item.sequence_id][2] = out.tell()
+    return ranges
+
+
+def _read_sequence_run(path, start, stop):
+    with path.open("rb") as source:
+        source.seek(start)
+        while source.tell() < stop:
+            yield pickle.load(source)
+
+
+def _encoded_sequence(encoder, passthrough, items):
+    from sequifier.config.depth_layout import depth_mask_metadata_key
+    from sequifier.io.sample_order import curriculum_storage_column
+
+    records = []
+    for item in items:
+        values, mask, curriculum, hidden = encoder.encode(item)
+        record = {
+            "sequenceId": item.sequence_id,
+            "itemPosition": item.position,
+            depth_mask_metadata_key(encoder.layout_name): mask.tolist(),
+            **{
+                column: value.tolist() if isinstance(value, np.ndarray) else value
+                for column, value in values.items()
+            },
+        }
+        if encoder.policy.mask_column is not None:
+            record[encoder.policy.mask_column] = hidden
+        for column in passthrough:
+            value = item.rows[0][column]
+            if any(row[column] != value for row in item.rows[1:]):
+                raise ValueError(
+                    f"{column}: passthrough values disagree for outer item {(item.sequence_id, item.position)}"
+                )
+            if column == ACTION_METADATA and column in record:
+                value = {**(value or {}), **record[column]}
+            record[column] = value
+        if curriculum is not None:
+            record.update(
+                (curriculum_storage_column(column), value)
+                for column, value in zip(encoder.curriculum, curriculum)
+            )
+        records.append(record)
+    return pl.DataFrame(records)
+
+
+def _encode_sequence_run(job):
+    encoder, passthrough, entries, destination, buffer_bytes = job
+    items = _bounded_merge([_read_sequence_run(*entry) for entry in entries])
+    with closing(items):
+        frame = _encoded_sequence(encoder, passthrough, items)
+        if frame.estimated_size() <= buffer_bytes:
+            return frame
+        frame.write_parquet(destination)
+    return destination
+
+
+def _render_depth_sequence(job):
+    encoder = job["encoder"]
+    sequence = job["sequence"]
+    if "runs" in job:
+        items = _bounded_merge([_read_sequence_run(*entry) for entry in job["runs"]])
+    else:
+        items = _file_items(
+            job["path"],
+            "parquet",
+            job["required"],
+            encoder.layout.max_depth_length,
+            row_groups=job["row_groups"],
+            sequence_id=sequence[0],
+        )
 
     def shard_path(split, index):
         return (
-            Path(split_paths[split]).stem
+            Path(job["split_paths"][split]).stem
             + f"-0-{job['sequence_index']:012d}{index:012d}.pt"
         )
 
-    def flush(split, index):
-        if not output[split]:
-            return
-        filename = shard_path(split, index)
-        destination = scratch_root / filename
-        temporary = scratch_root / f"{filename}.tmp"
-        batch = concatenate_pt_batches(output[split])
-        save_pt_payload(batch, temporary, layouts=layouts, n_classes=n_classes)
-        os.replace(temporary, destination)
-        checksum = hashlib.sha256()
-        with destination.open("rb") as payload:
-            for chunk in iter(lambda: payload.read(1024 * 1024), b""):
-                checksum.update(chunk)
-        records[filename] = {
-            "size": destination.stat().st_size,
-            "sha256": checksum.hexdigest(),
-        }
-        output[split].clear()
-
-    stream = iter(
-        _file_items(
-            path,
-            "parquet",
-            job["required"],
-            layout.context_length,
-            row_groups=job["row_groups"],
-            sequence_id=sid,
-        )
+    return _render_depth_windows(
+        items,
+        [sequence],
+        job["plan"],
+        job["batches_per_file"],
+        encoder,
+        job["scratch_root"],
+        shard_path,
     )
-    next_item = next(stream, None)
-
-    def encode_until(stop):
-        nonlocal next_item
-        while next_item is not None and next_item.position <= stop:
-            item = next_item
-            rows, item_sample_position = _validated_item_rows(
-                item, columns, shallow, layout, curriculum
-            )
-            data = pl.DataFrame([raw for _, raw in rows], schema=schema_types)
-            data = _apply_configured_input_casting(
-                data,
-                columns,
-                _observation_types(data, columns, job["configured_types"]),
-            )
-            data, _, _ = _apply_column_statistics(
-                data,
-                columns,
-                job["id_maps"],
-                job["stats"],
-                job["normalize_real_columns"],
-                n_classes,
-                col_types,
-                job["cardinality_config"],
-            )
-            data = _apply_output_type_casting(data, columns, col_types)
-            encoded[item.position] = (rows, data, item_sample_position)
-            order.append(item.position)
-            if len(order) > max_width:
-                encoded.pop(order.popleft())
-            next_item = next(stream, None)
-
-    def advance_before(position):
-        nonlocal next_item
-        while next_item is not None and next_item.position < position:
-            next_item = next(stream, None)
-
-    try:
-        if job["split_method"] == "within_sequence":
-            uppers = [int(x * count) for x in np.cumsum(job["split_ratios"])]
-            bounds = [
-                (i, low, high)
-                for i, (low, high) in enumerate(zip([0] + uppers[:-1], uppers))
-            ]
-        else:
-            bounds = [(job["assigned_split"], 0, count)]
-        for split, low, high in bounds:
-            width = job["window_lengths"][split]
-            if high - low <= 0:
-                continue
-            alignment = job["alignment"]
-            aligned = alignment is not None and split in alignment.splits
-            context_low = 0 if aligned else low
-            length = high - context_low
-            split_start_position = _coordinate(
-                first_position + low, "splitStartItemPosition"
-            )
-            split_last_position = _coordinate(
-                first_position + high - 1, "splitEndItemPosition"
-            )
-            if split_last_position == 2**63 - 1:
-                raise ValueError("splitEndItemPosition falls outside signed Int64")
-            split_end_position = split_last_position + 1
-            pad = max(0, width - length)
-            starts = (
-                alignment.starts(low, high, width)
-                if aligned and alignment is not None
-                else get_subsequence_starts(
-                    max(length, width), width, job["window_stride"]
-                )
-            )
-            for subsequence, start in enumerate(starts):
-                window_pad = max(0, -int(start)) if aligned else pad
-                absolute_start = _coordinate(
-                    first_position
-                    + context_low
-                    + int(start)
-                    - (0 if aligned else window_pad),
-                    "startItemPosition",
-                )
-                shard_index = window_counts[split] // job["batches_per_file"]
-                filename = shard_path(split, shard_index)
-                expected.add(filename)
-                if filename in completed:
-                    advance_before(absolute_start)
-                    window_counts[split] += 1
-                    continue
-                advance_before(absolute_start)
-                encode_until(absolute_start + width - 1)
-                tensors = {
-                    c: torch.zeros(
-                        (1, width, layout.context_length)
-                        if c in layout.columns
-                        else (1, width),
-                        dtype=PANDAS_TO_TORCH_TYPES[col_types[c]],
-                    )
-                    for c in columns
-                }
-                mask = torch.zeros((1, width, layout.context_length), dtype=torch.bool)
-                sample_position = None
-                for time in range(window_pad, width):
-                    position = absolute_start + time
-                    if position not in encoded:
-                        raise ValueError(
-                            f"Missing depth item {(sid, position)} in ordered stream"
-                        )
-                    rows, data, item_sample_position = encoded[position]
-                    if job["has_sample_positions"]:
-                        if sample_position is None:
-                            sample_position = item_sample_position
-                        elif sample_position != item_sample_position:
-                            raise ValueError(
-                                "Curriculum columns must be identical within each "
-                                "generated subsequence; "
-                                f"sequenceId={sid}, subsequenceId={subsequence}"
-                            )
-                    for row_index, (slot, _) in enumerate(rows):
-                        mask[0, time, slot] = True
-                        for column in columns:
-                            value = data[column][row_index]
-                            if column in layout.columns:
-                                tensors[column][0, time, slot] = value
-                            elif row_index == 0:
-                                tensors[column][0, time] = value
-                canonical = CanonicalItemFrame(tensors, {name: mask})
-                batch = StoredTensorBatch(
-                    canonical.sequences,
-                    torch.tensor([sid], dtype=torch.int64),
-                    torch.tensor([subsequence], dtype=torch.int64),
-                    torch.tensor([absolute_start], dtype=torch.int64),
-                    torch.tensor([window_pad], dtype=torch.int64),
-                    split_start_item_positions=torch.tensor(
-                        [split_start_position], dtype=torch.int64
-                    ),
-                    split_end_item_positions=torch.tensor(
-                        [split_end_position], dtype=torch.int64
-                    ),
-                    depth_valid_masks=canonical.depth_valid_masks,
-                    sample_positions=(
-                        torch.tensor([sample_position], dtype=torch.int64)
-                        if sample_position is not None
-                        else None
-                    ),
-                    curriculum_columns=curriculum,
-                )
-                batch.validate(layouts, n_classes=n_classes)
-                output[split].append(batch)
-                window_counts[split] += 1
-                if len(output[split]) >= job["batches_per_file"]:
-                    flush(split, shard_index)
-        for split in output:
-            flush(split, window_counts[split] // job["batches_per_file"])
-    finally:
-        stream.close()
-    return expected, records
 
 
 def preprocess_depth(owner, selected_columns):
-    from sequifier.preprocess import (
-        _apply_column_statistics,
-        _apply_configured_input_casting,
-        _apply_output_type_casting,
-        _assigned_split_row_counts,
-        _balanced_sequence_split_assignments,
-        _check_split_window_proportions,
-        _estimate_window_proportions,
-        _finalize_cardinality_maps,
-        _folder_input_files,
-        _get_column_statistics,
-        _validate_cardinality_columns,
-        _validate_cardinality_reserved_values,
-        _validate_declared_column_roles,
-        _validate_declared_roles_against_metadata,
-        assign_sequence_to_split,
-        get_subsequence_starts,
-        load_precomputed_id_maps,
-    )
-
-    if owner.max_rows is not None and owner.max_rows <= 0:
+    config = owner.config
+    if config.max_rows is not None and config.max_rows <= 0:
         raise ValueError("Depth max_rows must be a positive logical item count")
-    layouts = owner.depth_layouts
+    layouts = config.depth_layouts
     name, layout = next(iter(layouts.items()))
-    files = (
-        _folder_input_files(
-            owner.preprocessing_data_path,
-            owner.read_format,
-            owner.static_data_path,
-        )
-        if Path(owner.preprocessing_data_path).is_dir()
-        else [owner.preprocessing_data_path]
+    files = owner.raw_table_files()
+    policy = _ObservationPolicy(
+        config.mask_column,
+        frozenset(owner.recorded_inputs),
     )
-    configured_curriculum_columns = curriculum_columns(
-        getattr(owner, "curriculum_column", None)
-    )
+    if {INCOMING_ACTION_PRESENT, *policy.actions}.intersection(layout.columns):
+        raise ValueError("Incoming action fields must be shallow columns")
+    configured_curriculum_columns = curriculum_columns(config.curriculum_column)
     reserved_columns = {
         "sequenceId",
         "itemPosition",
         layout.position_column,
+        config.mask_column,
         *configured_curriculum_columns,
+        *owner.auxiliary_columns,
     }
     columns = [c for c in selected_columns or [] if c not in reserved_columns]
-    _validate_declared_column_roles(
-        columns, owner.categorical_columns, owner.real_columns
-    )
-    scratch_root = Path(owner.project_root) / "data" / owner.target_dir
+    scratch_root = Path(config.project_root) / "data" / owner.target_dir
     schema_types = None
-    sample_position_presence = None
     required: list[str] = []
     for filename in files:
         scan = (
-            pl.scan_csv(filename)
-            if owner.read_format == "csv"
+            owner.arrivals
+            if owner.arrivals is not None
+            else pl.scan_csv(filename, schema_overrides=owner.csv_schema)
+            if config.read_format == "csv"
             else pl.scan_parquet(filename)
         )
         schema = scan.collect_schema()
@@ -801,19 +926,9 @@ def preprocess_depth(owner, selected_columns):
             )
         if not columns:
             columns = [c for c in schema if c not in reserved_columns]
-        current_has_positions = bool(configured_curriculum_columns) and all(
-            column in schema for column in configured_curriculum_columns
-        )
-        if configured_curriculum_columns and not current_has_positions:
-            missing = set(configured_curriculum_columns) - set(schema)
-            raise ValueError(
-                f"{filename} is missing curriculum columns {sorted(missing)}"
-            )
-        if sample_position_presence is None:
-            sample_position_presence = current_has_positions
-        elif sample_position_presence != current_has_positions:
-            raise ValueError(
-                "The curriculum column must be present in every input file"
+        if missing := set(configured_curriculum_columns) - set(schema):
+            raise InputError(
+                f"{filename} is missing curriculum columns {brief(sorted(missing))}"
             )
         for curriculum_column in configured_curriculum_columns:
             if not schema[curriculum_column].is_integer():
@@ -829,85 +944,84 @@ def preprocess_depth(owner, selected_columns):
                     "sequenceId",
                     "itemPosition",
                     layout.position_column,
+                    *([config.mask_column] if config.mask_column is not None else []),
                     *configured_curriculum_columns,
                     *columns,
+                    *owner.auxiliary_columns,
                 ]
             )
         )
         missing = set(required) - set(schema)
         if missing:
-            raise ValueError(f"{filename}: missing columns {sorted(missing)}")
+            raise InputError(f"{filename}: missing columns {brief(sorted(missing))}")
         for coordinate in ("sequenceId", "itemPosition"):
             dtype = schema[coordinate]
-            assert dtype.is_integer(), (
-                f"{coordinate} must have an integer dtype in {filename}; "
-                f"found {dtype}."
-            )
+            assert (
+                dtype.is_integer()
+            ), f"{coordinate} must have an integer dtype in {filename}; found {dtype}."
         types = {c: schema[c] for c in columns}
         if schema_types is not None and types != schema_types:
             raise ValueError(
                 "Depth source files must use consistent selected feature dtypes"
             )
         schema_types = types
-    owner.has_sample_positions = bool(sample_position_presence)
+    owner.has_sample_positions = bool(configured_curriculum_columns)
     if not schema_types:
         raise ValueError("Depth preprocessing source is empty")
+    validate_declared_column_roles(
+        columns, config.categorical_columns, config.real_columns
+    )
 
     # The first pass audits every source item, including the part after max_rows.
     # Distinct keys in each file must increase; the merge rejects cross-file duplicates.
-    source_snapshot = tuple(
-        (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-        for path in files
-    )
+    project = ProjectFiles(config.project_root)
+    source_snapshot = project.require(Path(path).absolute() for path in files)
 
     def check_sources():
-        current_files = (
-            _folder_input_files(
-                owner.preprocessing_data_path,
-                owner.read_format,
-                owner.static_data_path,
-            )
-            if Path(owner.preprocessing_data_path).is_dir()
-            else [owner.preprocessing_data_path]
+        current = project.inventory(
+            Path(path).absolute() for path in owner.raw_table_files()
         )
-        if current_files != files:
-            raise ValueError("Depth source file set changed during preprocessing")
-        current = tuple(
-            (path, Path(path).stat().st_size, Path(path).stat().st_mtime_ns)
-            for path in files
+        require_same_inputs(
+            source_snapshot,
+            current,
+            "Depth source files changed during preprocessing",
+            strict=True,
         )
-        if current != source_snapshot:
-            raise ValueError("Depth source files changed during preprocessing")
 
     sequence_counts = Counter()
     first_positions = {}
     selected_count = 0
     previous = None
+    multi_file = len(files) > 1 and owner.num_workers > 1
     parallel_groups = None
     parallel_audits = None
     if (
-        owner.read_format == "parquet"
+        config.read_format == "parquet"
         and len(files) == 1
-        and owner.max_rows is None
-        and owner.n_cores > 1
-        and pq.ParquetFile(files[0]).num_row_groups > 1
+        and config.max_rows is None
+        and owner.num_workers > 1
+        and owner.arrivals is None
+        and (group_count := pq.read_metadata(files[0]).num_row_groups) > 1
     ):
         (
             sequence_counts,
             first_positions,
             parallel_groups,
             parallel_audits,
-        ) = _audit_parquet_groups(files[0], layout.context_length, owner.n_cores)
+        ) = _audit_parquet_groups(
+            files[0], layout.max_depth_length, owner.num_workers, group_count
+        )
         selected_count = sum(sequence_counts.values())
         previous = parallel_audits[-1].last
     else:
         for item in _merged_items(
             files,
-            owner.read_format,
+            config.read_format,
             ["sequenceId", "itemPosition"],
-            layout.context_length,
+            layout.max_depth_length,
+            projection=owner.arrivals,
         ):
-            if owner.max_rows is not None and selected_count >= owner.max_rows:
+            if config.max_rows is not None and selected_count >= config.max_rows:
                 continue
             sid, pos = item.sequence_id, item.position
             if previous is not None and sid == previous[0] and pos != previous[1] + 1:
@@ -926,7 +1040,13 @@ def preprocess_depth(owner, selected_columns):
     def selected_items():
         check_sources()
         stream = _merged_items(
-            files, owner.read_format, required, layout.context_length, selected_stop
+            files,
+            config.read_format,
+            required,
+            layout.max_depth_length,
+            selected_stop,
+            projection=owner.arrivals,
+            csv_schema=owner.csv_schema,
         )
         try:
             for _ in range(selected_count):
@@ -940,647 +1060,253 @@ def preprocess_depth(owner, selected_columns):
 
     shallow = [c for c in columns if c not in layout.columns]
 
-    def item_rows(item):
-        return _validated_item_rows(
-            item, columns, shallow, layout, configured_curriculum_columns
-        )
-
-    precomputed = load_precomputed_id_maps(
-        owner.project_root, columns, owner.use_precomputed_maps
-    )
-    _validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
-    for column, mapping in precomputed.items():
-        if schema_types[column].is_integer():
-            precomputed[column] = {
-                (int(key) if key not in SPECIAL_TOKEN_IDS.ids_by_label else key): value
-                for key, value in mapping.items()
-            }
-    id_maps, stats = dict(precomputed), {}
-    categorical_value_counts = {}
-    existing = None
+    precomputed = owner.temporal_maps
     sequence_counts = dict(sequence_counts)
+    if owner._static_source is not None:
+        owner._select_static_sequences(sequence_counts)
     assignments = (
-        _balanced_sequence_split_assignments(
-            list(sequence_counts), owner.split_ratios, owner.seed
-        )
-        if owner.split_method == "between_sequence"
-        else {}
+        owner._sequence_assignments(sequence_counts)
+        if config.split_method == "between_sequence"
+        else None
     )
-    if owner.split_method == "between_sequence":
-        _check_split_window_proportions(
-            _estimate_window_proportions(
-                _assigned_split_row_counts(
-                    sequence_counts,
-                    owner.split_ratios,
-                    owner.seed,
-                    assignments,
-                ),
-                owner.window_stride,
-                owner.alignment,
-            )
-        )
     first_positions = dict(first_positions)
-    existing_col_types = None
-    if owner.metadata_config_path:
-        existing = json.loads(
-            (Path(owner.project_root) / owner.metadata_config_path).read_text()
+    existing = owner._frozen_metadata
+    fitted = None
+    if existing is not None:
+        frozen_layouts = DepthLayoutRegistryModel.model_validate(
+            existing["depth_layouts"]
         )
-        owner.metadata_fitted_on_all_data = existing.get("normalize_on_all_data", True)
-        if (
-            DepthLayoutRegistryModel.model_validate(existing.get("depth_layouts", {}))
-            != layouts
-        ):
+        if frozen_layouts != layouts:
             raise ValueError(
                 "metadata_config_path requires identical complete depth layouts"
             )
-        validate_special_token_ids(
-            existing["special_token_ids"], source="depth metadata"
-        )
-        if existing.get("normalize_real_columns", True) != owner.normalize_real_columns:
-            raise ValueError(
-                "Metadata normalization policy does not match preprocessing"
-            )
-        id_maps = {
-            column: mapping
-            for column, mapping in existing["id_maps"].items()
-            if column in columns
-        }
-        owner._use_metadata_cardinality_config(existing)
-        _validate_cardinality_columns(owner.cardinality_config, columns, {})
-        # JSON object keys representing integer categories need their original type.
-        for c, mapping in id_maps.items():
-            if c in schema_types and schema_types[c].is_integer():
-                id_maps[c] = {
-                    int(k) if k not in SPECIAL_TOKEN_IDS.ids_by_label else k: v
-                    for k, v in mapping.items()
-                }
-        stats = {
-            column: values
-            for column, values in existing["selected_columns_statistics"].items()
-            if column in columns
-        }
-        metadata_types = existing.get("column_data_types") or existing.get(
-            "column_types"
-        )
-        if metadata_types is not None:
-            existing_col_types = {
-                column: dtype
-                for column, dtype in metadata_types.items()
-                if column in columns
-            }
-        _validate_declared_roles_against_metadata(
-            owner.categorical_columns,
-            owner.real_columns,
-            id_maps,
-            stats,
-            existing_col_types,
-        )
-    if parallel_groups is not None and existing is None:
-        from sequifier.preprocess import (
-            _create_preprocess_pool,
-            create_id_map,
-            get_combined_statistics,
-        )
-
-        categorical_sets = {}
-
-        def fit_jobs():
-            for group in parallel_groups:
-                yield (
-                    files[0],
-                    group,
-                    required,
-                    columns,
-                    shallow,
-                    layout,
-                    configured_curriculum_columns,
-                    schema_types,
-                    owner.column_data_types,
-                    owner.normalize_on_all_data,
-                    owner.split_method,
-                    owner.split_ratios,
-                    owner.seed,
-                    sequence_counts,
-                    first_positions,
-                    assignments,
-                    precomputed,
-                    owner.cardinality_config,
-                    owner.categorical_columns,
-                    owner.real_columns,
+        fitted = owner._frozen_temporal_features(data_columns=columns)
+    validate_cardinality_columns(owner.cardinality_config, columns, precomputed)
+    rules = FittingRules(
+        precomputed,
+        owner.cardinality_config,
+        config.categorical_columns,
+        config.real_columns,
+        owner.discretization,
+    )
+    fit_end = {}
+    if existing is None:
+        for sid, count in sequence_counts.items():
+            if not config.normalize_on_all_data:
+                count = owner.window_plan.training_length(
+                    count, assignments[sid] if assignments is not None else None
                 )
+                if not count:
+                    continue
+            fit_end[sid] = first_positions[sid] + count
+    fit_plan = DepthFitPlan(
+        layout,
+        columns,
+        shallow,
+        configured_curriculum_columns,
+        schema_types,
+        owner.config.column_data_types,
+        rules,
+        fit_end,
+        policy,
+    )
+    if (multi_file or parallel_groups is not None) and existing is None:
+        from sequifier.preprocess import _create_preprocess_pool
 
+        partitions = files if multi_file else parallel_groups
+        assert partitions is not None
+        workers = min(owner.num_workers, len(partitions))
         logger.info(
             "Depth metadata fit: {} source partitions across {} workers",
-            len(parallel_groups),
-            min(owner.n_cores, len(parallel_groups)),
+            len(partitions),
+            workers,
         )
-        with _create_preprocess_pool(min(owner.n_cores, len(parallel_groups))) as pool:
-            for local_stats, local_sets, local_counts in pool.imap(
-                _fit_parquet_group, fit_jobs()
-            ):
-                for column, values in local_sets.items():
-                    categorical_sets.setdefault(column, set()).update(values)
-                for column, counts in local_counts.items():
-                    categorical_value_counts.setdefault(column, Counter()).update(
-                        counts
-                    )
-                for column, chunk in local_stats.items():
-                    previous_stats = stats.get(column)
-                    if previous_stats is None:
-                        stats[column] = chunk
-                    else:
-                        count = int(chunk["count"])
-                        previous_count = int(previous_stats["count"])
-                        mean, std = get_combined_statistics(
-                            count,
-                            chunk["mean"],
-                            chunk["std"],
-                            previous_count,
-                            previous_stats["mean"],
-                            previous_stats["std"],
-                        )
-                        stats[column] = {
-                            "mean": mean,
-                            "std": std,
-                            "count": float(count + previous_count),
-                        }
-        for column, values in categorical_sets.items():
-            id_maps[column] = create_id_map(
-                pl.DataFrame(
-                    {column: list(values)}, schema={column: schema_types[column]}
-                ),
-                column,
+        features = FeatureStatistics()
+        with _create_preprocess_pool(workers) as pool:
+            worker = (
+                partial(fit_plan.fit_file, config.read_format, required, selected_stop)
+                if multi_file
+                else partial(fit_plan.fit_parquet_group, files[0], required)
             )
+            for summary in pool.imap(worker, partitions):
+                features.merge(summary)
         check_sources()
-
-    for item in (
-        [] if parallel_groups is not None and existing is None else selected_items()
-    ):
-        sid, pos = item.sequence_id, item.position
-        rows, _ = item_rows(item)
-        for column in owner.cardinality_config:
-            observations = (
-                [raw[column] for _, raw in rows]
-                if column in layout.columns
-                else [rows[0][1][column]]
-            )
-            cardinality_data = pl.DataFrame(
-                {column: observations},
-                schema={column: schema_types[column]},
-            )
-            _validate_cardinality_reserved_values(
-                cardinality_data, {column: owner.cardinality_config[column]}
-            )
-        if existing is None:
-            fit_on_item = owner.normalize_on_all_data or (
-                assignments.get(
-                    sid,
-                    assign_sequence_to_split(sid, owner.split_ratios, owner.seed),
-                )
-                == 0
-                if owner.split_method == "between_sequence"
-                else pos
-                < first_positions[sid]
-                + int(owner.split_ratios[0] * sequence_counts[sid])
-            )
-            if not fit_on_item:
-                continue
-            for column in columns:
-                observations = (
-                    [raw[column] for _, raw in rows]
-                    if column in layout.columns
-                    else [rows[0][1][column]]
-                )
-                data = pl.DataFrame(
-                    {column: observations},
-                    schema={column: schema_types[column]},
-                )
-                configured = _observation_types(data, [column], owner.column_data_types)
-                data = _apply_configured_input_casting(data, [column], configured)
-                id_maps, stats = _get_column_statistics(
-                    data,
-                    [column],
-                    id_maps,
-                    stats,
-                    0,
-                    precomputed,
-                    categorical_columns=owner.categorical_columns,
-                    real_columns=owner.real_columns,
-                    categorical_value_counts=categorical_value_counts,
-                    cardinality_config=owner.cardinality_config,
-                )
-    if existing is None:
-        id_maps = _finalize_cardinality_maps(
-            id_maps,
-            categorical_value_counts,
-            owner.cardinality_config,
-        )
-    col_types = (
-        owner.column_data_types
-        or existing_col_types
-        or {
-            c: (
-                "Int64"
-                if c in id_maps
-                else (
-                    "Float64"
-                    if c in stats and not schema_types[c].is_float()
-                    else str(schema_types[c])
-                )
-            )
-            for c in columns
-        }
-    )
-    if set(columns) - set(col_types):
-        raise ValueError("Column dtypes must cover selected features")
-    if existing and any(
-        col_types[c] != existing["column_data_types"].get(c) for c in columns
-    ):
-        raise ValueError("Configured output types differ from reused metadata")
-    n_classes = {
-        c: max(SPECIAL_TOKEN_IDS.user_start, max(mapping.values()) + 1)
-        for c, mapping in id_maps.items()
-        if c in columns
-    }
-    owner._write_or_validate_resume_manifest(
-        selected_columns, "pt", columns, id_maps, n_classes, col_types, stats
-    )
-    owner._export_metadata(id_maps, n_classes, col_types, stats)
-    # A shard is reusable only after both its payload and its ledger entry have
-    # been committed. The ledger also ties completed shards to this source set.
-    ledger_path = scratch_root / "depth-shards.json"
-    source_identity = [list(entry) for entry in source_snapshot]
-    parallel_render = parallel_groups is not None
-    if owner.continue_preprocessing and ledger_path.exists():
-        ledger = json.loads(ledger_path.read_text())
-        if (
-            ledger.get("version") not in (1, 2)
-            or ledger.get("sources") != source_identity
-        ):
-            raise ValueError(
-                "Depth resume source files differ from the completed shards"
-            )
-        parallel_render = parallel_render and ledger["version"] == 2
-        if ledger["version"] == 2 and not parallel_render:
-            raise ValueError(
-                "Depth parallel resume requires the original Parquet row groups "
-                "and n_cores > 1"
-            )
     else:
-        ledger = {
-            "version": 2 if parallel_render else 1,
-            "sources": source_identity,
-            "shards": {},
-        }
+        features = fit_plan.observe_items(selected_items())
+    if fitted is None:
+        id_maps, stats = features.finish(rules)
+        # Record the same label types used by DepthFitPlan.observe_items.
+        fitted_schema = cast_input_columns(
+            pl.DataFrame(schema=schema_types),
+            columns,
+            owner.config.column_data_types,
+            rules.discretization,
+        ).schema
+        fitted = FittedColumns.resolve(
+            columns,
+            id_maps,
+            stats,
+            fitted_schema,
+            types=owner.config.column_data_types,
+            discretization=rules.discretization,
+        )
+        if set(columns) - set(fitted.col_types):
+            raise ValueError("Column dtypes must cover selected features")
+    encoder = DepthItemEncoder(
+        layout_name=name,
+        layouts=layouts,
+        features=fitted,
+        shallow=shallow,
+        curriculum=configured_curriculum_columns,
+        schema=schema_types,
+        configured_types=owner.config.column_data_types,
+        normalize=owner.normalize_real_columns,
+        cardinality=owner.cardinality_config,
+        policy=policy,
+    )
+
+    def index_sources(pool, directory):
+        sequence_runs = {}
+        jobs = (
+            (
+                path,
+                Path(directory) / f"{index}.run",
+                config.read_format,
+                required,
+                layout.max_depth_length,
+                selected_stop,
+                owner.csv_schema,
+            )
+            for index, path in enumerate(files)
+        )
+        for ranges in pool.imap(_index_source, jobs):
+            for sid, entry in ranges.items():
+                sequence_runs.setdefault(sid, []).append(entry)
+        return sequence_runs
+
+    if owner.output.indexed:
+        from itertools import groupby
+
+        from sequifier.io.indexed_sequences import ROW_GROUP_BYTES
+
+        owner._export_metadata(fitted)
+        # Stream small inputs through the merge directly, without worker run files.
+        if (
+            multi_file
+            and sum(Path(path).stat().st_size for path in files) > ROW_GROUP_BYTES
+        ):
+            from itertools import islice
+
+            from sequifier.preprocess import _create_preprocess_pool
+
+            workers = min(owner.num_workers, max(len(files), len(sequence_counts)))
+            with (
+                tempfile.TemporaryDirectory(dir=scratch_root) as directory,
+                _create_preprocess_pool(workers) as pool,
+            ):
+                ranges = index_sources(pool, directory)
+                jobs = (
+                    (
+                        encoder,
+                        config.indexed_passthrough,
+                        ranges[sid],
+                        Path(directory) / f"{sid}.parquet",
+                        ROW_GROUP_BYTES // workers,
+                    )
+                    for sid in sequence_counts
+                )
+                # Bound queued frames even if an earlier sequence is slow.
+                while batch := list(islice(jobs, workers)):
+                    for result in pool.imap(_encode_sequence_run, batch):
+                        if isinstance(result, pl.DataFrame):
+                            owner.output.write_sequences(result, assignments)
+                        else:
+                            owner.output.write_sequences(
+                                pl.read_parquet(result), assignments
+                            )
+                            result.unlink()
+            check_sources()
+        else:
+            for _, items in groupby(
+                selected_items(), key=lambda item: item.sequence_id
+            ):
+                owner.output.write_sequences(
+                    _encoded_sequence(encoder, config.indexed_passthrough, items),
+                    assignments,
+                )
+        return
+
+    parallel_render = multi_file or parallel_groups is not None
+    owner._export_metadata(fitted)
 
     def shard_path(split, index):
         return Path(owner.split_paths[split]).stem + f"-0-{index:08d}.pt"
 
-    def shard_location(split, filename):
-        return Path(owner.split_paths[split]).with_suffix("") / filename
-
-    def digest(path):
-        checksum = hashlib.sha256()
-        with path.open("rb") as payload:
-            for chunk in iter(lambda: payload.read(1024 * 1024), b""):
-                checksum.update(chunk)
-        return checksum.hexdigest()
-
-    completed = set()
-    for split in range(len(owner.split_paths)):
-        for filename, record in ledger["shards"].items():
-            if not filename.startswith(Path(owner.split_paths[split]).stem + "-0-"):
-                continue
-            scratch = scratch_root / filename
-            final = shard_location(split, filename)
-            valid_scratch = (
-                scratch.is_file()
-                and scratch.stat().st_size == record["size"]
-                and digest(scratch) == record["sha256"]
-            )
-            valid_final = (
-                final.is_file()
-                and final.stat().st_size == record["size"]
-                and digest(final) == record["sha256"]
-            )
-            if valid_scratch or valid_final:
-                completed.add(filename)
-            if valid_final and scratch.is_file() and not valid_scratch:
-                scratch.unlink()
-
-    def commit_ledger():
-        temporary = ledger_path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(ledger, sort_keys=True))
-        os.replace(temporary, ledger_path)
-
-    if not ledger_path.exists():
-        commit_ledger()
+    sequences = (
+        (
+            sid,
+            first_positions[sid],
+            count,
+            assignments[sid] if assignments is not None else None,
+        )
+        for sid, count in sequence_counts.items()
+    )
 
     if parallel_render:
         from sequifier.preprocess import _create_preprocess_pool
 
-        row_group_audits = parallel_audits
-        assert row_group_audits is not None
+        row_group_audits = parallel_audits or []
+
         check_sources()
-        # A worker can be interrupted after replacing a payload but before its
-        # result reaches the parent ledger. Such files have no committed record.
-        for stale in scratch_root.glob("*.pt"):
-            if stale.name not in completed and any(
-                stale.name.startswith(Path(path).stem + "-0-")
-                for path in owner.split_paths
-            ):
-                stale.unlink()
-        expected_shards = set()
+        with tempfile.TemporaryDirectory(
+            prefix="depth-sequences-", dir=scratch_root
+        ) as directory:
 
-        def render_jobs():
-            for index, (sid, count) in enumerate(sequence_counts.items()):
-                yield {
-                    "path": files[0],
-                    "row_groups": [
-                        audit.index for audit in row_group_audits if sid in audit.counts
-                    ],
-                    "required": required,
-                    "sequence_id": sid,
-                    "sequence_index": index,
-                    "count": count,
-                    "first_position": first_positions[sid],
-                    "layout": layout,
-                    "layouts": layouts,
-                    "layout_name": name,
-                    "columns": columns,
-                    "shallow": shallow,
-                    "curriculum_columns": configured_curriculum_columns,
-                    "schema_types": schema_types,
-                    "configured_types": owner.column_data_types,
-                    "col_types": col_types,
-                    "n_classes": n_classes,
-                    "id_maps": id_maps,
-                    "stats": stats,
-                    "normalize_real_columns": owner.normalize_real_columns,
-                    "cardinality_config": owner.cardinality_config,
-                    "split_paths": owner.split_paths,
-                    "scratch_root": str(scratch_root),
-                    "completed": completed,
-                    "window_lengths": owner.window_lengths,
-                    "split_ratios": owner.split_ratios,
-                    "split_method": owner.split_method,
-                    "assigned_split": assignments.get(
-                        sid,
-                        assign_sequence_to_split(sid, owner.split_ratios, owner.seed),
-                    ),
-                    "alignment": owner.alignment,
-                    "window_stride": owner.window_stride,
-                    "batches_per_file": owner.batches_per_file,
-                    "has_sample_positions": owner.has_sample_positions,
-                }
-
-        logger.info(
-            "Depth windows: {} sequences across {} workers",
-            len(sequence_counts),
-            min(owner.n_cores, len(sequence_counts)),
-        )
-        with _create_preprocess_pool(min(owner.n_cores, len(sequence_counts))) as pool:
-            for names, records in pool.imap_unordered(
-                _render_parquet_sequence, render_jobs()
-            ):
-                expected_shards.update(names)
-                ledger["shards"].update(records)
-                commit_ledger()
-        check_sources()
-        for stale in scratch_root.glob("*.pt"):
-            if stale.name not in expected_shards:
-                raise ValueError(
-                    f"Depth temp folder contains stale output {stale}; "
-                    "use a fresh output location"
-                )
-        for split_path in owner.split_paths:
-            folder = Path(split_path).with_suffix("")
-            if folder.exists():
-                for stale in folder.glob("*.pt"):
-                    if stale.name not in expected_shards:
-                        raise ValueError(
-                            f"Existing split folder contains stale output {stale}; "
-                            "use a fresh output location"
-                        )
-        owner._cleanup("pt")
-        return
-
-    # Materialize only requested windows, never a whole sequence/folder densely.
-    max_width = max(owner.window_lengths)
-    output = {i: [] for i in range(len(owner.split_ratios))}
-    window_counts = Counter()
-
-    def flush(split, index):
-        if not output[split]:
-            return
-        filename = shard_path(split, index)
-        destination = scratch_root / filename
-        temporary = scratch_root / f"{filename}.tmp"
-        batch = concatenate_pt_batches(output[split])
-        save_pt_payload(batch, temporary, layouts=layouts, n_classes=n_classes)
-        os.replace(temporary, destination)
-        ledger["shards"][filename] = {
-            "size": destination.stat().st_size,
-            "sha256": digest(destination),
-        }
-        commit_ledger()
-        output[split].clear()
-
-    # Encode each item once and retain only the previous window's worth of items.
-    encoded = {}
-    order = deque()
-    stream = iter(selected_items())
-    next_item = next(stream, None)
-
-    def encode_until(sid, stop):
-        nonlocal next_item
-        while (
-            next_item is not None
-            and next_item.sequence_id == sid
-            and next_item.position <= stop
-        ):
-            item = next_item
-            rows, item_sample_position = item_rows(item)
-            data = pl.DataFrame([raw for _, raw in rows], schema=schema_types)
-            data = _apply_configured_input_casting(
-                data,
-                columns,
-                _observation_types(data, columns, owner.column_data_types),
-            )
-            data, _, _ = _apply_column_statistics(
-                data,
-                columns,
-                id_maps,
-                stats,
-                owner.normalize_real_columns,
-                n_classes,
-                col_types,
-                owner.cardinality_config,
-            )
-            data = _apply_output_type_casting(data, columns, col_types)
-            encoded[item.position] = (rows, data, item_sample_position)
-            order.append(item.position)
-            if len(order) > max_width:
-                encoded.pop(order.popleft())
-            next_item = next(stream, None)
-
-    def advance_before(sid, position):
-        """Discard items preceding the next window without encoding them."""
-        nonlocal next_item
-        while next_item is not None and (
-            next_item.sequence_id < sid
-            or (next_item.sequence_id == sid and next_item.position < position)
-        ):
-            next_item = next(stream, None)
-
-    try:
-        for sid, count in sequence_counts.items():
-            if owner.split_method == "within_sequence":
-                uppers = [int(x * count) for x in np.cumsum(owner.split_ratios)]
-                bounds = [
-                    (i, low, high)
-                    for i, (low, high) in enumerate(zip([0] + uppers[:-1], uppers))
-                ]
-            else:
-                assigned_split = assignments.get(
-                    sid, assign_sequence_to_split(sid, owner.split_ratios, owner.seed)
-                )
-                bounds = [(assigned_split, 0, count)]
-            first_position = first_positions[sid]
-            encoded.clear()
-            order.clear()
-            for split, low, high in bounds:
-                width = owner.window_lengths[split]
-                target_length = high - low
-                if target_length <= 0:
-                    continue
-                aligned = (
-                    owner.alignment is not None and split in owner.alignment.splits
-                )
-                context_low = 0 if aligned else low
-                length = high - context_low
-                split_start_position = _coordinate(
-                    first_position + low, "splitStartItemPosition"
-                )
-                split_last_position = _coordinate(
-                    first_position + high - 1, "splitEndItemPosition"
-                )
-                if split_last_position == 2**63 - 1:
-                    raise ValueError("splitEndItemPosition falls outside signed Int64")
-                split_end_position = split_last_position + 1
-                pad = max(0, width - length)
-                starts = (
-                    owner.alignment.starts(low, high, width)
-                    if aligned and owner.alignment is not None
-                    else get_subsequence_starts(
-                        max(length, width), width, owner.window_stride
-                    )
-                )
-                for subsequence, start in enumerate(starts):
-                    window_pad = max(0, -int(start)) if aligned else pad
-                    absolute_start = _coordinate(
-                        first_position
-                        + context_low
-                        + int(start)
-                        - (0 if aligned else window_pad),
-                        "startItemPosition",
-                    )
-                    shard_index = window_counts[split] // owner.batches_per_file
-                    if shard_path(split, shard_index) in completed:
-                        advance_before(sid, absolute_start)
-                        window_counts[split] += 1
-                        continue
-                    advance_before(sid, absolute_start)
-                    encode_until(sid, absolute_start + width - 1)
-                    tensors = {
-                        c: torch.zeros(
-                            (1, width, layout.context_length)
-                            if c in layout.columns
-                            else (1, width),
-                            dtype=PANDAS_TO_TORCH_TYPES[col_types[c]],
-                        )
-                        for c in columns
+            def render_jobs():
+                for index, sequence in enumerate(sequences):
+                    sid = sequence[0]
+                    yield {
+                        **(
+                            {"runs": sequence_runs[sid]}
+                            if multi_file
+                            else {
+                                "path": files[0],
+                                "row_groups": [
+                                    audit.index
+                                    for audit in row_group_audits
+                                    if sid in audit.counts
+                                ],
+                            }
+                        ),
+                        "required": required,
+                        "sequence": sequence,
+                        "sequence_index": index,
+                        "encoder": encoder,
+                        "split_paths": owner.split_paths,
+                        "scratch_root": scratch_root,
+                        "plan": owner.window_plan,
+                        "batches_per_file": config.batches_per_file,
                     }
-                    mask = torch.zeros(
-                        (1, width, layout.context_length), dtype=torch.bool
-                    )
-                    sample_position = None
-                    for time in range(window_pad, width):
-                        position = absolute_start + time
-                        if position not in encoded:
-                            raise ValueError(
-                                f"Missing depth item {(sid, position)} "
-                                "in ordered stream"
-                            )
-                        rows, data, item_sample_position = encoded[position]
-                        if owner.has_sample_positions:
-                            if sample_position is None:
-                                sample_position = item_sample_position
-                            elif sample_position != item_sample_position:
-                                raise ValueError(
-                                    "Curriculum columns must be identical within each "
-                                    "generated subsequence; "
-                                    f"sequenceId={sid}, subsequenceId={subsequence}"
-                                )
-                        for row_index, (slot, _) in enumerate(rows):
-                            mask[0, time, slot] = True
-                            for column in columns:
-                                value = data[column][row_index]
-                                if column in layout.columns:
-                                    tensors[column][0, time, slot] = value
-                                elif row_index == 0:
-                                    tensors[column][0, time] = value
-                    canonical = CanonicalItemFrame(tensors, {name: mask})
-                    batch = StoredTensorBatch(
-                        canonical.sequences,
-                        torch.tensor([sid], dtype=torch.int64),
-                        torch.tensor([subsequence], dtype=torch.int64),
-                        torch.tensor([absolute_start], dtype=torch.int64),
-                        torch.tensor([window_pad], dtype=torch.int64),
-                        split_start_item_positions=torch.tensor(
-                            [split_start_position], dtype=torch.int64
-                        ),
-                        split_end_item_positions=torch.tensor(
-                            [split_end_position], dtype=torch.int64
-                        ),
-                        depth_valid_masks=canonical.depth_valid_masks,
-                        sample_positions=(
-                            torch.tensor([sample_position], dtype=torch.int64)
-                            if sample_position is not None
-                            else None
-                        ),
-                        curriculum_columns=configured_curriculum_columns,
-                    )
-                    batch.validate(layouts, n_classes=n_classes)
-                    output[split].append(batch)
-                    window_counts[split] += 1
-                    if len(output[split]) >= owner.batches_per_file:
-                        flush(split, shard_index)
-        for split in output:
-            flush(split, window_counts[split] // owner.batches_per_file)
-    finally:
-        stream.close()
-    expected_shards = {
-        shard_path(split, index)
-        for split in range(len(owner.split_paths))
-        for index in range(
-            (window_counts[split] + owner.batches_per_file - 1)
-            // owner.batches_per_file
-        )
-    }
-    for stale in scratch_root.glob("*.pt"):
-        if stale.name not in expected_shards:
-            raise ValueError(
-                f"Depth temp folder contains stale output {stale}; "
-                "use a fresh output location"
+
+            logger.info(
+                "Depth windows: {} sequences across {} workers",
+                len(sequence_counts),
+                min(owner.num_workers, len(sequence_counts)),
             )
-    for split, split_path in enumerate(owner.split_paths):
-        folder = Path(split_path).with_suffix("")
-        if folder.exists():
-            for stale in folder.glob("*.pt"):
-                if stale.name not in expected_shards:
-                    raise ValueError(
-                        f"Existing split folder contains stale output {stale}; "
-                        "use a fresh output location"
-                    )
-    owner._cleanup("pt")
+            with _create_preprocess_pool(
+                min(owner.num_workers, max(len(sequence_counts), len(files)))
+            ) as pool:
+                sequence_runs = index_sources(pool, directory) if multi_file else {}
+                for _ in pool.imap_unordered(_render_depth_sequence, render_jobs()):
+                    pass
+            check_sources()
+    else:
+        _render_depth_windows(
+            selected_items(),
+            sequences,
+            owner.window_plan,
+            config.batches_per_file,
+            encoder,
+            scratch_root,
+            shard_path,
+        )

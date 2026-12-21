@@ -6,29 +6,64 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from sequifier.artifacts.model_artifact import build_model_artifact
+from sequifier.artifacts.dependencies import DependencyManifest
+from sequifier.artifacts.model_artifact import (
+    ModelExecutionConfig,
+    build_model_artifact,
+)
 from sequifier.artifacts.model_export import model_execution_config
+from sequifier.artifacts.phase import PhaseCommit, PhasePublication
+from sequifier.artifacts.resume import (
+    has_folder_inputs,
+    normalize_loader_settings,
+    normalize_phases,
+    validate_budget_changes,
+)
 from sequifier.artifacts.run_checkpoint import (
-    RUN_CHECKPOINT_FORMAT_VERSION,
     IntegrationState,
     RunCheckpoint,
     RunCheckpointStore,
     load_run_checkpoint,
+    phase_contract,
 )
 from sequifier.integration.contexts import CheckpointSaved, CheckpointSaving
+from sequifier.planning.artifacts import setting_difference
+from sequifier.training.distributed_strategy import on_writer
 from sequifier.training.loader_state import LoaderStateService
-
-
-@dataclass(frozen=True)
-class CheckpointRequest:
-    suffix: str | None = "latest"
-    identity: Any | None = None
 
 
 @dataclass(frozen=True)
 class LoadedRunCheckpoint:
     checkpoint: RunCheckpoint
     path: Path
+
+
+def capture_supervised_weights(distributed, network):
+    """Validate the assembled state before retaining it as best or last."""
+    weights = distributed.capture_model_state(network)
+
+    def validate():
+        for name, value in weights.items():
+            if not value.isfinite().all():
+                raise ValueError(f"Non-finite supervised model tensor {name!r}")
+
+    on_writer(distributed, validate)
+    return weights
+
+
+def supervised_dataset_settings(config):
+    """Bindings and loader order shared by native and coordinated recovery."""
+    return {
+        name: {
+            "model_interface": dataset.model_interface,
+            "parts": list(dataset.parts),
+            "part_inputs": {
+                key: part.model_dump(mode="python", exclude={"metadata"})
+                for key, part in dataset.parts.items()
+            },
+        }
+        for name, dataset in config.dataset_training.items()
+    }
 
 
 class CheckpointCompatibility:
@@ -38,33 +73,65 @@ class CheckpointCompatibility:
         checkpoint.validate()
 
     def validate_for_restore(
-        self, checkpoint: RunCheckpoint, current_config: Any
+        self,
+        checkpoint: RunCheckpoint,
+        current_config: Any,
+        dependencies: DependencyManifest,
     ) -> None:
         self.validate(checkpoint)
+        state = checkpoint.run_state
+        active = len(state["phase_commits"])
+        previous = checkpoint.training_config
+        extending = active == len(previous.training_plan) and active < len(
+            current_config.training_plan
+        )
+        dependencies.validate(checkpoint.dependencies, extending=extending)
+        if extending:
+            from sequifier.artifacts.extension import prefix_config
+
+            current_config = prefix_config(
+                current_config,
+                active,
+                previous.dataset_training,
+                inherited=bool(state["phase_offset"]),
+            )
+        progress = 0
+        if active == state["phase_index"]:
+            progress = max(
+                0, state["phase_epoch"] - int(not state["phase_epoch_complete"])
+            )
+            if state["stopping_state"].get("triggered"):
+                active = None
+        if state["plan_stopped"]:
+            active = None
+        validate_budget_changes(
+            [p.budget.model_dump() for p in checkpoint.training_config.training_plan],
+            [p.budget.model_dump() for p in current_config.training_plan],
+            active,
+            progress,
+        )
+        callbacks = bool(checkpoint.integration_state.values)
         saved = self._resume_settings(
             checkpoint.training_config,
             model_config=checkpoint.model.model_config.values,
+            callbacks=callbacks,
         )
-        current = self._resume_settings(current_config)
-        mismatches = self._mismatches(saved, current)
-        if mismatches:
+        current = self._resume_settings(current_config, callbacks=callbacks)
+        if mismatch := setting_difference(saved, current, ""):
             raise ValueError(
                 "Checkpoint model/dataset topology or training plan does not match "
-                "the current run. Use model initialization for a new run. "
-                + "; ".join(mismatches[:20])
+                "the current run. Use model initialization for a new run. " + mismatch
             )
 
     @staticmethod
     def _resume_settings(
-        config: Any, *, model_config: Mapping[str, Any] | None = None
+        config: Any, *, model_config: Mapping[str, Any] | None = None, callbacks=False
     ) -> dict[str, Any]:
         import copy
 
         execution = copy.deepcopy(dict(model_config or model_execution_config(config)))
         execution.pop("embedding_layer_names", None)
 
-        # Initialization is strict run provenance, compared from resolved training
-        # configs rather than older portable artifacts that omitted it.
         def strip_provenance(value: Any) -> Any:
             if isinstance(value, dict):
                 return {
@@ -84,96 +151,47 @@ class CheckpointCompatibility:
 
         execution = strip_provenance(execution)
         for interface in execution.get("interfaces", {}).values():
-            # Paths locate data for inference; an exact resume may use a new
-            # project directory containing the same splits.
+            # The loader paths are compared with their owning dataset parts.
             interface.pop("split_paths", None)
-            interface.setdefault("depth_layouts", {})
-            interface.setdefault("tensor_payload_version", 1)
-        training = config.global_training
-        datasets = {
-            name: {
-                "model_interface": dataset.model_interface,
-                "parts": list(dataset.parts),
-                "criterion": dataset.criterion,
-                "class_weights": dataset.class_weights,
-                "loss_weights": dataset.loss_weights,
-                "freeze": dataset.freeze.model_dump(mode="python"),
-            }
-            for name, dataset in config.dataset_training.items()
-        }
+            interface.pop("split_names", None)
+        phases = [phase_contract(phase) for phase in config.training_plan]
+        normalize_phases(phases, callbacks=callbacks)
+        owned_execution = config.run.execution.model_dump(
+            mode="python", exclude={"policy", "distribution"}
+        )
+        normalize_loader_settings(
+            owned_execution, folder_inputs=has_folder_inputs(config)
+        )
+        for phase in phases:
+            phase.pop("trainability_summary", None)
+            # A proportional cursor is an offset into the ordered parts of a view.
+            # Keep those bindings in the contract even across epoch boundaries.
+            sources = phase["evaluation_sources"]
+            if phase["selection"] != "proportional":
+                sources = phase["sources"] + sources
+            for source in sources:
+                source.pop("parts", None)
         return {
-            "model": execution,
+            "model": ModelExecutionConfig(execution).contract(),
             "initialization_provenance": {
-                "backbone": config.model.backbone.model_dump(
+                "backbone": config.execution.backbone.model_dump(
                     mode="python", exclude={"architecture", "repository"}
                 ),
                 "interfaces": {
                     name: interface.ingestion.model_dump(mode="python")
-                    for name, interface in config.model.interfaces.items()
+                    for name, interface in config.interfaces.items()
                 },
             },
-            "resume_training": {
-                "seed": config.seed,
-                "read_format": training.read_format,
-                "batch_size": training.batch_size,
-                "accumulation_steps": training.accumulation_steps,
-                "learning_rate": training.learning_rate,
-                "optimizer": training.optimizer.model_dump(mode="python"),
-                "scheduler": training.scheduler.model_dump(mode="python"),
-                "scheduler_step_on": training.scheduler_step_on,
-                "reset_optimization_on_phase": (training.reset_optimization_on_phase),
-                "gradient_clip": training.gradient_clip,
-                "distributed": training.distributed,
-                "data_parallelism": training.data_parallelism,
-                "world_size": training.world_size,
-                "num_workers": training.num_workers,
-                "load_full_data_to_ram": training.load_full_data_to_ram,
+            "owned_execution": owned_execution,
+            "enforce_determinism": config.run.reproducibility.enforce_determinism,
+            "normalization_by_interface": {
+                name: value.model_dump(mode="python")
+                for name, value in config.normalization_by_interface.items()
             },
-            "datasets": datasets,
-            "training_plan": [
-                phase.model_dump(mode="python") for phase in config.training_plan
-            ],
+            "seed": config.seed,
+            "datasets": supervised_dataset_settings(config),
+            "training_plan": phases,
         }
-
-    @classmethod
-    def _mismatches(
-        cls,
-        saved: Any,
-        current: Any,
-        path: str = "",
-    ) -> list[str]:
-        if isinstance(saved, Mapping) and isinstance(current, Mapping):
-            mismatches: list[str] = []
-            for key in sorted(set(saved) | set(current), key=str):
-                child_path = f"{path}.{key}" if path else str(key)
-                if key not in saved:
-                    mismatches.append(f"{child_path}: missing from checkpoint")
-                elif key not in current:
-                    mismatches.append(f"{child_path}: missing from current run")
-                else:
-                    mismatches.extend(
-                        cls._mismatches(saved[key], current[key], child_path)
-                    )
-            return mismatches
-        if isinstance(saved, (list, tuple)) and isinstance(current, (list, tuple)):
-            if len(saved) != len(current):
-                return [
-                    f"{path}: checkpoint length={len(saved)}, "
-                    f"current length={len(current)}"
-                ]
-            mismatches = []
-            for index, (saved_item, current_item) in enumerate(zip(saved, current)):
-                mismatches.extend(
-                    cls._mismatches(
-                        saved_item,
-                        current_item,
-                        f"{path}[{index}]",
-                    )
-                )
-            return mismatches
-        if saved != current:
-            return [f"{path}: checkpoint={saved!r}, current={current!r}"]
-        return []
 
 
 class CheckpointService:
@@ -184,68 +202,133 @@ class CheckpointService:
         random_state: Any,
         loader_state: LoaderStateService,
         compatibility: CheckpointCompatibility | None = None,
+        publication: PhasePublication = PhasePublication(),
     ) -> None:
+        self.publication = publication
         self.store = store
+        self.publication_path = store.latest_path
+        self.final_models = None
         self.distributed = distributed
         self.random_state = random_state
         self.loader_state = loader_state
         self.compatibility = compatibility or CheckpointCompatibility()
 
-    def save(self, request: CheckpointRequest, run: Any) -> Path | None:
-        path = self.store.path_for(request.suffix)
+    def save(
+        self,
+        run: Any,
+        identity=None,
+        *,
+        commit: PhaseCommit | None = None,
+        retained: Path | None = None,
+    ) -> Path | None:
+        path = retained or (
+            Path(commit.model_path) if commit else self.store.latest_path
+        )
+        from sequifier.artifacts.model_selection import model_selections
+        from sequifier.artifacts.reports import HandoffCandidate
+
+        def model(weights):
+            return build_model_artifact(
+                run.network,
+                run.config,
+                state_dict=weights,
+                provenance={
+                    "run_id": run.state.run_id,
+                    "session_id": run.state.session_id,
+                },
+            )
+
+        if commit and path == Path(run.config.outputs.model_path):
+            # A portable-only finish has no optimizer capture or checkpoint events.
+            last = capture_supervised_weights(self.distributed, run.network)
+
+            def finish():
+                best = run.state.selection
+                candidate = HandoffCandidate(
+                    phase_index=commit.result["index"],
+                    transaction=run.state.optimizer_step,
+                    weights=last,
+                )
+                selected = best if commit.result["handoff"] == "best" else candidate
+                self.final_models = model_selections(
+                    model(selected.require_weights()).state_dict(),
+                    commit.model_identity,
+                    candidate,
+                    best,
+                )
+                if self.publication.publish_models is not None:
+                    self.publication.publish_models(commit, self.final_models)
+
+            on_writer(self.distributed, finish)
+            return None
+
         access = run.optimization.access(run.network)
         run.integrations.emit(
-            CheckpointSaving(access=access, identity=request.identity, path=path)
+            CheckpointSaving(access=access, identity=identity, path=path)
         )
-        model_state = self.distributed.capture_model_state(run.network)
+        model_state = capture_supervised_weights(self.distributed, run.network)
         optimizer_state = self.distributed.capture_optimizer_state(
             run.network, run.optimization.optimizer
         )
         random_state = self.random_state.gather(self.distributed)
         loader_state = self.loader_state.state_dict(run.datasets)
         integration_state = run.integrations.checkpoint_state_dict()
-        self.distributed.barrier()
-        if self.distributed.rank != 0:
-            return None
-        checkpoint = RunCheckpoint(
-            format_version=RUN_CHECKPOINT_FORMAT_VERSION,
-            model=build_model_artifact(
-                run.network,
+
+        def publish():
+            checkpoint = RunCheckpoint(
+                model=model(model_state),
+                optimization=run.optimization.state_dict(optimizer_state),
+                run_state=run.state.state_dict(),
+                random_state=random_state,
+                loader_state=loader_state,
+                integration_state=IntegrationState(values=integration_state),
+                dependencies=run.dependencies.identity,
+                input_selection=run.dependencies.selection(),
+                training_config=run.config.model_copy(
+                    update={"training_plan": list(run.plan.phases)}
+                ),
+            )
+            self.compatibility.validate(checkpoint)
+            self.publication.checkpoint(
+                checkpoint.state_dict(),
+                self.store.latest_path,
                 run.config,
-                state_dict=model_state,
-                provenance={
-                    "run_id": run.state.run_id,
-                    "session_id": run.state.session_id,
-                },
-            ),
-            optimization=run.optimization.state_dict(optimizer_state),
-            run_state=run.state.state_dict(),
-            random_state=random_state,
-            loader_state=loader_state,
-            integration_state=IntegrationState(values=integration_state),
-            training_config=run.config,
-        )
-        self.compatibility.validate(checkpoint)
-        written = self.store.save(checkpoint, request.suffix)
-        run.integrations.emit(
-            CheckpointSaved(access=access, identity=request.identity, path=written)
-        )
-        return written
+                commit=commit,
+                retained=retained,
+            )
+            run.integrations.emit(
+                CheckpointSaved(access=access, identity=identity, path=path)
+            )
+            return path
+
+        written = on_writer(self.distributed, publish)
+        # A resumed run publishes from the selected input until a new save.
+        self.publication_path = self.store.latest_path
+        return written if self.distributed.rank == 0 else None
 
 
 class CheckpointRestorer:
     def __init__(self, compatibility: CheckpointCompatibility | None = None) -> None:
         self.compatibility = compatibility or CheckpointCompatibility()
 
-    def load(self, path: Path) -> LoadedRunCheckpoint:
-        checkpoint = load_run_checkpoint(path)
+    def load(self, path: Path, project_root, *, envelope=None) -> LoadedRunCheckpoint:
+        checkpoint = (
+            load_run_checkpoint(path, project_root)
+            if envelope is None
+            else RunCheckpoint.from_state_dict(envelope)
+        )
         self.compatibility.validate(checkpoint)
         return LoadedRunCheckpoint(checkpoint, path)
 
     def validate_for_restore(
-        self, loaded: LoadedRunCheckpoint, current_config: Any
+        self,
+        loaded: LoadedRunCheckpoint,
+        current_config: Any,
+        dependencies: DependencyManifest,
     ) -> None:
-        self.compatibility.validate_for_restore(loaded.checkpoint, current_config)
+        self.compatibility.validate_for_restore(
+            loaded.checkpoint, current_config, dependencies
+        )
 
     def restore_model(
         self, loaded: LoadedRunCheckpoint, network: Any, distributed: Any
@@ -267,21 +350,24 @@ class CheckpointRestorer:
         optimization.load_non_optimizer_state(loaded.checkpoint.optimization)
 
     def restore_runtime(self, loaded: LoadedRunCheckpoint, run: Any) -> None:
-        from sequifier.training.state import RunState
-
-        restored = RunState.from_state_dict(loaded.checkpoint.run_state)
-        if restored.optimizer_step != loaded.checkpoint.optimization.optimizer_step:
+        if run.state.optimizer_step != loaded.checkpoint.optimization.optimizer_step:
             raise ValueError(
                 "Checkpoint optimizer-step values disagree between run and "
                 "optimization state."
             )
-        run.state = restored
         run.optimization.optimizer_step = run.state.optimizer_step
         run.integrations.load_state_dict(loaded.checkpoint.integration_state.values)
+        loader_state = loaded.checkpoint.loader_state
+        if len(loaded.checkpoint.training_config.training_plan) < len(run.plan.phases):
+            # Keep fresh loaders for new parts, including in existing datasets.
+            initial = run.loader_state.state_dict(run.datasets)
+            for name, parts in loader_state.parts.items():
+                initial.parts[name].update(parts)
+            loader_state = initial
         run.loader_state.load_state_dict(
             run.datasets,
-            loaded.checkpoint.loader_state,
-            resume_from_iterator_start=not restored.phase_epoch_complete,
+            loader_state,
+            resume_from_iterator_start=not run.state.phase_epoch_complete,
         )
 
     def restore_randomness(self, loaded: LoadedRunCheckpoint, run: Any) -> None:

@@ -48,7 +48,7 @@ settings. `TransformerEncoderStack` owns the shared layer loop, sharing, final
 normalization, and optional captures. `TransformerBackbone` defers layer
 construction until after its temporal position modules, preserving the flat
 registration and constructor order. Its existing state keys and sorted
-architecture fingerprint fields remain intact. Depth encoders are owned by
+ordered architecture descriptors are available for inspection. Depth encoders are owned by
 interfaces and never enter the backbone repository.
 
 `ExecutionSchema` defines ordered feature/mask descriptors and sequence-major
@@ -58,28 +58,18 @@ precedes deep feature arithmetic in eager, compiled, and exported forwards.
 Unique layers in all temporal and depth stacks are compiled once with their
 shared aliases restored. Warm-up preserves the run RNG, including on failure.
 
-New portable model artifacts use format version 2; version 1 flat models remain
-readable. Tensor payload versions and stored-window versions remain separate.
-Run checkpoints record initialization-policy and seed-derivation versions in
-addition to resolved branch policies and the existing optimizer/scaler/RNG state.
-Inactive legacy layout/payload fields are normalized in resume comparisons.
+Sequifier validates portable model artifacts, tensor payloads, and stored-window
+layouts independently. Run checkpoints retain the initialization contract, resolved
+branch policies, and optimizer, scaler, and RNG state.
+Resume comparisons use the current layout and payload fields.
 
-## Export preflight and publication
+## Model export
 
-Before depth training with ONNX enabled, rank zero runs capability preflight in
-a disposable subprocess; errors are communicated through the existing rank
-coordination. Successful graph/session/output validation is cached under
-`.sequifier/export-preflight`. Cache keys include the complete execution graph,
-depth and temporal architectures, composite order and widths, selected embedding
-sites, decoder/objective semantics, masks and capacities, dropout mode, FP32 and
-attention-lowering policy, exporter options, exact PyTorch and ONNX package
-versions, CPU execution provider/session identity, and protocol/seed policy.
-Training weights, paths, and epochs do not establish graph capability. Failed
-checks are never cached. The child does not receive the live training network
-or optimizer.
-
-Publication rebuilds a disposable network, preserves the parent's RNG, converts
-parameters and buffers to FP32, and exports with opset 18 and the dynamo exporter.
+Publication rebuilds a disposable network, preserves the parent's RNG and
+exports with opset 18 and the dynamo exporter. Real-valued ONNX forecast
+outputs retain FP64 for a double-precision decoder, matching PT forecasts.
+Real inputs fitted as Float64 use FP64 in ONNX. Other real inputs,
+categorical scores and embeddings use FP32.
 An explicit attention lowering retains attention-weight dropout without altering
 ordinary eager SDPA. Stochastic publication checks retained ONNX Dropout nodes
 against the individually executed module scopes and call counts, including
@@ -88,7 +78,8 @@ separate from statistical acceptance of each dropout site's effect.
 
 Every artifact passes graph-contract checking, ONNX checking, CPU session
 creation, and finite-output validation before publication. Evaluation export
-also compares its FP32 reference with `rtol=2e-4`, `atol=2e-5`. External tensor
+also compares outputs with the PyTorch reference using `rtol=2e-4` and
+`atol=2e-5`. External tensor
 files receive unique names and publish before an atomic graph replacement, so
 an existing graph stays usable if publication fails. Preserve its external
 tensor files when moving an ONNX artifact. Old external files from replaced

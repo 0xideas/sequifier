@@ -1,10 +1,17 @@
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, Optional, cast
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 import torch
 from loguru import logger
 
+from sequifier.config.components import (
+    BackboneArchitectureConfig,
+    EmbeddingIngestionConfig,
+)
+from sequifier.config.image_config import image_views, ingestion_leaves
+from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.diagnostics import InputError, brief, field_diff
 from sequifier.model.ingestions import (
     STRUCTURED_BLOCK_HANDLERS,
     AxisShape,
@@ -13,6 +20,7 @@ from sequifier.model.ingestions import (
     EmbeddingFeatureIngestion,
     FeaturePoolFeatureIngestion,
     GroupedFeatureIngestion,
+    HorizontalFeatureIngestion,
     PassthroughFeatureIngestion,
     SiameseFeatureIngestion,
     StructuredFeatureIngestion,
@@ -39,16 +47,9 @@ class ResolvedIngestionBranch:
     layout: Optional[Any] = None
     children: tuple["ResolvedIngestionBranch", ...] = ()
 
-
-@dataclass(frozen=True)
-class IngestionPlan:
-    """Canonical internal form for both public ingestion-spec shapes."""
-
-    branches: tuple[ResolvedIngestionBranch, ...]
-    merge_type: Optional[str]
-    merge_softmax: Optional[str]
-    is_composite: bool
-    transformer_input_width: int
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        return self.columns + tuple(sorted(image_views(self.config)))
 
 
 @dataclass(frozen=True)
@@ -62,9 +63,19 @@ class BuiltIngestion:
 @dataclass(frozen=True)
 class IngestionBuildContext:
     hparams: Any
-    direct_real_dtype_provider: Callable[[], torch.dtype]
-    device_max_concat_length: int
+    direct_real_dtype_provider: Callable[[], torch.dtype] | None
+    max_concat_tensors: int
     add_ingestion_position: bool
+    load_pretrained: bool
+    projections: dict[str, Any] = field(default_factory=dict)
+    image_encoders: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def position_capacity(self) -> int:
+        # A generated prefix may occupy item index T, just beyond the history.
+        return self.hparams.window_view.context_length + int(
+            self.hparams.tokens_per_item > 1
+        )
 
 
 @dataclass(frozen=True)
@@ -126,31 +137,37 @@ def _structured_columns_for_config(
 ) -> tuple[list[str], Optional[Any]]:
     _ = allow_default_columns
     layout = _layout_for_config(hparams, config)
-    return list(layout.columns), layout
+    if missing := set(config.image_cells) - set(layout.columns):
+        raise InputError(
+            f"Structured image cells are outside layout: {brief(sorted(missing))}"
+        )
+    return [
+        column for column in layout.columns if column not in config.image_cells
+    ], layout
 
 
 @beartype
 def _validate_ingestion_columns(hparams: Any, usage: str, columns: list[str]) -> None:
     missing_columns = set(columns) - set(hparams.input_columns)
     if missing_columns:
-        raise ValueError(
-            f"{usage} references unknown input columns: {sorted(missing_columns)}"
+        raise InputError(
+            f"{usage} references unknown input columns: {brief(sorted(missing_columns))}"
         )
 
-    auxiliary_columns = set(hparams.model.ingestion.auxiliary_input_columns)
+    auxiliary_columns = set(hparams.ingestion.auxiliary_input_columns)
     consumed_auxiliary_columns = set(columns) & auxiliary_columns
     if consumed_auxiliary_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} consumes auxiliary input columns: "
-            f"{sorted(consumed_auxiliary_columns)}"
+            f"{brief(sorted(consumed_auxiliary_columns))}"
         )
 
     typed_columns = set(hparams.categorical_columns) | set(hparams.real_columns)
     untyped_columns = set(columns) - typed_columns
     if untyped_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} references columns that must be declared in "
-            f"categorical_columns or real_columns: {sorted(untyped_columns)}"
+            f"categorical_columns or real_columns: {brief(sorted(untyped_columns))}"
         )
 
 
@@ -170,9 +187,9 @@ def _validate_embedding_config(
     if feature_embedding_dims is not None and set(feature_embedding_dims) != set(
         columns
     ):
-        raise ValueError(
+        raise InputError(
             f"{usage} feature_embedding_dims must contain exactly its input "
-            f"columns. Expected {columns}, got {list(feature_embedding_dims)}"
+            f"columns. {field_diff(columns, feature_embedding_dims)}"
         )
 
     if feature_embedding_dims is not None:
@@ -195,10 +212,10 @@ def _validate_embedding_config(
             f"number of real variables ({len(real_columns)})."
         )
     if categorical_columns and config.output_dim < 2 * len(categorical_columns):
-        raise ValueError(
+        raise InputError(
             f"{usage} output_dim ({config.output_dim}) must be at least twice "
             f"the number of categorical variables ({len(categorical_columns)}: "
-            f"{categorical_columns})."
+            f"{brief(categorical_columns)})."
         )
 
 
@@ -215,9 +232,9 @@ def _validate_passthrough_config(
         columns, hparams.categorical_columns, hparams.real_columns
     )
     if categorical_columns:
-        raise ValueError(
+        raise InputError(
             f"{usage} type 'passthrough' only supports real columns; "
-            f"got categorical columns {categorical_columns}"
+            f"got categorical columns {brief(categorical_columns)}"
         )
     if not real_columns:
         raise ValueError(f"{usage} type 'passthrough' requires real columns")
@@ -288,41 +305,110 @@ def _validate_noop(
     _ = hparams, usage, columns, config, layout
 
 
+def horizontal_group_columns(
+    interface: ResolvedModelInterface,
+) -> tuple[tuple[str, ...], ...]:
+    """Resolve grouped and structured columns using the same leaf contracts as compilation."""
+    ingestion = interface.ingestion
+    if ingestion.type != "horizontal":
+        raise ValueError("Expected horizontal ingestion")
+    groups = []
+    for group in ingestion.groups:
+        if isinstance(group, list):
+            groups.append(tuple(group))
+            continue
+        columns = []
+        for leaf in ingestion_leaves(group):
+            handler = INGESTION_HANDLERS[leaf.type]
+            names, _ = handler.resolve_columns(interface, leaf, False)
+            columns.extend(names)
+        groups.append(tuple(dict.fromkeys(columns)))
+    return tuple(groups)
+
+
 @beartype
-def resolve_ingestion_plan(hparams: Any) -> IngestionPlan:
+def resolve_ingestion_plan(
+    hparams: ResolvedModelInterface,
+    architecture: BackboneArchitectureConfig,
+    *,
+    causal_attention: bool | None = None,
+) -> ResolvedIngestionBranch:
     """Lower the public union/dictionary syntax into one validated plan."""
-    model = hparams.model
-    ingestion_spec = model.ingestion
-    architecture = model.backbone.architecture
-    objective_name = getattr(hparams, "training_objective", None)
-    uses_causal_attention = (
-        get_objective_class(objective_name).uses_causal_attention
-        if objective_name is not None
-        else False
-    )
-    transformer_input_width = architecture.dim_model - int(
+    ingestion_spec = hparams.ingestion
+    if causal_attention is None:
+        objective = hparams.window_view.objective
+        causal_attention = (
+            objective is not None
+            and get_objective_class(objective).uses_causal_attention
+        )
+    transformer_input_width = architecture.model_dim - int(
         architecture.position_encoding.type == "range_concat"
     )
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
 
-    layouts: DepthLayoutRegistryModel | None = getattr(hparams, "depth_layouts", None)
+    layouts: DepthLayoutRegistryModel | None = hparams.depth_layouts
     if layouts is None:
         layouts = DepthLayoutRegistryModel()
 
-    def resolve(config, name, path, root=False):
-        if config.type == "composite":
-            if not root and config.output_dim is None:
-                raise ValueError(f"{path}: nested composites require output_dim")
-            children = tuple(
-                resolve(child, key, f"{path}.branches.{key}")
-                for key, child in config.branches.items()
+    shared_encoders = {}
+
+    def resolve_group(config, index, group, path):
+        width = architecture.model_dim
+        if isinstance(group, list):
+            group = EmbeddingIngestionConfig(
+                columns=group,
+                output_dim=width,
+                feature_embedding_dims=_feature_dims_for_columns(config, group),
+                dropout=config.dropout,
             )
+        elif group.type == "composite" and group.output_dim is None:
+            group = group.model_copy(update={"output_dim": width})
+        usage = f"{path}.groups[{index}] (model_dim={width})"
+        if group.output_dim != width:
+            raise ValueError(f"{usage}: output_dim must equal model_dim")
+        child = resolve(group, str(index), usage)
+        if group.type != "embedding" and len(config.groups) > 1:
+            # A nonlinear token cannot be split into additive cached and rolling parts.
+            partitions = {
+                hparams.generation_inputs.get(key) == "observed_history"
+                for key in child.inputs
+            }
+            if len(partitions) > 1:
+                raise ValueError(
+                    f"{usage}: observed_history must cover the entire non-embedding group"
+                )
+        return child
+
+    def resolve(config, name, path, root=False):
+        if config.type in {"composite", "horizontal"}:
+            if config.type == "horizontal":
+                if hparams.window_view.objective != "bert" and not causal_attention:
+                    raise ValueError(
+                        "Horizontal forward prediction requires causal attention"
+                    )
+                width = architecture.model_dim
+                children = tuple(
+                    resolve_group(config, index, group, path)
+                    for index, group in enumerate(config.groups)
+                )
+            else:
+                if not root and config.output_dim is None:
+                    raise ValueError(f"{path}: nested composites require output_dim")
+                width = config.output_dim or transformer_input_width
+                children = tuple(
+                    resolve(child, key, f"{path}.branches.{key}")
+                    for key, child in config.branches.items()
+                )
             consumed = set()
             for child in children:
                 overlap = consumed.intersection(child.columns)
+                if overlap and config.type == "horizontal":
+                    raise InputError(
+                        f"{path}: horizontal groups share columns {brief(sorted(overlap))}"
+                    )
                 if overlap and not config.allow_shared_columns:
-                    raise ValueError(
-                        f"{path}: branches share columns {sorted(overlap)}; set allow_shared_columns here"
+                    raise InputError(
+                        f"{path}: branches share columns {brief(sorted(overlap))}; set allow_shared_columns here"
                     )
                 consumed.update(child.columns)
             if consumed.intersection(config.auxiliary_input_columns):
@@ -345,7 +431,7 @@ def resolve_ingestion_plan(hparams: Any) -> IngestionPlan:
                 tuple(columns),
                 tuple(categorical),
                 tuple(real),
-                config.output_dim or transformer_input_width,
+                width,
                 path,
                 children=children,
             )
@@ -358,18 +444,30 @@ def resolve_ingestion_plan(hparams: Any) -> IngestionPlan:
         handler = INGESTION_HANDLERS.get(config.type)
         if handler is None:
             raise ValueError(f"Unknown ingestion type: {config.type}")
-        if config.type == "temporal_conv" and uses_causal_attention:
+        if config.type == "temporal_conv" and causal_attention:
             if not config.causal:
                 raise ValueError(
-                    f"{path}: temporal_conv must be causal for "
-                    f"{objective_name!r} training"
+                    f"{path}: temporal_conv must be causal for causal attention"
                 )
             if config.orientation == "within_column":
                 raise ValueError(
                     f"{path}: temporal_conv orientation 'within_column' "
-                    f"is incompatible with {objective_name!r} training"
+                    "is incompatible with causal attention"
                 )
         columns, layout = handler.resolve_columns(hparams, config, root)
+        if (
+            config.type in {"images", "passthrough"}
+            and config.shared_encoder is not None
+        ):
+            key = config.shared_encoder
+            signature = (
+                config.encoder if config.type == "images" else len(columns),
+                config.output_dim,
+            )
+            if shared_encoders.setdefault(key, signature) != signature:
+                raise ValueError(
+                    f"{path}: shared_encoder {key!r} requires matching encoder and output_dim"
+                )
         _validate_ingestion_columns(hparams, path, columns)
         if config.type != "depth_transformer" and any(
             layouts.is_deep_column(c) for c in columns
@@ -394,20 +492,12 @@ def resolve_ingestion_plan(hparams: Any) -> IngestionPlan:
     unused = set(hparams.input_columns) - set(root.columns)
     unexpected = unused - set(ingestion_spec.auxiliary_input_columns)
     if unexpected and not ingestion_spec.allow_unused_input_columns:
-        raise ValueError(
-            f"model.ingestion must consume every input column; unused columns: {sorted(unexpected)}"
+        raise InputError(
+            f"model.ingestion must consume every input column; unused columns: {brief(sorted(unexpected))}"
         )
     if unused and ingestion_spec.allow_unused_input_columns:
         logger.warning(f"model.ingestion unused columns: {sorted(unused)}")
-    return IngestionPlan(
-        branches=root.children if root.children else (root,),
-        merge_type=ingestion_spec.merge.type if root.children else None,
-        merge_softmax=ingestion_spec.merge.softmax if root.children else None,
-        is_composite=bool(root.children),
-        transformer_input_width=root.width
-        if root.children
-        else transformer_input_width,
-    )
+    return root
 
 
 @beartype
@@ -418,7 +508,7 @@ def _common_branch_kwargs(
         "categorical_columns": list(branch.categorical_columns),
         "real_columns": list(branch.real_columns),
         "n_classes": context.hparams.n_classes,
-        "context_length": context.hparams.window_view.context_length,
+        "context_length": context.position_capacity,
         "add_ingestion_position": context.add_ingestion_position,
         "dropout": branch.config.dropout,
     }
@@ -435,8 +525,10 @@ def _build_embedding_handler(
         categorical_columns=list(branch.categorical_columns),
         real_columns=list(branch.real_columns),
         n_classes=context.hparams.n_classes,
-        context_length=context.hparams.window_view.context_length,
-        embedding_size=None if feature_embedding_dims is not None else branch.width,
+        context_length=context.position_capacity,
+        total_embedding_dim=None
+        if feature_embedding_dims is not None
+        else branch.width,
         feature_embedding_dims=feature_embedding_dims,
         add_ingestion_position=context.add_ingestion_position,
         dropout=branch.config.dropout,
@@ -446,7 +538,7 @@ def _build_embedding_handler(
             if column in context.hparams.categorical_hashing
         },
         embedding_dim=branch.width,
-        device_max_concat_length=context.device_max_concat_length,
+        max_concat_tensors=context.max_concat_tensors,
     )
 
 
@@ -459,12 +551,12 @@ def _build_passthrough_module(
 ) -> PassthroughFeatureIngestion:
     return PassthroughFeatureIngestion(
         real_columns=list(branch.real_columns),
-        context_length=context.hparams.window_view.context_length,
+        context_length=context.position_capacity,
         add_ingestion_position=context.add_ingestion_position,
         dropout=branch.config.dropout,
         projection_dim=projection_dim,
         direct_real_dtype_provider=context.direct_real_dtype_provider,
-        device_max_concat_length=context.device_max_concat_length,
+        max_concat_tensors=context.max_concat_tensors,
     )
 
 
@@ -472,7 +564,15 @@ def _build_passthrough_module(
 def _build_passthrough_handler(
     branch: ResolvedIngestionBranch, context: IngestionBuildContext
 ) -> BaseFeatureIngestion:
-    return _build_passthrough_module(branch, context, projection_dim=branch.width)
+    module = _build_passthrough_module(branch, context, projection_dim=branch.width)
+    key = branch.config.shared_encoder
+    if key is not None:
+        if module.output_projection_layer is None:
+            raise ValueError("shared_encoder requires a passthrough projection")
+        module.output_projection_layer = context.projections.setdefault(
+            key, module.output_projection_layer
+        )
+    return module
 
 
 @beartype
@@ -496,7 +596,7 @@ def _build_temporal_conv_handler(
         causal=branch.config.causal,
         activation=branch.config.activation,
         dropout=branch.config.dropout,
-        post_conv_norm=branch.config.post_conv_norm,
+        post_conv_normalization=branch.config.post_conv_normalization,
         orientation=branch.config.orientation,
         context_length=context.hparams.window_view.context_length,
     )
@@ -545,14 +645,41 @@ def _build_structured_handler(
         cell_dim=branch.config.cell_dim,
         axis_embeddings=branch.config.axis_embeddings,
         processing_blocks=branch.config.processing_blocks,
+        image_cells=branch.config.image_cells,
+        image_encoder_config=branch.config.image_encoder,
+        image_frame_pooling=branch.config.image_frame_pooling,
+        load_pretrained=context.load_pretrained,
         **_common_branch_kwargs(branch, context),
     )
+
+
+def _image_columns(hparams, config, allow_default_columns):
+    missing = set(config.views) - set(hparams.image_sources)
+    if missing:
+        raise InputError(f"Unknown image views: {brief(sorted(missing))}")
+    return [], None
+
+
+def _build_image_handler(branch, context):
+    from sequifier.model.images import ImageFeatureIngestion
+
+    key = branch.config.shared_encoder
+    module = ImageFeatureIngestion(
+        branch.config,
+        context.position_capacity,
+        context.add_ingestion_position,
+        context.load_pretrained,
+        shared_encoder=context.image_encoders.get(key),
+    )
+    if key is not None:
+        context.image_encoders[key] = module.encoder.encoder
+    return module
 
 
 def _depth_columns(hparams, config, allow_default_columns):
     from sequifier.config.depth_layout import DepthLayoutRegistryModel
 
-    layouts: DepthLayoutRegistryModel | None = getattr(hparams, "depth_layouts", None)
+    layouts: DepthLayoutRegistryModel | None = hparams.depth_layouts
     if layouts is None:
         layouts = DepthLayoutRegistryModel()
     if config.layout not in layouts:
@@ -571,7 +698,7 @@ def _validate_depth(hparams, usage, columns, config, layout):
     )
     if config.feature_embedding_dims is None:
         get_feature_embedding_dims(
-            config.architecture.dim_model,
+            config.architecture.model_dim,
             categorical,
             real,
             hparams.n_classes,
@@ -593,6 +720,7 @@ def _build_depth(branch, context):
 
 
 INGESTION_HANDLERS: dict[str, IngestionHandler] = {
+    "images": IngestionHandler(_image_columns, _validate_noop, _build_image_handler),
     "depth_transformer": IngestionHandler(
         _depth_columns, _validate_depth, _build_depth
     ),
@@ -637,30 +765,54 @@ INGESTION_HANDLERS: dict[str, IngestionHandler] = {
 @beartype
 def compile_feature_ingestion(
     *,
-    hparams: Any,
-    direct_real_dtype_provider: Callable[[], torch.dtype],
-    device_max_concat_length: int,
+    hparams: ResolvedModelInterface,
+    architecture: BackboneArchitectureConfig,
+    direct_real_dtype_provider: Callable[[], torch.dtype] | None,
+    max_concat_tensors: int,
+    load_pretrained: bool = True,
+    causal_attention: bool | None = None,
 ) -> BuiltIngestion:
-    plan = resolve_ingestion_plan(hparams)
+    root = resolve_ingestion_plan(
+        hparams, architecture, causal_attention=causal_attention
+    )
     context = IngestionBuildContext(
         hparams=hparams,
         direct_real_dtype_provider=direct_real_dtype_provider,
-        device_max_concat_length=device_max_concat_length,
+        max_concat_tensors=max_concat_tensors,
         add_ingestion_position=(
-            hparams.model.backbone.architecture.position_encoding.type == "learned"
-            and hparams.model.backbone.architecture.positional_encoding_scope
-            == "per_feature"
+            architecture.position_encoding.type == "learned"
+            and architecture.position_encoding_scope == "per_feature"
         ),
+        load_pretrained=load_pretrained,
     )
-    root_config = hparams.model.ingestion
-    root_seed = root_config.initialization_seed
 
     def build(branch, inherited_seed=None, path=()):
         seed = branch.config.initialization_seed
         if seed is not None:
             inherited_seed, path = seed, ()
+        elif (
+            branch.config.type in {"images", "passthrough"}
+            and branch.config.shared_encoder
+        ):
+            # Aliases inherit one deterministic seed regardless of their group index.
+            path = ("shared_encoder", branch.config.shared_encoder)
+        if branch.config.type == "horizontal" and len(branch.children) == 1:
+            # Preserve a single component's ordinary seed and parameter names.
+            module = build(branch.children[0], inherited_seed, path)
+            if isinstance(branch.config.groups[0], list):
+                module.initialization_config = branch.config
+            return module
         with isolated_initialization(derived_seed(inherited_seed, path, "constructor")):
-            if branch.children:
+            if branch.config.type == "horizontal":
+                module = HorizontalFeatureIngestion(
+                    [
+                        build(child, inherited_seed, path + (str(child.name),))
+                        for child in branch.children
+                    ],
+                    [child.inputs for child in branch.children],
+                    branch.width,
+                )
+            elif branch.children:
                 children = {
                     str(child.name): build(
                         child, inherited_seed, path + (str(child.name),)
@@ -678,48 +830,8 @@ def compile_feature_ingestion(
                 )
             else:
                 module = INGESTION_HANDLERS[branch.config.type].build(branch, context)
-        module._sequifier_initialization_config = branch.config
-        module._sequifier_initialization_seed = derived_seed(
-            inherited_seed, path, "initializer"
-        )
+        module.initialization_config = branch.config
+        module.initialization_seed = derived_seed(inherited_seed, path, "initializer")
         return module
 
-    built_branches = {
-        branch.name: build(
-            branch, root_seed, (str(branch.name),) if plan.is_composite else ()
-        )
-        for branch in plan.branches
-    }
-
-    if not plan.is_composite:
-        branch = plan.branches[0]
-        return BuiltIngestion(built_branches[None], branch.width)
-
-    named_branches = {str(name): module for name, module in built_branches.items()}
-    branch_widths = {str(branch.name): branch.width for branch in plan.branches}
-    with isolated_initialization(derived_seed(root_seed, (), "constructor")):
-        module = CompositeFeatureIngestion(
-            branches=named_branches,
-            branch_widths=branch_widths,
-            merge_type=cast(str, plan.merge_type),
-            merge_dim=plan.transformer_input_width,
-            merge_softmax=cast(str, plan.merge_softmax),
-        )
-    module._sequifier_initialization_config = root_config
-    module._sequifier_initialization_seed = derived_seed(root_seed, (), "initializer")
-    return BuiltIngestion(module, plan.transformer_input_width)
-
-
-@beartype
-def build_feature_ingestion(
-    *,
-    hparams: Any,
-    direct_real_dtype_provider: Callable[[], torch.dtype],
-    device_max_concat_length: int,
-) -> BaseFeatureIngestion:
-    """Compatibility wrapper returning only the compiled runtime module."""
-    return compile_feature_ingestion(
-        hparams=hparams,
-        direct_real_dtype_provider=direct_real_dtype_provider,
-        device_max_concat_length=device_max_concat_length,
-    ).module
+    return BuiltIngestion(build(root), root.width)

@@ -2,214 +2,298 @@
 
 from __future__ import annotations
 
-from pydantic import TypeAdapter
+import json
 
-from sequifier.config.train_config import (
-    BackboneComponentConfig,
-    DatasetFreezingSpecModel,
-    DecoderComponentConfig,
-    FeatureLayoutRegistryModel,
-    GlobalTrainingSpecModel,
-    IngestionComponentConfig,
-    ModelInterfaceSpecModel,
-    ModelSpecModel,
-    ResolvedDatasetTrainingSpec,
+from sequifier.config.components import BackboneComponentConfig
+from sequifier.config.metadata import RawInputMetadata, validate_tensor_payload_contract
+from sequifier.config.model_interface import (
+    ResolvedInterfaceStorage,
     ResolvedModelInterface,
-    ResolvedSequifierConfig,
 )
-from sequifier.helpers import ModelWindowView, StoredWindowLayout, resolve_window_view
-from sequifier.special_tokens import SPECIAL_TOKEN_IDS
+from sequifier.diagnostics import InputError, brief
+from sequifier.helpers import ModelWindowView, StoredWindowLayout
+from sequifier.model.execution import ModelExecution, interface_architecture_contract
+from sequifier.model.execution_options import ModelExecutionOptions
+from sequifier.model.execution_schema import ExecutionSchema
+from sequifier.objectives import target_offset_for_objective
+from sequifier.planning.artifacts import setting_difference
 from sequifier.typechecking import beartype
 
 
+def validate_execution_attachment(
+    source: dict, current_execution: ModelExecution, *, phase_handoff=False
+) -> None:
+    """Require existing prediction semantics when reusing complete model weights."""
+    from pydantic_core import to_jsonable_python
+
+    from sequifier.artifacts.model_export import model_execution_config
+    from sequifier.model.horizontal import horizontal_layout
+
+    source_config = restore_model_execution(source)
+    source = model_execution_config(source_config)
+    current = model_execution_config(current_execution)
+    if source["backbone"]["architecture"] != current["backbone"]["architecture"]:
+        diff = setting_difference(
+            source["backbone"]["architecture"],
+            current["backbone"]["architecture"],
+            "backbone.architecture",
+        )
+        raise InputError(
+            f"Model attachment cannot change backbone architecture: {diff}"
+        )
+    if (
+        not phase_handoff
+        and source["layer_type_dtypes"] != current["layer_type_dtypes"]
+    ):
+        raise ValueError("model attachment cannot silently change parameter precision")
+    if source["context_length"] != current["context_length"]:
+        raise InputError(
+            f"Model attachment cannot change context length from {source['context_length']} to {current['context_length']}"
+        )
+
+    if source["forward_attention"] != current["forward_attention"]:
+        raise ValueError("model attachment cannot change forward attention")
+    for name, interface in source["interfaces"].items():
+        if name not in current["interfaces"]:
+            raise ValueError(f"initial model interface {name!r} was dropped")
+        saved = interface_architecture_contract(interface)
+        attached = interface_architecture_contract(current["interfaces"][name])
+        for target, distribution in saved["prediction_distributions"].items():
+            if to_jsonable_python(distribution) != to_jsonable_python(
+                attached["prediction_distributions"].get(target)
+            ):
+                raise ValueError(
+                    f"initial model prediction parameters differ at {name}.{target}"
+                )
+        for key in (
+            "input_columns",
+            "target_columns",
+            "prediction_links",
+            "column_data_types",
+            "categorical_label_types",
+            "ingestion",
+            "decoder",
+            "id_maps",
+            "discretization_config",
+            "n_classes",
+            "target_decoder_ids",
+            "selected_columns_statistics",
+            "normalize_real_columns",
+            "depth_layouts",
+            "static_conditioning",
+            "feature_layout",
+        ):
+            previous = to_jsonable_python(saved[key])
+            requested = to_jsonable_python(attached[key])
+            if previous != requested:
+                diff = setting_difference(
+                    previous, requested, f"interfaces.{name}.{key}"
+                )
+                raise InputError(f"Initial model execution differs at {diff}")
+        # A policy binding can change the owner of a target even if the input
+        # groups and all parameter shapes are unchanged.
+        original = horizontal_layout(source_config.interface(name))
+        if original is not None:
+            layout = horizontal_layout(current_execution.interface(name))
+            if layout is None or layout.target_groups != original.target_groups:
+                raise ValueError(
+                    f"model attachment cannot change horizontal target groups on {name!r}"
+                )
+
+
+def validate_interface_storage_versions(values: dict, depth_layouts=None) -> None:
+    if missing := {"storage_layout", *RawInputMetadata.model_fields} - values.keys():
+        raise InputError(
+            f"Model interface is missing preprocessing fields: {brief(sorted(missing))}"
+        )
+    StoredWindowLayout(**values["storage_layout"])
+    validate_tensor_payload_contract(
+        values.get("tensor_payload_kind"),
+        values.get("tensor_payload_version"),
+        values.get("depth_layouts") if depth_layouts is None else depth_layouts,
+        projected=True,
+    )
+
+
+def split_interface_storage(
+    values: dict,
+) -> tuple[dict, ResolvedInterfaceStorage]:
+    """Extract the preprocessing storage contract from a validated interface."""
+    model_values = dict(values)
+    storage = {
+        name: model_values.pop(name)
+        for name in ResolvedInterfaceStorage.model_fields
+        if name in model_values
+    }
+    return model_values, ResolvedInterfaceStorage.model_validate(storage)
+
+
+def validate_interface_versions(interface: dict) -> None:
+    validate_interface_storage_versions(interface)
+    from sequifier.model.execution_schema import ExecutionSchema
+
+    ExecutionSchema.from_dict(interface["execution_schema"])
+
+
 @beartype
-def resolved_config_from_model_config(
+def model_execution_from_model_config(
     values: dict,
     *,
-    device: str,
     interface_name: str | None = None,
-) -> tuple[ResolvedSequifierConfig, str]:
-    """Build an execution-only config and return its selected interface name."""
+) -> tuple[ModelExecution, str]:
+    """Resolve a single interface for a prediction or data preparation request."""
+    execution = restore_model_execution(values, interface_name=interface_name)
+    if interface_name is None and len(execution.interfaces) > 1:
+        raise ValueError(
+            "Select model_interface (artifact.interface for inference) for a "
+            f"multi-interface artifact: {brief(execution.interface_names)}"
+        )
+    return execution, execution.interface(interface_name).name
+
+
+@beartype
+def restore_model_execution(
+    values: dict, *, interface_name: str | None = None
+) -> ModelExecution:
+    """Restore the whole bundle without implicitly choosing a prediction route."""
 
     interface_values = values.get("interfaces")
     if not isinstance(interface_values, dict) or not interface_values:
         raise ValueError("model_config.interfaces must be a non-empty mapping")
-    if interface_name is None:
-        interface_name = next(iter(interface_values))
-    if interface_name not in interface_values:
+    if interface_name is not None and interface_name not in interface_values:
         raise ValueError(f"Unknown PT model interface {interface_name!r}")
-    assert isinstance(interface_name, str)
 
     backbone = BackboneComponentConfig.model_validate(values["backbone"])
     context_length = int(values["context_length"])
-    target_offset = int(values.get("target_offset", 1))
+    target_offset = int(values["target_offset"])
     objective = str(values["training_objective"])
-    global_spec = GlobalTrainingSpecModel(
-        read_format=(
-            "pt"
-            if any(i.get("depth_layouts") for i in interface_values.values())
-            else "parquet"
-        ),
+    options = ModelExecutionOptions(
         training_objective=objective,
+        forward_attention=values["forward_attention"],
         context_length=context_length,
         target_offset=target_offset,
-        inference_batch_size=1,
-        batch_size=1,
-        learning_rate=1e-3,
-        layer_type_dtypes=values.get("layer_type_dtypes"),
-        next_occurrence_config=values.get("next_occurrence_config"),
-        torch_compile="none",
+        layer_type_dtypes=values["layer_type_dtypes"],
+        max_concat_tensors=values["max_concat_tensors"],
     )
-    authored_interfaces = {}
-    resolved_datasets = {}
-    fallback_storage_layout = StoredWindowLayout(
-        window_length=context_length + max(1, target_offset),
-        max_target_offset=max(1, target_offset),
-        version=2,
-    )
+    resolved_interfaces = {}
+    interface_storage = {}
     window_view = ModelWindowView(
         context_length=context_length,
         objective=objective,
-        target_offset=(0 if objective == "bert" else target_offset),
+        target_offset=target_offset_for_objective(objective, target_offset),
     )
-    interface_order = [interface_name] + [
-        name for name in interface_values if name != interface_name
-    ]
+    interface_order = list(interface_values)
+    if interface_name is not None:
+        interface_order.remove(interface_name)
+        interface_order.insert(0, interface_name)
     for name in interface_order:
         interface = interface_values[name]
-        storage_layout_values = interface.get("storage_layout")
-        storage_layout = (
-            StoredWindowLayout(**storage_layout_values)
-            if storage_layout_values is not None
-            else fallback_storage_layout
+        validate_interface_versions(interface)
+        interface, storage = split_interface_storage(interface)
+        storage.validate_view(window_view)
+        interface_storage[name] = storage
+        fields = dict(interface)
+        actual_schema = ExecutionSchema.from_dict(fields.pop("execution_schema"))
+        resolved = ResolvedModelInterface.model_validate(
+            {**fields, "name": name, "window_view": window_view}
         )
-        resolve_window_view(storage_layout, window_view)
-        ingestion = TypeAdapter(IngestionComponentConfig).validate_python(
-            interface["ingestion"]
+        expected_schema = ExecutionSchema.from_interface(
+            resolved, context_length, decoder_dtype=options.decoder_dtype
         )
-        decoder = TypeAdapter(DecoderComponentConfig).validate_python(
-            interface["decoder"]
-        )
-        feature_layout = (
-            FeatureLayoutRegistryModel.model_validate(interface["feature_layout"])
-            if interface.get("feature_layout") is not None
-            else None
-        )
-        authored_interfaces[name] = ModelInterfaceSpecModel(
-            input_columns=interface["input_columns"],
-            static_conditioning=interface.get("static_conditioning"),
-            target_columns=interface["target_columns"],
-            categorical_hashing=interface.get("categorical_hashing", {}),
-            categorical_decoder_special_tokens=interface.get(
-                "categorical_decoder_special_tokens", {}
-            ),
-            feature_layout=feature_layout,
-            ingestion=ingestion,
-            decoder=decoder,
-        )
-        target_decoder_ids = interface.get("target_decoder_ids", {})
-        target_n_classes = interface.get(
-            "target_n_classes",
-            {column: len(ids) for column, ids in target_decoder_ids.items()},
-        )
-        global_to_decoder = interface.get("target_global_to_decoder", {})
-        resolved = ResolvedModelInterface(
-            depth_layouts=interface.get("depth_layouts", {}),
-            tensor_payload_version=interface.get("tensor_payload_version", 1),
-            split_paths=interface.get("split_paths", []),
-            prediction_aligned_splits=interface.get("prediction_aligned_splits", []),
-            prediction_alignment_steps=interface.get("prediction_alignment_steps", 1),
-            window_lengths=interface.get("window_lengths"),
-            prediction_length=interface.get("prediction_length"),
-            target_offset=interface.get("target_offset"),
-            name=name,
-            input_columns=interface["input_columns"],
-            static_conditioning=interface.get("static_conditioning"),
-            static_features_path=interface.get("static_features_path"),
-            static_categorical_columns=interface.get("static_categorical_columns", []),
-            static_real_columns=interface.get("static_real_columns", []),
-            target_columns=interface["target_columns"],
-            categorical_hashing=interface.get("categorical_hashing", {}),
-            target_column_types=interface["target_column_types"],
-            column_data_types=interface["column_data_types"],
-            categorical_columns=interface["categorical_columns"],
-            real_columns=interface["real_columns"],
-            categorical_decoder_special_tokens=interface.get(
-                "categorical_decoder_special_tokens", {}
-            ),
-            feature_layout=feature_layout,
-            ingestion=ingestion,
-            decoder=decoder,
-            n_classes=interface.get("n_classes", target_n_classes),
-            id_maps=interface.get("id_maps", {}),
-            special_token_ids=interface.get(
-                "special_token_ids", SPECIAL_TOKEN_IDS.ids_by_label
-            ),
-            selected_columns_statistics=interface.get(
-                "selected_columns_statistics", {}
-            ),
-            normalize_real_columns=interface.get("normalize_real_columns", True),
-            target_decoder_ids=target_decoder_ids,
-            target_n_classes=target_n_classes,
-            target_global_to_decoder=global_to_decoder,
-            categorical_hash_contracts=interface.get("categorical_hash_contracts", {}),
-            storage_layout=storage_layout,
-            window_view=window_view,
-        )
-        if resolved.depth_layouts and resolved.tensor_payload_version not in {2, 3}:
-            raise ValueError(
-                "Depth model execution requires tensor_payload_version 2 or 3"
-            )
-        persisted_schema = interface.get("execution_schema")
-        if persisted_schema is not None:
-            from sequifier.model.execution_schema import ExecutionSchema
+        if json.dumps(actual_schema.to_dict(), sort_keys=True) != json.dumps(
+            expected_schema.to_dict(), sort_keys=True
+        ):
+            raise ValueError(f"Execution schema contradicts interface {name!r}")
+        resolved_interfaces[name] = resolved
+    config = ModelExecution(
+        backbone,
+        resolved_interfaces,
+        options,
+        interface_storage=interface_storage,
+        embedding_layer_names=values["embedding_layer_names"],
+    )
+    return config.validate()
 
-            actual_schema = ExecutionSchema.from_dict(persisted_schema)
-            expected_schema = ExecutionSchema.from_interface(resolved, context_length)
-            import json
 
-            if json.dumps(actual_schema.to_dict(), sort_keys=True) != json.dumps(
-                expected_schema.to_dict(), sort_keys=True
-            ):
-                raise ValueError(f"Execution schema contradicts interface {name!r}")
-        criteria = {
-            target: (
-                "CrossEntropyLoss"
-                if resolved.target_column_types[target] == "categorical"
-                else "MSELoss"
-            )
-            for target in resolved.target_columns
+def _attachment_architecture(model):
+    values = model.model_dump(
+        exclude={
+            "backbone": {"repository"},
+            "interfaces": {"__all__": {"prediction_distributions"}},
         }
-        resolved_datasets[name] = ResolvedDatasetTrainingSpec(
-            name=name,
-            model_interface=name,
-            interface=resolved,
-            parts={},
-            criterion=criteria,
-            class_share_log_columns=[],
-            freeze=DatasetFreezingSpecModel(),
+    )
+    values["interfaces"] = {
+        name: interface_architecture_contract(interface)
+        for name, interface in values["interfaces"].items()
+    }
+    return values
+
+
+def extend_prediction_distributions(execution, declared_model):
+    """Allow explicit new scale parameters while preserving an initialized model."""
+    from sequifier.config.train_config import OwnedModelSpec
+
+    if isinstance(declared_model, OwnedModelSpec):
+        declared_model = declared_model.architecture_model()
+
+    declared = _attachment_architecture(declared_model)
+    existing = _attachment_architecture(execution.model)
+    for name, interface in declared["interfaces"].items():
+        if name in existing["interfaces"]:
+            tokens = interface["categorical_decoder_special_tokens"]
+            for target, value in existing["interfaces"][name][
+                "categorical_decoder_special_tokens"
+            ].items():
+                tokens.setdefault(target, value)
+    if declared != existing:
+        diff = setting_difference(existing, declared, "model")
+        raise InputError(
+            f"Declared model architecture differs from initialize_from model: {diff}"
         )
-    model = ModelSpecModel(
-        backbone=backbone,
-        interfaces=authored_interfaces,
+    for name, declared in declared_model.interfaces.items():
+        interface = execution.interface(name)
+        distributions = dict(interface.prediction_distributions)
+        for target, field in declared.prediction_distributions.items():
+            if target in distributions and distributions[target] != field:
+                raise ValueError(
+                    f"{name}.{target}: declared prediction parameters differ from initialize_from"
+                )
+            if (
+                target not in interface.target_columns
+                or interface.target_column_types.get(target) != "real"
+            ):
+                raise ValueError(
+                    f"{name}.{target}: prediction_distributions requires a real model target"
+                )
+            distributions[target] = field
+        interface.prediction_distributions = distributions
+    return execution
+
+
+def load_attached_model_weights(network, artifact):
+    """Restore source weights, initializing only newly declared model scale parameters."""
+    from sequifier.model.prediction_distribution import PredictionScales
+
+    expected = network.state_dict()
+    source = artifact.model_state_dict
+    missing = expected.keys() - source.keys()
+    allowed = set()
+    for name, route in network.interfaces.items():
+        scales = route.prediction_scales
+        if not isinstance(scales, PredictionScales):
+            continue
+        original = artifact.model_config.values["interfaces"][name].get(
+            "prediction_distributions", {}
+        )
+        allowed.update(
+            f"interfaces.{name}.prediction_scales.log_scales.{target}"
+            for target in scales.log_scales
+            if target not in original
+        )
+    if missing - allowed:
+        raise InputError(
+            f"initial model is missing weights: {brief(sorted(missing - allowed))}"
+        )
+    network.load_state_dict(
+        {**{key: expected[key] for key in missing}, **source}, strict=True
     )
-    config = ResolvedSequifierConfig(
-        project_root=".",
-        model_name="loaded-model",
-        device=device,
-        seed=0,
-        global_training=global_spec,
-        model=model,
-        dataset_training=resolved_datasets,
-        training_plan=[],
-        evaluation_sources=[],
-        evaluation_monitor=None,
-        export_generative_model=True,
-        export_embedding_model=False,
-        embedding_layer_names=values.get(
-            "embedding_layer_names", ["backbone.final_norm"]
-        ),
-        export_onnx=False,
-        export_pt=False,
-    )
-    return config, interface_name

@@ -1,6 +1,6 @@
-import json
-
 import polars as pl
+
+from sequifier.config.metadata import load_dataset_metadata
 
 
 def invert_normalization(values, target_column, selected_columns_statistics):
@@ -11,11 +11,8 @@ def invert_normalization(values, target_column, selected_columns_statistics):
 
 
 def load_column_attributes(metadata_config_path="configs/metadata_configs/data.json"):
-    with open(metadata_config_path, "r") as f:
-        metadata_config = json.loads(f.read())
-    id_maps = metadata_config["id_maps"]
-    selected_columns_statistics = metadata_config["selected_columns_statistics"]
-    return (selected_columns_statistics, id_maps)
+    metadata = load_dataset_metadata(str(metadata_config_path))
+    return metadata.selected_columns_statistics, metadata.id_maps
 
 
 def load_ground_truth(

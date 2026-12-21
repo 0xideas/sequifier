@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from typing import Any
 
 import yaml
@@ -12,37 +12,25 @@ import yaml
 from sequifier.typechecking import beartype
 
 ConfigPath = tuple[str, ...]
+ComponentPath = tuple[str | int, ...]
 
 ADDITIONAL_CONFIG_PATHS_KEY = "additional_config_paths"
 
 
 # These values are complete, typed components.  Replacing them as a unit keeps
 # fields from one discriminator variant from leaking into another variant.
-DEFAULT_ATOMIC_PATHS: frozenset[ConfigPath] = frozenset(
-    {
-        ("model", "backbone"),
-        ("global_training", "optimizer"),
-        ("global_training", "scheduler"),
-        ("global_training", "bert_spec", "span_masking"),
-    }
-)
+DEFAULT_ATOMIC_PATHS: frozenset[ConfigPath] = frozenset({("model", "backbone")})
 
 
 @beartype
-def _is_atomic(path: ConfigPath, atomic_paths: frozenset[ConfigPath]) -> bool:
+def _is_atomic(path: ComponentPath, atomic_paths: frozenset[ConfigPath]) -> bool:
     if path in atomic_paths:
         return True
     named_interface_component = len(path) == 4 and path[:2] == (
         "model",
         "interfaces",
     )
-    singleton_interface_component = len(path) == 3 and path[:2] == (
-        "model",
-        "interface",
-    )
-    return (named_interface_component or singleton_interface_component) and path[
-        -1
-    ] in {"ingestion", "decoder"}
+    return named_interface_component and path[-1] in {"ingestion", "decoder"}
 
 
 @beartype
@@ -59,7 +47,7 @@ def deep_merge_config(
     mutated.
     """
 
-    return _deep_merge_dicts(base, override, (), atomic_paths)
+    return merge_component_patch(base, override, (), atomic_paths)
 
 
 @beartype
@@ -74,7 +62,7 @@ def merge_config_fragments(
     for fragment in fragments:
         if not isinstance(fragment, Mapping):
             raise TypeError("Configuration fragments must be mappings")
-        merged = _deep_merge_dicts(merged, fragment, (), atomic_paths)
+        merged = merge_component_patch(merged, fragment, (), atomic_paths)
     return merged
 
 
@@ -82,6 +70,7 @@ def merge_config_fragments(
 def load_composed_yaml_config(
     config_path: str,
     *,
+    input_paths: list[str] | None = None,
     atomic_paths: frozenset[ConfigPath] = DEFAULT_ATOMIC_PATHS,
 ) -> dict[str, Any]:
     """Load one YAML config and its direct, complementary fragments.
@@ -93,6 +82,8 @@ def load_composed_yaml_config(
     """
 
     entry_path = os.path.abspath(config_path)
+    if input_paths is not None:
+        input_paths.append(entry_path)
     entry_values = _load_yaml_mapping(entry_path)
     raw_additional_paths = entry_values.pop(ADDITIONAL_CONFIG_PATHS_KEY, None)
     additional_paths = _normalize_additional_config_paths(
@@ -103,10 +94,10 @@ def load_composed_yaml_config(
     if not additional_paths:
         return entry_values
 
-    project_root = entry_values.get("project_root")
+    project_root = entry_values.get("run", {}).get("project_root", ".")
     if not isinstance(project_root, str) or not project_root.strip():
         raise ValueError(
-            f"Config '{entry_path}' must define a non-empty string project_root "
+            f"Config '{entry_path}' must define a non-empty run.project_root "
             f"when {ADDITIONAL_CONFIG_PATHS_KEY} is configured."
         )
 
@@ -125,6 +116,8 @@ def load_composed_yaml_config(
             )
         seen_paths.add(canonical_path)
 
+        if input_paths is not None:
+            input_paths.append(resolved_path)
         fragment_values = _load_yaml_mapping(resolved_path)
         if ADDITIONAL_CONFIG_PATHS_KEY in fragment_values:
             raise ValueError(
@@ -165,11 +158,34 @@ def merge_complementary_config_fragments(
     return merged
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        # Check authored keys before YAML merge keys expand inherited fields.
+        first_marks = {}
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                key = ("<<",)  # Distinct from a quoted "<<" string.
+            elif key_node.tag == "tag:yaml.org,2002:value":
+                key = key_node.value
+            else:
+                key = self.construct_object(key_node)
+            if not isinstance(key, Hashable):
+                continue  # SafeLoader reports invalid keys during construction.
+            if key in first_marks:
+                raise yaml.YAMLError(
+                    f"Duplicate key {key_node.value!r} at {key_node.start_mark}"
+                    f"\nFirst defined at {first_marks[key]}"
+                )
+            first_marks[key] = key_node.start_mark
+        return node
+
+
 @beartype
 def _load_yaml_mapping(path: str) -> dict[str, Any]:
     try:
         with open(path, "r") as file:
-            values = yaml.safe_load(file)
+            values = yaml.load(file, Loader=_ConfigLoader)
     except OSError as error:
         raise ValueError(f"Unable to read config '{path}': {error}") from error
     except yaml.YAMLError as error:
@@ -187,20 +203,18 @@ def _normalize_additional_config_paths(
 ) -> list[str]:
     if value is None:
         return []
-    if isinstance(value, str):
-        paths = [value]
-    elif isinstance(value, list):
+    if isinstance(value, list):
         paths = value
     else:
         raise ValueError(
             f"Config '{config_path}' field '{ADDITIONAL_CONFIG_PATHS_KEY}' must "
-            "be a non-empty string, a list of non-empty strings, or null."
+            "be a list of non-empty strings, or null."
         )
 
     if any(not isinstance(path, str) or not path.strip() for path in paths):
         raise ValueError(
             f"Config '{config_path}' field '{ADDITIONAL_CONFIG_PATHS_KEY}' must "
-            "be a non-empty string, a list of non-empty strings, or null."
+            "be a list of non-empty strings, or null."
         )
     return paths
 
@@ -294,44 +308,106 @@ def _field_source_for_path(
     return "unknown source"
 
 
-@beartype
-def _deep_merge_dicts(
+def merge_component_patch(
     base: Mapping[str, Any],
     override: Mapping[str, Any],
-    path: ConfigPath,
-    atomic_paths: frozenset[ConfigPath],
+    path: ComponentPath,
+    atomic_paths: frozenset[ConfigPath] | None = None,
 ) -> dict[str, Any]:
+    """Merge a mapping patch, discarding fields owned by a replaced variant."""
+    if changes_component_variant(base, override, path):
+        return copy.deepcopy(dict(override))
     merged = copy.deepcopy(dict(base))
-    for key, override_value in override.items():
-        child_path = (*path, str(key))
-        base_value = merged.get(key)
-
+    for key, value in override.items():
+        child_path = (*path, key)
         if (
-            not _is_atomic(child_path, atomic_paths)
-            and isinstance(base_value, Mapping)
-            and isinstance(override_value, Mapping)
-            and not _changes_discriminator(base_value, override_value)
+            isinstance(merged.get(key), Mapping)
+            and isinstance(value, Mapping)
+            and (atomic_paths is None or not _is_atomic(child_path, atomic_paths))
         ):
-            merged[key] = _deep_merge_dicts(
-                base_value,
-                override_value,
-                child_path,
-                atomic_paths,
+            merged[key] = merge_component_patch(
+                merged[key], value, child_path, atomic_paths
             )
         else:
-            merged[key] = copy.deepcopy(override_value)
+            merged[key] = copy.deepcopy(value)
     return merged
 
 
-@beartype
-def _changes_discriminator(
-    base: Mapping[str, Any], override: Mapping[str, Any]
+def component_discriminator(path: ComponentPath) -> str | None:
+    """Identify authored variants for fragment merging and search materialization."""
+    match path:
+        case (
+            ("run", "execution", "distribution")
+            | (
+                "run",
+                "execution",
+                "supervised",
+                "distribution",
+            )
+        ):
+            return "strategy"
+        case ("phases", str(), "learning", "objective"):
+            return "type"
+        case ("phases", str()):
+            return "algorithm"
+        case (
+            "phases",
+            str(),
+            "learning",
+            "objective",
+            "span_masking",
+        ):
+            return "type"
+        case (*parents, "optimizer" | "scheduler") if "optimization" in parents:
+            return "name"
+        case (*parents, "weight" | "bias") if "initialization" in parents:
+            return "method"
+        case ("datasets", _, "sources", _) | ("policy_bindings", _, "actions", _):
+            return "type"
+        case (*_, "image_sources", _):
+            return "type"
+        case ("model", *_, field) if field in {
+            "normalization",
+            "position_encoding",
+            "merge",
+            "axis_embeddings",
+        }:
+            return "type"
+        case ("model", "interfaces", _, *_, field) if field in {
+            "ingestion",
+            "decoder",
+            "image_encoder",
+            "encoder",
+            "preconditioning_image_encoder",
+        }:
+            return "type"
+        case (
+            "model",
+            "interfaces",
+            _,
+            *_,
+            "branches"
+            | "processing_blocks"
+            | "categorical_hashing",
+            _,
+        ):
+            return "type"
+    return None
+
+
+def changes_component_variant(
+    base: Mapping[str, Any], patch: Mapping[str, Any], path: ComponentPath
 ) -> bool:
-    for discriminator in ("type", "name"):
-        if (
-            discriminator in base
-            and discriminator in override
-            and base[discriminator] != override[discriminator]
+    key = component_discriminator(path)
+    if key == "name" and path[-1] == "optimizer":
+        if ("groups" in patch and "name" in base) or (
+            "name" in patch and "groups" in base
         ):
             return True
-    return False
+    return (
+        key is not None
+        and key in base
+        and key in patch
+        and not isinstance(patch[key], (dict, list))
+        and patch[key] != base.get(key)
+    )

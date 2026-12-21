@@ -1,0 +1,18 @@
+desired_return: 10.0
+action_selection: deterministic
+task: policy
+run:
+  project_root: .
+  execution:
+    device: cpu
+  reproducibility:
+    enforce_determinism: true
+artifact:
+  paths:
+  - models/policy.pt
+input:
+  layout: raw
+  path: data/policy-observations.csv
+  read_format: csv
+output:
+  write_format: csv

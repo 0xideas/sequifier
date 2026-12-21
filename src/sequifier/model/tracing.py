@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+from copy import copy
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import torch
 from torch import Tensor
+from torch._dynamo import OptimizedModule
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
 
@@ -64,6 +67,7 @@ class TraceContext:
         interventions: tuple[InterventionBinding, ...] = (),
         forward_context: ForwardContext | None = None,
     ) -> None:
+        self.group_prefix = ""
         self.request = request
         self.interventions = interventions
         self.forward_context = forward_context or ForwardContext(training=False)
@@ -75,10 +79,24 @@ class TraceContext:
                 binding.intervention
             )
 
+    def for_group(self, index: int) -> TraceContext:
+        """Share captures while keeping each conditional readout addressable."""
+        scoped = copy(self)
+        scoped.group_prefix = f"group.{index}."
+        return scoped
+
     @beartype
     def requires(self, site_name: str) -> bool:
         return (
-            site_name in self._capture_sites or site_name in self._interventions_by_site
+            site_name in self._capture_sites
+            or site_name in self._interventions_by_site
+            or (
+                bool(self.group_prefix)
+                and (
+                    self.group_prefix + site_name in self._capture_sites
+                    or self.group_prefix + site_name in self._interventions_by_site
+                )
+            )
         )
 
     @property
@@ -95,6 +113,16 @@ class TraceContext:
         axes: tuple[str, ...],
         width: int | None = None,
     ) -> Tensor:
+        if self.group_prefix:
+            qualified = self.group_prefix + name
+            if (
+                qualified in self._capture_sites
+                or qualified in self._interventions_by_site
+            ):
+                tensor = self.emit_qualified(qualified, tensor, axes, width)
+        return self.emit_qualified(name, tensor, axes, width)
+
+    def emit_qualified(self, name, tensor, axes, width):
         site = TraceSite(name=name, axes=axes, width=width)
         transformed = tensor
         for intervention in self._interventions_by_site.get(name, ()):
@@ -141,7 +169,10 @@ class TraceContext:
                         return gradient
 
                     transformed.register_hook(retain_derived_gradient)
-            self.captures[name] = captured
+            if self.group_prefix:
+                self.captures.setdefault(name, captured)
+            else:
+                self.captures[name] = captured
         return transformed
 
 
@@ -178,15 +209,19 @@ def analysis_execution(
     trace: CaptureRequest | None = None,
     interventions: tuple[InterventionBinding, ...] = (),
 ):
-    if hasattr(model, "_orig_mod"):
+    if isinstance(model, OptimizedModule):
         raise ValueError("analysis_execution requires an eager, uncompiled model.")
-    available = {site.name for site in getattr(model, "trace_catalog", ())}
+    try:
+        trace_catalog = model.trace_catalog
+    except AttributeError:
+        trace_catalog = ()
+    available = {site.name for site in trace_catalog}
     requested = set(trace.sites if trace is not None else ()).union(
         binding.site for binding in interventions
     )
     unknown = requested.difference(available)
     if unknown:
-        raise ValueError(f"Unknown analysis trace sites: {sorted(unknown)!r}.")
+        raise InputError(f"Unknown analysis trace sites: {brief(sorted(unknown))}.")
     context = TraceContext(
         trace,
         interventions=interventions,
@@ -216,7 +251,7 @@ def functional_forward(
     *args: Any,
     **kwargs: Any,
 ) -> Any:
-    if hasattr(model, "_orig_mod"):
+    if isinstance(model, OptimizedModule):
         raise ValueError("functional_forward requires an eager, uncompiled model.")
     return torch.func.functional_call(model, (parameters, buffers), args, kwargs)
 
@@ -230,6 +265,7 @@ def trace_sites(
     decoder_input_width: int,
     decoder_branches: dict[str, tuple[int, ...]],
     target_branches: dict[str, str],
+    depth_targets: tuple[str, ...] = (),
 ) -> tuple[TraceSite, ...]:
     batch_time_channel = ("batch", "time", "channel")
     sites = [
@@ -298,7 +334,12 @@ def trace_sites(
             for index, width in enumerate(block_widths)
         )
     sites.extend(
-        TraceSite(f"decoder.branch.{branch}.logits.{target}", batch_time_channel)
+        TraceSite(
+            f"decoder.branch.{branch}.logits.{target}",
+            ("batch", "time", "depth", "channel")
+            if target in depth_targets
+            else batch_time_channel,
+        )
         for target, branch in target_branches.items()
     )
     return tuple(sites)

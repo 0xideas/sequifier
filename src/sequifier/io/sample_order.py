@@ -1,11 +1,12 @@
 """Deterministic sample ordering for ordinary and curriculum datasets."""
 
 from dataclasses import dataclass
+from typing import Any
 
-import polars as pl
 import torch
 from torch import Tensor
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import WindowSampleIndex
 
 # Private storage names; user-facing curriculum columns are explicitly configured.
@@ -36,29 +37,6 @@ def curriculum_storage_column(column: str) -> str:
 
 def source_curriculum_column(column: str) -> str:
     return column.removeprefix(CURRICULUM_COLUMN_PREFIX)
-
-
-def sample_positions_from_parquet(data: pl.DataFrame, column: str) -> Tensor | None:
-    """Return one validated curriculum value per stored subsequence."""
-    candidates = (column, curriculum_storage_column(column))
-    stored_column = next((name for name in candidates if name in data.columns), None)
-    if stored_column is None:
-        return None
-    positions = (
-        data.group_by(SAMPLE_KEY_COLUMNS)
-        .agg(
-            pl.col(stored_column).first(),
-            pl.col(stored_column).n_unique().alias("__position_count"),
-        )
-        .sort(SAMPLE_KEY_COLUMNS)
-    )
-    if positions.get_column("__position_count").max() != 1:
-        raise ValueError(
-            f"Curriculum column {column!r} must be identical per subsequence"
-        )
-    return torch.tensor(
-        positions.get_column(stored_column).to_numpy(), dtype=torch.int64
-    )
 
 
 def logical_sample_positions(
@@ -127,26 +105,35 @@ class SampleOrderPlan:
         return indices
 
 
-def configured_file_order(config: object) -> str:
-    """Read the validated per-part file-order policy, tolerating test doubles."""
-    value = getattr(getattr(config, "part", None), "file_order", "shuffled")
+def configured_file_order(config: Any) -> str:
+    """Read the optional per-part file-order policy."""
+    try:
+        value = config.part.file_order
+    except AttributeError:
+        return "shuffled"
     return value if value in {"shuffled", "name"} else "shuffled"
 
 
-def curriculum_training_enabled(config: object) -> bool:
+def curriculum_training_enabled(config: Any) -> bool:
     """Return the validated training-plan curriculum switch."""
-    value = getattr(config, "curriculum_training", False)
+    try:
+        value = config.curriculum_training
+    except AttributeError:
+        return False
     return value if isinstance(value, bool) else False
 
 
-def configured_curriculum_column(config: object) -> str | None:
+def configured_curriculum_column(config: Any) -> str | None:
     """Read the validated training-plan curriculum column."""
-    value = getattr(config, "curriculum_column", None)
+    try:
+        value = config.curriculum_column
+    except AttributeError:
+        return None
     return value if isinstance(value, str) else None
 
 
 def curriculum_sample_positions(
-    config: object,
+    config: Any,
     sample_positions: Tensor | None,
     source: str,
     stored_columns: tuple[str, ...] = (),
@@ -163,35 +150,23 @@ def curriculum_sample_positions(
     column = configured_curriculum_column(config)
     if sample_positions.ndim == 2:
         if column not in stored_columns:
-            raise ValueError(
+            raise InputError(
                 f"Curriculum column {column!r} is unavailable in {source}; "
-                f"available columns are {list(stored_columns)!r}."
+                f"available columns: {brief(stored_columns) or 'none'}."
             )
         sample_positions = sample_positions[:, stored_columns.index(column)]
     return sample_positions
 
 
-def curriculum_positions_from_parquet(
-    config: object, data: pl.DataFrame, source: str
-) -> Tensor | None:
-    """Read curriculum values only when curriculum training is enabled."""
-    if not curriculum_training_enabled(config):
-        return None
-    column = configured_curriculum_column(config)
-    return curriculum_sample_positions(
-        config, sample_positions_from_parquet(data, column or ""), source
-    )
-
-
-def validate_folder_curriculum(config: object, metadata: dict, source: str) -> None:
-    """Fail before iteration when a folder lacks curriculum-capable metadata."""
+def validate_curriculum_columns(config: Any, columns: object, source: str) -> None:
+    """Require the configured curriculum column before iterating stored windows."""
     if not curriculum_training_enabled(config):
         return
     column = configured_curriculum_column(config)
-    stored_columns = curriculum_columns(metadata.get("curriculum_column"))
+    stored_columns = curriculum_columns(columns)
     if column not in stored_columns:
         raise ValueError(
-            f"curriculum_training is enabled for {source}, but its metadata.json "
+            f"curriculum_training is enabled for {source}, but its metadata "
             f"does not declare curriculum column {column!r}. Reprocess the dataset "
             "with that curriculum column."
         )

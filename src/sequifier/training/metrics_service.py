@@ -5,64 +5,89 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from torch import Tensor
+
 from sequifier.evaluation.service import EvaluationResult
 from sequifier.training.metrics import StructuredMetricWriters
 
 
-@dataclass(frozen=True)
-class TrainingMetrics:
+@dataclass
+class TrainingWindow:
+    """Accumulate one dataset's measurements and its last contributing step."""
+
     dataset: str
     part: str | None
     epoch: int
-    batch: int
     batches_total: int
-    global_step: int
-    window_batches: int
-    total_loss: float
-    target_losses: dict[str, float]
-    learning_rate: float
-    seconds_per_batch: float
+    sums: dict[str, Tensor]
+    count: Tensor
+    batch: int = 0
+    global_step: int = 0
+    batches: int = 0
+    tokens: int = 0
+    seconds: float = 0.0
+    learning_rate: float = 0.0
+
+    def add(self, loss, *, part, state, tokens, seconds, learning_rate):
+        for name, value in loss.accounting_sums.items():
+            self.sums[name] += value
+        self.count += loss.accounting_count
+        if self.part != part:
+            self.part = None
+        self.batch = state.batch
+        self.global_step = state.global_step
+        self.batches += 1
+        self.tokens += tokens
+        self.seconds += seconds
+        self.learning_rate = learning_rate
 
 
 class MetricsService:
-    def __init__(self, context: Any, config: Any) -> None:
+    def __init__(
+        self, context: Any, config: Any, *, log_model_name: str | None = None
+    ) -> None:
         self.context = context
-        dataset_count = len(config.dataset_training)
-        evaluated = {source.dataset for source in config.evaluation_sources}
-        self.writers = (
-            {
-                name: StructuredMetricWriters(
-                    config.project_root,
-                    config.model_name,
-                    context.rank,
-                    class_share_columns=dataset.class_share_log_columns,
-                    dataset_name=name,
-                    dataset_count=dataset_count,
-                    validation_enabled=name in evaluated,
-                )
-                for name, dataset in config.dataset_training.items()
-            }
-            if context.rank == 0
-            else {}
+        logging = config.run.logging
+        self.writer = StructuredMetricWriters(
+            config.project_root,
+            log_model_name or config.model_name,
+            context.rank,
+            class_share_columns=(
+                column
+                for columns in logging.class_share_log_columns.values()
+                for column in columns
+            ),
+            study_name=config.study_name,
+            metric_tables=logging.metric_tables,
         )
 
-    def record_training(self, result: TrainingMetrics) -> None:
+    def set_phase(self, phase):
+        self.writer.phase = phase.name
+        self.writer.algorithm = phase.algorithm
+
+    def record_training(
+        self,
+        window: TrainingWindow,
+        *,
+        total_loss: Tensor | None,
+        target_losses: dict[str, Tensor | None],
+    ) -> None:
         if self.context.rank != 0:
             return
-        self.writers[result.dataset].write_training(
+        self.writer.write_training(
             run_id=self.context.run_id,
             session_id=self.context.session_id,
-            epoch=result.epoch,
-            batch=result.batch,
-            batches_total=result.batches_total,
-            global_step=result.global_step,
-            window_batches=result.window_batches,
-            total_loss=result.total_loss,
-            target_losses=result.target_losses,
-            learning_rate=result.learning_rate,
-            seconds_per_batch=result.seconds_per_batch,
-            dataset=result.dataset,
-            part=result.part,
+            epoch=window.epoch,
+            batch=window.batch,
+            batches_total=window.batches_total,
+            global_step=window.global_step,
+            window_batches=window.batches,
+            total_loss=total_loss,
+            target_losses=target_losses,
+            learning_rate=window.learning_rate,
+            seconds_per_batch=window.seconds / window.batches,
+            dataset=window.dataset,
+            part=window.part,
         )
 
     def record_evaluation(
@@ -71,11 +96,14 @@ class MetricsService:
         if self.context.rank != 0:
             return
         for source in result.sources.values():
-            self.writers[source.dataset].write_validation(
+            self.writer.write_validation(
                 run_id=context.run_id,
                 session_id=context.session_id,
                 evaluation_kind=context.kind,
                 epoch=context.epoch,
+                completed_epochs=max(
+                    0, context.phase_epoch - (context.kind != "epoch_end")
+                ),
                 batch=context.training_batch,
                 batches_total=context.training_batches_total,
                 global_step=context.global_step,

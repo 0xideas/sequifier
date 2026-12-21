@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
-import os
+import math
 import time
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from sequifier.artifacts.backbone_repository import publish_revision
-from sequifier.artifacts.manifests import write_manifest
+from sequifier.artifacts.phase import PhaseArtifacts, PhaseCommit
+from sequifier.artifacts.reports import (
+    HandoffCandidate,
+    PhaseResult,
+    publish_run_report,
+    publish_training_outputs,
+    run_report,
+)
 from sequifier.artifacts.run_checkpoint import LoaderState
-from sequifier.artifacts.state_dict import canonicalize_state_dict
+from sequifier.evaluation.compatibility import compatible_supervised_phases
 from sequifier.evaluation.service import EvaluationContext, EvaluationResult
-from sequifier.export.service import ExportOptions
 from sequifier.integration.contexts import (
     BatchPrepared,
     ForwardCompleted,
@@ -27,12 +32,34 @@ from sequifier.integration.contexts import (
     StepIdentity,
     ValidationCompleted,
 )
-from sequifier.logging_paths import model_log_directory
-from sequifier.runtime.random_state import RandomState
-from sequifier.training.checkpoint_service import CheckpointRequest
-from sequifier.training.metrics_service import TrainingMetrics
-from sequifier.training.optimization import OptimizationBoundaryState, UpdatePolicy
-from sequifier.training.runtime import SourceScheduler, build_source_runtime
+from sequifier.runtime.plan import (
+    NORMAL_COMPLETION,
+    PhaseOutcome,
+    cadence_due,
+    run_phases,
+    stop_scope,
+    timed_checkpoint_due,
+)
+from sequifier.runtime.pruning import pruning_requested
+from sequifier.runtime.random_state import RandomState, evaluation_rng
+from sequifier.runtime.stopping import StoppingState
+from sequifier.training.augmentation import augment_supervised
+from sequifier.training.checkpoint_service import capture_supervised_weights
+from sequifier.training.loss import supervised_forward
+from sequifier.training.loss_plan import readouts_for
+from sequifier.training.metrics_service import TrainingWindow
+from sequifier.training.optimization import (
+    OptimizationBoundaryState,
+    TokenAccumulation,
+    UpdatePolicy,
+)
+from sequifier.training.plan import BatchUpdate, CompiledSupervisedPhase
+from sequifier.training.runtime import (
+    DatasetRuntimeRegistry,
+    SourceScheduler,
+    build_source_runtime,
+)
+from sequifier.training.sharded_images import allow_empty_image_batches
 from sequifier.training.state import RunStateSnapshot
 
 
@@ -59,7 +86,7 @@ def capture_runtime_boundary(run: Any) -> RuntimeBoundary:
         run_state=run.state.snapshot(),
         random_state=deepcopy(run.random.capture_local()),
         loader_state=deepcopy(run.loader_state.state_dict(run.datasets)),
-        integration_state=deepcopy(run.integrations.checkpoint_state_dict()),
+        integration_state=deepcopy(run.integrations.state_dict()),
         optimization_state=run.optimization.capture_boundary_state(),
     )
 
@@ -76,6 +103,39 @@ def restore_runtime_boundary(run: Any, boundary: RuntimeBoundary) -> None:
     run.random.restore(deepcopy(boundary.random_state))
 
 
+def _training_batches(run, batches, scheduler, accumulation_batches):
+    """Keep the original scheduler position when pooling mixed readout counts."""
+    group = []
+
+    def mixed_group():
+        dataset = run.datasets.resolve(group[0][0].dataset)
+        # Prepare lazily so the preceding optimizer step has already completed.
+        prepared = run.loss.prepare_mixed_update(
+            (batch.batch for batch, _ in group), dataset, run.distributed.device
+        )
+        try:
+            for batch, position in group:
+                yield batch, position, prepared
+        finally:
+            prepared.close()
+            group.clear()
+
+    for batch in batches:
+        if group and batch.dataset != group[0][0].dataset:
+            yield from mixed_group()
+        if (
+            accumulation_batches == 1
+            or not readouts_for(run.datasets.resolve(batch.dataset)).mixed
+        ):
+            yield batch, None, None
+            continue
+        group.append((batch, scheduler.state_dict()))
+        if len(group) == accumulation_batches:
+            yield from mixed_group()
+    if group:
+        yield from mixed_group()
+
+
 class TrainingEngine:
     """Coordinate run services without owning model or optimizer mechanics."""
 
@@ -88,7 +148,7 @@ class TrainingEngine:
             global_batch_step=run.state.global_batch_step + 1,
             optimizer_step=run.optimization.optimizer_step,
             accumulation_index=accumulation_index,
-            accumulation_steps=run.optimization.gradient_policy.accumulation_steps,
+            accumulation_batches=run.optimization.gradient_policy.accumulation_batches,
             rank=run.distributed.rank,
             world_size=run.distributed.world_size,
         )
@@ -107,12 +167,12 @@ class TrainingEngine:
         return EvaluationContext(
             run_id=run.state.run_id,
             session_id=run.state.session_id,
-            phase_index=phase_index,
+            phase_index=run.state.phase_offset + phase_index,
             phase_epoch=phase_epoch,
             epoch=epoch,
             training_batch=batch,
             training_batches_total=batches_total,
-            global_step=run.state.global_batch_step,
+            global_step=run.state.global_step,
             device=run.distributed.device,
             rank=run.distributed.rank,
             world_size=run.distributed.world_size,
@@ -120,10 +180,17 @@ class TrainingEngine:
             kind=kind,
         )
 
-    def _evaluate(self, run: Any, context: EvaluationContext) -> EvaluationResult:
-        result = run.evaluation.evaluate(
-            run.network, run.config.evaluation_sources, run.datasets, context
-        )
+    def _evaluate(
+        self,
+        run: Any,
+        phase: CompiledSupervisedPhase,
+        datasets: DatasetRuntimeRegistry,
+        context: EvaluationContext,
+    ) -> EvaluationResult:
+        with evaluation_rng(context.device):
+            result = run.evaluation.evaluate(
+                run.network, phase, datasets, context, forward=run.callable_network
+            )
         run.metrics.record_evaluation(
             result,
             context=context,
@@ -142,127 +209,137 @@ class TrainingEngine:
         return result
 
     def _check_pruning(self, run: Any) -> None:
-        if os.getenv("SEQUIFIER_HYPERPARAMETER_SEARCH_RUN") is None:
-            return
-        should_prune = False
-        if run.distributed.rank == 0:
-            path = (
-                model_log_directory(run.config.project_root, run.config.model_name)
-                / f"{run.config.model_name}.prune"
-            )
-            should_prune = path.exists()
-        if run.distributed.world_size > 1:
-            signal = torch.tensor(
-                [int(should_prune)], device=run.distributed.device, dtype=torch.int32
-            )
-            torch.distributed.broadcast(signal, src=0)
-            should_prune = bool(signal.item())
-        if should_prune:
+        if pruning_requested(run.config, run.distributed):
             raise SystemExit(143)
 
-    def _update_monitor(self, run: Any, result: EvaluationResult) -> tuple[float, bool]:
-        monitor = run.config.evaluation_monitor
-        if monitor is None or monitor.source not in result.sources:
-            return float("nan"), False
-        value = result.sources[monitor.source].total_loss
-        if monitor.mode == "max" and run.state.best_validation_loss == float("inf"):
-            run.state.best_validation_loss = float("-inf")
-        improved = (
-            value < run.state.best_validation_loss
-            if monitor.mode == "min"
-            else value > run.state.best_validation_loss
-        )
-        if improved:
-            run.state.best_validation_loss = value
-            run.state.epochs_without_improvement = 0
-            state = run.distributed.capture_model_state(run.network)
-            if run.distributed.rank == 0:
-                run.state.best_model_state_dict = state
-        else:
-            run.state.epochs_without_improvement += 1
-        return value, improved
-
-    def _publish(self, run: Any, network: Any, epoch: int) -> dict[str, Any]:
-        repository = run.config.model.backbone.repository
-        if repository is None:
-            return {"success": False, "reason": "repository_not_configured"}
-        if not repository.publish:
-            return {"success": False, "reason": "publication_disabled"}
-        return publish_revision(
-            network.backbone,
-            run.config.model.backbone,
-            run.config.project_root,
-            parent_revision_id=run.state.backbone_parent_revision_id,
-            source_run_id=run.state.run_id,
-            source_epoch=epoch,
-        )
-
-    def _manifest(
+    def _update_monitor(
         self,
         run: Any,
-        result: RunResult,
-        *,
-        status: str = "complete",
-    ) -> None:
-        if run.distributed.rank != 0:
-            return
-        path = run.checkpoints.store.latest_path.parent / "manifest.json"
-        write_manifest(
-            path,
-            {
-                "artifact_type": "sequifier_run_manifest",
-                "format_version": 2,
-                "run_id": run.state.run_id,
-                "session_id": run.state.session_id,
-                "status": status,
-                "completion_reason": result.completion_reason,
-                "source_epoch": run.state.epoch,
-                "exports": [str(path) for path in result.exports],
-                "backbone_parent_revision_id": run.state.backbone_parent_revision_id,
-                "backbone_publication": result.publication,
-            },
+        result: EvaluationResult,
+        phase: Any,
+    ) -> float:
+        run.state.last_validation_metric = None
+        monitor = phase.evaluation_monitor
+        if monitor is None or monitor.source not in result.sources:
+            return float("nan")
+        value = result.sources[monitor.source].total_loss
+        if not math.isfinite(value):
+            return value
+        run.state.last_validation_metric = value
+
+        def capture():
+            weights = capture_supervised_weights(run.distributed, run.network)
+            return weights if run.distributed.rank == 0 else None
+
+        run.state.selection = run.state.selection.observe(
+            value,
+            run.state.optimizer_step,
+            monitor.direction,
+            capture,
+            phase_index=run.state.phase_offset + phase.index,
+        )
+        return value
+
+    def _manifest(self, run, completion_reason, outputs):
+        publish_run_report(
+            run_report(
+                run.config.outputs,
+                run.checkpoints.publication_path,
+                run.context,
+                run.state.phase_commits,
+                resume=run.config.run.recovery.resume,
+                input_selection=run.dependencies.selection(),
+                source_provenance=run.dependencies.identity,
+                completion_reason=completion_reason,
+                source_epoch=run.state.epoch,
+                backbone_parent_revision_id=run.state.backbone_parent_revision_id,
+                **outputs,
+            ),
+            run.request,
         )
 
+    def _phase_artifacts(self, run, phase):
+        return PhaseArtifacts.for_phase(
+            run.config,
+            phase.name,
+            run.state.run_id,
+            model_name=run.checkpoints.store.model_name,
+        )
+
+    def _stage_phase(self, run, index, phase, outcome):
+        state = run.state
+        selected = state.selection.select(
+            phase,
+            lambda: HandoffCandidate(
+                state.last_validation_metric, state.optimizer_step, phase_index=index
+            ),
+        )
+        artifacts = self._phase_artifacts(run, phase)
+        following = run.checkpoints.publication.successor(
+            run.plan.phases, state.phase_index, outcome
+        )
+        result = PhaseResult.from_phase(
+            index,
+            phase,
+            phase.evaluation_monitor,
+            stop_scope=outcome.stop_scope,
+            completion_reason=outcome.completion_reason,
+            selection=selected,
+            clocks={
+                "epochs": state.phase_epoch,
+                "global_step": state.global_step,
+                "optimizer_steps": state.optimizer_step,
+            },
+            provenance={"resolved_seed": phase.seed, "session_id": state.session_id},
+        )
+        checkpoint = run.checkpoints.publication.destination(
+            run.config,
+            artifacts,
+            state.session_id,
+            following,
+            run.checkpoints.store.latest_path,
+        )
+        return PhaseCommit.create(result, checkpoint)
+
     def run(self, run: Any) -> RunResult:
+        # Multi-rank FSDP already connects skipped encoders across ranks.
+        if run.precision.sharded and run.distributed.world_size > 1:
+            return self._run(run)
+        with allow_empty_image_batches(run.network):
+            return self._run(run)
+
+    def _run(self, run: Any) -> RunResult:
         config = run.config
         state = run.state
-        time_checkpoint_intervals_enabled = bool(
-            config.global_training.save_latest_interval_minutes is not None
-            or config.global_training.save_interval_minutes is not None
-        )
+        phases = run.plan.phases
         defer_ddp_gradient_sync = bool(
             isinstance(
                 run.callable_network,
                 torch.nn.parallel.DistributedDataParallel,
             )
             and len(run.datasets) == 1
-            and run.optimization.gradient_policy.accumulation_steps > 1
-            and not time_checkpoint_intervals_enabled
         )
-        accumulation_count = 0
-        active_dataset: str | None = None
+        pending: BatchUpdate | None = None
+        weights = TokenAccumulation()
         last_identity: StepIdentity | None = None
-        stop_requested = False
-        completion_reason = "normal_completion"
-        metric_windows: dict[str, dict[str, Any]] = {}
-        last_latest = time.monotonic()
-        last_snapshot = time.monotonic()
-        last_snapshot_step = state.global_batch_step
+        stop_requested = state.integration_stopped
+        completion_reason = (
+            "integration_requested_stop" if stop_requested else NORMAL_COMPLETION
+        )
+        metric_windows: dict[str, TrainingWindow] = {}
         access = run.optimization.access(run.network)
         run.integrations.emit(ModelReady(access=access))
-        run.optimization.optimizer.zero_grad(set_to_none=True)
+        run.optimization.zero_grad()
         boundary = capture_runtime_boundary(run)
         boundary_identity: StepIdentity | None = None
-        batch_in_progress = False
-        batch_committed = False
         update_failed = False
 
         def flush() -> None:
-            nonlocal accumulation_count, stop_requested
+            nonlocal pending, weights, stop_requested
             nonlocal boundary, boundary_identity, update_failed
-            if accumulation_count == 0:
+            if pending is None:
                 return
-            if active_dataset is None or last_identity is None:
+            if last_identity is None:
                 raise RuntimeError("Gradient accumulation has no dataset identity.")
             try:
                 result = run.optimization.complete_step(
@@ -271,50 +348,41 @@ class TrainingEngine:
                     run.integrations,
                     UpdatePolicy(
                         frozen_parameter_ids=run.datasets.resolve(
-                            active_dataset
+                            pending.dataset
                         ).frozen_parameter_ids,
-                        gradient_divisor=accumulation_count,
+                        gradient_divisor=weights.divisor,
                     ),
+                    distributed=run.distributed,
                 )
                 state.optimizer_step = run.optimization.optimizer_step
                 state.accumulation_index = 0
-                accumulation_count = 0
-                stop_requested = stop_requested or result.stop_requested
+                pending = None
+                weights = TokenAccumulation()
+                state.integration_stopped |= bool(result.stop_requested)
+                stop_requested = stop_requested or state.integration_stopped
                 boundary = capture_runtime_boundary(run)
                 boundary_identity = last_identity
             except BaseException:
                 update_failed = True
                 raise
 
-        def flush_metrics(
-            dataset_name: str, epoch: int, batch: int, batches_total: int
-        ) -> None:
-            window = metric_windows.pop(dataset_name, None)
-            if window is None:
-                return
+        def flush_metrics(dataset_name: str) -> None:
+            window = metric_windows.pop(dataset_name)
             dataset = run.datasets.resolve(dataset_name)
             total, targets = run.loss.finalize_accounting(
-                window["sums"], window["count"], dataset, allow_empty=True
+                window.sums, window.count, dataset, allow_empty=True
             )
-            run.metrics.record_training(
-                TrainingMetrics(
-                    dataset=dataset_name,
-                    part=window["part"],
-                    epoch=epoch,
-                    batch=batch,
-                    batches_total=batches_total,
-                    global_step=state.global_batch_step,
-                    window_batches=window["batches"],
-                    total_loss=float(total.item()),
-                    target_losses={
-                        name: float(value.item()) for name, value in targets.items()
-                    },
-                    learning_rate=float(
-                        run.optimization.optimizer.param_groups[0]["lr"]
-                    ),
-                    seconds_per_batch=window["seconds"] / window["batches"],
+            if window.tokens:
+                items = int(window.count.reshape(-1)[0].item())
+                run.context.logger.info(
+                    f"{dataset_name} rank {run.context.rank} processed {window.tokens} transformer tokens "
+                    f"and scored {items} items in {window.seconds:.3f}s"
                 )
-            )
+            run.metrics.record_training(window, total_loss=total, target_losses=targets)
+
+        def flush_all_metrics() -> None:
+            for name in tuple(metric_windows):
+                flush_metrics(name)
 
         current_epoch = max(
             1,
@@ -323,139 +391,207 @@ class TrainingEngine:
         )
         current_batch = sum(state.iterator_positions.values())
         current_batches_total = 1
-        try:
+
+        def run_phase(transition):
+            nonlocal access, pending, last_identity, committing
+            nonlocal boundary, boundary_identity
+            nonlocal current_epoch, current_batch, current_batches_total
+            nonlocal stop_requested, completion_reason
+            phase_index, phase = transition.index, transition.phase
+            artifacts = self._phase_artifacts(run, phase)
+            keep = phase.checkpoints.keep
+            latest = phase.latest_checkpoints
+            last_checkpoint = time.monotonic()
+            batch_due = False
+
+            def checkpoint_batch(position):
+                nonlocal last_checkpoint, batch_due
+                retained = artifacts.snapshot("batch", position, keep.batches)
+                if (
+                    retained
+                    or batch_due
+                    or timed_checkpoint_due(
+                        run.distributed,
+                        time.monotonic(),
+                        last_checkpoint,
+                        latest.minutes,
+                    )
+                ):
+                    flush_all_metrics()
+                    run.checkpoints.save(run, last_identity, retained=retained)
+                    last_checkpoint = time.monotonic()
+                    batch_due = False
+
             if (
-                state.global_batch_step == 0
-                and config.evaluation_sources
-                and config.global_training.calculate_validation_loss_on_initialization
+                phase_index == state.phase_index
+                and state.phase_epoch_complete
+                and (
+                    state.integration_stopped
+                    or state.phase_epoch >= phase.budget.epochs
+                    or state.stopping_state.get("triggered")
+                )
             ):
-                first_sources = [
-                    build_source_runtime(source, run.datasets)
-                    for source in config.training_plan[0].sources
-                ]
-                self._evaluate(
-                    run,
-                    self._evaluation_context(
+                return PhaseOutcome(
+                    None,
+                    stop_scope(phase.stopping, state.stopping_state.get("triggered")),
+                    completion_reason if stop_requested else None,
+                )
+            run.dependencies.revalidate()
+            run.metrics.set_phase(phase)
+            if phase_index != state.phase_index:
+                # The previous commit remains authoritative until the handoff,
+                # incoming optimizer and new loaders form one recovery point.
+                committing = True
+                previous = transition.previous
+                if previous.handoff == "best":
+                    selected = run.distributed.broadcast(state.selection.weights)
+                    if selected is None:
+                        raise ValueError(
+                            f"{previous.name}: best handoff has no finite evaluation"
+                        )
+                    run.distributed.restore_model_state(run.network, selected)
+                if not compatible_supervised_phases(
+                    config, phase_index - 1, phase_index
+                ):
+                    state.selection = HandoffCandidate()
+                state.stopping_state = {}
+                state.last_validation_metric = None
+                state.phase_has_labels = False
+            phase_stopping = StoppingState(**state.stopping_state)
+            phase_stop = phase_stopping.triggered
+            datasets = (
+                run.datasets
+                if run.optimization_phase_index == phase_index
+                else run.dataset_factory(phase)
+            )
+            sources = [
+                build_source_runtime(source, datasets, phase)
+                for source in phase.sources
+            ]
+            scheduler = SourceScheduler(phase, config.dataset_training)
+            if phase_index == state.phase_index and state.source_scheduler_state:
+                scheduler.load_state_dict(state.source_scheduler_state)
+            start_epoch = (
+                state.phase_epoch + (1 if state.phase_epoch_complete else 0)
+                if phase_index == state.phase_index
+                else 1
+            )
+            for phase_epoch in range(max(1, start_epoch), phase.budget.epochs + 1):
+                resuming = (
+                    state.phase_index == phase_index
+                    and state.phase_epoch == phase_epoch
+                    and not state.phase_epoch_complete
+                    and bool(state.source_scheduler_state)
+                )
+                current_epoch = state.epoch if resuming else state.epoch + 1
+                state.phase_index = phase_index
+                state.phase_epoch = phase_epoch
+                state.phase_epoch_complete = False
+                if run.optimization_phase_index != phase_index:
+                    run.start_phase(
+                        phase,
+                        datasets,
+                        continue_optimizer=transition.continues_optimizer,
+                    )
+                    state.optimizer_step = run.optimization.optimizer_step
+                    state.epoch = current_epoch
+                    state.batch = 0
+                    state.accumulation_index = 0
+                    state.iterator_positions = {}
+                    state.source_scheduler_state = scheduler.state_dict()
+                    access = run.optimization.access(run.network)
+                    run.optimization.optimizer.zero_grad(set_to_none=True)
+                    boundary = capture_runtime_boundary(run)
+                    boundary_identity = last_identity
+                    committing = False
+                if (
+                    phase.evaluation
+                    and phase.evaluation.before_phase
+                    and phase_index not in state.initial_evaluated_phases
+                ):
+                    self._evaluate(
                         run,
-                        kind="initial",
-                        phase_index=0,
-                        phase_epoch=0,
-                        epoch=0,
-                        batch=0,
-                        batches_total=sum(
-                            source.num_batches() for source in first_sources
+                        phase,
+                        datasets,
+                        self._evaluation_context(
+                            run,
+                            kind="initial",
+                            phase_index=phase_index,
+                            phase_epoch=0,
+                            epoch=current_epoch - 1,
+                            batch=0,
+                            batches_total=1,
                         ),
-                    ),
-                )
-            for phase_index, phase in enumerate(config.training_plan):
-                if phase_index < state.phase_index:
-                    continue
-                sources = [
-                    build_source_runtime(source, run.datasets)
-                    for source in phase.sources
-                ]
-                scheduler = SourceScheduler(
-                    phase,
-                    sources,
-                    seed=config.seed + phase_index,
-                    phase_index=phase_index,
-                )
-                if phase_index == state.phase_index and state.source_scheduler_state:
-                    scheduler.load_state_dict(state.source_scheduler_state)
-                start_epoch = (
-                    state.phase_epoch + (1 if state.phase_epoch_complete else 0)
-                    if phase_index == state.phase_index
-                    else 1
-                )
-                for phase_epoch in range(max(1, start_epoch), phase.epochs + 1):
-                    resuming = (
-                        state.phase_index == phase_index
-                        and state.phase_epoch == phase_epoch
-                        and not state.phase_epoch_complete
-                        and bool(state.source_scheduler_state)
                     )
-                    current_epoch = state.epoch if resuming else state.epoch + 1
-                    state.phase_index = phase_index
-                    state.phase_epoch = phase_epoch
-                    state.phase_epoch_complete = False
-                    if (
-                        config.global_training.reset_optimization_on_phase
-                        and run.optimization_phase_index != phase_index
-                    ):
-                        run.start_phase(phase_index)
-                        state.optimizer_step = run.optimization.optimizer_step
-                        state.epoch = current_epoch
-                        state.batch = 0
-                        state.accumulation_index = 0
-                        state.iterator_positions = {}
-                        state.source_scheduler_state = scheduler.state_dict()
-                        access = run.optimization.access(run.network)
-                        run.optimization.optimizer.zero_grad(set_to_none=True)
-                        boundary = capture_runtime_boundary(run)
-                        boundary_identity = last_identity
-                    run.callable_network.train()
-                    current_batches_total = sum(
-                        source.num_batches() for source in sources
+                    state.initial_evaluated_phases.append(phase_index)
+                run.callable_network.train()
+                current_batches_total, batches = scheduler.training_epoch(
+                    phase_epoch, sources
+                )
+                epoch_start = (phase_epoch - 1) * current_batches_total
+                current_batch = (
+                    sum(state.iterator_positions.values()) if resuming else 0
+                )
+                if state.integration_stopped:
+                    batches = ()
+                for runtime_batch, source_state, prepared_update in _training_batches(
+                    run, batches, scheduler, phase.accumulation_batches
+                ):
+                    self._check_pruning(run)
+                    dataset = run.datasets.resolve(runtime_batch.dataset)
+                    update = phase.batch_update(
+                        pending,
+                        dataset.name,
+                        last_batch=current_batch + 1 >= current_batches_total,
                     )
-                    current_batch = (
-                        sum(state.iterator_positions.values()) if resuming else 0
-                    )
-                    for runtime_batch in scheduler.iter_epoch(phase_epoch):
-                        batch_in_progress = True
-                        batch_committed = False
-                        self._check_pruning(run)
-                        current_batch += 1
-                        dataset = run.datasets.resolve(runtime_batch.dataset)
-                        if (
-                            active_dataset is not None
-                            and active_dataset != dataset.name
-                        ):
-                            flush()
-                        active_dataset = dataset.name
-                        started = time.perf_counter()
-                        prepared = run.loss.prepare_batch(
+                    position = epoch_start + current_batch + 1
+                    if update.flush_before:
+                        flush()
+                        checkpoint_batch(position - 1)
+                        if stop_requested:
+                            completion_reason = "integration_requested_stop"
+                            break
+                    current_batch += 1
+                    started = time.perf_counter()
+                    prepared = (
+                        next(prepared_update)
+                        if prepared_update is not None
+                        else run.loss.prepare_batch(
                             runtime_batch.batch, dataset, run.distributed.device
                         )
-                        dataset.metrics.training_batches += 1
-                        identity = self._identity(
-                            run, current_epoch, current_batch, accumulation_count
+                    )
+                    if phase.augmentation is not None:
+                        prepared = augment_supervised(
+                            prepared,
+                            phase.augmentation,
+                            run.optimization.optimizer_step,
+                            transforms=dataset.interface,
                         )
-                        prepared_event = BatchPrepared(
-                            access=access,
-                            identity=identity,
-                            inputs=prepared.features,
-                            targets=prepared.targets,
-                            metadata=prepared.metadata,
-                        )
-                        if run.integrations.enabled:
-                            run.integrations.emit(prepared_event)
-                        save_interval_batches = (
-                            config.global_training.save_interval_batches
-                        )
-                        batch_snapshot_due = bool(
-                            save_interval_batches is not None
-                            and identity.global_batch_step - last_snapshot_step
-                            >= save_interval_batches
-                        )
-                        gradient_sync_due = bool(
-                            accumulation_count + 1
-                            >= run.optimization.gradient_policy.accumulation_steps
-                            or current_batch >= current_batches_total
-                            or batch_snapshot_due
-                        )
-                        gradient_sync_context = (
-                            run.callable_network.no_sync()
-                            if defer_ddp_gradient_sync and not gradient_sync_due
-                            else nullcontext()
-                        )
-                        with gradient_sync_context:
+                    dataset.metrics.training_batches += 1
+                    identity = self._identity(
+                        run, current_epoch, current_batch, update.accumulated - 1
+                    )
+                    prepared_event = BatchPrepared(
+                        access=access,
+                        identity=identity,
+                        inputs=prepared.features,
+                        targets=prepared.targets,
+                        metadata=prepared.metadata,
+                    )
+                    if run.integrations.enabled:
+                        run.integrations.emit(prepared_event)
+                    gradient_sync_context = (
+                        run.callable_network.no_sync()
+                        if defer_ddp_gradient_sync and not update.step_after
+                        else nullcontext()
+                    )
+                    with gradient_sync_context:
+                        with run.precision.autocast():
                             trace = run.integrations.forward_trace(prepared_event)
-                            output = run.callable_network(
-                                prepared.features,
-                                prepared.metadata,
-                                teacher_targets=prepared.loss_targets,
-                                teacher_valid_mask=prepared.loss_valid_mask,
-                                interface_name=dataset.interface_name,
+                            output = supervised_forward(
+                                run.callable_network,
+                                prepared,
+                                dataset,
                                 trace=trace,
                             )
                             if run.integrations.enabled:
@@ -481,149 +617,84 @@ class TrainingEngine:
                                         backward_loss=loss.backward_loss,
                                     )
                                 )
-                            run.optimization.accumulate(
-                                loss.backward_loss,
-                                identity,
-                                run.integrations,
-                                run.network,
-                            )
-                        accumulation_count += 1
-                        last_identity = identity
-                        state.epoch = current_epoch
-                        state.batch = current_batch
-                        state.global_batch_step = identity.global_batch_step
-                        state.accumulation_index = accumulation_count - 1
-                        state.source_scheduler_state = scheduler.state_dict()
-                        position_key = f"{runtime_batch.dataset}.{runtime_batch.part}"
-                        state.iterator_positions[position_key] = (
-                            state.iterator_positions.get(position_key, 0) + 1
+                        backward_loss = loss.backward_loss
+                        count = (
+                            loss.global_count
+                            if loss.global_count is not None
+                            else loss.accounting_count
                         )
-                        dataset.parts[runtime_batch.part].iterator_positions[
-                            "training"
-                        ] = state.iterator_positions[position_key]
-                        batch_committed = True
-                        batch_in_progress = False
-                        window = metric_windows.setdefault(
-                            dataset.name,
-                            {
-                                "sums": {
-                                    name: value.new_zeros(())
-                                    for name, value in loss.accounting_sums.items()
-                                },
-                                "count": loss.accounting_count.new_zeros(()).to(
-                                    next(iter(loss.accounting_sums.values())).dtype
-                                ),
-                                "batches": 0,
-                                "seconds": 0.0,
-                                "part": runtime_batch.part,
+                        if not state.phase_has_labels:
+                            state.phase_has_labels = readouts_for(dataset).has_labels(
+                                count, dataset.learning.loss_weights or {}
+                            )
+                        if phase.accumulation_batches > 1 and prepared_update is None:
+                            backward_loss = backward_loss * weights.weight(
+                                int(count.item()), run.optimization.optimizer
+                            )
+                        run.optimization.accumulate(
+                            backward_loss,
+                            identity,
+                            run.integrations,
+                            run.network,
+                            optimizer_step_due=update.step_after,
+                        )
+                    pending = update
+                    last_identity = identity
+                    state.epoch = current_epoch
+                    state.batch = current_batch
+                    state.global_batch_step = identity.global_batch_step
+                    state.accumulation_index = update.accumulated - 1
+                    state.source_scheduler_state = (
+                        source_state or scheduler.state_dict()
+                    )
+                    position_key = f"{runtime_batch.dataset}.{runtime_batch.part}"
+                    state.iterator_positions[position_key] = (
+                        state.iterator_positions.get(position_key, 0) + 1
+                    )
+                    dataset.parts[runtime_batch.part].iterator_positions["training"] = (
+                        state.iterator_positions[position_key]
+                    )
+                    if dataset.name not in metric_windows:
+                        metric_windows[dataset.name] = TrainingWindow(
+                            dataset=dataset.name,
+                            part=runtime_batch.part,
+                            epoch=current_epoch,
+                            batches_total=current_batches_total,
+                            sums={
+                                name: value.new_zeros(())
+                                for name, value in loss.accounting_sums.items()
                             },
+                            count=torch.zeros_like(loss.accounting_count),
                         )
-                        for name, value in loss.accounting_sums.items():
-                            window["sums"][name] += value
-                        window["count"] += loss.accounting_count.to(
-                            window["count"].dtype
-                        )
-                        window["batches"] += 1
-                        window["seconds"] += time.perf_counter() - started
-                        if window["part"] != runtime_batch.part:
-                            window["part"] = None
-                        if window["batches"] >= config.global_training.log_interval:
-                            flush_metrics(
-                                dataset.name,
-                                current_epoch,
-                                current_batch,
-                                current_batches_total,
-                            )
-                        if (
-                            accumulation_count
-                            >= run.optimization.gradient_policy.accumulation_steps
-                        ):
-                            flush()
-                        now = time.monotonic()
-                        snapshot_due = bool(
-                            config.global_training.save_interval_batches is not None
-                            and state.global_batch_step - last_snapshot_step
-                            >= config.global_training.save_interval_batches
-                        ) or bool(
-                            config.global_training.save_interval_minutes is not None
-                            and now - last_snapshot
-                            >= config.global_training.save_interval_minutes * 60
-                        )
-                        latest_due = bool(
-                            config.global_training.save_latest_interval_minutes
-                            is not None
-                            and now - last_latest
-                            >= config.global_training.save_latest_interval_minutes * 60
-                        )
-                        if (
-                            run.distributed.world_size > 1
-                            and time_checkpoint_intervals_enabled
-                        ):
-                            checkpoint_due = torch.tensor(
-                                [
-                                    int(latest_due) if run.distributed.rank == 0 else 0,
-                                    int(snapshot_due)
-                                    if run.distributed.rank == 0
-                                    else 0,
-                                ],
-                                device=run.distributed.device,
-                                dtype=torch.int32,
-                            )
-                            torch.distributed.broadcast(checkpoint_due, src=0)
-                            latest_due = bool(checkpoint_due[0].item())
-                            snapshot_due = bool(checkpoint_due[1].item())
-                        if latest_due or snapshot_due:
-                            flush()
-                        if latest_due:
-                            run.checkpoints.save(
-                                CheckpointRequest("latest", identity), run
-                            )
-                            last_latest = time.monotonic()
-                        if snapshot_due:
-                            if (
-                                config.global_training.save_interval_val_loss
-                                and config.evaluation_sources
-                            ):
-                                self._evaluate(
-                                    run,
-                                    self._evaluation_context(
-                                        run,
-                                        kind="interval",
-                                        phase_index=phase_index,
-                                        phase_epoch=phase_epoch,
-                                        epoch=current_epoch,
-                                        batch=current_batch,
-                                        batches_total=current_batches_total,
-                                    ),
-                                )
-                                run.callable_network.train()
-                            run.checkpoints.save(
-                                CheckpointRequest(
-                                    f"epoch-{current_epoch}-batch-{current_batch}",
-                                    identity,
-                                ),
-                                run,
-                            )
-                            last_snapshot = time.monotonic()
-                            last_snapshot_step = state.global_batch_step
-                        if stop_requested:
-                            completion_reason = "integration_requested_stop"
-                            break
-                    flush()
-                    for dataset_name in tuple(metric_windows):
-                        flush_metrics(
-                            dataset_name,
-                            current_epoch,
-                            current_batch,
-                            current_batches_total,
-                        )
-                    state.phase_epoch_complete = True
-                    evaluation = (
+                    window = metric_windows[dataset.name]
+                    window.add(
+                        loss,
+                        part=runtime_batch.part,
+                        state=state,
+                        tokens=prepared.loss_valid_mask.size(0)
+                        * dataset.horizontal_tokens_per_sample,
+                        seconds=time.perf_counter() - started,
+                        learning_rate=float(
+                            run.optimization.optimizer.param_groups[0]["lr"]
+                        ),
+                    )
+                    if window.batches >= (
+                        config.run.logging.log_interval_batches or 10
+                    ):
+                        flush_metrics(dataset.name)
+                    if update.step_after:
+                        flush()
+                    batch_due |= cadence_due(position, latest.batches)
+                    if phase.evaluation and cadence_due(
+                        position, phase.evaluation.interval_batches
+                    ):
                         self._evaluate(
                             run,
+                            phase,
+                            datasets,
                             self._evaluation_context(
                                 run,
-                                kind="epoch_end",
+                                kind="interval",
                                 phase_index=phase_index,
                                 phase_epoch=phase_epoch,
                                 epoch=current_epoch,
@@ -631,78 +702,189 @@ class TrainingEngine:
                                 batches_total=current_batches_total,
                             ),
                         )
-                        if config.evaluation_sources
-                        else EvaluationResult()
-                    )
-                    if run.optimization.scheduler_policy.step_on == "epoch":
-                        monitor = config.evaluation_monitor
-                        metric = (
-                            evaluation.sources[monitor.source].total_loss
-                            if monitor is not None
-                            else None
-                        )
-                        run.optimization.step_scheduler(metric)
-                    state.iterator_positions = {}
-                    state.source_scheduler_state = scheduler.state_dict()
-                    self._update_monitor(run, evaluation)
-                    boundary = capture_runtime_boundary(run)
-                    boundary_identity = last_identity
-                    if current_epoch % config.global_training.save_interval_epochs == 0:
-                        run.checkpoints.save(
-                            CheckpointRequest(f"epoch-{current_epoch}", last_identity),
-                            run,
-                        )
-                    patience = config.global_training.early_stopping_epochs
-                    if (
-                        patience is not None
-                        and config.evaluation_monitor is not None
-                        and state.epochs_without_improvement >= patience
-                    ):
-                        stop_requested = True
-                        completion_reason = "early_stopping"
+                        run.callable_network.train()
+                    if update.step_after:
+                        checkpoint_batch(position)
                     if stop_requested:
+                        completion_reason = "integration_requested_stop"
                         break
-                if stop_requested:
-                    break
-        except BaseException:
-            if update_failed:
-                run.optimization.optimizer.zero_grad(set_to_none=True)
-                raise
-            if batch_in_progress and not batch_committed:
-                run.optimization.optimizer.zero_grad(set_to_none=True)
-                accumulation_count = 0
-            else:
                 flush()
-            restore_runtime_boundary(run, boundary)
-            run.optimization.optimizer.zero_grad(set_to_none=True)
-            if run.distributed.world_size == 1:
-                run.checkpoints.save(
-                    CheckpointRequest("latest", boundary_identity), run
+                flush_all_metrics()
+                state.phase_epoch_complete = True
+                final_epoch = stop_requested or phase_epoch == phase.budget.epochs
+                evaluation = (
+                    self._evaluate(
+                        run,
+                        phase,
+                        datasets,
+                        self._evaluation_context(
+                            run,
+                            kind="epoch_end",
+                            phase_index=phase_index,
+                            phase_epoch=phase_epoch,
+                            epoch=current_epoch,
+                            batch=current_batch,
+                            batches_total=current_batches_total,
+                        ),
+                    )
+                    if phase.evaluation_sources
+                    and cadence_due(
+                        phase_epoch,
+                        phase.evaluation_interval_epochs,
+                        final=final_epoch,
+                    )
+                    else EvaluationResult()
                 )
+                if run.optimization.scheduler_policy.step_on == "epoch":
+                    monitor = phase.evaluation_monitor
+                    metric = (
+                        evaluation.sources[monitor.source].total_loss
+                        if monitor is not None and monitor.source in evaluation.sources
+                        else None
+                    )
+                    boundary = replace(
+                        boundary,
+                        optimization_state=run.optimization.capture_boundary_state(
+                            include_groups=True
+                        ),
+                    )
+                    run.optimization.step_scheduler(metric)
+                state.iterator_positions = {}
+                if not state.integration_stopped:
+                    state.source_scheduler_state = scheduler.state_dict()
+                scheduler.log_epoch(run.context.logger, state.source_scheduler_state)
+                monitored = self._update_monitor(run, evaluation, phase)
+                # A phase-local stop cannot supersede a request to end the plan.
+                phase_stop = not stop_requested and phase_stopping.observe(
+                    phase.stopping,
+                    monitored,
+                    phase.evaluation_monitor.direction
+                    if phase.evaluation_monitor
+                    else "min",
+                    phase_epoch,
+                )
+                state.stopping_state = asdict(phase_stopping)
+                if phase_stop:
+                    state.plan_stopped = (
+                        stop_scope(phase.stopping, phase_stop) == "end_plan"
+                    )
+                    stop_requested = state.plan_stopped
+                    completion_reason = "early_stopping"
+                boundary = capture_runtime_boundary(run)
+                boundary_identity = last_identity
+                retained_epoch = artifacts.snapshot("epoch", phase_epoch, keep.epochs)
+                # A handoff already advances latest at this epoch. Only a
+                # requested pin needs the pre-handoff recovery state as well.
+                phase_ends = final_epoch or phase_stop
+                handoff_due = phase_ends and (
+                    config.run.recovery.save_final_checkpoint
+                    or (
+                        not stop_requested
+                        and (
+                            phase_index + 1 < len(phases)
+                            or run.checkpoints.publication.following_phase is not None
+                        )
+                    )
+                )
+                if retained_epoch or (
+                    not handoff_due and cadence_due(phase_epoch, latest.epochs)
+                ):
+                    run.checkpoints.save(
+                        run,
+                        last_identity,
+                        retained=retained_epoch,
+                    )
+                    last_checkpoint = time.monotonic()
+                if stop_requested or phase_stop:
+                    break
+            return PhaseOutcome(
+                None,
+                stop_scope(phase.stopping, phase_stopping.triggered),
+                completion_reason if stop_requested else None,
+            )
+
+        committing = False
+
+        def commit_phase(transition, outcome):
+            nonlocal committing, boundary
+            if not state.phase_has_labels:
+                raise RuntimeError(
+                    f"{transition.phase.name}: no valid labels were scored for any "
+                    "positive-weight target during supervised training"
+                )
+            committing = True
+            commit = self._stage_phase(
+                run,
+                state.phase_offset + transition.index,
+                transition.phase,
+                outcome,
+            )
+            state.phase_commits.append(commit)
+            run.checkpoints.save(run, last_identity, commit=commit)
+            boundary = capture_runtime_boundary(run)
+            committing = False
+
+        try:
+            completion_reason = run_phases(
+                phases,
+                run_phase,
+                commit_phase,
+                start=len(state.phase_commits),
+                stopped=state.plan_stopped
+                and len(state.phase_commits) > state.phase_index,
+                optimizer_continues=lambda view: view.optimizer_state == "continue",
+                terminal_reason=(
+                    "integration_requested_stop"
+                    if state.integration_stopped
+                    and state.phase_commits
+                    and state.phase_commits[-1].result["completion_reason"]
+                    == "integration_requested_stop"
+                    else None
+                ),
+            )
+        except BaseException:
+            # Replay the entire unfinished accumulation group on recovery.
+            # Flushing here would introduce an extra, partial optimizer step.
+            run.optimization.zero_grad()
+            if committing or update_failed:
+                raise
+            restore_runtime_boundary(run, boundary)
+            if run.distributed.world_size == 1:
+                run.checkpoints.save(run, boundary_identity)
+                # Preserve this session's observations even when the next
+                # session will replay part of the window.
+                flush_all_metrics()
             raise
 
+        if not run.checkpoints.publication.standalone:
+            reason = (
+                "early_stopping"
+                if state.stopping_state.get("triggered")
+                else completion_reason
+            )
+            run.integrations.emit(RunCompleted(access=access, completion_reason=reason))
+            return RunResult(
+                reason,
+                (),
+                {},
+            )
         run.distributed.barrier()
-        last_state = run.distributed.capture_model_state(run.network)
-        best_state = state.best_model_state_dict or last_state
-        last_export = run.exporting.export(
-            run.network, last_state, ExportOptions("last", state.epoch)
-        )
-        best_export = run.exporting.export(
-            run.network,
-            canonicalize_state_dict(best_state),
-            ExportOptions("best", state.epoch),
-        )
-        publication = (
-            self._publish(run, last_export.network, state.epoch)
-            if run.distributed.rank == 0
-            else {"success": False, "reason": "nonzero_rank"}
-        )
         result = RunResult(
-            completion_reason,
-            best_export.paths + last_export.paths,
-            publication,
+            completion_reason, (), {"success": False, "reason": "nonzero_rank"}
         )
-        self._manifest(run, result)
+        if run.distributed.rank == 0:
+            outputs = publish_training_outputs(
+                config,
+                run.checkpoints.publication_path,
+                state.backbone_parent_revision_id,
+                state.run_id,
+                state.phase_commits,
+                selections=run.checkpoints.final_models,
+            )
+            self._manifest(run, completion_reason, outputs)
+            result = RunResult(
+                completion_reason, outputs["exports"], outputs["backbone_publication"]
+            )
         run.integrations.emit(
             RunCompleted(access=access, completion_reason=completion_reason)
         )

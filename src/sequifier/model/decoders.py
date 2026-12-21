@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Optional, cast
 
@@ -6,8 +6,19 @@ import torch
 from torch import Tensor, nn
 from torch.nn import ModuleDict
 
+from sequifier.config.model_interface import ResolvedModelInterface
+from sequifier.diagnostics import InputError, brief
+from sequifier.model.decoder_features import (
+    DepthReadout,
+    FeatureReadout,
+    GroupedReadout,
+    JointTargetsReadout,
+    StaticReadout,
+    TemporalConvReadout,
+)
 from sequifier.model.dtypes import cast_floating_to_module_dtype
 from sequifier.model.encoder_stack import TransformerEncoderStack
+from sequifier.model.generation import feedback_value
 from sequifier.model.hash_codec import CategoricalHashCodec
 from sequifier.model.tracing import TraceContext
 from sequifier.special_tokens import SPECIAL_TOKEN_IDS
@@ -30,8 +41,6 @@ class HashTargetHead(nn.Module):
         self.layers = nn.ModuleList(
             nn.Linear(input_dim, width) for width in codec.widths
         )
-        for layer in self.layers:
-            layer._sequifier_decoder_output = True  # type: ignore[attr-defined]
 
     def forward(self, hidden: Tensor) -> Tensor:
         return torch.cat(
@@ -43,7 +52,27 @@ class HashTargetHead(nn.Module):
         )
 
 
-class TargetDecoderBranch(nn.Module):
+class _TargetHeads(nn.Module):
+    """Project a decoder's hidden state into categorical scores or real values."""
+
+    output_layers: ModuleDict
+    target_column_types: dict[str, str]
+
+    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
+        layer = self.output_layers[target]
+        if isinstance(layer, HashTargetHead):
+            return layer(hidden)
+        value = layer(cast_floating_to_module_dtype(hidden, layer))
+        if self.target_column_types[target] == "real" and value.dtype == torch.float64:
+            return value
+        return value.float()
+
+    @conditional_beartype
+    def target_dtype(self, target_column: str) -> torch.dtype:
+        return next(self.output_layers[target_column].parameters()).dtype
+
+
+class TargetDecoderBranch(_TargetHeads):
     @beartype
     def __init__(
         self,
@@ -99,8 +128,6 @@ class TargetDecoderBranch(nn.Module):
                 if target_column in self.hash_codecs
                 else nn.Linear(layer_input_dim, output_dim)
             )
-            if isinstance(output_layer, nn.Linear):
-                output_layer._sequifier_decoder_output = True  # type: ignore[attr-defined]
             self.output_layers[target_column] = output_layer
 
     @staticmethod
@@ -151,15 +178,11 @@ class TargetDecoderBranch(nn.Module):
 
     @conditional_beartype
     def decode(self, target_column: str, x: Tensor) -> Tensor:
-        hidden = self._project_hidden(x)
-        output_layer = self.output_layers[target_column]
-        if isinstance(output_layer, HashTargetHead):
-            return output_layer(hidden)
-        return output_layer(cast_floating_to_module_dtype(hidden, output_layer)).float()
+        return self._project_target(target_column, self._project_hidden(x))
 
-    @conditional_beartype
-    def target_dtype(self, target_column: str) -> torch.dtype:
-        return next(self.output_layers[target_column].parameters()).dtype
+    def decode_targets(self, x: Tensor, targets: tuple[str, ...]) -> dict[str, Tensor]:
+        hidden = self._project_hidden(x)
+        return {target: self._project_target(target, hidden) for target in targets}
 
     @conditional_beartype
     def hidden_weight_parameters(self) -> Iterator[nn.Parameter]:
@@ -177,6 +200,7 @@ class TargetDecoderBranch(nn.Module):
         teacher_valid_mask: Tensor | None = None,
         trace: TraceContext | None = None,
         branch_name: str = "default",
+        targets: tuple[str, ...] | None = None,
     ) -> dict[str, Tensor]:
         hidden = x
         block_index_by_end = {
@@ -197,15 +221,8 @@ class TargetDecoderBranch(nn.Module):
                     width=self.hidden_dims[block_index],
                 )
         outputs = {}
-        for target_column in self.target_columns:
-            output_layer = self.output_layers[target_column]
-            output = (
-                output_layer(hidden)
-                if isinstance(output_layer, HashTargetHead)
-                else output_layer(
-                    cast_floating_to_module_dtype(hidden, output_layer)
-                ).float()
-            )
+        for target_column in targets or self.target_columns:
+            output = self._project_target(target_column, hidden)
             if trace is not None:
                 output = trace.emit(
                     f"decoder.branch.{branch_name}.logits.{target_column}",
@@ -217,7 +234,91 @@ class TargetDecoderBranch(nn.Module):
         return outputs
 
 
-class AutoregressiveTransformerDecoderBranch(nn.Module):
+class FeatureDecoderBranch(TargetDecoderBranch):
+    """Typed output heads over feature-specific readouts."""
+
+    def __init__(self, *, readout, share_heads, **kwargs):
+        super().__init__(hidden_dims=[], activation="gelu", dropout=0.0, **kwargs)
+        self.readout = readout
+        if share_heads:
+            shared = {}
+            for name in self.target_columns:
+                codec = self.hash_codecs.get(name)
+                signature = (
+                    self.target_column_types[name],
+                    tuple(codec.widths) if codec else (),
+                    self.n_classes.get(name),
+                )
+                self.output_layers[name] = shared.setdefault(
+                    signature, self.output_layers[name]
+                )
+        elif isinstance(readout, JointTargetsReadout):
+            # Only real coordinates share a head across slots. Each categorical
+            # target keeps its own vocabulary or hash projection.
+            self.shared_axes = []
+            for axis in readout.axes:
+                real = tuple(n for n in axis if self.target_column_types[n] == "real")
+                if len(real) > 1:
+                    self.shared_axes.append(real)
+                    for name in real[1:]:
+                        self.output_layers[name] = self.output_layers[real[0]]
+
+    def _project_slots(self, slots, targets):
+        requested = set(targets)
+        indices = self.readout.slot_index
+        outputs = {}
+        for axis in self.shared_axes:
+            names = [name for name in axis if name in requested]
+            if len(names) < 2:
+                continue
+            # A complete axis can use the decoder's slot tensor directly.
+            hidden = slots
+            if len(names) != slots.size(-2):
+                hidden = torch.stack([slots[..., indices[n], :] for n in names], dim=-2)
+            values = self._project_target(names[0], hidden)
+            outputs.update(zip(names, values.unbind(-2), strict=True))
+        return {
+            name: outputs[name]
+            if name in outputs
+            else self._project_target(name, slots[..., indices[name], :])
+            for name in targets
+        }
+
+    def decode_targets(self, x, targets):
+        if isinstance(self.readout, JointTargetsReadout):
+            return self._project_slots(self.readout(x), targets)
+        hidden = self.readout(x, targets)
+        return {
+            name: self._project_target(name, value)
+            if name in self.output_layers
+            else value
+            for name, value in hidden.items()
+        }
+
+    def decode(self, target_column, x):
+        return self.decode_targets(x, (target_column,))[target_column]
+
+    def forward(self, x, *, trace=None, branch_name="default", targets=None, **kwargs):
+        targets = targets or tuple(self.target_columns)
+        outputs = self.decode_targets(x, targets)
+        if trace is not None:
+            for name in targets:
+                value = outputs[name]
+                axes = (
+                    ("batch", "time", "depth", "channel")
+                    if value.ndim == 4
+                    else ("batch", "time", "channel")
+                )
+                outputs[name] = trace.emit(
+                    f"decoder.branch.{branch_name}.logits.{name}",
+                    value,
+                    axes=axes,
+                    width=value.shape[-1],
+                )
+        return outputs
+
+
+class AutoregressiveTransformerDecoderBranch(_TargetHeads):
     """An ordered, causal decoder over targets at one temporal position."""
 
     @beartype
@@ -233,15 +334,17 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         shared_categorical_target_groups: list[list[str]],
         tie_input_output_embeddings: bool,
         hash_codecs: dict[str, CategoricalHashCodec] | None = None,
+        prediction_links: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__()
         self.target_columns = target_columns
         self.target_column_types = target_column_types
+        self.prediction_links = prediction_links or {}
         self.hash_codecs = hash_codecs or {}
         self.input_dim = input_dim
         self.hidden_dims: list[int] = []
         self.hidden_weight_l2 = 0.0
-        self.width = architecture.dim_model
+        self.width = architecture.model_dim
         sequence_length = len(target_columns) + 1
 
         self.context_projection = nn.Linear(input_dim, self.width)
@@ -285,6 +388,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
 
         self.value_embeddings = ModuleDict()
         self.output_layers = ModuleDict()
+        self._tied_targets: list[str] = []
         shared_embeddings: dict[int, nn.Embedding] = {}
         shared_outputs: dict[int, nn.Linear] = {}
         self._lookup_buffer_names: dict[str, str] = {}
@@ -327,6 +431,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                             f"Missing tied value embedding for target {target!r}."
                         )
                     output.weight = embedding.weight
+                    self._tied_targets.append(target)
                 buffer_name = f"global_to_decoder_{target_index}"
                 self.register_buffer(
                     buffer_name,
@@ -343,8 +448,6 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                 output = nn.Linear(self.width, 1)
             else:
                 raise ValueError(f"Unknown target column type {kind!r}.")
-            if isinstance(output, nn.Linear):
-                output._sequifier_decoder_output = True  # type: ignore[attr-defined]
             if embedding is not None:
                 self.value_embeddings[target] = embedding
             self.output_layers[target] = output
@@ -357,6 +460,13 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             causal_mask.view(1, 1, sequence_length, sequence_length),
             persistent=False,
         )
+
+    def _apply(self, fn, recurse=True):
+        # Device moves can replace a Parameter separately under each owner.
+        super()._apply(fn, recurse=recurse)
+        for target in self._tied_targets:
+            self.output_layers[target].weight = self.value_embeddings[target].weight
+        return self
 
     def _add_positions(self, sequence: Tensor) -> Tensor:
         if self.position_embedding is None:
@@ -375,7 +485,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
             layer = cast(nn.Linear, module)
             values = values.to(dtype=layer.weight.dtype).unsqueeze(-1)
             return layer(values)
-        lookup = getattr(self, self._lookup_buffer_names[target])
+        lookup = self.get_buffer(self._lookup_buffer_names[target])
         global_ids = values.to(torch.long)
         if valid_mask is None:
             effective_valid_mask = torch.ones_like(global_ids, dtype=torch.bool)
@@ -403,11 +513,44 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         decoder_ids = decoder_ids.masked_fill(~effective_valid_mask, 0).clamp_min(0)
         return cast(nn.Embedding, module)(decoder_ids)
 
-    def _project_target(self, target: str, hidden: Tensor) -> Tensor:
-        layer = self.output_layers[target]
-        if isinstance(layer, HashTargetHead):
-            return layer(hidden)
-        return layer(cast_floating_to_module_dtype(hidden, layer)).float()
+    def _initial_slots(self, context: Tensor) -> tuple[Tensor, Tensor]:
+        projected = self.context_projection(
+            cast_floating_to_module_dtype(context, self.context_projection)
+        ).reshape(-1, 1, self.width)
+        return projected, self.bos_embedding.expand(projected.shape[0], 1, self.width)
+
+    def start_prefix(
+        self, context: Tensor, teachers: dict[str, Tensor] | None = None
+    ) -> Tensor:
+        """Build a decision prefix from context, BOS, and any recorded values."""
+        slots = list(self._initial_slots(context))
+        if teachers is not None:
+            slots.extend(
+                self._prefix_embedding(target, values)
+                for target, values in teachers.items()
+            )
+        return torch.cat(slots, dim=1)
+
+    def _prefix_embedding(self, target: str, values: Tensor) -> Tensor:
+        if self.target_column_types[target] == "categorical":
+            return self.value_embeddings[target](values).unsqueeze(1)
+        return self._embed_value(target, values).unsqueeze(1)
+
+    def append_prefix(self, prefix: Tensor, target: str, values: Tensor) -> Tensor:
+        """Append real teacher values or already resolved categorical decoder IDs."""
+        return torch.cat([prefix, self._prefix_embedding(target, values)], dim=1)
+
+    def decode_prefix(
+        self, prefix: Tensor, targets: tuple[str, ...]
+    ) -> dict[str, Tensor]:
+        """Decode the requested trailing slots of a causal decision prefix."""
+        hidden = self._run_transformer(
+            prefix, batch=prefix.shape[0], time=1, trace=None, branch_name=""
+        )[:, -len(targets) :]
+        return {
+            target: self._project_target(target, hidden[:, index])
+            for index, target in enumerate(targets)
+        }
 
     def trace_sites(self, branch_name: str) -> tuple[Any, ...]:
         from sequifier.model.tracing import TraceSite
@@ -494,13 +637,10 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         batch, time, _ = context.shape
         missing = set(self.target_columns).difference(teacher_targets)
         if missing:
-            raise ValueError(
-                f"Missing teacher targets for decoder branch: {sorted(missing)!r}."
+            raise InputError(
+                f"Missing teacher targets for decoder branch: {brief(sorted(missing))}."
             )
-        projected = self.context_projection(
-            cast_floating_to_module_dtype(context, self.context_projection)
-        ).reshape(batch * time, 1, self.width)
-        shifted = [self.bos_embedding.expand(batch * time, 1, self.width)]
+        shifted = list(self._initial_slots(context))
         valid_mask = (
             None if teacher_valid_mask is None else teacher_valid_mask[:, -time:]
         )
@@ -516,11 +656,16 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                     f"Teacher target {target!r} cannot align to decoded shape "
                     f"{(batch, time)} from {tuple(values.shape)}."
                 )
-            embedded = self._embed_value(target, values, valid_mask).reshape(
-                batch * time, 1, self.width
-            )
-            shifted.append(embedded)
-        sequence = torch.cat([projected, *shifted], dim=1)
+            valid = valid_mask
+            hidden = teacher_targets.get(f"target_observation_mask:{target}")
+            if hidden is not None:
+                hidden = hidden[:, -time:]
+                valid = ~hidden if valid is None else valid & ~hidden
+            embedded = self._embed_value(target, values, valid)
+            if hidden is not None:
+                embedded = embedded.masked_fill(hidden.unsqueeze(-1), 0)
+            shifted.append(embedded.reshape(batch * time, 1, self.width))
+        sequence = torch.cat(shifted, dim=1)
         if trace is not None:
             shaped = trace.emit(
                 f"decoder.branch.{branch_name}.slot_input",
@@ -559,12 +704,7 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
         branch_name: str,
     ) -> dict[str, Tensor]:
         batch, time, _ = context.shape
-        projected = self.context_projection(
-            cast_floating_to_module_dtype(context, self.context_projection)
-        ).reshape(batch * time, 1, self.width)
-        sequence = torch.cat(
-            [projected, self.bos_embedding.expand(batch * time, 1, self.width)], dim=1
-        )
+        sequence = torch.cat(self._initial_slots(context), dim=1)
         outputs: dict[str, Tensor] = {}
         for index, target in enumerate(self.target_columns):
             transformer_input = sequence
@@ -607,15 +747,11 @@ class AutoregressiveTransformerDecoderBranch(nn.Module):
                 generated = (
                     logits.argmax(dim=-1)
                     if self.target_column_types[target] == "categorical"
-                    else logits.squeeze(-1)
-                )
-                if self.target_column_types[target] == "categorical":
-                    embedded = cast(nn.Embedding, self.value_embeddings[target])(
-                        generated.to(torch.long)
+                    else feedback_value(
+                        logits.squeeze(-1), self.prediction_links.get(target)
                     )
-                else:
-                    embedded = self._embed_value(target, generated)
-                sequence = torch.cat([sequence, embedded.unsqueeze(1)], dim=1)
+                )
+                sequence = self.append_prefix(sequence, target, generated)
         return outputs
 
     def forward(
@@ -668,7 +804,12 @@ class TargetDecoding(nn.Module):
             TargetDecoderBranch,
             self.branches[self.target_to_branch[target_column]],
         )
-        raw = branch.decode(target_column, x)
+        return self.resolve_target(target_column, branch.decode(target_column, x))
+
+    def hash_codec(self, target_column: str) -> CategoricalHashCodec:
+        return cast(CategoricalHashCodec, self.hash_codecs[target_column])
+
+    def resolve_target(self, target_column: str, raw: Tensor) -> Tensor:
         if target_column in self.hash_codecs:
             codec = self.hash_codecs[target_column]
             return codec.resolve(torch.split(raw, codec.widths, dim=-1))
@@ -677,7 +818,7 @@ class TargetDecoding(nn.Module):
     @conditional_beartype
     def target_dtype(self, target_column: str) -> torch.dtype:
         branch = cast(
-            TargetDecoderBranch,
+            _TargetHeads,
             self.branches[self.target_to_branch[target_column]],
         )
         return branch.target_dtype(target_column)
@@ -740,25 +881,43 @@ class TargetDecoding(nn.Module):
         teacher_valid_mask: Tensor | None = None,
         trace: TraceContext | None = None,
         return_auxiliary: bool = False,
+        targets: tuple[str, ...] | None = None,
     ) -> dict[str, Tensor] | tuple[dict[str, Tensor], dict[str, tuple[Tensor, ...]]]:
-        branch_outputs = {
-            branch_name: branch(
+        branch_outputs = {}
+        for branch_name, branch in self.branches.items():
+            selection = {}
+            if targets is not None:
+                members = tuple(
+                    t for t in targets if self.target_to_branch[t] == branch_name
+                )
+                if not members:
+                    continue
+                if isinstance(branch, TargetDecoderBranch):
+                    selection["targets"] = members
+            branch_outputs[branch_name] = branch(
                 x,
                 teacher_targets=teacher_targets,
                 teacher_valid_mask=teacher_valid_mask,
                 trace=trace,
                 branch_name=branch_name,
+                **selection,
             )
-            for branch_name, branch in self.branches.items()
-        }
         raw = {
-            target_column: branch_outputs[self.target_to_branch[target_column]][
-                target_column
-            ]
-            for target_column in self.target_columns
+            name: branch_outputs[self.target_to_branch[name]][name]
+            for name in targets or self.target_columns
         }
+        for outputs in branch_outputs.values():
+            raw.update(
+                {
+                    key: value
+                    for key, value in outputs.items()
+                    if key.startswith("depth_occupancy:")
+                }
+            )
         auxiliary = {}
         for target, codec in self.hash_codecs.items():
+            if target not in raw:
+                continue
             auxiliary[target] = torch.split(raw[target], codec.widths, dim=-1)
             raw[target] = codec.resolve(auxiliary[target])
         return (raw, auxiliary) if return_auxiliary else raw
@@ -786,8 +945,8 @@ DECODER_HIDDEN_DIMS: dict[str, Callable[[Any], list[int]]] = {
 
 
 @beartype
-def resolve_decoding_plan(hparams: Any) -> DecodingPlan:
-    decoding_spec = hparams.model.decoder
+def resolve_decoding_plan(hparams: ResolvedModelInterface) -> DecodingPlan:
+    decoding_spec = hparams.decoder
 
     if decoding_spec.type == "composite":
         branch_items = list(decoding_spec.branches.items())
@@ -801,6 +960,13 @@ def resolve_decoding_plan(hparams: Any) -> DecodingPlan:
     for branch_name, branch_config in branch_items:
         if branch_config.type not in {
             *DECODER_HIDDEN_DIMS,
+            "depth_layout",
+            "joint_targets",
+            "static_readout",
+            "grouped",
+            "feature_pool",
+            "siamese",
+            "temporal_conv",
             "autoregressive_transformer",
         }:
             raise ValueError(f"Unknown target decoder type: {branch_config.type}")
@@ -815,12 +981,12 @@ def resolve_decoding_plan(hparams: Any) -> DecodingPlan:
 
         missing_columns = set(target_columns) - set(hparams.target_columns)
         if missing_columns:
-            raise ValueError(
+            raise InputError(
                 f"Target decoding branch {branch_name!r} references unknown "
-                f"target_columns: {sorted(missing_columns)}"
+                f"target_columns: {brief(sorted(missing_columns))}"
             )
         if branch_config.type == "autoregressive_transformer":
-            if getattr(hparams, "training_objective", None) == "bert":
+            if hparams.window_view.objective == "bert":
                 mask_targets = [
                     target
                     for target in target_columns
@@ -851,6 +1017,23 @@ def resolve_decoding_plan(hparams: Any) -> DecodingPlan:
                         "shared categorical targets must have identical decoder-ID "
                         f"semantics, got {group!r}"
                     )
+        deep_columns = {
+            c for c in target_columns if hparams.depth_layouts.is_deep_column(c)
+        }
+        if branch_config.type == "depth_layout":
+            layout = hparams.depth_layouts.root.get(branch_config.layout)
+            if layout is None or not set(target_columns).issubset(layout.columns):
+                raise ValueError(
+                    "depth_layout targets must belong to the named depth layout"
+                )
+            if any(
+                b.config.type == "depth_layout"
+                and b.config.layout == branch_config.layout
+                for b in branches
+            ):
+                raise ValueError("A depth layout must be decoded by a single branch")
+        elif deep_columns:
+            raise ValueError("Depth targets require a depth_layout decoder")
         for target_column in target_columns:
             if target_column in target_to_branch:
                 raise ValueError(
@@ -869,31 +1052,28 @@ def resolve_decoding_plan(hparams: Any) -> DecodingPlan:
 
     undecoded_columns = set(hparams.target_columns) - set(target_to_branch)
     if undecoded_columns:
-        raise ValueError(
+        raise InputError(
             "model.decoder must decode every target column; "
-            f"missing {sorted(undecoded_columns)}"
+            f"missing {brief(sorted(undecoded_columns))}"
         )
     return DecodingPlan(tuple(branches), target_to_branch)
 
 
 @beartype
 def build_target_decoding(
-    hparams: Any,
-    target_n_classes: Optional[dict[str, int]] = None,
-    target_global_to_decoder: Optional[dict[str, list[int]]] = None,
+    hparams: ResolvedModelInterface,
+    *,
+    model_dim: int,
 ) -> TargetDecoding:
-    model = hparams.model
     plan = resolve_decoding_plan(hparams)
 
-    decoder_n_classes = (
-        hparams.n_classes if target_n_classes is None else target_n_classes
-    )
-    input_dim = model.backbone.architecture.dim_model * model.decoder.support
+    support = hparams.decoder_support_tokens
+    input_dim = model_dim * support
     hash_codecs = {
         target: CategoricalHashCodec(
             config, hparams.n_classes[target], hparams.target_decoder_ids[target]
         )
-        for target, config in getattr(hparams, "categorical_hashing", {}).items()
+        for target, config in hparams.categorical_hashing.items()
         if target in hparams.target_decoder_ids
     }
 
@@ -901,38 +1081,75 @@ def build_target_decoding(
     for branch in plan.branches:
         branch_config = branch.config
         if branch_config.type == "autoregressive_transformer":
-            if target_global_to_decoder is None:
-                raise ValueError(
-                    "Autoregressive transformer decoding requires categorical "
-                    "global-to-decoder mappings."
-                )
             branches[branch.name] = AutoregressiveTransformerDecoderBranch(
                 target_columns=list(branch.target_columns),
                 target_column_types=hparams.target_column_types,
-                target_n_classes=decoder_n_classes,
-                target_global_to_decoder=target_global_to_decoder,
+                target_n_classes=hparams.target_n_classes,
+                target_global_to_decoder=hparams.target_global_to_decoder,
                 input_dim=input_dim,
                 architecture=branch_config.architecture,
                 shared_categorical_target_groups=(
                     branch_config.shared_categorical_target_groups
                 ),
                 tie_input_output_embeddings=(branch_config.tie_input_output_embeddings),
+                prediction_links=hparams.prediction_links,
                 hash_codecs={
                     target: hash_codecs[target]
                     for target in branch.target_columns
                     if target in hash_codecs
                 },
             )
+        elif branch_config.type not in DECODER_HIDDEN_DIMS:
+            targets = list(branch.target_columns)
+            if branch_config.type == "depth_layout":
+                width = branch_config.architecture.model_dim
+                readout = DepthReadout(
+                    input_dim,
+                    hparams.depth_layouts[branch_config.layout],
+                    branch_config,
+                )
+            elif branch_config.type == "joint_targets":
+                width = model_dim
+                readout = JointTargetsReadout(width, support, branch_config)
+            elif branch_config.type == "temporal_conv":
+                width = branch_config.channels
+                readout = TemporalConvReadout(model_dim, support, branch_config)
+            elif branch_config.type == "grouped":
+                width = branch_config.token_dim
+                readout = GroupedReadout(input_dim, width, branch_config.groups)
+            else:
+                width = branch_config.token_dim
+                readout_cls = (
+                    StaticReadout
+                    if branch_config.type == "static_readout"
+                    else FeatureReadout
+                )
+                readout = readout_cls(input_dim, width, targets)
+            branches[branch.name] = FeatureDecoderBranch(
+                readout=readout,
+                share_heads=branch_config.type == "siamese",
+                target_columns=targets,
+                target_column_types=hparams.target_column_types,
+                n_classes=hparams.target_n_classes,
+                input_dim=width,
+                hash_codecs={
+                    name: hash_codecs[name] for name in targets if name in hash_codecs
+                },
+            )
         else:
             branches[branch.name] = TargetDecoderBranch(
                 target_columns=list(branch.target_columns),
                 target_column_types=hparams.target_column_types,
-                n_classes=decoder_n_classes,
+                n_classes=hparams.target_n_classes,
                 input_dim=input_dim,
                 hidden_dims=DECODER_HIDDEN_DIMS[branch_config.type](branch_config),
-                activation=getattr(branch_config, "activation", "relu"),
-                dropout=getattr(branch_config, "dropout", 0.0),
-                hidden_weight_l2=getattr(branch_config, "hidden_weight_l2", 0.0),
+                activation=branch_config.activation
+                if branch_config.type == "mlp"
+                else "relu",
+                dropout=branch_config.dropout if branch_config.type == "mlp" else 0.0,
+                hidden_weight_l2=branch_config.hidden_weight_l2
+                if branch_config.type == "mlp"
+                else 0.0,
                 hash_codecs={
                     target: hash_codecs[target]
                     for target in branch.target_columns

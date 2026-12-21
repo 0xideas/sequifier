@@ -11,7 +11,7 @@ from sequifier.typechecking import beartype
 
 
 class AdEMAMix(Optimizer):
-    """AdEMAMix optimizer."""
+    """Mix bias-corrected fast momentum with uncorrected slow momentum."""
 
     @beartype
     def __init__(
@@ -170,10 +170,9 @@ class AdEMAMix(Optimizer):
             exp_avg_slow_i.mul_(beta3_t).add_(grad, alpha=1 - beta3_t)
 
             denom = (exp_avg_sq.sqrt() / math.sqrt(bias_correction2)).add_(eps)
-
-            step_size = learning_rate / bias_correction1
+            momentum = exp_avg / bias_correction1 + alpha_t * exp_avg_slow_i
 
             if weight_decay != 0:
                 param.add_(param, alpha=-weight_decay * learning_rate)
 
-            param.addcdiv_(exp_avg + alpha_t * exp_avg_slow_i, denom, value=-step_size)
+            param.addcdiv_(momentum, denom, value=-learning_rate)

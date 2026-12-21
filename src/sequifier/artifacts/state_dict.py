@@ -7,14 +7,16 @@ from typing import TypeVar
 
 from torch import Tensor
 
+from sequifier.config.column_names import PARAMETER_WRAPPERS
+from sequifier.diagnostics import InputError, brief
+
 T = TypeVar("T")
 
 
 def canonical_parameter_name(name: str) -> str:
     """Remove compiler/distributed wrapper segments from one parameter name."""
 
-    parts = [part for part in name.split(".") if part not in {"_orig_mod", "module"}]
-    return ".".join(parts)
+    return ".".join(part for part in name.split(".") if part not in PARAMETER_WRAPPERS)
 
 
 def canonicalize_state_dict(state_dict: Mapping[str, T]) -> dict[str, T]:
@@ -37,13 +39,18 @@ def canonicalize_state_dict(state_dict: Mapping[str, T]) -> dict[str, T]:
 def validate_model_state_contract(state_dict: Mapping[str, Tensor]) -> None:
     """Validate the portable ``backbone.*``/``interfaces.*`` key contract."""
 
+    if not state_dict or not all(
+        isinstance(value, Tensor) for value in state_dict.values()
+    ):
+        raise ValueError("Portable model requires a non-empty tensor state dictionary")
     invalid = [
         name
         for name in state_dict
-        if not (name.startswith("backbone.") or name.startswith("interfaces."))
+        if not name.startswith(("backbone.", "interfaces."))
+        or name != canonical_parameter_name(name)
     ]
     if invalid:
-        raise ValueError(
+        raise InputError(
             "Portable model state contains keys outside the stable contract: "
-            f"{invalid[:5]!r}."
+            f"{brief(invalid)}."
         )

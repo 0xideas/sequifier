@@ -1,0 +1,744 @@
+"""Prepare training views from canonical policy demonstrations."""
+
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+import pyarrow as pa
+
+from sequifier.config.column_names import INCOMING_ACTION_PRESENT
+from sequifier.config.depth_layout import (
+    DepthLayoutRegistryModel,
+    depth_mask_metadata_key,
+)
+from sequifier.config.image_config import image_columns
+from sequifier.config.metadata import RawInputMetadata, load_dataset_metadata
+from sequifier.config.splits import validate_disjoint_roles
+from sequifier.diagnostics import InputError, brief, field_diff
+from sequifier.io.feature_fitting import (
+    FeatureStatistics,
+    FittedColumns,
+    FittingRules,
+    create_id_map,
+    load_precomputed_id_maps,
+    normalize_cardinality_config,
+    precomputed_map_paths,
+    validate_cardinality_columns,
+    validate_declared_column_roles,
+)
+from sequifier.io.indexed_sequences import PREFIX_IMAGE, IndexedSequenceWriter
+from sequifier.io.media_preparation import MediaBinding, prepare_media
+from sequifier.io.policy_preprocessing import (
+    AuditEpisode,
+    EncodeEpisode,
+    PolicyFit,
+    episode_results,
+    matching_action_aliases,
+)
+from sequifier.io.sample_order import curriculum_columns, curriculum_storage_column
+from sequifier.io.sequence import register_sequence_name
+from sequifier.io.window_placement import SplitWindowPlan
+from sequifier.trajectory.importers import source_episodes
+from sequifier.trajectory.row_layout import ACTION_METADATA, TrajectoryRowLayout
+from sequifier.trajectory.tables import (
+    GROUP_COLUMN,
+    REWARD_COLUMN,
+    SEQUENCE_NAME_COLUMN,
+    TRANSITION_FLAGS,
+    scan_tables,
+)
+
+
+def _preparation_inputs(config):
+    original = (
+        Path(config.project_root) / config.metadata_config_path
+        if config.metadata_config_path
+        else None
+    )
+    resolved = config.resolved_source()
+    if (
+        config.read_format == "sequence"
+        and (resolved.manifest or {}).get("format") != "sequifier.sequence-data"
+    ):
+        raise ValueError("read_format: sequence requires a sequence manifest")
+    if config.read_format in {"csv", "parquet"} and (
+        resolved.view is not None
+        or any(
+            path.suffix.lower() != f".{config.read_format}" for path in resolved.paths
+        )
+    ):
+        raise ValueError(
+            f"read_format: {config.read_format} requires matching table files"
+        )
+    if original is not None:
+        resolved.dependencies.add(original)
+    if config.initialize_from:
+        resolved.dependencies.add(Path(config.project_root) / config.initialize_from)
+    for path in precomputed_map_paths(
+        config.project_root, config.use_precomputed_maps
+    ).values():
+        resolved.dependencies.add(path)
+    if config.image_sources or config.preconditioning_image:
+        from sequifier.io.images import media_files
+
+        locations = [
+            source.path for source in config.image_sources.values() if source.path
+        ]
+        if config.preconditioning_image and config.preconditioning_image.paths:
+            locations.extend(config.preconditioning_image.paths.values())
+        for location in locations:
+            resolved.dependencies.add_media_directory(
+                resolved.project_root / location,
+                media_files(location, config.project_root),
+            )
+    return resolved, original
+
+
+def prepare_policy(config):
+    from sequifier.planning.preprocessing import reconcile
+
+    reconcile(config, build_policy_dataset, preview=False)
+
+
+def build_policy_dataset(config):
+    destination = (Path(config.project_root) / config.output_path).absolute()
+    resolved, original = _preparation_inputs(config)
+    with IndexedSequenceWriter(destination) as writer:
+        _prepare_policy(config, writer, resolved, original)
+
+
+def _prepare_policy(config, writer, resolved, original):
+    frozen = load_dataset_metadata(str(original)) if original is not None else None
+    authored_cardinality = normalize_cardinality_config(config.cardinality_config)
+    cardinality = authored_cardinality
+    if frozen is not None:
+        persisted = normalize_cardinality_config(frozen.cardinality_config)
+        if cardinality and cardinality != persisted:
+            raise ValueError("cardinality_config must match metadata_config_path")
+        cardinality = persisted
+    normalize = (
+        config.resolve_normalization(frozen.normalize_real_columns)
+        if frozen is not None
+        else config.normalize_real_columns
+    )
+    media_schema = frozen or resolved.metadata
+    images = config.image_sources or (
+        media_schema.image_sources if media_schema else {}
+    )
+    prefix = config.preconditioning_image or (
+        media_schema.preconditioning_image if media_schema else None
+    )
+    time_column = config.time_alignment_column or (
+        media_schema.time_alignment_column if media_schema else None
+    )
+    if (
+        config.time_alignment_column
+        and frozen is not None
+        and config.time_alignment_column != frozen.time_alignment_column
+    ):
+        raise ValueError(
+            "time_alignment_column differs from the original preprocessing metadata"
+        )
+    policy = config.resolved_policy(resolved)
+    media = MediaBinding(images, prefix)
+    media_inputs = image_columns(images)
+    if config.initialize_from is None and (images or prefix):
+        policy = policy.model_copy(
+            update={
+                "observation_columns": list(
+                    dict.fromkeys([*policy.observation_columns, *sorted(media_inputs)])
+                ),
+                "static_columns": list(
+                    dict.fromkeys(
+                        [*policy.static_columns, *([PREFIX_IMAGE] if prefix else [])]
+                    )
+                ),
+            }
+        )
+    layouts = (
+        frozen.depth_layouts.relevant_layouts(policy.observation_columns)
+        if frozen is not None
+        else DepthLayoutRegistryModel()
+    )
+    if config.depth_layouts:
+        if frozen is not None and config.depth_layouts != layouts:
+            raise ValueError(
+                "depth_layouts differs from the original preprocessing metadata"
+            )
+        layouts = config.depth_layouts
+    if layouts and config.initialize_from is None:
+        masks = [depth_mask_metadata_key(name) for name in layouts.root]
+        policy = policy.model_copy(
+            update={
+                "observation_columns": list(
+                    dict.fromkeys([*policy.observation_columns, *masks])
+                )
+            }
+        )
+    if (
+        config.selected_columns is not None
+        or config.static_categorical_columns
+        or config.static_real_columns
+    ):
+        declaration = resolved.declaration
+        resolved = replace(
+            resolved,
+            declaration=declaration.model_copy(
+                update={
+                    "columns": declaration.columns.model_copy(
+                        update={
+                            "observations": policy.observation_columns,
+                            "static_inputs": policy.static_columns,
+                        }
+                    )
+                }
+            ),
+        )
+    external = _external_media(
+        config, resolved, writer, media, time_column, layouts, frozen
+    )
+    raw_inputs = frozen or policy.raw_inputs or resolved.metadata
+    if requested := resolved.declaration.mask_column:
+        raw_inputs = raw_inputs or RawInputMetadata()
+        mask_column = raw_inputs.resolve_mask_column(requested)
+        raw_inputs = raw_inputs.model_copy(update={"raw_mask_column": mask_column})
+    policy = policy.model_copy(update={"raw_inputs": raw_inputs})
+    depth = (
+        _depth_projection(resolved, layouts, policy, config)
+        if layouts and resolved.view is None
+        else None
+    )
+    if config.initialize_from is None:
+        policy = policy.model_copy(
+            update={"context_length": max(config.window_lengths)}
+        )
+    plan = SplitWindowPlan.from_settings(config, arrivals=True)
+    split_count = len(config.splits)
+    observations, static = policy.observation_columns, policy.static_columns
+    static = [name for name in static if name != PREFIX_IMAGE]
+    declared_media = {
+        name for name in observations if name.startswith(("__image:", "__image_mask:"))
+    }
+    if media_inputs != declared_media:
+        raise InputError(
+            f"Policy image inputs differ from the media schema: {field_diff(media_inputs, declared_media)}"
+        )
+    if (prefix is not None) != (PREFIX_IMAGE in policy.static_columns):
+        raise ValueError(
+            "Policy preparation requires matching preconditioning image metadata and input"
+        )
+    depth_masks = {depth_mask_metadata_key(name) for name in layouts.root}
+    if missing := depth_masks - set(observations):
+        raise InputError(
+            f"Policy preparation lacks depth masks: {brief(sorted(missing))}"
+        )
+    features = [name for name in observations if name not in media_inputs | depth_masks]
+    layout = TrajectoryRowLayout(
+        policy.observation_columns,
+        policy.static_columns,
+        policy.actions,
+        mask_column=policy.raw_mask_column
+        or (resolved.manifest or {}).get("mask_column"),
+        aliases=resolved.action_mapping(policy).columns,
+    )
+    action_columns = layout.actions
+    actions = list(action_columns.values())
+    # Dedicated feedback names alias the action on the same observation row.
+    feedback = [
+        name
+        for name, action in policy.previous_action_inputs.items()
+        if name != action_columns[action]
+    ]
+    temporal = features + actions + feedback + [INCOMING_ACTION_PRESENT]
+    columns = temporal + static
+    if config.selected_columns is not None:
+        missing = (
+            set(config.selected_columns)
+            - set(temporal)
+            - media_inputs
+            - depth_masks
+            - {config.split_column}
+        )
+        if missing:
+            raise InputError(
+                f"Unknown policy selected_columns: {brief(sorted(missing))}"
+            )
+    types = {
+        name: dtype
+        for name, dtype in (config.column_data_types or {}).items()
+        if name not in {config.split_column, time_column}
+        or not dtype.startswith(("Date", "Datetime"))
+    }
+    if unknown := set(types) - set(columns):
+        raise InputError(
+            f"column_data_types names unknown policy columns: {brief(sorted(unknown))}"
+        )
+    # Match the model's physical storage precision, including aliased actions.
+    # Raw categorical labels retain their own dtype until the codec assigns IDs.
+    targets = {physical: action for action, physical in action_columns.items()}
+    action_inputs = targets | policy.previous_action_inputs
+    for column in [*action_inputs, INCOMING_ACTION_PRESENT]:
+        logical = targets.get(column, column)
+        dtype = policy.transforms.column_data_types.get(logical)
+        if dtype is not None and types.setdefault(column, dtype) != dtype:
+            raise ValueError(
+                f"column_data_types.{column} differs from initialized dtype {dtype}"
+            )
+    if INCOMING_ACTION_PRESENT in (config.categorical_columns or ()) and (
+        frozen is None or INCOMING_ACTION_PRESENT not in frozen.column_data_types
+    ):
+        types.setdefault(INCOMING_ACTION_PRESENT, "Int64")
+    if frozen is not None and types:
+        for name, dtype in types.items():
+            stored_dtype = frozen.column_data_types.get(name)
+            if stored_dtype is not None and stored_dtype != dtype:
+                raise ValueError(
+                    f"column_data_types.{name}: {dtype} differs from frozen dtype {stored_dtype}"
+                )
+    curriculum = curriculum_columns(config.curriculum_column)
+    stored_curriculum = [curriculum_storage_column(name) for name in curriculum]
+    derived = ["__policy_return"] if policy.return_conditioned else []
+    if len(columns) != len(set(columns)):
+        raise ValueError(
+            "Policy inputs, derived histories, and targets must have distinct names"
+        )
+    categorical: list[str] = [
+        *(config.categorical_columns or ()),
+        *config.static_categorical_columns,
+    ]
+    real: list[str] = [*(config.real_columns or ()), *config.static_real_columns]
+    if types:
+        categorical.extend(
+            name for name, dtype in types.items() if not dtype.startswith("Float")
+        )
+        real.extend(name for name, dtype in types.items() if dtype.startswith("Float"))
+    for name, source_action in action_inputs.items():
+        action = policy.actions[source_action]
+        if frozen is not None:
+            action.fitted_action_ids(name, frozen)
+        (categorical if action.type == "categorical" else real).append(name)
+    categorical, real = list(dict.fromkeys(categorical)), list(dict.fromkeys(real))
+    validate_disjoint_roles(categorical, real)
+    validate_declared_column_roles(columns, categorical, real)
+
+    precomputed = load_precomputed_id_maps(
+        config.project_root, features + static, config.use_precomputed_maps
+    )
+    validate_cardinality_columns(authored_cardinality, features + static, precomputed)
+    if frozen is not None and any(
+        frozen.id_maps.get(name) != mapping for name, mapping in precomputed.items()
+    ):
+        raise ValueError(
+            "use_precomputed_maps differs from the original preprocessing metadata"
+        )
+
+    fit_columns = (
+        columns
+        if frozen is None
+        else [
+            name
+            for name in [*actions, *feedback, INCOMING_ACTION_PRESENT]
+            if name not in frozen.column_data_types
+        ]
+    )
+    declared_maps = policy.categorical_id_maps()
+    mappings = {
+        name: declared_maps[action]
+        for action, name in action_columns.items()
+        if action in declared_maps
+    }
+    mappings.update(
+        {name: declared_maps[name] for name in feedback if name in declared_maps}
+    )
+    if INCOMING_ACTION_PRESENT in categorical:
+        # A continuation-only training split can lack the reset value.
+        mappings[INCOMING_ACTION_PRESENT] = create_id_map(
+            (0, 1), INCOMING_ACTION_PRESENT
+        )
+    mappings.update(precomputed)
+    rules = FittingRules(
+        precomputed={name: mappings[name] for name in fit_columns if name in mappings},
+        cardinality=cardinality if frozen is None else {},
+        categorical=categorical,
+        real=real,
+    )
+    with TemporaryDirectory(dir=writer.workspace) as directory:
+        stored_policy = media.stored_policy(policy) if external else policy
+        sources = source_episodes(
+            resolved,
+            policy,
+            directory=Path(directory),
+            consistent=(set(features + static) - types.keys()),
+            auxiliary=(
+                *config.indexed_passthrough,
+                *curriculum,
+                config.split_column,
+                time_column,
+            ),
+            stored_policy=stored_policy if external else None,
+            depth=depth,
+        )
+        if not sources:
+            raise ValueError("Policy preparation requires eligible episodes")
+        source_types = _source_types(sources[0], features, static)
+        fit = PolicyFit(
+            stored_policy,
+            layout,
+            layouts,
+            features,
+            actions,
+            feedback,
+            static,
+            fit_columns,
+            types,
+            rules,
+            plan,
+            config.normalize_on_all_data,
+            source_types,
+        )
+        audits, schema, fitted_values = _audit_and_fit(config, sources, fit)
+        metadata = dict(frozen) if frozen is not None else {}
+        metadata["feedback_initial_values"] = policy.feedback_initial_values
+        for field, values in fitted_values.items():
+            metadata[field] = {**metadata.get(field, {}), **values}
+        # Transition scalars already have domain values in the canonical table.
+        auxiliary = [
+            name
+            for name in config.indexed_passthrough
+            if name not in (REWARD_COLUMN, *TRANSITION_FLAGS)
+            and not (name == "__collection" and name in schema.names)
+        ]
+        reserved = {
+            *columns,
+            *derived,
+            *schema.names,
+            policy.raw_mask_column,
+        }
+        if collisions := reserved.intersection(auxiliary):
+            raise InputError(
+                f"Indexed passthrough overlaps policy fields: {brief(sorted(collisions))}"
+            )
+        if collisions := set(feedback) & set(schema.names):
+            raise InputError(
+                f"Action columns collide with recorded fields: {brief(sorted(collisions))}"
+            )
+        stored = columns + [
+            name
+            for name in derived
+            if name in metadata["column_data_types"] and name not in columns
+        ]
+        fitted = FittedColumns.from_metadata(
+            stored, metadata, categorical=categorical, real=real
+        )
+
+        input_schema = fit.feature_schema(schema, fitted)
+        transforms = {}
+        for name in columns:
+            dtype = input_schema[name]
+            if layouts.is_deep_column(name):
+                if not isinstance(dtype, (pl.List, pl.Array)):
+                    raise ValueError(f"{name}: depth values require a list or array")
+                dtype = dtype.inner
+            transforms[name] = fitted.column_transform(
+                name, dtype, normalize, cardinality
+            )
+        aliases = matching_action_aliases(fit, fitted, transforms, cardinality)
+        static_payload = stored_policy.static_columns
+        mask_column = layout.mask_column
+        retained = set(config.indexed_passthrough).union(
+            *(audit.retained_fields for audit in audits)
+        )
+        if policy.raw_mask_column:
+            retained.add(mask_column)
+        omitted = {
+            SEQUENCE_NAME_COLUMN,
+            GROUP_COLUMN,
+            REWARD_COLUMN,
+            *TRANSITION_FLAGS,
+            mask_column,
+        } - retained
+        if "__collection" in schema.names and "__collection" not in retained:
+            omitted.add("__collection")
+        encoder = EncodeEpisode(
+            fit,
+            schema,
+            fitted,
+            transforms,
+            auxiliary,
+            curriculum,
+            stored_curriculum,
+            static_payload,
+            omitted,
+        )
+        if external:
+            writer.bind_media(external, config)
+        _encode_and_register(config, writer, sources, audits, encoder, aliases)
+    has_mask = mask_column in retained
+    for name in derived:
+        fitted.col_types.setdefault(name, "Float32")
+        fitted.statistics.setdefault(name, {"mean": 0.0, "std": 1.0})
+    metadata = dict(
+        **config.split_metadata(),
+        fit_split_indices=(
+            list(range(split_count)) if config.normalize_on_all_data else [0]
+        )
+        if fit_columns
+        else [],
+        depth_layouts=layouts,
+        **config.window_metadata(),
+        time_alignment_column=time_column,
+        **fitted.metadata(),
+        normalize_real_columns=normalize,
+        normalize_on_all_data=frozen.normalize_on_all_data
+        if frozen
+        else config.normalize_on_all_data,
+        cardinality_config=cardinality,
+        raw_mask_column=mask_column if has_mask else None,
+        mask_exempt_columns=(
+            [*actions, *feedback, INCOMING_ACTION_PRESENT, *derived] if has_mask else []
+        ),
+        raw_curriculum_column=config.curriculum_column,
+        static_columns=static,
+        static_features_path="static.parquet" if static_payload else None,
+        indexed_derived_features=derived,
+        indexed_column_aliases=aliases,
+        indexed_passthrough=config.indexed_passthrough,
+        indexed_curriculum_columns=stored_curriculum,
+    )
+    if external:
+        metadata.update(external.publish(writer, config))
+    else:
+        metadata.update(media.metadata(inline=True))
+    writer.publish(
+        metadata,
+        feature_columns=columns + derived,
+        provenance={
+            **resolved.provenance(),
+            "policy_binding": policy.task_binding.model_dump(mode="json"),
+            "action_columns": action_columns,
+        },
+    )
+
+
+def _external_media(config, resolved, writer, media, time_column, layouts, frozen):
+    """Use authored paths for raw tables and the source binding for an indexed view."""
+    images, prefix = media.sources, media.prefix
+    if any(source.path for source in config.image_sources.values()) or (
+        config.preconditioning_image and config.preconditioning_image.paths
+    ):
+        if resolved.view is not None:
+            raise ValueError("An indexed policy source already binds its media")
+        external = prepare_media(
+            config.image_sources,
+            config.preconditioning_image,
+            resolved.paths,
+            config.project_root,
+            time_column=time_column,
+            time_index_path=None
+            if config.embed_media
+            else writer.root / "item-times.parquet",
+            video_index_dir=None
+            if config.embed_media
+            else writer.root / "video-indexes",
+            repeated=bool(layouts),
+            fitted_timing={
+                name: source.timing_mode
+                for name, source in frozen.image_sources.items()
+            }
+            if frozen
+            else None,
+        )
+        if set(images) != set(external.sources) or bool(prefix) != bool(
+            external.prefix
+        ):
+            raise ValueError(
+                "Use inline or external media consistently in policy preparation"
+            )
+        return external
+    if resolved.view is not None and (images or prefix):
+        recorded = resolved.view.metadata()
+        for name, image in images.items():
+            source = recorded.image_sources.get(name)
+            if (
+                source is None
+                or source.compatibility_signature() != image.compatibility_signature()
+            ):
+                raise ValueError(f"Image view {name!r} differs from the indexed source")
+        if prefix and (
+            not recorded.preconditioning_image
+            or prefix.compatibility_signature()
+            != recorded.preconditioning_image.compatibility_signature()
+        ):
+            raise ValueError("Preconditioning images differ from the indexed source")
+        if not recorded.indexed_inline_media:
+            return MediaBinding(
+                {name: recorded.image_sources[name] for name in images},
+                recorded.preconditioning_image if prefix else None,
+            )
+    return None
+
+
+def _depth_projection(resolved, layouts, policy, config):
+    from sequifier.io.depth_preprocess import DepthProjection
+
+    data = scan_tables(resolved.paths)
+    schema = data.collect_schema()
+    raw = [
+        (name, layout)
+        for name, layout in layouts.items()
+        if layout.position_column in schema
+    ]
+    if not raw:
+        return None
+    if len(raw) != 1 or len(layouts.root) != 1:
+        raise ValueError("Raw policy preparation accepts one repeated-row depth layout")
+    name, layout = raw[0]
+    coordinates = ["sequenceId", "itemPosition", layout.position_column]
+    manifest = resolved.manifest or {}
+    required = {
+        *manifest.get("action_columns", {}).values(),
+        *resolved.declaration.action_columns.values(),
+        manifest.get("mask_column"),
+        INCOMING_ACTION_PRESENT,
+        ACTION_METADATA,
+        *policy.observation_columns,
+        *policy.static_columns,
+        *policy.actions,
+        *config.indexed_passthrough,
+        *curriculum_columns(config.curriculum_column),
+        config.split_column,
+        policy.raw_mask_column,
+        GROUP_COLUMN,
+        SEQUENCE_NAME_COLUMN,
+        REWARD_COLUMN,
+        *TRANSITION_FLAGS,
+    }
+    columns = coordinates + [
+        field for field in schema if field in required and field not in coordinates
+    ]
+    masks = {policy.raw_mask_column, manifest.get("mask_column")}
+    return DepthProjection(
+        name, layout, columns, tuple(c for c in columns if c in masks)
+    )
+
+
+def _source_types(reference, features, static):
+    """Domain-valued raw tables retain their physical types even in all-null episodes."""
+    if reference.prepared or reference.source.encoding == "model":
+        return {}
+    schema = reference.table.arrow_schema
+    static_schema = (
+        reference.static_table.arrow_schema if reference.static_table else schema
+    )
+    return {
+        name: source.field(name).type
+        for names, source in ((features, schema), (static, static_schema))
+        for name in names
+        if name in source.names
+    }
+
+
+def _assign_splits(config, fit, audits):
+    plan = fit.plan
+    if config.split_method == "within_sequence":
+        plan.validate_training_share(plan.ratios)
+        return
+    if config.split_method == "between_sequence":
+        lengths = {audit.record.sequence_id: audit.record.length for audit in audits}
+        groups = {audit.record.sequence_id: audit.record.group_id for audit in audits}
+        assignments = plan.assign_sequences(
+            lengths, groups, config.run.reproducibility.seed
+        )
+        for audit in audits:
+            audit.assigned = assignments[audit.record.sequence_id]
+        return
+    counts = [0] * len(plan.widths)
+    for audit in audits:
+        for split, (low, high) in enumerate(audit.bounds):
+            counts[split] += high - low
+    plan.validate_training_share(counts)
+
+
+def _audit_and_fit(config, sources, fit):
+    workers = config.run.execution.data_loading.num_workers
+    combined = bool(fit.columns) and (
+        fit.all_data or config.split_method == "within_sequence"
+    )
+    audits, schema, statistics = _audit_episodes(
+        config, sources, fit, workers, combined
+    )
+    if not fit.columns:
+        return audits, schema, {}
+    if not combined:
+        jobs = [
+            (audit.ordinal, audit)
+            for audit in audits
+            if audit.assigned in (None, 0)
+            and (not audit.bounds or audit.bounds[0][1] > 0)
+        ]
+        for summary in episode_results(fit, sources, jobs, workers):
+            statistics.merge(summary)
+    return audits, schema, _finish_fit(fit, schema, statistics)
+
+
+def _finish_fit(fit, schema, statistics):
+    maps, stats = statistics.finish(fit.rules)
+    fitted = FittedColumns.resolve(
+        fit.columns,
+        maps,
+        stats,
+        fit.feature_schema(schema),
+        types=fit.types,
+    )
+    return fitted.metadata()
+
+
+def _audit_episodes(config, sources, fit, workers, combined):
+    statistics = FeatureStatistics()
+    schema = None
+    audits, names = [], {}
+    jobs = [(index, index) for index in range(len(sources))]
+    for audit, current, summary in episode_results(
+        AuditEpisode(fit, combined), sources, jobs, workers
+    ):
+        record = audit.record
+        if record.exclusion == "missing_rewards":
+            raise InputError(
+                f"return conditioning requires recorded rewards for episode {record.episode_id!r}"
+            )
+        register_sequence_name(names, record.sequence_id, record.episode_id)
+        try:
+            schema = (
+                pa.unify_schemas([schema, current]) if schema is not None else current
+            )
+        except (pa.ArrowInvalid, pa.ArrowTypeError) as error:
+            raise ValueError(
+                f"Inconsistent policy schema in episode {record.episode_id}: {error}"
+            ) from error
+        if audit.usable is not None:
+            audits.append(audit)
+        if summary is not None:
+            statistics.merge(summary)
+    if schema is None or not audits:
+        raise ValueError("Policy preparation requires eligible episodes")
+    _assign_splits(config, fit, audits)
+    return audits, schema, statistics
+
+
+def _encode_and_register(config, writer, sources, audits, encoder, aliases):
+    jobs = [(audit.ordinal, audit) for audit in audits]
+    results = episode_results(
+        encoder, sources, jobs, config.run.execution.data_loading.num_workers
+    )
+    for audit, episode in zip(audits, results, strict=True):
+        writer.add(
+            episode.rows,
+            episode.views,
+            episode_id=audit.record.episode_id,
+            group_id=audit.record.group_id,
+            trajectory=episode.trajectory,
+            aliases=aliases,
+        )
+        if episode.static is not None:
+            writer.add_static(episode.static)

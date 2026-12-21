@@ -1,5 +1,5 @@
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import product
 from typing import Any, Optional, cast
@@ -10,15 +10,19 @@ from torch import Tensor, nn
 from torch.nn import ModuleDict
 
 from sequifier.accurate_softmax import accurate_softmax
+from sequifier.config.components import IngestionComponentBase
+from sequifier.config.identifiers import validate_module_dict_key
 from sequifier.model.dtypes import (
     cast_floating_to_dtype,
     cast_floating_to_module_dtype,
     module_param_dtype,
 )
+from sequifier.model.execution_options import DEFAULT_MAX_CONCAT_TENSORS
 from sequifier.model.hash_codec import HASH_PRIME, multi_hash_codes, qr_codes
 from sequifier.model.layers import RMSNorm
 from sequifier.typechecking import beartype, conditional_beartype
 
+INGESTION_POSITIONS = "__ingestion_positions"
 EMBEDDING_INDEX_DTYPES = (torch.int32, torch.int64)
 NARROW_EMBEDDING_INDEX_DTYPES = (
     torch.int8,
@@ -49,20 +53,8 @@ def embedding_safe_indices(indices: Tensor) -> Tensor:
 
 
 @beartype
-def _validate_module_dict_key(key: str, usage: str) -> None:
-    if key == "":
-        raise ValueError(f"{usage} cannot be empty")
-    if "." in key:
-        raise ValueError(f"{usage} cannot contain '.'")
-    from torch import nn
-
-    if hasattr(nn.ModuleDict(), key):
-        raise ValueError(f"{usage} collides with a ModuleDict attribute")
-
-
-@beartype
 def get_feature_embedding_dims(
-    embedding_size: int,
+    total_embedding_dim: int,
     categorical_columns: list[str],
     real_columns: list[str],
     n_classes: Optional[dict[str, int]] = None,
@@ -72,9 +64,9 @@ def get_feature_embedding_dims(
         raise ValueError("No columns found")
 
     if len(categorical_columns) == 0 and len(real_columns) > 0:
-        if embedding_size < len(real_columns):
+        if total_embedding_dim < len(real_columns):
             raise ValueError(
-                f"embedding_size ({embedding_size}) is smaller than the "
+                f"total_embedding_dim ({total_embedding_dim}) is smaller than the "
                 f"number of real input columns ({len(real_columns)}). "
                 "Cannot allocate at least 1 dimension per column."
             )
@@ -82,22 +74,22 @@ def get_feature_embedding_dims(
         feature_embedding_dims = {col: 1 for col in real_columns}
         column_index = dict(enumerate(real_columns))
 
-        remaining_dims = embedding_size - len(real_columns)
+        remaining_dims = total_embedding_dim - len(real_columns)
         for i in range(remaining_dims):
             j = i % len(real_columns)
             feature_embedding_dims[column_index[j]] += 1
 
-        if sum(feature_embedding_dims.values()) != embedding_size:
+        if sum(feature_embedding_dims.values()) != total_embedding_dim:
             raise ValueError(
                 "Auto-calculated embedding dimensions "
                 f"({sum(feature_embedding_dims.values())}) do not sum to "
-                f"embedding_size ({embedding_size})."
+                f"total_embedding_dim ({total_embedding_dim})."
             )
     elif len(real_columns) == 0 and len(categorical_columns) > 0:
         minimum_size = 2 * len(categorical_columns)
-        if embedding_size < minimum_size:
+        if total_embedding_dim < minimum_size:
             raise ValueError(
-                f"embedding_size ({embedding_size}) is smaller than the "
+                f"total_embedding_dim ({total_embedding_dim}) is smaller than the "
                 f"minimum of 2 dimensions per categorical column ({minimum_size})."
             )
         if n_classes is None:
@@ -116,7 +108,7 @@ def get_feature_embedding_dims(
         weights = [math.log(cardinalities[col]) for col in categorical_columns]
         if not any(weights):
             weights = [1.0] * len(categorical_columns)
-        remaining = embedding_size - minimum_size
+        remaining = total_embedding_dim - minimum_size
         weight_total = sum(weights)
         quotas = [remaining * weight / weight_total for weight in weights]
         extra_dims = [math.floor(quota) for quota in quotas]
@@ -141,6 +133,12 @@ def get_feature_embedding_dims(
 
 
 class BaseFeatureIngestion(nn.Module):
+    initialization_config: IngestionComponentBase | None = None
+    initialization_seed: int | None = None
+
+    def initialization_children(self) -> Iterable["BaseFeatureIngestion"]:
+        return ()
+
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         raise NotImplementedError
@@ -149,6 +147,10 @@ class BaseFeatureIngestion(nn.Module):
     @conditional_beartype
     def _scale_embedding(x: Tensor, embedding_dim: int) -> Tensor:
         return x * math.sqrt(embedding_dim)
+
+
+class IngestionOutputProjection(nn.Linear):
+    """Adapt an ingestion representation to its consumer's width."""
 
 
 class RealFeatureProjection(nn.Linear):
@@ -184,13 +186,23 @@ class MultiHashEmbedding(nn.Module):
         self.register_buffer(
             "multipliers",
             torch.randint(
-                1, HASH_PRIME, (num_hashes,), generator=generator, dtype=torch.int64
+                1,
+                HASH_PRIME,
+                (num_hashes,),
+                generator=generator,
+                dtype=torch.int64,
+                device="cpu",
             ),
         )
         self.register_buffer(
             "offsets",
             torch.randint(
-                0, HASH_PRIME, (num_hashes,), generator=generator, dtype=torch.int64
+                0,
+                HASH_PRIME,
+                (num_hashes,),
+                generator=generator,
+                dtype=torch.int64,
+                device="cpu",
             ),
         )
 
@@ -228,6 +240,39 @@ class QRHashEmbedding(nn.Module):
         return self.remainder_embedding(remainder) * self.quotient_embedding(quotient)
 
 
+@conditional_beartype
+def _bounded_concat(tensors: list[Tensor], limit: int) -> Tensor:
+    if limit < 2:
+        raise ValueError("max_concat_tensors must be at least two")
+    while len(tensors) > limit:
+        tensors = [
+            torch.cat(tensors[start : start + limit], dim=2)
+            for start in range(0, len(tensors), limit)
+        ]
+    return torch.cat(tensors, dim=2)
+
+
+def _with_position(
+    x: Tensor,
+    metadata: dict[str, Tensor],
+    encoder: nn.Module | None,
+    dropout: nn.Dropout,
+    column: str | None = None,
+) -> Tensor:
+    """Use the original item index when embedding a single generated group."""
+    if encoder is not None:
+        positions = metadata.get(INGESTION_POSITIONS)
+        if positions is None:
+            positions = torch.arange(x.shape[1], device=x.device).repeat(x.shape[0], 1)
+        if column is None:
+            position = encoder(positions)
+        else:
+            assert isinstance(encoder, ModuleDict)
+            position = encoder[column](positions)
+        x = x + cast_floating_to_dtype(position, x.dtype)
+    return dropout(x)
+
+
 class EmbeddingFeatureIngestion(BaseFeatureIngestion):
     """The original sequifier per-column embedding path."""
 
@@ -239,13 +284,13 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
         real_columns: list[str],
         n_classes: dict[str, int],
         context_length: int,
-        embedding_size: Optional[int],
+        total_embedding_dim: Optional[int],
         feature_embedding_dims: Optional[dict[str, int]],
         add_ingestion_position: bool,
         dropout: float,
         hashing: Optional[dict[str, Any]] = None,
         embedding_dim: Optional[int] = None,
-        device_max_concat_length: int = 12,
+        max_concat_tensors: int = DEFAULT_MAX_CONCAT_TENSORS,
     ):
         super().__init__()
         self.categorical_columns = categorical_columns
@@ -255,18 +300,18 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
         self.add_ingestion_position = add_ingestion_position
         self.drop = nn.Dropout(dropout)
         self.hashing = hashing or {}
-        self.device_max_concat_length = device_max_concat_length
+        self.max_concat_tensors = max_concat_tensors
 
         if feature_embedding_dims is not None:
             self.feature_embedding_dims = feature_embedding_dims
         else:
-            if embedding_size is None:
+            if total_embedding_dim is None:
                 raise ValueError(
                     "embedding ingestion requires an embedding dimension when "
                     "feature_embedding_dims is not configured"
                 )
             self.feature_embedding_dims = get_feature_embedding_dims(
-                embedding_size,
+                total_embedding_dim,
                 categorical_columns,
                 real_columns,
                 n_classes,
@@ -274,7 +319,7 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
             )
 
         self.input_dim = sum(self.feature_embedding_dims.values())
-        self.embedding_size = self.input_dim
+        self.total_embedding_dim = self.input_dim
         self.embedding_dim = embedding_dim or self.input_dim
 
         self.encoder = ModuleDict()
@@ -323,54 +368,123 @@ class EmbeddingFeatureIngestion(BaseFeatureIngestion):
             self.output_projection_layer = None
 
     @conditional_beartype
-    def _recursive_concat(self, srcs: list[Tensor]) -> Tensor:
-        if len(srcs) <= self.device_max_concat_length:
-            return torch.cat(srcs, 2)
-
-        srcs_inner = []
-        for start in range(0, len(srcs), self.device_max_concat_length):
-            src = self._recursive_concat(
-                srcs[start : start + self.device_max_concat_length]
-            )
-            srcs_inner.append(src)
-        return self._recursive_concat(srcs_inner)
-
-    def _position_encoding(self, col: str, batch_size: int, device: torch.device):
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=device)
-        pos = pos.repeat(batch_size, 1)
-        return self.pos_encoder[col](pos)  # type: ignore[index]
-
-    @conditional_beartype
-    def _with_position(self, col: str, src_t: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(src_t)
-        src_p = self._position_encoding(col, src_t.shape[0], src_t.device)
-        src_p = cast_floating_to_dtype(src_p, src_t.dtype)
-        return self.drop(src_t + src_p)
-
-    @conditional_beartype
-    def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
+    def forward(
+        self,
+        src: dict[str, Tensor],
+        metadata: dict[str, Tensor],
+        *,
+        positions: Tensor | None = None,
+        exclude: tuple[str, ...] = (),
+    ) -> Tensor:
+        if positions is not None:
+            metadata = {**metadata, INGESTION_POSITIONS: positions}
         srcs = []
         for col in self.categorical_columns:
             embedding = self.encoder[col]
             src_t = self._scale_embedding(
                 embedding(embedding_safe_indices(src[col])), self.embedding_dim
             )
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
         for col in self.real_columns:
             layer = cast(nn.Linear, self.encoder[col])
             inp = src[col][:, :, None].to(dtype=layer.weight.dtype)
             src_t = layer(inp)
 
-            srcs.append(self._with_position(col, src_t))
+            srcs.append(
+                torch.zeros_like(src_t)
+                if col in exclude
+                else _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
-        output = self._recursive_concat(srcs)
+        output = _bounded_concat(srcs, self.max_concat_tensors)
         if self.output_projection_layer is not None:
             output = self.output_projection_layer(
                 cast_floating_to_module_dtype(output, self.output_projection_layer)
             )
         return output
+
+
+class HorizontalFeatureIngestion(BaseFeatureIngestion):
+    """Interleave group embeddings in item order, sharing them with generation."""
+
+    def __init__(
+        self,
+        groups: list[BaseFeatureIngestion],
+        inputs: list[tuple[str, ...]],
+        width: int,
+    ):
+        from sequifier.model.images import ImageFeatureIngestion
+
+        super().__init__()
+        self.groups = nn.ModuleList(groups)
+        self.inputs = inputs
+        self.width = width
+        image_groups = {}
+        for index, group in enumerate(groups):
+            if isinstance(group, ImageFeatureIngestion):
+                indices, views = image_groups.setdefault(
+                    group.encoder.encoder, ([], [])
+                )
+                indices.append(index)
+                views.extend(group.views)
+        # Record the plan without registering an encoder a second time.
+        self.shared_images = [
+            (tuple(indices), tuple(dict.fromkeys(views)))
+            for indices, views in image_groups.values()
+            if len(indices) > 1
+        ]
+
+    def initialization_children(self) -> Iterable[BaseFeatureIngestion]:
+        return cast(Iterable[BaseFeatureIngestion], self.groups)
+
+    def _embed(self, index, src, metadata, exclude):
+        group = self.groups[index]
+        if isinstance(group, EmbeddingFeatureIngestion):
+            return group(src, metadata, exclude=exclude)
+        if exclude and any(key in exclude for key in self.inputs[index]):
+            # Non-embedding groups are cached or generated as a whole.
+            ref = metadata.get(INGESTION_POSITIONS)
+            if ref is None:
+                ref = metadata["attention_valid_mask"]
+            return ref.new_zeros(
+                (*ref.shape, self.width),
+                dtype=module_param_dtype(self) or torch.float32,
+            )
+        return group(src, metadata)
+
+    def forward(
+        self, src: dict[str, Tensor], metadata: dict[str, Tensor], *, exclude=()
+    ) -> Tensor:
+        shared = {}
+        if not exclude:
+            for indices, views in self.shared_images:
+                encoder = self.groups[indices[0]].encoder
+                encoded = encoder.encode_shared(views, src, metadata)
+                shared.update(dict.fromkeys(indices, encoded))
+        tokens = [
+            self.groups[i](src, metadata, encoded_views=shared[i])
+            if i in shared
+            else self._embed(i, src, metadata, exclude)
+            for i in range(len(self.groups))
+        ]
+        return torch.stack(tokens, dim=2).flatten(1, 2)
+
+    def embed_group(
+        self,
+        index: int,
+        values: dict[str, Tensor],
+        positions: Tensor,
+        *,
+        exclude=(),
+        metadata=None,
+    ) -> Tensor:
+        metadata = {**(metadata or {}), INGESTION_POSITIONS: positions}
+        return self._embed(index, values, metadata, exclude)
 
 
 class PassthroughFeatureIngestion(BaseFeatureIngestion):
@@ -386,7 +500,7 @@ class PassthroughFeatureIngestion(BaseFeatureIngestion):
         dropout: float,
         projection_dim: Optional[int] = None,
         direct_real_dtype_provider: Optional[Callable[[], torch.dtype]] = None,
-        device_max_concat_length: int = 12,
+        max_concat_tensors: int = DEFAULT_MAX_CONCAT_TENSORS,
     ):
         super().__init__()
         if not real_columns:
@@ -398,10 +512,10 @@ class PassthroughFeatureIngestion(BaseFeatureIngestion):
         self.add_ingestion_position = add_ingestion_position
         self.drop = nn.Dropout(dropout)
         self.input_dim = len(real_columns)
-        self.embedding_size = self.input_dim
+        self.total_embedding_dim = self.input_dim
         self.projection_dim = projection_dim or self.input_dim
         self.direct_real_dtype_provider = direct_real_dtype_provider
-        self.device_max_concat_length = device_max_concat_length
+        self.max_concat_tensors = max_concat_tensors
 
         if self.add_ingestion_position:
             self.pos_encoder = ModuleDict()
@@ -418,48 +532,26 @@ class PassthroughFeatureIngestion(BaseFeatureIngestion):
             self.output_projection_layer = None
 
     @conditional_beartype
-    def _recursive_concat(self, srcs: list[Tensor]) -> Tensor:
-        if len(srcs) <= self.device_max_concat_length:
-            return torch.cat(srcs, 2)
-
-        srcs_inner = []
-        for start in range(0, len(srcs), self.device_max_concat_length):
-            src = self._recursive_concat(
-                srcs[start : start + self.device_max_concat_length]
-            )
-            srcs_inner.append(src)
-        return self._recursive_concat(srcs_inner)
-
-    @conditional_beartype
-    def _target_dtype(self, src: dict[str, Tensor]) -> torch.dtype:
+    def _target_dtype(self) -> torch.dtype | None:
         if self.output_projection_layer is not None:
             return self.output_projection_layer.weight.dtype
         if self.direct_real_dtype_provider is not None:
             return self.direct_real_dtype_provider()
-        return src[self.real_columns[0]].dtype
-
-    def _position_encoding(self, col: str, batch_size: int, device: torch.device):
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=device)
-        pos = pos.repeat(batch_size, 1)
-        return self.pos_encoder[col](pos)  # type: ignore[index]
-
-    @conditional_beartype
-    def _with_position(self, col: str, src_t: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(src_t)
-        src_p = self._position_encoding(col, src_t.shape[0], src_t.device)
-        src_p = cast_floating_to_dtype(src_p, src_t.dtype)
-        return self.drop(src_t + src_p)
+        return None
 
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         srcs = []
-        target_dtype = self._target_dtype(src)
+        target_dtype = self._target_dtype()
         for col in self.real_columns:
-            src_t = src[col].unsqueeze(2).to(dtype=target_dtype)
-            srcs.append(self._with_position(col, src_t))
+            src_t = src[col].unsqueeze(2)
+            if target_dtype is not None:
+                src_t = src_t.to(dtype=target_dtype)
+            srcs.append(
+                _with_position(src_t, metadata, self.pos_encoder, self.drop, col)
+            )
 
-        output = self._recursive_concat(srcs)
+        output = _bounded_concat(srcs, self.max_concat_tensors)
         if self.output_projection_layer is not None:
             output = self.output_projection_layer(
                 output.to(dtype=self.output_projection_layer.weight.dtype)
@@ -482,7 +574,7 @@ class TemporalConvFeatureIngestion(BaseFeatureIngestion):
         causal: bool,
         activation: str,
         dropout: float,
-        post_conv_norm: str,
+        post_conv_normalization: str,
         orientation: str,
         context_length: int,
     ):
@@ -515,7 +607,7 @@ class TemporalConvFeatureIngestion(BaseFeatureIngestion):
         norm_dim = (
             context_length if self.orientation == "within_column" else self.channels
         )
-        self.post_conv_norm = self._norm(post_conv_norm, norm_dim)
+        self.post_conv_normalization = self._norm(post_conv_normalization, norm_dim)
 
     @staticmethod
     @conditional_beartype
@@ -537,19 +629,19 @@ class TemporalConvFeatureIngestion(BaseFeatureIngestion):
             return RMSNorm(output_dim)
         if name == "none":
             return nn.Identity()
-        raise ValueError(f"Unknown temporal_conv post_conv_norm: {name}")
+        raise ValueError(f"Unknown temporal_conv post_conv_normalization: {name}")
 
     @conditional_beartype
     def _apply_post_conv_norm(self, output: Tensor) -> Tensor:
         if self.orientation == "within_column":
             output = output.transpose(1, 2)
-            output = self.post_conv_norm(
-                cast_floating_to_module_dtype(output, self.post_conv_norm)
+            output = self.post_conv_normalization(
+                cast_floating_to_module_dtype(output, self.post_conv_normalization)
             )
             return output.transpose(1, 2)
         if self.orientation == "within_item_position":
-            return self.post_conv_norm(
-                cast_floating_to_module_dtype(output, self.post_conv_norm)
+            return self.post_conv_normalization(
+                cast_floating_to_module_dtype(output, self.post_conv_normalization)
             )
         raise ValueError(
             f"Unknown temporal_conv normalization orientation: {self.orientation}"
@@ -565,11 +657,18 @@ class TemporalConvFeatureIngestion(BaseFeatureIngestion):
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         output = self.base_ingestion(src, metadata)
+        valid = metadata.get("attention_valid_mask")
+        padding = None if valid is None else ~valid.bool().unsqueeze(-1)
+        if padding is not None:
+            output = output.masked_fill(padding, 0)
         for layer, dilation in zip(self.layers, self.dilation_schedule):
             conv_input = output.transpose(1, 2).to(dtype=layer.weight.dtype)
             conv_input = F.pad(conv_input, self._temporal_padding(dilation))
             output = layer(conv_input).transpose(1, 2)
             output = self.drop(self.activation(output))
+            # A convolution can repopulate padding through its bias or its neighbors.
+            if padding is not None:
+                output = output.masked_fill(padding, 0)
         return self._apply_post_conv_norm(output)
 
 
@@ -619,16 +718,6 @@ class _ColumnTokenIngestion(BaseFeatureIngestion):
         layer = cast(nn.Linear, self.encoder[col])
         return layer(src[col][:, :, None].to(dtype=layer.weight.dtype))
 
-    @conditional_beartype
-    def _with_position(self, x: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(x)
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=x.device)
-        pos = pos.repeat(x.shape[0], 1)
-        pos_embedding = self.pos_encoder(pos)  # type: ignore[operator]
-        pos_embedding = cast_floating_to_dtype(pos_embedding, x.dtype)
-        return self.drop(x + pos_embedding)
-
 
 class FeaturePoolFeatureIngestion(_ColumnTokenIngestion):
     """Encode each feature as a token and pool feature tokens per time step."""
@@ -649,7 +738,7 @@ class FeaturePoolFeatureIngestion(_ColumnTokenIngestion):
             tokens
             + self._scale_embedding(feature_embedding, self.token_dim)[None, None, :, :]
         )
-        return self._with_position(tokens.mean(dim=2))
+        return _with_position(tokens.mean(dim=2), metadata, self.pos_encoder, self.drop)
 
 
 class GroupedFeatureIngestion(BaseFeatureIngestion):
@@ -675,7 +764,7 @@ class GroupedFeatureIngestion(BaseFeatureIngestion):
         categorical_set = set(categorical_columns)
         real_set = set(real_columns)
         for group_name, group_columns in self.groups.items():
-            _validate_module_dict_key(
+            validate_module_dict_key(
                 group_name, f"grouped ingestion group {group_name!r}"
             )
             self.group_ingestions[group_name] = FeaturePoolFeatureIngestion(
@@ -741,16 +830,6 @@ class SiameseFeatureIngestion(BaseFeatureIngestion):
             self.pos_encoder = None
 
     @conditional_beartype
-    def _with_position(self, x: Tensor) -> Tensor:
-        if not self.add_ingestion_position:
-            return self.drop(x)
-        pos = torch.arange(0, self.context_length, dtype=torch.long, device=x.device)
-        pos = pos.repeat(x.shape[0], 1)
-        pos_embedding = self.pos_encoder(pos)  # type: ignore[operator]
-        pos_embedding = cast_floating_to_dtype(pos_embedding, x.dtype)
-        return self.drop(x + pos_embedding)
-
-    @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
         encoded = []
         for col in self.columns:
@@ -770,7 +849,7 @@ class SiameseFeatureIngestion(BaseFeatureIngestion):
                     )
                 )
         output = torch.stack(encoded, dim=2).mean(dim=2)
-        return self._with_position(output)
+        return _with_position(output, metadata, self.pos_encoder, self.drop)
 
 
 @conditional_beartype
@@ -794,7 +873,60 @@ def _rotate_half_last_dim(x: Tensor) -> Tensor:
     return torch.cat((-x2, x1), dim=-1)
 
 
-class _AxisProjectionBlock(nn.Module):
+def _axis_slice(axes, fixed):
+    # Batch and time precede the cartesian axes. Channels follow them.
+    return (slice(None), slice(None), *(fixed.get(axis, slice(None)) for axis in axes))
+
+
+class _AxisBlock(nn.Module):
+    """Apply one shared layer or dispatch each unshared slice to its own layer."""
+
+    layers: ModuleDict
+
+    def __init__(
+        self, axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+    ):
+        super().__init__()
+        self.axes = axes
+        self.unshared_axes = unshared_axes
+        self.active_axes = active_axes
+        self.output_axes = active_axes
+        self.axis_sizes = axis_sizes
+        self.input_dim = input_dim
+        self.output_dim = output_dim
+        self.unshared_indices = list(
+            product(*(range(axis_sizes[axis]) for axis in unshared_axes))
+        )
+
+    def _apply_shared(
+        self, x: Tensor, active_axes: list[str], layer: nn.Module
+    ) -> Tensor:
+        raise NotImplementedError
+
+    @conditional_beartype
+    def forward(self, x: Tensor) -> Tensor:
+        if not self.unshared_axes:
+            return self._apply_shared(x, self.active_axes, self.layers["shared"])
+
+        shape = (
+            *x.shape[:2],
+            *(self.axis_sizes[a] for a in self.output_axes),
+            self.output_dim,
+        )
+        first = next(iter(self.layers.values()))
+        output = x.new_zeros(shape, dtype=module_param_dtype(first) or x.dtype)
+        remaining = [a for a in self.active_axes if a not in self.unshared_axes]
+        for indices in self.unshared_indices:
+            fixed = dict(zip(self.unshared_axes, indices))
+            source = _axis_slice(self.active_axes, fixed)
+            destination = _axis_slice(self.output_axes, fixed)
+            output[destination] = self._apply_shared(
+                x[source], remaining, self.layers[_module_key(indices)]
+            )
+        return output
+
+
+class _AxisProjectionBlock(_AxisBlock):
     """Project one or more cartesian axes into the channel dimension."""
 
     @beartype
@@ -808,21 +940,12 @@ class _AxisProjectionBlock(nn.Module):
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
-        self.active_axes = active_axes
-        self.output_axes = [axis for axis in active_axes if axis not in axes]
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        input_features = (
-            _product([axis_sizes[axis] for axis in self.axes]) * self.input_dim
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
         )
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
+        self.output_axes = [axis for axis in active_axes if axis not in axes]
+
+        input_features = _product([axis_sizes[axis] for axis in axes]) * input_dim
         self.layers = ModuleDict(
             {
                 _module_key(indices): nn.Linear(input_features, self.output_dim)
@@ -835,8 +958,9 @@ class _AxisProjectionBlock(nn.Module):
         self,
         x: Tensor,
         active_axes: list[str],
-        layer: nn.Linear,
+        layer: nn.Module,
     ) -> Tensor:
+        layer = cast(nn.Linear, layer)
         keep_axes = [axis for axis in active_axes if axis not in self.axes]
         permute_dims = (
             [0, 1]
@@ -851,54 +975,8 @@ class _AxisProjectionBlock(nn.Module):
         x = layer(x)
         return x.reshape(*leading_shape, self.output_dim)
 
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                cast(nn.Linear, self.layers["shared"]),
-            )
 
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(nn.Linear, next(iter(self.layers.values())))
-        output = x.new_zeros(output_shape, dtype=first_layer.weight.dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                cast(nn.Linear, self.layers[_module_key(indices)]),
-            )
-
-        return output
-
-
-class _AxisConvBlock(nn.Module):
+class _AxisConvBlock(_AxisBlock):
     """Apply a native convolution over one to three cartesian axes."""
 
     CONV_CLASSES = {
@@ -919,20 +997,11 @@ class _AxisConvBlock(nn.Module):
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+        )
         self.kernel_size = kernel_size
-        self.active_axes = active_axes
-        self.output_axes = list(active_axes)
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        conv_class = self.CONV_CLASSES[len(self.axes)]
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
+        conv_class = self.CONV_CLASSES[len(axes)]
         self.layers = ModuleDict(
             {
                 _module_key(indices): conv_class(
@@ -978,54 +1047,6 @@ class _AxisConvBlock(nn.Module):
         )
         return x.permute(*permute_back)
 
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                self.layers["shared"],
-            )
-
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(
-            nn.Conv1d | nn.Conv2d | nn.Conv3d, next(iter(self.layers.values()))
-        )
-        output = x.new_zeros(output_shape, dtype=first_layer.weight.dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                self.layers[_module_key(indices)],
-            )
-
-        return output
-
 
 class _AxisAttentionLayer(nn.Module):
     @beartype
@@ -1034,7 +1055,7 @@ class _AxisAttentionLayer(nn.Module):
         *,
         input_dim: int,
         output_dim: int,
-        n_heads: int,
+        num_heads: int,
         dropout: float,
     ):
         super().__init__()
@@ -1045,7 +1066,7 @@ class _AxisAttentionLayer(nn.Module):
         )
         self.attention = nn.MultiheadAttention(
             embed_dim=output_dim,
-            num_heads=n_heads,
+            num_heads=num_heads,
             dropout=dropout,
             batch_first=True,
         )
@@ -1059,7 +1080,7 @@ class _AxisAttentionLayer(nn.Module):
         return output
 
 
-class _AxisAttentionBlock(nn.Module):
+class _AxisAttentionBlock(_AxisBlock):
     """Apply self-attention over one or more cartesian axes."""
 
     @beartype
@@ -1069,31 +1090,22 @@ class _AxisAttentionBlock(nn.Module):
         axes: list[str],
         unshared_axes: list[str],
         output_dim: int,
-        n_heads: int,
+        num_heads: int,
         dropout: float,
         active_axes: list[str],
         axis_sizes: dict[str, int],
         input_dim: int,
     ):
-        super().__init__()
-        self.axes = axes
-        self.unshared_axes = unshared_axes
-        self.output_dim = output_dim
-        self.n_heads = n_heads
-        self.active_axes = active_axes
-        self.output_axes = list(active_axes)
-        self.axis_sizes = axis_sizes
-        self.input_dim = input_dim
-
-        self.unshared_indices = list(
-            product(*(range(axis_sizes[axis]) for axis in self.unshared_axes))
-        ) or [()]
+        super().__init__(
+            axes, unshared_axes, active_axes, axis_sizes, input_dim, output_dim
+        )
+        self.num_heads = num_heads
         self.layers = ModuleDict(
             {
                 _module_key(indices): _AxisAttentionLayer(
                     input_dim=self.input_dim,
                     output_dim=self.output_dim,
-                    n_heads=self.n_heads,
+                    num_heads=self.num_heads,
                     dropout=dropout,
                 )
                 for indices in self.unshared_indices
@@ -1130,53 +1142,6 @@ class _AxisAttentionBlock(nn.Module):
             [0, 1] + [axis_to_dim[axis] for axis in active_axes] + [channel_dim]
         )
         return x.permute(*permute_back)
-
-    @conditional_beartype
-    def forward(self, x: Tensor) -> Tensor:
-        if not self.unshared_axes:
-            return self._apply_shared(
-                x,
-                self.active_axes,
-                self.layers["shared"],
-            )
-
-        output_shape = (
-            list(x.shape[:2])
-            + [self.axis_sizes[axis] for axis in self.output_axes]
-            + [self.output_dim]
-        )
-        first_layer = cast(_AxisAttentionLayer, next(iter(self.layers.values())))
-        output_dtype = module_param_dtype(first_layer) or x.dtype
-        output = x.new_zeros(output_shape, dtype=output_dtype)
-        remaining_axes = [
-            axis for axis in self.active_axes if axis not in self.unshared_axes
-        ]
-
-        for indices in self.unshared_indices:
-            index_by_axis = dict(zip(self.unshared_axes, indices))
-            input_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.active_axes
-                ]
-                + [slice(None)]
-            )
-            output_index = (
-                [slice(None), slice(None)]
-                + [
-                    index_by_axis[axis] if axis in index_by_axis else slice(None)
-                    for axis in self.output_axes
-                ]
-                + [slice(None)]
-            )
-            output[tuple(output_index)] = self._apply_shared(
-                x[tuple(input_index)],
-                remaining_axes,
-                self.layers[_module_key(indices)],
-            )
-
-        return output
 
 
 class _AxisPoolBlock(nn.Module):
@@ -1301,7 +1266,7 @@ def _build_axis_attention(
         axes=block.axes,
         unshared_axes=block.unshared_axes,
         output_dim=block.output_dim,
-        n_heads=block.n_heads,
+        num_heads=block.num_heads,
         dropout=block.dropout,
         active_axes=list(shape.active_axes),
         axis_sizes=axis_sizes,
@@ -1315,7 +1280,7 @@ def _build_axis_pool(
 ) -> nn.Module:
     return _AxisPoolBlock(
         axes=block.axes,
-        mode=block.mode,
+        mode=block.pooling,
         active_axes=list(shape.active_axes),
     )
 
@@ -1350,6 +1315,10 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
         cell_dim: Optional[int] = None,
         axis_embeddings: Optional[Any] = None,
         processing_blocks: Optional[list[Any]] = None,
+        image_cells: Optional[dict[str, str]] = None,
+        image_encoder_config: Optional[Any] = None,
+        image_frame_pooling: str = "mean",
+        load_pretrained: bool = True,
     ):
         self.layout = layout
         self.axis_names = list(layout.axes)
@@ -1375,6 +1344,7 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
             coordinate_to_column[coordinates]
             for coordinates in product(*(layout.axes[axis] for axis in self.axis_names))
         ]
+        self.image_cells = image_cells or {}
         super().__init__(
             columns=self.ordered_columns,
             categorical_columns=categorical_columns,
@@ -1386,6 +1356,17 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
             dropout=dropout,
         )
         self.result_dim = result_dim
+        self.image_encoder = None
+        if self.image_cells:
+            from sequifier.model.images import ImageViewEncoder
+
+            self.image_encoder = ImageViewEncoder(
+                list(dict.fromkeys(self.image_cells.values())),
+                image_encoder_config,
+                self.cell_dim,
+                image_frame_pooling,
+                load_pretrained,
+            )
         if self.add_ingestion_position:
             self.pos_encoder = nn.Embedding(self.context_length, self.result_dim)
 
@@ -1425,8 +1406,16 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
         self.active_axes_after_blocks = list(shape.active_axes)
 
     @conditional_beartype
-    def _dense_cells(self, src: dict[str, Tensor]) -> Tensor:
-        encoded = [self._encode_column(col, src) for col in self.ordered_columns]
+    def _dense_cells(
+        self, src: dict[str, Tensor], metadata: dict[str, Tensor]
+    ) -> Tensor:
+        images = self.image_encoder(src, metadata) if self.image_encoder else {}
+        encoded = [
+            images[self.image_cells[col]]
+            if col in self.image_cells
+            else self._encode_column(col, src)
+            for col in self.ordered_columns
+        ]
         cells = torch.stack(encoded, dim=2)
         return cells.reshape(
             cells.shape[0],
@@ -1499,10 +1488,12 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
 
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
-        dense_cells = self._apply_axis_embeddings(self._dense_cells(src))
+        dense_cells = self._apply_axis_embeddings(self._dense_cells(src, metadata))
         if not self.axis_blocks:
             axis_dims = tuple(range(2, 2 + len(self.axis_sizes)))
-            return self._with_position(dense_cells.mean(dim=axis_dims))
+            return _with_position(
+                dense_cells.mean(dim=axis_dims), metadata, self.pos_encoder, self.drop
+            )
 
         output = dense_cells
         for block in self.axis_blocks:
@@ -1512,7 +1503,7 @@ class StructuredFeatureIngestion(_ColumnTokenIngestion):
             axis_dims = tuple(range(2, 2 + len(self.active_axes_after_blocks)))
             output = output.mean(dim=axis_dims)
 
-        return self._with_position(output)
+        return _with_position(output, metadata, self.pos_encoder, self.drop)
 
 
 class IngestionMerge(nn.Module):
@@ -1617,7 +1608,7 @@ class CompositeFeatureIngestion(BaseFeatureIngestion):
     def __init__(
         self,
         *,
-        branches: dict[str, nn.Module],
+        branches: dict[str, BaseFeatureIngestion],
         branch_widths: dict[str, int],
         merge_type: str,
         merge_dim: int,
@@ -1625,7 +1616,7 @@ class CompositeFeatureIngestion(BaseFeatureIngestion):
     ):
         super().__init__()
         for branch_name in branches:
-            _validate_module_dict_key(
+            validate_module_dict_key(
                 branch_name, f"Composite ingestion branch {branch_name!r}"
             )
         self.branches = ModuleDict(branches)
@@ -1635,6 +1626,9 @@ class CompositeFeatureIngestion(BaseFeatureIngestion):
             merge_dim,
             merge_softmax,
         )
+
+    def initialization_children(self) -> Iterable[BaseFeatureIngestion]:
+        return cast(Iterable[BaseFeatureIngestion], self.branches.values())
 
     @conditional_beartype
     def forward(self, src: dict[str, Tensor], metadata: dict[str, Tensor]) -> Tensor:
@@ -1671,41 +1665,3 @@ def _feature_dims_for_columns(
     if feature_embedding_dims is None:
         return None
     return {col: feature_embedding_dims[col] for col in columns}
-
-
-@beartype
-def resolve_ingestion_plan(hparams: Any):
-    from sequifier.model.ingestion_compiler import resolve_ingestion_plan as resolve
-
-    return resolve(hparams)
-
-
-@beartype
-def compile_feature_ingestion(
-    *,
-    hparams: Any,
-    direct_real_dtype_provider: Callable[[], torch.dtype],
-    device_max_concat_length: int,
-):
-    from sequifier.model.ingestion_compiler import compile_feature_ingestion as compile
-
-    return compile(
-        hparams=hparams,
-        direct_real_dtype_provider=direct_real_dtype_provider,
-        device_max_concat_length=device_max_concat_length,
-    )
-
-
-@beartype
-def build_feature_ingestion(
-    *,
-    hparams: Any,
-    direct_real_dtype_provider: Callable[[], torch.dtype],
-    device_max_concat_length: int,
-) -> BaseFeatureIngestion:
-    """Compatibility wrapper returning only the compiled runtime module."""
-    return compile_feature_ingestion(
-        hparams=hparams,
-        direct_real_dtype_provider=direct_real_dtype_provider,
-        device_max_concat_length=device_max_concat_length,
-    ).module

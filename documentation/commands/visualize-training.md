@@ -4,6 +4,12 @@ The `sequifier visualize-training` command reads the structured metric files gen
 
 ## Usage
 
+After `sequifier train` in the CPU quickstart, run
+`sequifier visualize-training forecast`. Pass the training model name, even
+if you customized the PT filename. Keep `full` in `run.logging.metric_tables`
+(the default) so the command can read the training history. Use a linear
+scale for metrics that can be zero or negative.
+
 ```console
 # Visualize a single model
 sequifier visualize-training my-model-name
@@ -30,7 +36,17 @@ Unlike other commands that rely on a YAML config, `visualize-training` is config
 | `--bucket-training-batches` | `int` | `null` | Smooths the training loss curve by averaging the loss over a specified number of batches. **Must be a multiple of the logged batch interval** used during training. |
 | `--project-root` | `str` | `.` | The root directory of your Sequifier project. |
 
-For a single-dataset model, the command reads `logs/[MODEL_NAME]/[MODEL_NAME]-training-full.csv` and `logs/[MODEL_NAME]/[MODEL_NAME]-validation-full.csv`. The corresponding files without `-full` contain only condensed global-loss records.
+The command groups rows by dataset and reads `logs/[MODEL_NAME]/[MODEL_NAME]-training-full.csv` and adds evaluation results from `[MODEL_NAME]-validation-full.csv` in the same directory when available. Runs with training metrics alone produce a training curve. When requested, the corresponding files without `-full` contain only condensed global-loss records.
+
+For a mixed run, pass the parent model name. The report separates phases so
+supervised loss and policy metrics retain their own scales. Each supervised
+evaluation view gets its own plot with the corresponding training curve,
+baseline and per-target losses. Evaluation-only datasets appear alongside
+each training dataset in that phase. Policy plots use the pooled monitor.
+
+Training windows without a measured loss appear as gaps. When smoothing,
+these windows count towards the bucket size but contribute no weight to the
+average. A bucket with no measured losses remains a gap.
 
 ## Outputs
 
@@ -43,3 +59,5 @@ The interactive HTML reports are saved in the `outputs/visualization/` directory
 If every run in a hyperparameter search is invalid, Sequifier still creates the report with an empty plot and the invalid-run list.
 
 When comparing multiple models, their initial baseline validation loss must match unless `SKIP_BASELINE_CHECK` or `SEQUIFIER_SKIP_BASELINE_CHECK` is set.
+The report plots each model's baseline at its own evaluation steps. Changes
+in masking or learned Gaussian scales can change this loss during training.

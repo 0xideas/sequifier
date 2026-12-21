@@ -8,6 +8,7 @@ from typing import Any
 
 from torch.optim import Optimizer
 
+from sequifier.diagnostics import InputError, brief
 from sequifier.typechecking import beartype
 
 _PROTECTED_GROUP_FIELDS = frozenset({"params", "group_id"})
@@ -38,9 +39,9 @@ class TrainingDirective:
                 raise ValueError("Optimizer group IDs must not be empty.")
             protected = set(updates).intersection(_PROTECTED_GROUP_FIELDS)
             if protected:
-                raise ValueError(
+                raise InputError(
                     f"Protected optimizer group fields for {group_id!r} cannot be "
-                    f"updated: {sorted(protected)!r}."
+                    f"updated: {brief(sorted(protected))}."
                 )
             if not all(isinstance(name, str) and name for name in updates):
                 raise ValueError("Optimizer group field names must not be empty.")
@@ -130,9 +131,9 @@ def apply_training_directive(
     }
     unknown_groups = set(directive.parameter_group_updates).difference(groups)
     if unknown_groups:
-        raise ValueError(
-            f"Unknown optimizer group IDs: {sorted(unknown_groups)!r}; "
-            f"available groups are {sorted(groups)!r}."
+        raise InputError(
+            f"Unknown optimizer group IDs: {brief(sorted(unknown_groups))}; "
+            f"available groups are {brief(sorted(groups))}."
         )
 
     validated: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -140,9 +141,9 @@ def apply_training_directive(
         group = groups[group_id]
         unknown_fields = set(updates).difference(group)
         if unknown_fields:
-            raise ValueError(
+            raise InputError(
                 f"Optimizer group {group_id!r} does not expose fields "
-                f"{sorted(unknown_fields)!r}."
+                f"{brief(sorted(unknown_fields))}."
             )
         normalized = {
             field_name: _normalize_group_update(
@@ -169,9 +170,9 @@ def apply_training_directive(
             scheduler_state_before
         )
         if unknown_scheduler_fields:
-            raise ValueError(
+            raise InputError(
                 "Scheduler does not expose state fields "
-                f"{sorted(unknown_scheduler_fields)!r}."
+                f"{brief(sorted(unknown_scheduler_fields))}."
             )
         scheduler_state = copy.deepcopy(scheduler_state_before)
         scheduler_state.update(copy.deepcopy(directive.scheduler_state_updates))

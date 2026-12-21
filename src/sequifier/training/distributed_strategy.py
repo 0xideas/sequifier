@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Iterable, Protocol, runtime_checkable
+from typing import Any, Iterable, Protocol, TypeVar, runtime_checkable
 
 import torch
 import torch.distributed as dist
@@ -12,7 +13,6 @@ from torch.distributed.checkpoint.state_dict import (
     StateDictOptions,
     get_model_state_dict,
     get_optimizer_state_dict,
-    set_model_state_dict,
     set_optimizer_state_dict,
 )
 from torch.nn.parallel import DistributedDataParallel
@@ -34,6 +34,10 @@ class DistributedStrategy(Protocol):
     world_size: int
     device: torch.device
 
+    def broadcast(self, value: Any, source: int = 0) -> Any: ...
+    def sum(self, value: float) -> float: ...
+    def clip_gradients(self, network: nn.Module, limit: float) -> Tensor: ...
+    def prepare_frozen(self, network: nn.Module) -> PreparedNetwork: ...
     def prepare_network(self, network: nn.Module) -> PreparedNetwork: ...
     def prepare_optimizer_parameters(
         self, network: nn.Module
@@ -49,8 +53,31 @@ class DistributedStrategy(Protocol):
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
     ) -> None: ...
     def gather_objects(self, value: Any) -> list[Any]: ...
+    def gather_for_writer(self, value: Any) -> list[Any]: ...
     def barrier(self) -> None: ...
     def finalize(self) -> None: ...
+
+
+WriterResult = TypeVar("WriterResult")
+
+
+def on_writer(
+    strategy: DistributedStrategy, operation: Callable[[], WriterResult]
+) -> WriterResult:
+    """Publish on rank zero and acknowledge success before workers advance."""
+    if strategy.world_size == 1:
+        return operation()
+    message = None
+    if strategy.rank == 0:
+        try:
+            message = True, operation()
+        except Exception as error:
+            strategy.broadcast((False, str(error)))
+            raise
+    success, result = strategy.broadcast(message)
+    if not success:
+        raise RuntimeError(f"Rank zero failed: {result}")
+    return result
 
 
 @dataclass
@@ -59,6 +86,19 @@ class LocalStrategy:
     local_rank: int = 0
     world_size: int = 1
     device: torch.device = torch.device("cpu")
+
+    def broadcast(self, value: Any, source: int = 0) -> Any:
+        return value
+
+    def sum(self, value):
+        return value
+
+    def clip_gradients(self, network, limit):
+        # With no gradients (e.g. all frames masked), PyTorch returns a CPU zero.
+        return nn.utils.clip_grad_norm_(network.parameters(), limit).to(self.device)
+
+    def prepare_frozen(self, network):
+        return PreparedNetwork(network, network)
 
     def prepare_network(self, network: nn.Module) -> PreparedNetwork:
         return PreparedNetwork(network, network)
@@ -80,7 +120,7 @@ class LocalStrategy:
         return optimizer.state_dict()
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        network.load_state_dict(canonicalize_state_dict(state))
+        network.load_state_dict(state)
 
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
@@ -88,6 +128,9 @@ class LocalStrategy:
         optimizer.load_state_dict(state)
 
     def gather_objects(self, value: Any) -> list[Any]:
+        return [value]
+
+    def gather_for_writer(self, value):
         return [value]
 
     def barrier(self) -> None:
@@ -100,6 +143,23 @@ class LocalStrategy:
 @dataclass
 class DistributedDataParallelStrategy(LocalStrategy):
     find_unused_parameters: bool = False
+    control_group: Any = None
+
+    def broadcast(self, value: Any, source: int = 0) -> Any:
+        payload = [value if self.rank == source else None]
+        dist.broadcast_object_list(payload, src=source, group=self.control_group)
+        return payload[0]
+
+    def sum(self, value):
+        total = torch.tensor(value, dtype=torch.float64, device=self.device)
+        dist.all_reduce(total)
+        return total.item()
+
+    def prepare_frozen(self, network):
+        with torch.no_grad():
+            for value in (*network.parameters(), *network.buffers()):
+                dist.broadcast(value, src=0)
+        return PreparedNetwork(network, network)
 
     def prepare_network(self, network: nn.Module) -> PreparedNetwork:
         device_ids = [self.local_rank] if self.device.type == "cuda" else None
@@ -112,8 +172,13 @@ class DistributedDataParallelStrategy(LocalStrategy):
 
     def gather_objects(self, value: Any) -> list[Any]:
         gathered: list[Any] = [None for _ in range(self.world_size)]
-        dist.all_gather_object(gathered, value)
+        dist.all_gather_object(gathered, value, group=self.control_group)
         return gathered
+
+    def gather_for_writer(self, value):
+        gathered = [None] * self.world_size if self.rank == 0 else None
+        dist.gather_object(value, gathered, dst=0, group=self.control_group)
+        return gathered or []
 
     def barrier(self) -> None:
         dist.barrier()
@@ -127,6 +192,7 @@ class DistributedDataParallelStrategy(LocalStrategy):
 class FullyShardedStrategy(DistributedDataParallelStrategy):
     cpu_offload: bool = False
     mixed_precision_dtype: torch.dtype | None = None
+    preserve_io_dtype: bool = False
 
     def prepare_network(self, network: nn.Module) -> PreparedNetwork:
         from packaging import version
@@ -143,7 +209,22 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
                 MixedPrecisionPolicy,
                 fully_shard,
             )
-        kwargs: dict[str, Any] = {}
+        from torch.distributed.device_mesh import DeviceMesh
+
+        group = dist.group.WORLD
+        assert group is not None
+        mesh = DeviceMesh.from_group(group, self.device.type)
+        kwargs: dict[str, Any] = {"mesh": mesh, "reshard_after_forward": True}
+        # FSDP2 shards the initial tensors independently on each rank. Initialize
+        # each shard from the same weights, including randomly initialized critics.
+        with torch.no_grad():
+            for value in (*network.parameters(), *network.buffers()):
+                initial = value.detach().to(self.device).contiguous()
+                dist.broadcast(initial, src=0)
+                if self.rank != 0:
+                    value.copy_(initial)
+                del initial
+
         if self.mixed_precision_dtype is not None:
             kwargs["mp_policy"] = MixedPrecisionPolicy(
                 param_dtype=self.mixed_precision_dtype,
@@ -154,15 +235,51 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
             kwargs["mp_policy"] = MixedPrecisionPolicy()
         if self.cpu_offload:
             kwargs["offload_policy"] = CPUOffloadPolicy()
-        seen: set[int] = set()
-        backbone = getattr(network, "backbone", None)
-        for layer in getattr(backbone, "layers", ()):
-            if id(layer) not in seen:
-                fully_shard(layer, **kwargs)
-                seen.add(id(layer))
+        from sequifier.model.network import ComposableTransformerNetwork
+
+        # A policy can decode a different number of prefixes while scoring or
+        # selecting. Only the fixed history backbone has nested collectives.
+        layers = dict.fromkeys(
+            layer
+            for module in network.modules()
+            if isinstance(module, ComposableTransformerNetwork)
+            for layer in module.backbone.layers
+        )
+        for layer in layers:
+            fully_shard(layer, **kwargs)
+        if self.mixed_precision_dtype is not None and self.preserve_io_dtype:
+            # Policy inputs include recorded actions in domain units. Scoring
+            # outputs may also require more precision than the model parameters.
+            kwargs["mp_policy"] = MixedPrecisionPolicy(
+                param_dtype=self.mixed_precision_dtype,
+                reduce_dtype=self.mixed_precision_dtype,
+                cast_forward_inputs=False,
+            )
+        if self.world_size > 1:
+            from sequifier.training.sharded_images import align_image_gradients
+
+            align_image_gradients(network, group, self.device)
         fully_shard(network, **kwargs)
         self.barrier()
         return PreparedNetwork(network, network)
+
+    @torch.no_grad()
+    def clip_gradients(self, network, limit):
+        # Every FSDP2 parameter in this strategy is sharded across the world mesh.
+        gradients = [
+            p.grad.to_local() for p in network.parameters() if p.grad is not None
+        ]
+        squares = [
+            torch.linalg.vector_norm(g, dtype=torch.float64).square() for g in gradients
+        ]
+        norm = self.sum(float(torch.stack(squares).sum()) if squares else 0.0) ** 0.5
+        if norm > limit:
+            for gradient in gradients:
+                gradient.mul_(limit / (norm + 1e-6))
+        return torch.tensor(norm, device=self.device, dtype=torch.float64)
+
+    def prepare_frozen(self, network):
+        return self.prepare_network(network)
 
     def capture_model_state(self, network: nn.Module) -> dict[str, Tensor]:
         options = StateDictOptions(full_state_dict=True, cpu_offload=True)
@@ -172,21 +289,84 @@ class FullyShardedStrategy(DistributedDataParallelStrategy):
         self, network: nn.Module, optimizer: Optimizer
     ) -> dict[str, Any]:
         options = StateDictOptions(full_state_dict=True, cpu_offload=True)
+        # DCP initializes an empty optimizer by stepping it with zero gradients.
+        # An untouched optimizer must retain its lazy state across a checkpoint.
+        if not optimizer.state:
+            return optimizer.state_dict()
         return get_optimizer_state_dict(network, optimizer, options=options)
 
     def restore_model_state(self, network: nn.Module, state: dict[str, Tensor]) -> None:
-        set_model_state_dict(
-            network,
-            canonicalize_state_dict(state),
-            options=StateDictOptions(full_state_dict=True, cpu_offload=True),
-        )
+        from torch.distributed.tensor import DTensor, distribute_tensor
+
+        # DCP visits a shared module only once, but load_state_dict copies every
+        # registered path. Match each alias to its sharded destination.
+        local = network.state_dict()
+        restored = dict(state)
+        for key, tensor in state.items():
+            target = local.get(key)
+            if isinstance(target, DTensor):
+                shard = distribute_tensor(tensor, target.device_mesh, target.placements)
+                restored[key] = shard.to(target.device)
+        network.load_state_dict(restored, strict=True)
 
     def restore_optimizer_state(
         self, network: nn.Module, optimizer: Optimizer, state: dict[str, Any]
     ) -> None:
-        set_optimizer_state_dict(
-            network,
-            optimizer,
-            optim_state_dict=state,
-            options=StateDictOptions(full_state_dict=True, cpu_offload=True),
+        slots = state["state"]
+        if not slots:
+            # SGD without momentum has no tensor state for DCP to distribute.
+            optimizer.load_state_dict(state)
+            return
+        # DCP allocates destination slots for every trainable parameter. A route
+        # that never received a gradient must still have no momentum or step.
+        inactive = [
+            parameter
+            for group, saved_group in zip(
+                optimizer.param_groups, state["param_groups"], strict=True
+            )
+            for parameter, name in zip(
+                group["params"], saved_group["params"], strict=True
+            )
+            if name not in slots and parameter.requires_grad
+        ]
+        for parameter in inactive:
+            parameter.requires_grad_(False)
+        try:
+            set_optimizer_state_dict(
+                network,
+                optimizer,
+                optim_state_dict=state,
+                options=StateDictOptions(full_state_dict=True, cpu_offload=True),
+            )
+        finally:
+            for parameter in inactive:
+                parameter.requires_grad_(True)
+
+
+def strategy_for(
+    environment,
+    settings,
+    *,
+    find_unused=False,
+    mixed_precision_dtype=None,
+    preserve_io_dtype=False,
+) -> DistributedStrategy:
+    if not environment.distributed:
+        return LocalStrategy(device=environment.device)
+    options = dict(
+        rank=environment.rank,
+        local_rank=environment.local_rank,
+        world_size=environment.world_size,
+        device=environment.device,
+        control_group=environment.control_group,
+    )
+    if settings.strategy == "fsdp":
+        return FullyShardedStrategy(
+            **options,
+            cpu_offload=settings.cpu_offload,
+            mixed_precision_dtype=mixed_precision_dtype,
+            preserve_io_dtype=preserve_io_dtype,
         )
+    return DistributedDataParallelStrategy(
+        **options, find_unused_parameters=find_unused
+    )

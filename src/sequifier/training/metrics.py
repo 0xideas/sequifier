@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-import os
+import json
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
@@ -12,16 +12,19 @@ from typing import Any
 
 import numpy as np
 from loguru import logger
+from torch import Tensor
 
-from sequifier.logging_paths import dataset_artifact_prefix
+from sequifier.diagnostics import InputError, brief, field_diff
+from sequifier.logging_paths import model_metric_prefix
 from sequifier.typechecking import beartype
 
-METRICS_SCHEMA_VERSION = 1
-FULL_METRICS_SCHEMA_VERSION = 2
 TOTAL_TARGET = "__total__"
+SOURCE_EVALUATION_PREFIX = "source_"
 
 COMMON_FIELDS = [
-    "schema_version",
+    "phase",
+    "algorithm",
+    "iteration",
     "run_id",
     "session_id",
     "timestamp_utc",
@@ -40,39 +43,70 @@ FULL_COMMON_FIELDS = [
 ]
 
 TRAINING_FIELDS = FULL_COMMON_FIELDS + [
+    "iterations_total",
+    "metric",
+    "is_primary",
     "window_batches",
     "target",
     "value",
+    "count",
     "learning_rate",
     "seconds_per_batch",
+    "seconds_per_iteration",
+]
+
+CONDENSED_PROGRESS = [
+    "session_id",
+    "dataset",
+    "part",
+    "run_id",
+    "phase",
+    "algorithm",
+    "iteration",
+    "global_step",
+    "epoch",
+    "batch",
 ]
 
 TRAINING_CONDENSED_FIELDS = [
-    "run_id",
-    "epoch",
-    "batch",
+    *CONDENSED_PROGRESS,
+    "iterations_total",
     "metric",
     "value",
     "learning_rate",
     "seconds_per_batch",
+    "seconds_per_iteration",
 ]
 
 VALIDATION_FIELDS = FULL_COMMON_FIELDS + [
+    "iterations_total",
+    "is_primary",
     "evaluation_id",
     "evaluation_kind",
     "metric",
     "target",
     "value",
+    "count",
     "learning_rate",
     "elapsed_seconds",
 ]
 
 VALIDATION_CONDENSED_FIELDS = [
-    "run_id",
-    "epoch",
-    "batch",
+    *CONDENSED_PROGRESS,
+    "iterations_total",
     "metric",
     "value",
+]
+
+ROLLOUT_DIAGNOSTIC_FIELDS = [
+    "run_id",
+    "session_id",
+    "phase",
+    "algorithm",
+    "iteration",
+    "global_step",
+    "event",
+    "payload",
 ]
 
 CLASS_SHARE_FIELDS = COMMON_FIELDS + [
@@ -88,6 +122,21 @@ CLASS_SHARE_FIELDS = COMMON_FIELDS + [
 ]
 
 
+def class_shares(ids, labels, counts):
+    total = sum(counts)
+    return [
+        dict(
+            class_id=key,
+            class_label=labels[key],
+            count=count,
+            total_count=total,
+            share=count / total,
+        )
+        for key, count in zip(ids, counts, strict=True)
+        if count
+    ]
+
+
 @beartype
 def _timestamp_utc() -> str:
     """Return an RFC 3339 UTC timestamp suitable for tabular interchange."""
@@ -101,19 +150,60 @@ def _timestamp_utc() -> str:
 @beartype
 def _metric_value(value: Any) -> float:
     """Convert scalar tensor/NumPy/Python values without display rounding."""
-    item = getattr(value, "item", None)
-    scalar: Any = item() if callable(item) else value
+    scalar: Any = (
+        value.item() if isinstance(value, (Tensor, np.generic, np.ndarray)) else value
+    )
     return float(scalar)
 
 
 @beartype
-def _format_number(number: float) -> str:
+def _format_number(number: float | None) -> str:
     """Format console metrics like the historical training reports."""
+    if number is None:
+        return "unavailable"
     if np.isnan(number):
         return "NaN"
+    if np.isinf(number):
+        return str(number)
     order_of_magnitude = 0 if number == 0 else int(np.floor(np.log10(abs(number))))
     adjusted = number * (10 ** (-order_of_magnitude))
     return f"{adjusted:5.2f}e{order_of_magnitude}"
+
+
+def _log_training_progress(
+    dataset, progress, metric, value, learning_rate, seconds, unit
+):
+    logger.bind(dataset=dataset).info(
+        f"[INFO] {progress} | {metric}: {_format_number(value)} | "
+        f"LR: {_format_number(learning_rate)} | S/{unit} {_format_number(seconds)}"
+    )
+
+
+def validate_metrics_csv_header(fields, path):
+    expected = next(
+        (
+            columns
+            for suffix, columns in METRIC_SCHEMAS.items()
+            if str(path).endswith(suffix)
+        ),
+        None,
+    )
+    if expected is None or fields != expected:
+        raise ValueError(f"Unrecognized metric columns in {path}")
+
+
+def progress_after(commits, offset):
+    return commits[-1].result["clocks"]["global_step"] if commits else offset
+
+
+METRIC_SCHEMAS = {
+    "-rollout-diagnostics.csv": ROLLOUT_DIAGNOSTIC_FIELDS,
+    "-training.csv": TRAINING_CONDENSED_FIELDS,
+    "-training-full.csv": TRAINING_FIELDS,
+    "-validation.csv": VALIDATION_CONDENSED_FIELDS,
+    "-validation-full.csv": VALIDATION_FIELDS,
+    "-validation-class-shares.csv": CLASS_SHARE_FIELDS,
+}
 
 
 class _CsvAppender:
@@ -123,36 +213,36 @@ class _CsvAppender:
     def __init__(self, path: Path, fields: list[str]) -> None:
         self.path = path
         self.fields = fields
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._ensure_header()
+        self.started = False
 
     @beartype
     def _ensure_header(self) -> None:
         if self.path.exists() and self.path.stat().st_size > 0:
             with self.path.open("r", encoding="utf-8", newline="") as file:
-                existing = next(csv.reader(file), None)
+                reader = csv.DictReader(file)
+                existing = reader.fieldnames
             if existing != self.fields:
-                raise ValueError(
+                raise InputError(
                     f"Structured metric schema mismatch in {self.path}: "
-                    f"expected {self.fields!r}, found {existing!r}."
+                    f"{field_diff(self.fields, existing or [])}"
                 )
             return
 
         with self.path.open("a", encoding="utf-8", newline="") as file:
             csv.DictWriter(file, fieldnames=self.fields).writeheader()
-            file.flush()
 
     @beartype
-    def append(self, rows: Iterable[Mapping[str, Any]], *, durable: bool) -> None:
-        row_group = list(rows)
+    def append(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        row_group = [dict(row) for row in rows]
         if not row_group:
             return
+        if not self.started:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._ensure_header()
+            self.started = True
         with self.path.open("a", encoding="utf-8", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=self.fields, extrasaction="raise")
             writer.writerows(row_group)
-            file.flush()
-            if durable:
-                os.fsync(file.fileno())
 
 
 class StructuredMetricWriters:
@@ -166,43 +256,25 @@ class StructuredMetricWriters:
         rank: int,
         *,
         class_share_columns: Iterable[str] = (),
-        dataset_name: str | None = None,
-        dataset_count: int = 1,
-        validation_enabled: bool = True,
+        study_name: str | None = None,
+        metric_tables: Iterable[str] = ("full",),
     ) -> None:
-        prefix = dataset_artifact_prefix(
-            project_root,
-            model_name,
-            dataset_name=dataset_name,
-            dataset_count=dataset_count,
-        )
+        prefix = model_metric_prefix(project_root, model_name, study_name)
+        self.metric_tables = frozenset(metric_tables)
         self.model_name = model_name
-        self.dataset_name = dataset_name
+        self.phase = ""
+        self.algorithm = "supervised"
         self.rank = rank
-        self.class_share_columns = tuple(class_share_columns)
-        self.training_path = Path(f"{prefix}-training.csv")
-        self.training_full_path = Path(f"{prefix}-training-full.csv")
-        self.validation_path = Path(f"{prefix}-validation.csv")
-        self.validation_full_path = Path(f"{prefix}-validation-full.csv")
-        self.class_share_path = Path(f"{prefix}-validation-class-shares.csv")
-        self._training: _CsvAppender | None = _CsvAppender(
-            self.training_path, TRAINING_CONDENSED_FIELDS
-        )
-        self._training_full: _CsvAppender | None = _CsvAppender(
-            self.training_full_path, TRAINING_FIELDS
-        )
-        self._validation: _CsvAppender | None = (
-            _CsvAppender(self.validation_path, VALIDATION_CONDENSED_FIELDS)
-            if validation_enabled
-            else None
-        )
-        self._validation_full: _CsvAppender | None = (
-            _CsvAppender(self.validation_full_path, VALIDATION_FIELDS)
-            if validation_enabled
-            else None
-        )
-        self.validation_enabled = validation_enabled
-        self._class_shares: _CsvAppender | None = None
+        self.class_share_columns = frozenset(class_share_columns)
+        self._paths = {suffix: Path(f"{prefix}{suffix}") for suffix in METRIC_SCHEMAS}
+        self._writers: dict[str, _CsvAppender] = {}
+
+    def _writer(self, suffix: str) -> _CsvAppender:
+        if suffix not in self._writers:
+            self._writers[suffix] = _CsvAppender(
+                self._paths[suffix], METRIC_SCHEMAS[suffix]
+            )
+        return self._writers[suffix]
 
     @beartype
     def _common(
@@ -210,21 +282,22 @@ class StructuredMetricWriters:
         *,
         run_id: str,
         session_id: str,
-        timestamp: str,
-        epoch: int,
-        batch: int,
-        batches_total: int,
+        epoch: int | None,
+        batch: int | None,
+        batches_total: int | None,
         global_step: int,
         dataset: str | None = None,
         part: str | None = None,
     ) -> dict[str, Any]:
         return {
-            "schema_version": METRICS_SCHEMA_VERSION,
+            "phase": self.phase,
+            "algorithm": self.algorithm,
+            "iteration": None,
             "run_id": run_id,
             "session_id": session_id,
-            "timestamp_utc": timestamp,
+            "timestamp_utc": _timestamp_utc(),
             "model": self.model_name,
-            "dataset": dataset or self.dataset_name or "",
+            "dataset": dataset or "",
             "part": part or "",
             "rank": self.rank,
             "epoch": epoch,
@@ -237,85 +310,40 @@ class StructuredMetricWriters:
     def write_training(
         self,
         *,
-        run_id: str,
-        session_id: str,
-        epoch: int,
-        batch: int,
-        batches_total: int,
-        global_step: int,
         window_batches: int,
         total_loss: Any,
         target_losses: Mapping[str, Any],
         learning_rate: float,
         seconds_per_batch: float,
-        dataset: str | None = None,
-        part: str | None = None,
+        **position,
     ) -> None:
-        timestamp = _timestamp_utc()
-        common = self._common(
-            run_id=run_id,
-            session_id=session_id,
-            timestamp=timestamp,
-            epoch=epoch,
-            batch=batch,
-            batches_total=batches_total,
-            global_step=global_step,
-            dataset=dataset,
-            part=part,
+        common = self._common(**position)
+        total_value = None if total_loss is None else _metric_value(total_loss)
+        self._write_metrics(
+            common,
+            {"loss": total_value},
+            {"loss": target_losses},
+            "loss",
+            learning_rate=learning_rate,
+            seconds_per_batch=seconds_per_batch,
+            window_batches=window_batches,
         )
-        full_common = {
-            field: value
-            for field, value in common.items()
-            if field in FULL_COMMON_FIELDS
-        }
-        full_common["schema_version"] = FULL_METRICS_SCHEMA_VERSION
-        measurements = [(TOTAL_TARGET, total_loss), *target_losses.items()]
-        rows = [
-            {
-                **full_common,
-                "window_batches": window_batches,
-                "target": target,
-                "value": _metric_value(value),
-                "learning_rate": float(learning_rate),
-                "seconds_per_batch": float(seconds_per_batch),
-            }
-            for target, value in measurements
-        ]
-        if self._training_full is None:
-            self._training_full = _CsvAppender(self.training_full_path, TRAINING_FIELDS)
-        self._training_full.append(rows, durable=False)
-
-        total_value = _metric_value(total_loss)
-        condensed = {
-            "run_id": run_id,
-            "epoch": epoch,
-            "batch": batch,
-            "metric": "loss",
-            "value": total_value,
-            "learning_rate": float(learning_rate),
-            "seconds_per_batch": float(seconds_per_batch),
-        }
-        if self._training is None:
-            self._training = _CsvAppender(self.training_path, TRAINING_CONDENSED_FIELDS)
-        self._training.append([condensed], durable=False)
-        logger.info(
-            f"[INFO] Epoch {epoch:3d} | Batch {batch:5d}/{batches_total:5d} | "
-            f"Loss: {_format_number(total_value)} | "
-            f"LR: {_format_number(float(learning_rate))} | "
-            f"S/Batch {_format_number(float(seconds_per_batch))}"
+        _log_training_progress(
+            common["dataset"],
+            f"Epoch {common['epoch']:3d} | Batch {common['batch']:5d}/{common['batches_total']:5d}",
+            "Loss",
+            total_value,
+            float(learning_rate),
+            float(seconds_per_batch),
+            "Batch",
         )
 
     @beartype
     def write_validation(
         self,
         *,
-        run_id: str,
-        session_id: str,
         evaluation_kind: str,
-        epoch: int,
-        batch: int,
-        batches_total: int,
-        global_step: int,
+        completed_epochs: int | None = None,
         total_loss: Any,
         target_losses: Mapping[str, Any],
         accuracies: Mapping[str, Any] | None = None,
@@ -324,134 +352,193 @@ class StructuredMetricWriters:
         class_distributions: Mapping[str, Iterable[Mapping[str, Any]]],
         learning_rate: float,
         elapsed_seconds: float,
-        dataset: str | None = None,
-        part: str | None = None,
+        **position,
     ) -> str:
-        timestamp = _timestamp_utc()
         evaluation_id = uuid.uuid4().hex
-        common = self._common(
-            run_id=run_id,
-            session_id=session_id,
-            timestamp=timestamp,
-            epoch=epoch,
-            batch=batch,
-            batches_total=batches_total,
-            global_step=global_step,
-            dataset=dataset,
-            part=part,
+        common = self._common(**position)
+        total_value, baseline_value = (
+            _metric_value(total_loss),
+            _metric_value(baseline_loss),
         )
-        validation_context = {
-            **{
-                field: value
-                for field, value in common.items()
-                if field in FULL_COMMON_FIELDS
-            },
-            "schema_version": FULL_METRICS_SCHEMA_VERSION,
-            "evaluation_id": evaluation_id,
-            "evaluation_kind": evaluation_kind,
-            "learning_rate": float(learning_rate),
-            "elapsed_seconds": float(elapsed_seconds),
-        }
-        measurements = [
-            ("loss", TOTAL_TARGET, total_loss),
-            ("baseline_loss", TOTAL_TARGET, baseline_loss),
-            *(("loss", target, value) for target, value in target_losses.items()),
-            *(
-                ("accuracy", target, value)
-                for target, value in (accuracies or {}).items()
-            ),
-            *(
-                ("baseline_loss", target, value)
-                for target, value in baseline_target_losses.items()
-            ),
-        ]
-        if not self.validation_enabled:
-            raise ValueError("Validation metrics are disabled for this dataset")
-        if self._validation_full is None:
-            self._validation_full = _CsvAppender(
-                self.validation_full_path, VALIDATION_FIELDS
-            )
-        self._validation_full.append(
-            [
-                {
-                    **validation_context,
-                    "metric": metric,
-                    "target": target,
-                    "value": _metric_value(value),
-                }
-                for metric, target, value in measurements
-            ],
-            durable=True,
-        )
-
-        total_value = _metric_value(total_loss)
-        baseline_value = _metric_value(baseline_loss)
-        condensed = [
+        values = {"loss": total_value, "baseline_loss": baseline_value}
+        if completed_epochs is not None:
+            values = {"epochs_completed": completed_epochs, **values}
+        self._write_metrics(
+            common,
+            values,
             {
-                "run_id": run_id,
-                "epoch": epoch,
-                "batch": batch,
-                "metric": metric,
-                "value": value,
-            }
-            for metric, value in (
-                ("loss", total_value),
-                ("baseline_loss", baseline_value),
-            )
-        ]
-        if self._validation is None:
-            self._validation = _CsvAppender(
-                self.validation_path, VALIDATION_CONDENSED_FIELDS
-            )
-        self._validation.append(condensed, durable=True)
-        logger.info(
-            f"[INFO] Validation | Epoch: {epoch:3d} | Batch: {batch} | "
+                "loss": target_losses,
+                "accuracy": accuracies or {},
+                "baseline_loss": baseline_target_losses,
+            },
+            "loss",
+            evaluation_id=evaluation_id,
+            evaluation_kind=evaluation_kind,
+            class_distributions=class_distributions,
+            elapsed_seconds=elapsed_seconds,
+            learning_rate=learning_rate,
+        )
+        logger.bind(dataset=common["dataset"] or None).info(
+            f"[INFO] Validation | Epoch: {common['epoch']:3d} | Batch: {common['batch']} | "
             f"Loss: {_format_number(total_value)} | "
             f"Baseline Loss: {_format_number(baseline_value)}"
         )
 
-        class_rows: list[dict[str, Any]] = []
-        class_context = {
-            **common,
-            "evaluation_id": evaluation_id,
-            "evaluation_kind": evaluation_kind,
-        }
-        for target, distribution in class_distributions.items():
-            target_rows = list(distribution)
-            if not target_rows:
-                class_rows.append(
-                    {
-                        **class_context,
-                        "target": target,
-                        "class_id": "",
-                        "class_label": "",
-                        "count": 0,
-                        "total_count": 0,
-                        "share": "",
-                        "status": "no_valid_predictions",
-                    }
-                )
-                continue
-            for class_row in target_rows:
-                class_rows.append(
-                    {
-                        **class_context,
-                        "target": target,
-                        "class_id": class_row["class_id"],
-                        "class_label": class_row["class_label"],
-                        "count": class_row["count"],
-                        "total_count": class_row["total_count"],
-                        "share": class_row["share"],
-                        "status": "ok",
-                    }
-                )
-        if class_rows and not self.class_share_columns:
-            raise ValueError(
-                "Class-share rows were provided without configured class-share "
-                "columns."
-            )
-        if class_rows and self._class_shares is None:
-            self._class_shares = _CsvAppender(self.class_share_path, CLASS_SHARE_FIELDS)
-        if self._class_shares is not None:
-            self._class_shares.append(class_rows, durable=True)
         return evaluation_id
+
+    def _write_class_shares(
+        self, common, evaluation_id, evaluation_kind, class_distributions
+    ):
+        if not class_distributions:
+            return
+        if unexpected := class_distributions.keys() - self.class_share_columns:
+            raise InputError(
+                f"Unconfigured class-share targets: {brief(sorted(unexpected))}"
+            )
+        rows = []
+        for target, distribution in class_distributions.items():
+            context = dict(
+                common,
+                evaluation_id=evaluation_id,
+                evaluation_kind=evaluation_kind,
+                target=target,
+            )
+            entries = [dict(context, **entry, status="ok") for entry in distribution]
+            rows.extend(
+                entries
+                or [
+                    dict(context, status="no_valid_predictions", count=0, total_count=0)
+                ]
+            )
+        self._writer("-validation-class-shares.csv").append(rows)
+
+    def _write_metrics(
+        self,
+        common,
+        totals,
+        targets,
+        primary,
+        *,
+        target_counts=None,
+        class_distributions=None,
+        source_detail=False,
+        **metadata,
+    ):
+        """Project one set of measurements into its full and condensed tables."""
+        validation = "evaluation_id" in metadata
+        stage = "validation" if validation else "training"
+        if validation:
+            self._write_class_shares(
+                common,
+                metadata["evaluation_id"],
+                metadata["evaluation_kind"],
+                class_distributions,
+            )
+        context = {
+            key: value for key, value in common.items() if key in FULL_COMMON_FIELDS
+        }
+        target_counts = target_counts or {}
+        measurements = [(name, TOTAL_TARGET, value) for name, value in totals.items()]
+        for name, fields in targets.items():
+            measurements.extend(
+                (name, target, value) for target, value in fields.items()
+            )
+        rows = [
+            dict(
+                context,
+                **metadata,
+                metric=name,
+                target=target,
+                value=None if value is None else _metric_value(value),
+                count=target_counts.get(name, {}).get(target),
+                is_primary=name == primary and target == TOTAL_TARGET,
+            )
+            for name, target, value in measurements
+        ]
+        if "full" in self.metric_tables:
+            self._writer(f"-{stage}-full.csv").append(rows)
+        if "condensed" in self.metric_tables and not source_detail:
+            fields = (
+                VALIDATION_CONDENSED_FIELDS if validation else TRAINING_CONDENSED_FIELDS
+            )
+            self._writer(f"-{stage}.csv").append(
+                [
+                    {key: row[key] for key in fields if key in row}
+                    for row in rows
+                    if row["target"] == TOTAL_TARGET
+                    and row["metric"] in (primary, "baseline_loss")
+                ],
+            )
+
+    def write_rollout_diagnostic(self, *, payload, **position):
+        row = dict(
+            position,
+            payload=json.dumps(payload, allow_nan=False, separators=(",", ":")),
+        )
+        self._writer("-rollout-diagnostics.csv").append([row])
+
+    def write_observation(
+        self,
+        *,
+        validation,
+        iteration,
+        batches_total,
+        values,
+        primary,
+        learning_rate,
+        elapsed_seconds=0.0,
+        initial=False,
+        target_metrics=None,
+        target_counts=None,
+        class_distributions=None,
+        source_detail=False,
+        **position,
+    ):
+        """Use the supervised tables for named algorithm-specific scalar metrics."""
+        common = self._common(batch=None, batches_total=None, **position)
+        common["iteration"] = iteration
+        metadata = dict(iterations_total=batches_total, learning_rate=learning_rate)
+        if validation:
+            kind = "initial" if initial else "iteration_end"
+            if source_detail:
+                kind = f"{SOURCE_EVALUATION_PREFIX}{kind}"
+            evaluation_id = uuid.uuid4().hex
+            metadata.update(
+                evaluation_id=evaluation_id,
+                evaluation_kind=kind,
+                elapsed_seconds=elapsed_seconds,
+            )
+        else:
+            metadata["seconds_per_iteration"] = elapsed_seconds
+        self._write_metrics(
+            common,
+            values,
+            target_metrics or {},
+            primary,
+            source_detail=source_detail,
+            target_counts=target_counts,
+            class_distributions=class_distributions,
+            **metadata,
+        )
+        if source_detail:
+            return
+        progress = (
+            f"Phase {self.phase} ({self.algorithm}) | "
+            f"Iteration {iteration:5d}/{batches_total:5d}"
+        )
+        if validation:
+            value = _format_number(values.get(primary))
+            logger.bind(dataset=common["dataset"] or None).info(
+                f"[INFO] Validation | {progress} | {primary}: {value} | "
+                f"Elapsed {_format_number(elapsed_seconds)}s"
+            )
+        else:
+            _log_training_progress(
+                common["dataset"],
+                progress,
+                primary,
+                values[primary],
+                learning_rate,
+                elapsed_seconds,
+                "Iteration",
+            )

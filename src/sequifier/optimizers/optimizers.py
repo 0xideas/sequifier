@@ -44,7 +44,10 @@ SCHEDULER_REGISTRY = ComponentRegistry(
 @beartype
 def get_optimizer_class(optimizer_name: str) -> type[torch.optim.Optimizer]:
     """Resolve a custom, torch-optimizer, or torch optimizer class."""
-    return OPTIMIZER_REGISTRY.resolve(optimizer_name)
+    optimizer = OPTIMIZER_REGISTRY.resolve(optimizer_name)
+    if optimizer is torch.optim.LBFGS:
+        raise ValueError("LBFGS requires closure-based steps, which are unsupported.")
+    return optimizer
 
 
 @beartype

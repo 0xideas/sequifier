@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sequifier.artifacts.run_checkpoint import LoaderState
+from sequifier.diagnostics import InputError, field_diff
 from sequifier.training.runtime import DatasetRuntimeRegistry
 
 
@@ -25,19 +26,17 @@ class LoaderStateService:
         *,
         resume_from_iterator_start: bool,
     ) -> None:
-        unknown_datasets = set(state.parts).difference(iter(datasets))
-        if unknown_datasets:
-            raise ValueError(
-                "Checkpoint contains unknown loader datasets: "
-                f"{sorted(unknown_datasets)!r}."
+        expected = set(datasets)
+        if state.parts.keys() != expected:
+            raise InputError(
+                f"Checkpoint loader datasets differ: {field_diff(expected, state.parts)}."
             )
         for dataset_name, part_states in state.parts.items():
             dataset = datasets.resolve(dataset_name)
-            unknown_parts = set(part_states).difference(dataset.parts)
-            if unknown_parts:
-                raise ValueError(
-                    f"Checkpoint contains unknown loader parts for {dataset_name!r}: "
-                    f"{sorted(unknown_parts)!r}."
+            if part_states.keys() != dataset.parts.keys():
+                raise InputError(
+                    f"Checkpoint loader parts differ for {dataset_name!r}: "
+                    f"{field_diff(dataset.parts, part_states)}."
                 )
             for part_name, part_state in part_states.items():
                 dataset.parts[part_name].load_loader_state_dict(

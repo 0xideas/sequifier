@@ -1,30 +1,86 @@
 <p align="center">
-  <img src="./design/sequifier.png" alt="Sequifier" width="720">
+  <img src="./design/sequifier-wordmark.png" alt="Sequifier" width="80%">
 </p>
 
-# What is sequifier?
+## What can I do with sequifier?
 
-Sequifier is the short, efficient, scalable path from tabular sequences to your own transformer model.
+With sequifier, you can train a transformer model on sequence data.
 
-Its three core commands, `preprocess`, `train`, and `infer`, are configurable.
-Preprocessing can use multiple CPU workers for eligible workloads, and training
-supports multiple GPUs.
+The sequence data can be uni- or multivariate, discrete or continuous, contain different frequencies across variables or consist of images or video, or any combination of these.
 
-They enable you to go from multivariate sequence data to a model that ingests such data, and emits either (a) this data, (b) a subset, (c) other variables or (d) embeddings.
+The transformer can be causal or masked (like BERT), emit predictions, autoregressive generations or embeddings, and be trained with supervised or reinforcement learning algorithms.
 
-If input and target variables are the same, it supports full autoregressive inference.
-
-Through configuration, most modern architectural variants such as RoPE, GQA, SwiGLU, and RMSNorm are supported. The ambition is to follow the frontier when industrial-grade implementations become available.
-
-The process looks like this:
+Scaling across CPUs and GPUs, together with a self-supervised loss, enables the training of foundation models on large amounts of data, that learn general representations of a domain and support multiple downstream applications.
 
 <p align="center">
-  <img src="./design/sequifier-illustration.png" alt="Sequifier preprocessing, training, and inference workflow" width="900">
+  <img src="./design/sequifier-architecture.png" alt="Sequifier" width="95%">
 </p>
 
-## Examples from the literature
 
-Multivariate tabular transformers have *many* applications.
+## Why use sequifier?
+
+sequifier provides a *declarative interface* for the model you want, trained on your data. It boils down the architectural decisions you need to make to their most concise form, and once defined, takes care of the implementation. It manages project state, so that the evolution of a modelling project remains tractable.
+
+Developing a foundation modelling repo with a general purpose machine learning framework, such as pytorch, jax or keras, is like an artisanal process, where a plethora of technical decisions need to be manually implemented, and unexpected interactions and edge cases warded off. Sequifier is the automation of this process: it translates technical decisions captured in a structured config into a scalable program that implements these decisions. You can focus on the training data, evaluation and architectural choices, instead of being bogged down with implementation details.
+
+sequifier also provides *state management*: As modelling projects evolve, keeping track of dependencies between datasets, configurations, checkpoints and predictions becomes increasingly difficult. Sequifier maintains project state, identifies which computations need to be rerun and reuses compatible existing artifacts. You can inspect the planned work before executing it. It does for foundation modelling what terraform does for cloud infrastructure management.
+
+
+<table>
+  <tr>
+    <th width="50%">pytorch, jax, keras, etc</th>
+    <th width="50%">sequifier</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="./design/hand-braiding.png" width="100%">
+    </td>
+    <td align="center">
+      <img src="./design/braiding-machine.png" width="100%">
+    </td>
+  </tr>
+</table>
+
+
+
+## The larger vision
+
+Language, image and video generation, protein modelling, and general-purpose robotics have large ecosystems of open-source software, supported by the enormous economic value that these domains provide. But many applications of foundation models are smaller, and do not promise trillions in economic value, but are nonetheless worth pursuing. Examples include specialised applications in finance, industrial automation, ecology, health, computer systems, biology and neuroscience, and consumer-facing applications. By standardising onto the general purpose framework that sequifier provides, we can amortise the development cost of model implementations and interpretability and experimentation tooling across many applications. This will lead to better, and better-understood, models across domains.
+
+In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficiently expressive to give the user full control, and the project state should be transparently available.
+
+<p align="center">
+  <img src="./design/sequifier-global.png" alt="Sequifier" width="90%">
+</p>
+
+
+## What about AI agents?
+
+You can of course develop a foundation modelling codebase from scratch with AI. In practice, this will often work well enough with small demo projects, but for larger training runs, mistakes are too expensive for this approach. The other disadvantage is that often AI will fill in technical decisions you haven't made, and these might be wrong. This can still happen when using AI to configure sequifier (which we recommend! It's a bit of a slog otherwise), but then you'll typically be able to see the misconfiguration in the config.
+
+
+## Getting started
+
+Install with `python -m pip install sequifier` in a Python 3.10+ environment.
+The [CPU quickstart](documentation/workflows.md) generates its own CSV and
+walks through training, prediction and visualization. Read it offline with
+`sequifier docs workflows`.
+
+Run `sequifier docs --help` to list topics, `sequifier docs train` for one
+guide, or `sequifier docs > manual.md` to save the complete installed manual.
+
+### The 101 tutorial: modelling sleep states
+
+Data science tutorials frequently use the iris or titanic datasets to illustrate the core workflow. We have created a similar tutorial: [modelling transitions in sleep phases using sequifier](https://github.com/0xideas/sequifier-sleep). It is the simplest multivariate use case, with one categorical and one continuous variable, and can be run on almost any machine.
+
+### Running a small pilot
+
+With AI agent frameworks, such as Codex and Claude Code, it is easy to instruct an AI agent to build a small model prototype on data that you own and know, and work from there. It's worth being explicit about leveraging native sequifier features wherever possible, as they easily go off track and fill in (often imagined) gaps with custom scripts.
+
+
+## What can I use it for?
+
+Multivariate transformers have *many* applications.
 
 These independent references illustrate some of them; inclusion does not imply that the cited work used or is affiliated with sequifier.
 
@@ -85,317 +141,18 @@ These independent references illustrate some of them; inclusion does not imply t
 
 Sequifier aims to standardise model implementation across these fields, to make them comparable, transfer learnings between domains, and converge on optimal solutions faster.
 
-## Value Proposition
+## Materials
 
-For the individual researcher, sequifier cuts the development time of a model significantly: typically, some preprocessing and the subsequent model evaluation are specific to the modelling problem, but all the steps in between are taken care of.
-
-This enables:
-
-- rapid prototyping on a configurable architecture
-- trusted implementation (you can't create bugs inadvertently)
-- scaling preprocessing across cores and training across GPUs and nodes
-- hyperparameter optimization using Optuna (Bayesian, Random, or Grid search)
-
-## The Seven Commands
-
-There are seven standalone commands within sequifier: `make`, `preprocess`, `train`, `infer`, `hyperparameter-search`, `visualize-training`, and `docs`.
-
-| Command | Purpose |
-| --- | --- |
-| `make` | Create a new sequifier project with config templates. |
-| `preprocess` | Convert input data into fixed-length subsequences. |
-| `train` | Train a model on preprocessed data. |
-| `infer` | Generate predictions, probabilities, or embeddings. |
-| `hyperparameter-search` | Use Optuna to find optimal configurations across multiple training runs. |
-| `visualize-training` | Generate interactive HTML plots from structured training metrics. |
-| `docs` | Print the consolidated documentation, or the guide for `train`, `preprocess`, or `infer`. |
-
-Run `sequifier docs` for all documentation, or `sequifier docs train`, `sequifier docs preprocess`, or `sequifier docs infer` for one command guide.
-
-The processing and visualization commands have dedicated documentation pages:
-
-- [preprocess documentation](./documentation/configs/preprocess.md)
-- [train documentation](./documentation/configs/train.md)
-- [infer documentation](./documentation/configs/infer.md)
-- [hyperparameter-search documentation](./documentation/configs/hyperparameter-search.md)
-- [visualize-training documentation](./documentation/commands/visualize-training.md)
-
-## Other Materials
+For a more detailed look at the core workflows and data requirements, please look at [workflows](./documentation/workflows.md)
 
 To get the full documentation, visit [sequifier.com](https://sequifier.com)
 
 For changes in each published version, see the [release notes](https://github.com/0xideas/sequifier/releases).
 
-## Structure of a Sequifier Project
-
-Sequifier is designed with a specific folder structure in mind:
-
-```text
-YOUR_PROJECT_NAME/
-├── configs/
-│   ├── preprocess.yaml
-│   ├── train.yaml
-│   └── infer.yaml
-├── data/
-│   └── (Place your CSV/Parquet files here)
-├── models/
-├── checkpoints/
-├── outputs/
-│   ├── embeddings(?)
-│   ├── predictions(?)
-│   ├── probabilities(?)
-│   └── visualization/
-├── logs/
-├── state/ (created when hyperparameter search runs)
-└── scripts/
-```
-
-The `sequifier` commands should typically be run in the project root.
-
-Within YOUR_PROJECT_NAME, you can also add other folders for additional steps, such as `notebooks` or `scripts` for pre- or postprocessing, and `analysis`, `visualizations` or `evals` for files you generate in other, manual steps.
-
-### Data Transformations in Sequifier
-
-The basic input data format is this:
-
-| sequenceId | itemPosition | column1 | column2 | ... |
-| --- | --- | --- | --- | --- |
-| 0 | 0 | "high" | 12.3 | ... |
-| 0 | 1 | "high" | 10.2 | ... |
-| ... | ... | ... | ... | ... |
-| 1 | 0 | "medium" | 20.6 | ... |
-| ... | ... | ... | ... | ... |
-
-The two columns "sequenceId" and "itemPosition" have to be present, and there must be one or more feature columns.
-
-`sequifier preprocess` splits sequences into subsequences, normalises real variables and maps categorical variables to integers/tokens. Each stored subsequence contains `window_length` positions; `max_target_offset` reserves positions within that window for future targets.
-
-| sequenceId | subsequenceId | startItemPosition | leftPadLength | inputCol | [window_length - 1] | [window_length - 2] | ... | 0 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | 0 | 0 | 0 | column1 | "high" | "high" | ... | "low" |
-| 0 | 0 | 0 | 0 | column2 | 12.3 | 10.2 | ... | 14.9 |
-| ... | ... | ... | ... | ... | ... | ... | ... | ... |
-| 1 | 0 | 15 | 0 | column1 | "medium" | "high" | ... | "medium" |
-| 1 | 0 | 15 | 0 | column2 | 20.6 | 18.5 | ... | 21.6 |
-| ... | ... | ... | ... | ... | ... | ... | ... | ... |
-
-Generative inference returns a row-oriented table with the predicted target
-columns plus identifiers for the source sequence and model window:
-
-| sequenceId | subsequenceId | windowStartOffset | itemPosition | column1 | column2 | ... |
-| --- | --- | --- | --- | --- | --- | --- |
-| 0 | 0 | 0 | 963 | "medium" | 8.9 | ... |
-| 0 | 0 | 0 | 964 | "low" | 6.3 | ... |
-| ... | ... | ... | ... | ... | ... | ... |
-| 1 | 4 | 0 | 732 | "medium" | 14.4 | ... |
-| ... | ... | ... | ... | ... | ... | ... |
-
-### Complete Example of Training and Inferring a Transformer Model
-
-Once you have your data in the input format described above, you can train a transformer model in a couple of steps:
-
-1. **Install sequifier.** Create and activate an environment with Python >=3.10, then run:
-
-   ```console
-   pip install sequifier
-   ```
-
-2. **Create a project.** Generate a project folder with config templates in its `configs` subfolder:
-
-   ```console
-   sequifier make YOUR_PROJECT_NAME
-   ```
-
-3. **Add your data.** Change into the `YOUR_PROJECT_NAME` folder, create a `data` folder, add your data, and adapt `preprocessing_data_path` in `preprocess.yaml` to point to it.
-
-4. **Preprocess the data.** Run:
-
-   ```console
-   sequifier preprocess
-   ```
-
-5. **Reference the generated metadata.** Preprocessing outputs metadata at `configs/metadata_configs/[INPUT BASENAME].json`. For a single dataset and part, reference that file from `dataset.part.metadata_config_path` in `train.yaml`; named configurations use `dataset_training.<dataset>.parts.<part>.metadata_config_path`. Inference may still use `preprocessing_data_path` or `metadata_config_path`.
-
-6. **Configure and train the model.** Adapt `train.yaml` with your transformer hyperparameters, then run:
-
-   ```console
-   sequifier train
-   ```
-
-7. **Configure inference.** Point `model_path` in `infer.yaml` at the default ONNX export. Keep the scaffold's explicit contract, or replace it with `training_config_path` and `dataset`; see the [ONNX/PT trade-offs](./documentation/configs/infer.md#onnx-or-pt).
-
-   **GPU ONNX inference:** `device: cuda` requires `onnxruntime-gpu` built for
-   your CUDA and cuDNN versions. The CPU-only `onnxruntime` package does not
-   provide `CUDAExecutionProvider`.
-
-8. **Run inference.** Run:
-
-   ```console
-   sequifier infer
-   ```
-
-9. **Find your predictions.** They are written to `[PROJECT ROOT]/outputs/predictions/[EXPORTED_MODEL_BASENAME]/part-000.[FORMAT]`, for example `outputs/predictions/your-model-best-3/part-000.csv`.
-
-## Key Features
-
-### Causal Modelling
-
-Causal transformers are the core architecture in sequifier. Their training objective is to 'predict the next token', or, in the multivariate case, the next value for each target variable.
-
-To train a causal transformer, set `training_objective: causal`. If the target value of interest is further in the future, set `target_offset` to a value higher than 1.
-
-`prediction_length` controls how many consecutive positions at the end of a
-window are returned during inference. For example, with `target_offset: 1` and
-`prediction_length: 3`, the three outputs predict the next token after each of
-the last three input positions. This is not LLM-style multi-token prediction,
-where one input position predicts several future tokens. During training, the
-current loss calculation uses all valid decoded positions, regardless of
-`prediction_length`.
-
-### Autoregressive Inference
-
-Autoregressive inference is allowed when the model is causal, all input variables are target variables, `target_offset` equals 1 and `prediction_length` equals 1. It is enabled by setting `autoregressive: true`, and `generation_steps` to the desired integer value. The number of generation_steps will be generated starting from the *first* complete subsequence in a sequence.
-
-It iteratively predicts future values, by returning predictions at step t-1 as input for generating a prediction at t. Predictions for categorical target variables can be made using argmax or sampling.
-
-For dependencies between multiple outputs at the same time step, the
-`autoregressive_transformer` decoder models targets in explicit
-`target_columns` order. It supports categorical and real targets, parallel
-teacher forcing during training and validation, greedy generation during
-inference, composite decoder branches, shared categorical tables, and optional
-input/output weight tying. Probabilities from this decoder are conditioned on
-the preceding greedy same-step predictions, so external per-column sampling is
-rejected for its targets.
-
-### Causal Modelling Variants
-
-#### Final-value Causal Modelling
-
-In final-value causal models, the final value of each target variable within the subsequence is projected back in time as target. The idea is that the sequence of events leading up to the final value is a continuous accrual of evidence for an outcome, with the final value being the resolution. For example, the sequence of clicks through an online shop are in search of a product, and the product that is actually purchased at the end is the resolution.
-
-#### Next-occurrence Causal Modelling
-
-Next-occurrence causal modelling is a generalisation of final-value causal modelling: instead of taking the last value of each target variable as target, it takes the next value at a position where another categorical variable matches a criterion value as target. To illustrate this, final-value causal modelling is equivalent to next-occurrence causal modelling where the criterion variable is 'is_last', which is '0' up to the last position, where it is '1', and the criterion value is '1'. The values at the last position are projected 'back' across the subsequence, only now, we also have the option to use a different criterion variable, set it to '1' at multiple locations, and train the model to predict 'next relevant event', rather than just 'last event'.
-
-### Causal Embedding Model
-
-sequifier also supports the export of causal embeddings, instead of predictions. It requires the following settings: `export_embedding_model: true` in the training config and `model_type: embedding` in the inference config. Selected activations are restricted to the configured final `prediction_length` positions and concatenated in configuration order along the feature dimension.
-
-If you are interested in activations *other* than the last backbone layer, you can configure the exact layers you want to contribute to the export using `embedding_layer_names`. You can pass an ordered list, such as `[backbone.layers.1, decoder.branches.default.hidden_blocks.0]`, and the activations of these layers will be concatenated and output.
-
-Layer names follow the network hierarchy using zero-based indices: `backbone.layers.<index>` selects a transformer block output, `backbone.final_norm` the normalized backbone output, and `decoder.branches.<branch>.hidden_blocks.<index>` an MLP decoder hidden-block output; the same scheme applies to BERT embedding models.
-
-Backbone selectors contribute `dim_model` activations. Decoder MLP hidden-block selectors contribute their configured hidden width and receive the same flattened `decoding_support * dim_model` windows used during training. The default, `embedding_layer_names: [backbone.final_norm]`, preserves the final normalised backbone representation.
-
-### BERT Model
-
-Sequifier also supports training and inference of BERT-style masked reconstruction models.
-
-Configuration:
-
-- Preprocessing: Set `max_target_offset: 0` for equal-width input and target windows.
-- Training: Set `training_objective: bert`, configure `bert_spec`, and set decoder `prediction_length` equal to `context_length`. Enable generative and/or embedding export according to the desired inference.
-- Inference: Set `model_type: generative` to reconstruct explicitly masked input, or `model_type: embedding` to output contextual representations.
-
-Technical Details: BERT-style models use bidirectional attention and learn by reconstructing positions sampled according to `bert_spec`. Inference does not apply random masking; inputs that should be reconstructed must be masked explicitly, for example using `mask_column` during preprocessing. Embedding inference returns one contextual representation for every valid position in the input window.
-
-### Structured Ingestion
-
-Structured ingestion allows the model to learn relationships for configured sets of input variables *before* they are passed to the transformer backbone.
-
-This enables more constrained representation learning within these subspaces, and provides a structural inductive bias and may reduce parameters, depending on configuration. It can be helpful to think of them as smaller submodules that learn local structure before passing the extracted information to the transformer for longer-range dependencies.
-
-The key modalities are self-attention, pooling, 1D, 2D and 3D convolutions, and adding learned or rotary axis embeddings.
-
-#### Repeated child collections
-
-Named depth layouts represent a fixed-capacity collection of child rows at each
-outer sequence position. A `depth_transformer` ingestion branch encodes the
-valid children, pools them through a CLS token, and emits one vector per outer
-position for the temporal transformer backbone. It can be combined with shallow
-features in nested composite ingestion branches.
-
-The preprocessing metadata and PT payload carry each layout's capacity and
-validity mask. Portable PT and ONNX models retain that execution contract. See
-the [preprocessing guide](documentation/configs/preprocess.md#named-depth-layouts),
-[training guide](documentation/configs/train.md#depth-encoders-and-nested-composites),
-and [inference guide](documentation/configs/infer.md#portable-depth-models-and-dropout-modes).
-
-#### Temporal Convolution
-
-Separately, `temporal_conv` enables temporal convolutions on pass-through or embedded real or categorical variables.
-
-`temporal_conv` uses causal, left-padded convolutions by default (`causal: true`).
-For causal models, keep the default `orientation: within_item_position` when
-using `post_conv_norm: layer_norm` or `rmsnorm`. With
-`orientation: within_column`, these norms operate across the full time axis, so
-earlier positions can depend on later ones despite the causal convolution and
-the transformer's attention mask. If `within_column` is needed in a causal
-model, set `post_conv_norm: none`.
-
-#### Categorical multi-hash embeddings and targets
-
-An interface can hash canonical categorical IDs for input embeddings and target
-supervision. Configure `categorical_hashing` on the model interface, keyed by
-logical column name:
-
-```yaml
-model:
-  interfaces:
-    default:
-      input_columns: [product_id]
-      target_columns: [product_id]
-      categorical_hashing:
-        product_id:
-          type: multi_hash
-          num_buckets: 4096
-          num_hashes: 3
-          seed: 42
-      ingestion:
-        type: embedding
-        output_dim: 128
-```
-
-The `categorical_hashing` field belongs to the interface. Its settings drive
-both the input embedding and target heads for `product_id`; do not put a
-`hashing` field under `ingestion`. See the
-[training guide](documentation/configs/train.md#categorical-multi-hash-embeddings-and-targets)
-for a two-column example and the required target loss configuration.
-
-`type: qr` uses quotient and remainder heads; `num_hashes` is always 2. Each
-hash component gets an equal share of the logical target's `loss_weights`
-entry. Class weights are unavailable for hash targets. The model resolves
-component predictions against the allowed canonical IDs and reports the
-logical column as usual. The resolver contributes no training loss. No hash
-columns are needed in stored data. Preprocessing cardinality hashing remains
-independent: a category collapsed there still decodes as `[hash_bucket:k]`.
-Configure model hashing through the interface-level `categorical_hashing` field.
-
-In an `autoregressive_transformer` decoder branch, a hashed target must be the
-last target in that branch's `target_columns` order.
-
-### Multi-Part Datasets
-
-Multi-part datasets let a model train on separately preprocessed data with
-distinct metadata configs. Parts must share the schema, categorical mappings,
-normalization policy, `max_target_offset`, per-split window widths, alignment
-settings, dtypes, and file/folder storage form. Set `metadata_config_path` to
-the first part's metadata when preprocessing later parts to reuse its fitted
-category and normalization meanings.
-
-### Composable Configs
-
-Between different training runs and hyperparameter searches, a lot of configuration can get duplicated, and it becomes hard to follow what differentiates them and where they overlap. One approach to address this is to create different config fragments, and compose them into full training and hyperparameter tuning configurations using separate 'top-level' configs, and assemble the fragments by listing them as value in `additional_config_paths`. Fragments can contribute disjoint nested fields, while duplicate fields, recursive fragment inclusion, and repeated files are rejected; command-line overrides are applied after composition.
-
-### Distributed Training
-
-Sequifier supports distributed training using torch `DistributedDataParallel` and `FullyShardedDataParallel`. To make use of multi gpu support, the preprocessing step must write sharded output with `merge_output: false`. `write_format: pt` is the recommended file format; sharded `parquet` is also supported but currently considered beta for distributed training.
-
-For the full guide on how to configure a distributed run, check the [multi-GPU training guide](./documentation/training/multi-gpu-training.md).
 
 ### System Requirements
 
-Sequifier currently runs on MacOS and Ubuntu.
+Sequifier currently runs on MacOS and Linux.
 
 ## Citation
 
@@ -407,7 +164,7 @@ Please cite with:
   title = {sequifier - transformers for multivariate sequence generation and representation learning},
   year = {2025},
   publisher = {GitHub},
-  version = {v3.1.2.0},
+  version = {v4.0.0.0},
   url = {https://github.com/0xideas/sequifier}
 }
 

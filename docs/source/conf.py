@@ -8,14 +8,14 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.abspath('../../src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src')))
 # -- Project information -----------------------------------------------------
 # https://smv_copy_srcdirs.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
 project = 'sequifier'
 copyright = '2025, Leon Luithlen'
 author = 'Leon Luithlen'
-release = 'v3.1.2.0'
+release = 'v4.0.0.0'
 html_baseurl = 'https://www.sequifier.com/'
 
 # -- General configuration ---------------------------------------------------
@@ -79,3 +79,34 @@ html_sidebars = {
         'sidebar/scroll-end.html',    # From Furo theme
     ],
 }
+
+# The RST wrappers flatten the Markdown tree into guides/. Resolve links to
+# those pages while keeping the original relative links usable on GitHub.
+myst_heading_anchors = 4
+
+
+def resolve_guide_links(app, doctree):
+    from pathlib import Path
+
+    from docutils import nodes
+    from sphinx.addnodes import pending_xref
+
+    if not app.env.docname.startswith("guides/"):
+        return
+    for node in doctree.findall(pending_xref):
+        if node["reftype"] != "myst" or node["refdomain"] == "doc":
+            continue
+        path, _, anchor = node["reftarget"].partition("#")
+        if path.endswith(".md"):
+            node["refdomain"] = "doc"
+            node["reftarget"] = "guides/" + Path(path).stem
+            node["reftargetid"] = anchor
+        elif path.endswith((".yaml", ".py")):
+            root = Path(app.srcdir).parents[1]
+            target = (Path(node.source).parent / path).resolve().relative_to(root)
+            url = f"https://github.com/0xideas/sequifier/blob/main/{target}"
+            node.replace_self(nodes.reference("", "", *node.children, refuri=url))
+
+
+def setup(app):
+    app.connect("doctree-read", resolve_guide_links)

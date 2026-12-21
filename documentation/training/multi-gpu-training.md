@@ -2,49 +2,100 @@
 
 Sequifier natively supports multi-GPU and multi-node training using PyTorch's `DistributedDataParallel` (DDP) and `FullyShardedDataParallel` (FSDP).
 
-## 1. Prerequisites: Preprocessing for Distributed Training
+## Policy and mixed plans
 
-To use distributed training, your data must be sharded into multiple files so that different GPUs can read different chunks simultaneously without memory bottlenecks.
+Set `run.execution.distribution` to configure the whole plan. The existing
+`run.execution.supervised.distribution` setting also applies to every phase
+of a mixed plan. When both settings are present they must agree.
 
-In your `preprocess.yaml`, you **must** write sharded output:
+```yaml
+run:
+  execution:
+    device: cuda
+    distribution:
+      strategy: ddp
+      world_size: 4
+      backend: nccl
+```
+
+For FSDP2, set `strategy: fsdp` and supply `cpu_offload: true` or
+`cpu_offload: false`. Supervised phases retain their existing compilation
+settings. NCCL jobs use a Gloo group on the same ranks for CPU rollout data and
+recovery metadata. All hosts need shared access to input and artifact paths.
+
+Policy batch sizes, environment-step budgets and group counts apply to the **whole job**.
+Each rank independently enforces `collection.max_buffer_bytes` on its local rollout.
+Four active ranks can therefore retain up to four times that configured rollout estimate. Imitation learning
+divides a seeded decision order across ranks. DPO assigns both alternatives of a
+pair to one rank. IQL partitions each draw by position, preserving repeats.
+PPO divides each horizon across persistent per-rank simulator streams and
+computes GAE within each stream. GRPO assigns complete same-start groups,
+including their simulator workers, to the owning rank. Rank zero evaluates the
+prescribed online seeds. Sharded peers participate in the required model forwards.
+
+Resume with the same world size. The native policy checkpoint includes shared
+model and optimizer state and each rank's RNG and simulator state. Rank zero
+publishes the selected actor, sequence output and run manifest. Each phase summary
+includes per-rank timing for the current session, working-storage estimates and
+the process peak CUDA allocation. Scoring time measures host time inside active
+model forwards and overlaps collection and updates.
+
+The ten policy algorithm and strategy combinations await update-parity, recovery,
+and hardware qualification.
+
+## 1. Preprocessing for Distributed Supervised Training
+
+For materialized windows, use a folder of PT or Parquet shards for each
+split. Single-file CSV and Parquet parts are rejected. For PT shards, add
+both settings to `configs/preprocess.yaml` and rerun preprocessing.
 
 ```yaml
 merge_output: false
-```
-
-For production multi-GPU training, use PyTorch tensor shards:
-
-```yaml
 write_format: pt
 ```
 
-*Note: Distributed training is not supported if your data is kept as a single `csv` or `parquet` file. You must use `merge_output: false` to generate a folder of sharded files.*
-
-> **Beta Notice for Parquet in Distributed Training:**
-> While `write_format: parquet` is supported for distributed training, it is currently considered **Beta**. Because Parquet chunk reading relies on Polars' multi-threading, using it alongside PyTorch's multiprocess `DataLoader` in heavy multi-GPU environments can lead to CPU thread contention, high RAM usage, or NCCL timeouts.
-> **Recommendation:** For production multi-GPU runs, use `write_format: pt`. It relies on native PyTorch serialization and is significantly more stable under heavy hardware loads.
-
+For Parquet shards set `write_format: parquet` with `merge_output: false`.
+Monitor CPU and RAM use when combining Polars threads with multiple workers
+per rank. Indexed datasets use their own loader and do not require conversion
+to window shards. See `sequifier docs resource-controls` for per-rank budgeting.
 
 ## 2. Configuration: `train.yaml`
 
-Once your data is preprocessed into `.pt` shards, or beta `.parquet` shards, you need to tell the Sequifier training engine to expect a distributed environment.
+This fragment shows four GPUs using FSDP and PT shards. Set `world_size` to the total number of worker processes for your job.
 
-In your `train.yaml`, configure the canonical `global_training` block:
+In your `train.yaml`, configure `run.execution.supervised.distribution` and each prepared part’s `read_format`:
 
 ```yaml
-global_training:
-  read_format: pt             # or parquet for beta sharded Parquet loading
-  distributed: true
-  data_parallelism: fsdp # or ddp
-  fsdp_cpu_offload: false   # omit if using ddp; set true to offload FSDP parameters to CPU RAM
-  layer_type_dtypes: null    # required for FSDP; use layer_autocast for mixed precision
-  torch_compile: inner       # use inner or none for FSDP; use outer or none for DDP
-  world_size: 32       # The TOTAL number of GPUs across all nodes (e.g., 8 nodes * 4 GPUs = 32)
-  backend: nccl        # 'nccl' is the standard and most efficient backend for NVIDIA GPUs
-
+run:
+  execution:
+    device: cuda
+    supervised:
+      distribution:
+        strategy: fsdp
+        cpu_offload: false
+        world_size: 4
+        backend: nccl
+      compilation:
+        torch_compile: inner
+datasets:
+  events:
+    sources:
+      train:
+        read_format: pt
+        metadata_config_path: data/events/metadata.json
+        type: prepared
 ```
 
-When shards do not divide evenly across ranks, Sequifier automatically pads shorter ranks with repeated samples for step alignment. Those repeats are masked out of loss calculation, so each real sample contributes once.
+When shards do not divide evenly across ranks, Sequifier pads shorter ranks
+with repeated samples to align steps. Padding is masked out of the loss.
+
+For DDP, change `strategy` to `ddp`, remove `cpu_offload` and choose
+`torch_compile: none` or `outer`. FSDP accepts `none` or `inner`. With
+[proportional mixing](../configs/train.md#proportional-source-mixing), all
+ranks select the same view at each microbatch. The synchronized microbatch
+counts once toward `budget.batches_per_epoch`, regardless of world size.
+If a view starts another pass to meet its quota, real samples from that
+pass contribute to the loss again.
 
 ## 3. Launching the Training Job
 
@@ -57,7 +108,7 @@ If you are running on a single machine that has multiple GPUs (e.g., an AWS EC2 
 You simply run the standard command:
 
 ```bash
-sequifier train --config-path configs/train.yaml
+sequifier train configs/train.yaml
 
 ```
 
@@ -69,21 +120,26 @@ Sequifier cannot automatically spawn Python processes across physical network bo
 
 When `sequifier` detects `torchrun` environment variables (like `RANK` and `WORLD_SIZE`), it bypasses its internal spawner and attaches to the distributed network established by the cluster. In that mode, the environment `WORLD_SIZE` is used.
 
-Here is a standard `sbatch` script template for launching Sequifier across multiple nodes:
+For example, allocate two nodes with four GPUs each in Slurm. Use one
+`torchrun` launcher per node and four workers per launcher. Set `world_size: 8`
+in the training configuration and supply a reachable `MASTER_PORT` for this job.
 
 ```bash
 #!/bin/bash
-#[SBATCH COMMANDS]
+#SBATCH --nodes=2
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=4
 
-MASTER_NODE=$(scontrol show hostnames $SLURM_JOB_NODELIST | head -n 1)
-
-srun torchrun \
-    [-- torchrun args]...
-    $(which sequifier) train --config-path=configs/train.yaml
+master_host=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)
+srun --ntasks="$SLURM_NNODES" --ntasks-per-node=1 \
+  torchrun --nnodes="$SLURM_NNODES" --nproc-per-node=4 \
+  --rdzv-backend=c10d --rdzv-id="$SLURM_JOB_ID" \
+  --rdzv-endpoint="${master_host}:${MASTER_PORT:?set a reachable job port}" \
+  --no-python sequifier train configs/train.yaml
 ```
 
 ### Important Considerations for Multi-Node
 
-* **Batch Size:** The `batch_size` in your `train.yaml` is the **per-process** batch size. If `batch_size` is 100 and `world_size` is 32, each synchronized backward pass covers 3,200 samples. With gradient accumulation, the samples per optimizer update are `batch_size * world_size * accumulation_steps` (apart from a final partial accumulation window).
+* **Batch size** in supervised phases is per process. If `batch_size` is 100 and `world_size` is 32, a full synchronized backward pass covers 3,200 samples. A full update covers `batch_size * world_size * accumulation_batches` samples. Dataset changes and epoch ends can close a partial accumulation group.
 * **Learning Rate:** You may need to scale your `learning_rate` up if you drastically increase your global batch size via distributed training.
 * **Data Access:** All nodes must have access to the same shared filesystem (e.g., NFS, GPFS) where the `project_root` and the sharded preprocessing output are stored.

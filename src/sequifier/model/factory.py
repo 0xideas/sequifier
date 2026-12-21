@@ -2,78 +2,45 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
 
+from sequifier.artifacts.state_dict import canonical_parameter_name
+from sequifier.config.initialization_config import ModelInitializationConfig
+from sequifier.diagnostics import InputError, brief
 from sequifier.helpers import get_torch_dtype
 from sequifier.model.backbone import TransformerBackbone
 from sequifier.model.decoders import build_target_decoding
+from sequifier.model.execution import ModelExecution
+from sequifier.model.horizontal import horizontal_layout
+from sequifier.model.images import LoRAConv2d
 from sequifier.model.ingestion_compiler import compile_feature_ingestion
+from sequifier.model.ingestions import BaseFeatureIngestion, IngestionOutputProjection
 from sequifier.model.initialization import (
     initialize_model_weights,
     initialize_owned_ingestion,
 )
 from sequifier.model.initialization_seed import derived_seed, isolated_initialization
-from sequifier.model.layers import RMSNorm
+from sequifier.model.layers import SequifierEncoderLayer
 from sequifier.model.network import ComposableTransformerNetwork, ModelInterfaceModule
+from sequifier.model.parameter_catalog import parameter_component
+from sequifier.model.parameter_groups import (
+    CONVOLUTIONS,
+    NORMALIZATIONS,
+    ParameterAssignments,
+)
 from sequifier.model.static_conditioning import StaticConditionEncoder
-from sequifier.objectives import CausalObjective, create_objective
-from sequifier.special_tokens import resolve_categorical_decoder_ids
+from sequifier.objectives import BERTObjective, CausalObjective
 from sequifier.typechecking import beartype
-
-
-@dataclass(frozen=True)
-class InterfaceRuntimeMetadata:
-    target_decoder_ids: dict[str, list[int]]
-    target_n_classes: dict[str, int]
-    target_global_to_decoder: dict[str, list[int]]
-
-
-@dataclass(frozen=True)
-class ModelRuntimeMetadata:
-    interfaces: dict[str, InterfaceRuntimeMetadata]
-    device: torch.device
-
-    @beartype
-    def _only(self) -> InterfaceRuntimeMetadata:
-        if len(self.interfaces) != 1:
-            raise ValueError("A model interface selection is required")
-        return next(iter(self.interfaces.values()))
-
-    @property
-    @beartype
-    def target_decoder_ids(self) -> dict[str, list[int]]:
-        return self._only().target_decoder_ids
-
-    @property
-    @beartype
-    def target_n_classes(self) -> dict[str, int]:
-        return self._only().target_n_classes
-
-    @property
-    @beartype
-    def target_global_to_decoder(self) -> dict[str, list[int]]:
-        return self._only().target_global_to_decoder
-
-
-@dataclass
-class BuiltModel:
-    network: ComposableTransformerNetwork
-    objectives: dict[str, Any]
-    runtime_metadata: ModelRuntimeMetadata
 
 
 def validate_hash_contracts(network: ComposableTransformerNetwork, config: Any) -> None:
     """Check persisted codec buffers after weights are restored."""
     from sequifier.model.ingestions import EmbeddingFeatureIngestion, MultiHashEmbedding
 
-    interfaces = {
-        dataset.model_interface: dataset.interface
-        for dataset in config.dataset_training.values()
-    }
-    for name, interface in interfaces.items():
+    for name, interface in ModelExecution.from_config(config).interfaces.items():
         route = network.resolve_interface(name)
         for column, expected in interface.categorical_hash_contracts.items():
             from sequifier.model.hash_codec import CategoricalHashCodec
@@ -88,7 +55,7 @@ def validate_hash_contracts(network: ComposableTransformerNetwork, config: Any) 
                     f"Resolved hash contract for {column!r} differs from its configuration"
                 )
             if column in interface.target_decoder_ids:
-                codec = route.decoder.hash_codecs[column]
+                codec = route.require_decoder().hash_codec(column)
                 if codec.contract() != expected:
                     raise ValueError(
                         f"Persisted hash codec for {column!r} differs from its resolved contract"
@@ -111,69 +78,87 @@ def validate_hash_contracts(network: ComposableTransformerNetwork, config: Any) 
 
 @beartype
 def compile_unique_layers(layers: nn.ModuleList) -> None:
-    """Compile each distinct layer once while preserving shared-layer aliases."""
-
-    compiled_layers: dict[int, nn.Module] = {}
-    for index, layer in enumerate(layers):
-        layer_id = id(layer)
-        compiled_layer = compiled_layers.get(layer_id)
-        if compiled_layer is None:
-            compiled_layer = torch.compile(layer)
-            compiled_layers[layer_id] = compiled_layer
-        layers[index] = compiled_layer
+    """Compile distinct layers in place to preserve aliases and checkpoint keys."""
+    for layer in layers.children():
+        layer.compile()
 
 
 @beartype
 def _apply_layer_dtypes(network: nn.Module, config: Any) -> None:
-    layer_config = config.global_training.layer_type_dtypes
+    layer_config = config.options.layer_type_dtypes
     if not layer_config:
         return
-    for name, module in network.named_modules():
-        if isinstance(module, nn.Linear):
-            is_decoder = name.startswith("decoder.") or ".decoder." in name
-            if is_decoder and "decoder" in layer_config:
-                module.to(dtype=get_torch_dtype(layer_config["decoder"]))
-            elif "linear" in layer_config:
-                module.to(dtype=get_torch_dtype(layer_config["linear"]))
-        elif isinstance(module, nn.Embedding) and "embedding" in layer_config:
-            module.to(dtype=get_torch_dtype(layer_config["embedding"]))
-        elif isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
-            dtype_name = (
-                layer_config.get("conv")
-                or layer_config.get("linear")
-                or layer_config.get("embedding")
-            )
-            if dtype_name is not None:
-                module.to(dtype=get_torch_dtype(dtype_name))
-        elif isinstance(module, nn.MultiheadAttention) and "linear" in layer_config:
-            module.to(dtype=get_torch_dtype(layer_config["linear"]))
-        elif isinstance(module, (nn.LayerNorm, RMSNorm)) and "norm" in layer_config:
-            module.to(dtype=get_torch_dtype(layer_config["norm"]))
+    owners: dict[torch.Tensor, set[nn.Module]] = {}
+    requests = []
+    for name, module in network.named_modules(remove_duplicate=False):
+        if isinstance(module, nn.Linear) and (
+            parameter_component(canonical_parameter_name(name)) == "decoder"
+        ):
+            keys = ("decoder", "linear")
+        elif isinstance(module, (nn.Linear, nn.MultiheadAttention)):
+            keys = ("linear",)
+        elif isinstance(module, nn.Embedding):
+            keys = ("embedding",)
+        elif isinstance(module, (*CONVOLUTIONS, LoRAConv2d)):
+            keys = ("conv", "linear", "embedding")
+        elif isinstance(module, NORMALIZATIONS):
+            keys = ("norm",)
+        else:
+            continue
+        # Match the recursive scope of Module.to(), including attention.out_proj.
+        for parameter in module.parameters():
+            owners.setdefault(parameter, set()).add(module)
+        if key := next((k for k in keys if k in layer_config), None):
+            requests.append((module, key))
+
+    # A tied projection needs one dtype for its weight and bias. Follow ties
+    # through their owners before casting, even when only one alias has a rule.
+    assignments = ParameterAssignments[str](network, "layer_type_dtypes")
+    resolved = {}
+    while requests:
+        module, key = requests.pop()
+        dtype = layer_config[key]
+        assignments.assign(module.parameters(), key, dtype)
+        if module in resolved:
+            continue
+        resolved[module] = dtype
+        for parameter in module.parameters():
+            for owner in owners.pop(parameter, ()):
+                if owner not in resolved:
+                    requests.append((owner, key))
+    for module, dtype in resolved.items():
+        module.to(dtype=get_torch_dtype(dtype))
+
+
+@dataclass(frozen=True)
+class _ComponentInitialization:
+    module: nn.Module
+    policy: ModelInitializationConfig
+    seed: int | None = None
 
 
 @beartype
 def _initialize_components(
-    components: dict[str, tuple[nn.Module, Any]], logger: Any
+    components: dict[str, _ComponentInitialization], logger: Any
 ) -> None:
     configured_targets: set[tuple[str, str]] = set()
     matched_targets: set[tuple[str, str]] = set()
-    for module, initialization in components.values():
+    for component in components.values():
+        module, initialization = component.module, component.policy
         configured_targets.update(initialization.configured_targets())
-        initializer = (
-            initialize_owned_ingestion
-            if hasattr(module, "_sequifier_initialization_config")
-            else initialize_model_weights
-        )
-        with isolated_initialization(
-            getattr(module, "_sequifier_initialization_seed", None)
-        ):
-            matched_targets.update(
-                initializer(
-                    module,
-                    initialization,
-                    warn_unmatched=False,
+        with isolated_initialization(component.seed):
+            if (
+                isinstance(module, BaseFeatureIngestion)
+                and module.initialization_config is not None
+            ):
+                matched = initialize_owned_ingestion(
+                    module, initialization, warn_unmatched=False
                 )
-            )
+            else:
+                matched = initialize_model_weights(
+                    module, initialization, warn_unmatched=False
+                )
+        matched_targets.update(matched)
     unmatched = configured_targets.difference(matched_targets)
     if unmatched:
         targets = ", ".join(f"{group}.{kind}" for group, kind in sorted(unmatched))
@@ -181,109 +166,46 @@ def _initialize_components(
 
 
 @beartype
-def _decoder_metadata(view: Any) -> InterfaceRuntimeMetadata:
-    categorical_targets = {
-        column
-        for column in view.target_columns
-        if view.target_column_types[column] == "categorical"
-    }
-    persisted_decoder_ids = getattr(view, "target_decoder_ids", None)
-    if persisted_decoder_ids:
-        if set(persisted_decoder_ids) != categorical_targets:
-            raise ValueError(
-                "Persisted target_decoder_ids must contain exactly the categorical "
-                f"targets; expected {sorted(categorical_targets)}, found "
-                f"{sorted(persisted_decoder_ids)}."
-            )
-        target_decoder_ids = {
-            column: [int(global_id) for global_id in persisted_decoder_ids[column]]
-            for column in view.target_columns
-            if column in categorical_targets
-        }
-        for column, global_ids in target_decoder_ids.items():
-            if not global_ids:
-                raise ValueError(
-                    f"Persisted target_decoder_ids[{column!r}] cannot be empty."
-                )
-            if len(global_ids) != len(set(global_ids)):
-                raise ValueError(
-                    f"Persisted target_decoder_ids[{column!r}] contains duplicates."
-                )
-            invalid_ids = [
-                global_id
-                for global_id in global_ids
-                if global_id < 0 or global_id >= view.n_classes[column]
-            ]
-            if invalid_ids:
-                raise ValueError(
-                    f"Persisted target_decoder_ids[{column!r}] contains IDs outside "
-                    f"[0, {view.n_classes[column]}): {invalid_ids}."
-                )
-    else:
-        target_decoder_ids = resolve_categorical_decoder_ids(
-            view.target_columns,
-            view.target_column_types,
-            view.n_classes,
-            view.categorical_decoder_special_tokens,
-        )
-    target_n_classes = {column: len(ids) for column, ids in target_decoder_ids.items()}
-    target_global_to_decoder = {}
-    for column, ids in target_decoder_ids.items():
-        inverse = {global_id: decoder_id for decoder_id, global_id in enumerate(ids)}
-        target_global_to_decoder[column] = [
-            inverse.get(global_id, -1) for global_id in range(view.n_classes[column])
-        ]
-    return InterfaceRuntimeMetadata(
-        target_decoder_ids=target_decoder_ids,
-        target_n_classes=target_n_classes,
-        target_global_to_decoder=target_global_to_decoder,
-    )
-
-
-@beartype
 def _build_composable_network(
-    config: Any,
+    config: ModelExecution,
     *,
     device: torch.device,
     initialize: bool,
+    restored_history_interface: str | None,
     logger: Any,
-) -> BuiltModel:
-    from sequifier.config.train_config import interface_build_view
-
-    resolved_interfaces = {}
-    for dataset in config.dataset_training.values():
-        resolved_interfaces.setdefault(dataset.model_interface, dataset.interface)
-    objectives = {}
-    for name, interface in resolved_interfaces.items():
-        objective_view = interface_build_view(config, interface)
-        # A lean inference bundle may omit next-occurrence loss metadata. Its
-        # forward attention policy remains the ordinary causal policy.
-        if (
-            config.global_training.training_objective == "next_occurrence"
-            and config.global_training.next_occurrence_config is None
-        ):
-            objectives[name] = CausalObjective(objective_view)
-        else:
-            objectives[name] = create_objective(objective_view)
-    objective = next(iter(objectives.values()))
-    backbone_seed = config.model.backbone.initialization_seed
+    encoder_interface: str | None = None,
+) -> ComposableTransformerNetwork:
+    interfaces = (
+        config.interfaces
+        if encoder_interface is None
+        else {encoder_interface: config.interface(encoder_interface)}
+    )
+    backbone_seed = config.backbone.initialization_seed
     with isolated_initialization(derived_seed(backbone_seed, (), "constructor")):
-        backbone = TransformerBackbone(config.model.backbone.architecture)
-    backbone._sequifier_initialization_seed = derived_seed(
-        backbone_seed, (), "initializer"
+        backbone = TransformerBackbone(config.backbone.architecture)
+    backbone_initialization = _ComponentInitialization(
+        backbone,
+        config.backbone.initialization,
+        derived_seed(backbone_seed, (), "initializer"),
     )
 
     routes = {}
-    runtime_metadata = {}
-    route_initialization_components: dict[str, tuple[nn.Module, Any]] = {}
-    for name, interface in resolved_interfaces.items():
-        view = interface_build_view(config, interface)
+    route_initialization_components: dict[str, _ComponentInitialization] = {}
+    for name, interface in interfaces.items():
+        load_pretrained = (
+            initialize and device.type != "meta" and name != restored_history_interface
+        )
         built_ingestion = compile_feature_ingestion(
-            hparams=view,
-            direct_real_dtype_provider=lambda: backbone.layers[
-                0
-            ].ff.get_first_layer_dtype(),
-            device_max_concat_length=config.global_training.device_max_concat_length,
+            hparams=interface,
+            architecture=config.backbone.architecture,
+            causal_attention=config.options.attention == "causal",
+            direct_real_dtype_provider=(
+                cast(SequifierEncoderLayer, backbone.layers[0]).ff.get_first_layer_dtype
+                if len(backbone.layers)
+                else None
+            ),
+            max_concat_tensors=config.options.max_concat_tensors,
+            load_pretrained=load_pretrained,
         )
         from sequifier.model.ingestions import EmbeddingFeatureIngestion
 
@@ -297,113 +219,165 @@ def _build_composable_network(
             set(interface.categorical_hashing) & set(interface.input_columns)
         ) - applied_hash_columns
         if missing_hash_inputs:
-            raise ValueError(
+            raise InputError(
                 "categorical_hashing input columns require an embedding ingestion "
-                f"branch: {sorted(missing_hash_inputs)}"
+                f"branch: {brief(sorted(missing_hash_inputs))}"
             )
+        ingestion_seed = interface.ingestion.initialization_seed
         with isolated_initialization(
-            derived_seed(
-                interface.ingestion.initialization_seed, ("adapter",), "constructor"
-            )
+            derived_seed(ingestion_seed, ("adapter",), "constructor")
         ):
             adapter: nn.Module = (
                 nn.Identity()
                 if built_ingestion.width == backbone.input_dim
-                else nn.Linear(built_ingestion.width, backbone.input_dim)
-            )
-        adapter._sequifier_initialization_seed = derived_seed(
-            interface.ingestion.initialization_seed, ("adapter",), "initializer"
-        )
-        adapter._sequifier_layer_group = "ingestion.output_projection"  # type: ignore[attr-defined]
-        metadata = _decoder_metadata(view)
-        decoder = build_target_decoding(
-            view,
-            target_n_classes=metadata.target_n_classes,
-            target_global_to_decoder=metadata.target_global_to_decoder,
-        )
-        for column, expected in interface.categorical_hash_contracts.items():
-            actual = (
-                decoder.hash_codecs[column].contract()
-                if column in decoder.hash_codecs
-                else None
-            )
-            if column in interface.target_decoder_ids and actual != expected:
-                raise ValueError(
-                    f"Persisted categorical hash contract for {column!r} differs "
-                    "from the resolved decoder codec."
+                else IngestionOutputProjection(
+                    built_ingestion.width, backbone.input_dim
                 )
+            )
+        decoder = None
+        if encoder_interface is None:
+            decoder = build_target_decoding(interface, model_dim=backbone.model_dim)
+            for column, expected in interface.categorical_hash_contracts.items():
+                actual = (
+                    decoder.hash_codecs[column].contract()
+                    if column in decoder.hash_codecs
+                    else None
+                )
+                if column in interface.target_decoder_ids and actual != expected:
+                    raise ValueError(
+                        f"Persisted categorical hash contract for {column!r} differs "
+                        "from the resolved decoder codec."
+                    )
         static_encoder = None
         if interface.static_conditioning is not None:
-            static_seed = interface.ingestion.initialization_seed
             with isolated_initialization(
-                derived_seed(static_seed, ("static_conditioning",), "constructor")
+                derived_seed(ingestion_seed, ("static_conditioning",), "constructor")
             ):
                 static_encoder = StaticConditionEncoder(
                     interface.static_conditioning.columns,
                     interface.static_categorical_columns,
                     interface.static_real_columns,
                     interface.n_classes,
-                    backbone.dim_model,
-                    interface.static_conditioning.embedding_size,
+                    backbone.model_dim,
+                    interface.static_conditioning.total_embedding_dim,
                     interface.static_conditioning.feature_embedding_dims,
                 )
-            static_encoder._sequifier_initialization_seed = derived_seed(
-                static_seed, ("static_conditioning",), "initializer"
-            )
+        image_prefix_encoder = None
+        if interface.preconditioning_image_encoder is not None:
+            from sequifier.model.images import ImagePrefixEncoder
+
+            image_source = interface.preconditioning_image
+            if image_source is None:
+                raise ValueError(
+                    "Metadata lacks the configured preconditioning image source"
+                )
+            with isolated_initialization(
+                derived_seed(
+                    ingestion_seed, ("preconditioning_image_encoder",), "constructor"
+                )
+            ):
+                image_prefix_encoder = ImagePrefixEncoder(
+                    interface.preconditioning_image_encoder,
+                    backbone.model_dim,
+                    len(image_source.views),
+                    load_pretrained,
+                )
+        prefix_projection = None
+        if static_encoder is not None and image_prefix_encoder is not None:
+            with isolated_initialization(
+                derived_seed(ingestion_seed, ("prefix_projection",), "constructor")
+            ):
+                prefix_projection = nn.Linear(
+                    2 * backbone.model_dim, backbone.model_dim
+                )
         routes[name] = ModelInterfaceModule(
+            horizontal=horizontal_layout(interface, config.interface_storage[name]),
             ingestion=built_ingestion.module,
             ingestion_adapter=adapter,
             decoder=decoder,
-            decoder_input_width=interface.decoder.support * backbone.dim_model,
-            decoding_support=interface.decoder.support,
+            decoder_input_width=interface.decoder_support_tokens * backbone.model_dim,
+            decoding_support=interface.decoder.support_length,
             prediction_length=interface.decoder.prediction_length,
             target_columns=tuple(interface.target_columns),
             target_column_types=dict(interface.target_column_types),
             static_condition_encoder=static_encoder,
+            preconditioning_image_encoder=image_prefix_encoder,
+            prefix_projection=prefix_projection,
+            depth_layouts=interface.depth_layouts.relevant_layouts(
+                interface.input_columns
+            ),
+            input_columns=tuple(interface.input_columns),
+            generation_inputs=interface.generation_inputs,
+            prediction_links=interface.prediction_links,
+            image_views=tuple(sorted(interface.feature_selection.images)),
+            input_n_classes=interface.n_classes,
         )
-        routes[name].depth_layouts = interface.depth_layouts
-        routes[name].input_columns = tuple(interface.input_columns)
-        routes[name].input_n_classes = interface.n_classes
-        runtime_metadata[name] = metadata
+        from sequifier.model.prediction_distribution import PredictionScales
+
+        distributions = interface.prediction_distributions
+        if encoder_interface is None and distributions:
+            routes[name].prediction_scales = PredictionScales(distributions).to(device)
         route_initialization_components.update(
             {
-                f"interfaces.{name}.ingestion": (
+                f"interfaces.{name}.ingestion": _ComponentInitialization(
                     built_ingestion.module,
                     interface.ingestion.initialization,
+                    built_ingestion.module.initialization_seed,
                 ),
-                f"interfaces.{name}.ingestion_adapter": (
+                f"interfaces.{name}.ingestion_adapter": _ComponentInitialization(
                     adapter,
                     interface.ingestion.initialization,
-                ),
-                f"interfaces.{name}.decoder": (
-                    decoder,
-                    interface.decoder.initialization,
+                    derived_seed(ingestion_seed, ("adapter",), "initializer"),
                 ),
             }
         )
-        if routes[name].static_condition_encoder is not None:
+        if decoder is not None:
+            route_initialization_components[f"interfaces.{name}.decoder"] = (
+                _ComponentInitialization(
+                    decoder,
+                    interface.decoder.initialization,
+                )
+            )
+        if static_encoder is not None:
             route_initialization_components[
                 f"interfaces.{name}.static_condition_encoder"
-            ] = (
-                routes[name].static_condition_encoder,
+            ] = _ComponentInitialization(
+                static_encoder,
                 interface.ingestion.initialization,
+                derived_seed(ingestion_seed, ("static_conditioning",), "initializer"),
             )
+        for component, module in (
+            ("preconditioning_image_encoder", image_prefix_encoder),
+            ("prefix_projection", prefix_projection),
+        ):
+            if module is not None:
+                route_initialization_components[f"interfaces.{name}.{component}"] = (
+                    _ComponentInitialization(
+                        module,
+                        interface.ingestion.initialization,
+                        derived_seed(ingestion_seed, (component,), "initializer"),
+                    )
+                )
 
+    attention_objective = (
+        CausalObjective if config.options.attention == "causal" else BERTObjective
+    )
+    length = max(
+        config.options.context_length * route.group_count + route.tail
+        for route in routes.values()
+    )
     network = ComposableTransformerNetwork(
         backbone=backbone,
         interfaces=routes,
-        attention_mask_policy=objective.build_attention_mask_policy(
-            config.global_training.context_length
+        attention_mask_policy=attention_objective.build_attention_mask_policy(length),
+        attention_mask_policy_with_prefix=attention_objective.build_attention_mask_policy(
+            length + 1
         ),
-        attention_mask_policy_with_prefix=objective.build_attention_mask_policy(
-            config.global_training.context_length + 1
-        ),
-        context_length=config.global_training.context_length,
+        context_length=config.options.context_length,
     )
     if initialize:
-        if len(routes) == 1:
-            # Preserve the legacy single-interface seeded initialization order.
-            # The order is observable because default initializers consume RNG.
+        if len(config.interfaces) == 1:
+            # Single-interface initializers consume random draws in execution order.
             name = next(iter(routes))
             initialization_components = {
                 f"interfaces.{name}.ingestion": route_initialization_components[
@@ -414,36 +388,28 @@ def _build_composable_network(
                         f"interfaces.{name}.ingestion_adapter"
                     ]
                 ),
-                "backbone": (
-                    backbone,
-                    config.model.backbone.initialization,
-                ),
-                f"interfaces.{name}.decoder": route_initialization_components[
-                    f"interfaces.{name}.decoder"
-                ],
+                "backbone": backbone_initialization,
             }
-            if routes[name].static_condition_encoder is not None:
-                key = f"interfaces.{name}.static_condition_encoder"
-                initialization_components[key] = route_initialization_components[key]
+            for component in (
+                "decoder",
+                "static_condition_encoder",
+                "preconditioning_image_encoder",
+                "prefix_projection",
+            ):
+                key = f"interfaces.{name}.{component}"
+                if key in route_initialization_components:
+                    initialization_components[key] = route_initialization_components[
+                        key
+                    ]
         else:
             initialization_components = {
-                "backbone": (
-                    backbone,
-                    config.model.backbone.initialization,
-                ),
+                "backbone": backbone_initialization,
                 **route_initialization_components,
             }
         _initialize_components(initialization_components, logger)
     _apply_layer_dtypes(network, config)
     network.to(device)
-    return BuiltModel(
-        network=network,
-        objectives=objectives,
-        runtime_metadata=ModelRuntimeMetadata(
-            interfaces=runtime_metadata,
-            device=device,
-        ),
-    )
+    return network
 
 
 @beartype
@@ -452,14 +418,34 @@ def build_transformer_network(
     *,
     device: torch.device,
     initialize: bool = True,
+    restored_history_interface: str | None = None,
     logger: Any | None = None,
-) -> BuiltModel:
+) -> ComposableTransformerNetwork:
     """Build one shared backbone and every distinct named model interface."""
 
     resolved_logger: Any = logger if logger is not None else logging.getLogger(__name__)
     return _build_composable_network(
-        config,
+        ModelExecution.from_config(config),
         device=device,
         initialize=initialize,
+        restored_history_interface=restored_history_interface,
         logger=resolved_logger,
+    )
+
+
+def build_history_encoder(
+    config: Any,
+    interface_name: str,
+    *,
+    device: torch.device,
+    restored_history: bool,
+) -> ComposableTransformerNetwork:
+    """Build the selected ingestion path and backbone, using the actor's namespaces."""
+    return _build_composable_network(
+        ModelExecution.from_config(config),
+        device=device,
+        initialize=True,
+        restored_history_interface=interface_name if restored_history else None,
+        logger=logging.getLogger(__name__),
+        encoder_interface=interface_name,
     )

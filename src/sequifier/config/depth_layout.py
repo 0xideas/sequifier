@@ -1,25 +1,35 @@
 """Portable named child-collection layouts and selected-interface signatures."""
 
+from collections.abc import Collection, Iterator
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
-from torch import nn
+from pydantic import Field, RootModel, model_validator
+
+from sequifier.config.column_names import validate_column_names
+from sequifier.config.identifiers import validate_module_dict_key
+from sequifier.config.naming import ConfigModel
 
 
 def depth_mask_metadata_key(layout: str) -> str:
     return f"depth_valid_mask:{layout}"
 
 
-class DepthLayoutModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class DepthLayoutModel(ConfigModel):
     position_column: str
     columns: list[str] = Field(min_length=1)
-    context_length: int = Field(gt=0)
+    max_depth_length: int = Field(gt=0)
     position_base: Literal[0, 1] = 0
     allow_gaps: bool = False
 
+    def output_names(self, columns: Collection[str | int]) -> Iterator[str]:
+        """Expand forecast targets or class labels in depth slot order."""
+        for slot in range(self.max_depth_length):
+            for column in columns:
+                yield f"{column}[{slot + self.position_base}]"
+
     @model_validator(mode="after")
     def validate_columns(self):
+        validate_column_names([self.position_column, *self.columns], "depth_layouts")
         if len(set(self.columns)) != len(self.columns):
             raise ValueError("Depth layout columns must be unique")
         if set(self.columns) & {"sequenceId", "itemPosition"}:
@@ -41,10 +51,13 @@ class DepthLayoutRegistryModel(RootModel[dict[str, DepthLayoutModel]]):
     @model_validator(mode="after")
     def validate_registry(self):
         occupied = set()
-        storage = nn.ModuleDict()
         for name, layout in self.root.items():
-            if not name or "." in name or hasattr(storage, name):
-                raise ValueError(f"Invalid depth layout module key: {name!r}")
+            try:
+                validate_module_dict_key(name, "Depth layout name")
+            except ValueError as error:
+                raise ValueError(
+                    f"Invalid depth layout module key: {name!r}"
+                ) from error
             if occupied.intersection(layout.columns):
                 raise ValueError("A feature cannot belong to multiple depth layouts")
             occupied.update(layout.columns)
