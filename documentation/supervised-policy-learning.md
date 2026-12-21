@@ -45,7 +45,7 @@ Bounds change the deterministic prediction and count as adaptation. Samples reta
 transform latents; external endpoints need declared atoms. `active_when` references
 earlier action fields; inactive fields use `inactive_value` with zero likelihood cost.
 
-### Reuse a backbone with new inputs and targets
+## Reuse a backbone with new inputs and targets
 
 Backbone repositories live at `backbones/<backbone_id>/` under
 `run.project_root`. To start a new task from the latest revision, choose a
@@ -82,7 +82,7 @@ If another writer has advanced the repository, Sequifier leaves that revision
 in place and records a compare-and-swap conflict. Use `publish: false` for a
 read-only consumer.
 
-### Initialize a fresh action decoder
+## Initialize a fresh action decoder
 
 When the artifact predicts different targets, use these run-level fields with an
 explicit downstream `model`, `policy_bindings`, and a policy first phase.

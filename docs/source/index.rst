@@ -5,6 +5,7 @@ Welcome to Sequifier's documentation!
    :maxdepth: 2
    :caption: Guides
 
+   Getting started and workflows <guides/workflows>
    Preprocessing <guides/preprocess>
    Training <guides/train>
    Inference <guides/infer>
@@ -13,6 +14,11 @@ Welcome to Sequifier's documentation!
    Configuration ownership <guides/ownership>
    Visualizing training <guides/visualize-training>
    Distributed and multi-node training <guides/multi-gpu-training>
+   Resource controls <guides/resource-controls>
+   Policy learning <guides/policy-learning>
+   Supervised and policy training <guides/supervised-policy-learning>
+   Local rollouts <guides/rollout>
+   Learning architecture <guides/learning-architecture>
    Training runtime architecture <guides/runtime-architecture>
    Training artifacts <guides/artifacts>
 

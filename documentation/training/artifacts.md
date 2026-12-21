@@ -11,7 +11,9 @@ All paths are relative to `run.project_root` unless absolute.
 | Setting | Default |
 | --- | --- |
 | `run.outputs.model_path` | `models/<model_name>.pt` |
-| `run.recovery.resume.checkpoint_path` | `checkpoints/<model_name>/<model_name>-latest.pt` |
+| Rolling checkpoint for automatic resume | `checkpoints/<model_name>/<model_name>-latest.pt` |
+| `run.recovery.resume.checkpoint_path` | Unset. Select a specific recovery input with `policy: required`. |
+| Run manifest | `checkpoints/<model_name>.json` |
 
 The final model and recovery checkpoint paths use the `.pt` extension. Each runner
 publishes the canonical model selected by the final executed phase’s
@@ -303,7 +305,7 @@ the selected actions' conditional probabilities to recover the joint log
 probability. Policies with any real action also write `action_log_probability`
 in the prediction table to include the continuous density terms.
 
-All inference routes accept `output.path` for one model. A relative path resolves
+All table inference routes accept `output.path` for one model. A relative path resolves
 under `run.project_root`. An absolute path is used directly. Each prediction or embedding part appends
 `-part-NNN` to the stem inside the result directory. For example, `actions.csv` produces
 `actions/actions-part-000.csv` and subsequent parts as needed. Its probability

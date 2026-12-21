@@ -1,6 +1,19 @@
 # Preprocess Command Guide
 
-The `sequifier preprocess` command transforms raw tabular data (CSV or Parquet) into the specific sequence format required for training transformer sequence models. It handles windowing, data splitting (train/validation/test), categorical encoding, and optional numerical standardization.
+Choose the operation by the data you have and what you want to do next.
+Use `sequifier docs workflows` for a complete CPU example.
+
+| Goal | Configuration | Result |
+| --- | --- | --- |
+| Fit transforms and train a supervised model | Omit `operation`. Use `storage: windows` (default). | Materialized split files and `metadata.json` |
+| Share observations across supervised and policy phases | Omit `operation`. Set `storage: indexed` and `output_path`. | Indexed Parquet data with named splits in `dataset.json` |
+| Import recorded demonstrations | `operation: import_sequences` | Raw sequence table and manifest |
+| Fit or reuse a policy's transforms and split its data | `operation: prepare_policy` | Indexed policy dataset |
+| Prepare new inputs without refitting | `operation: prepare_inference` with either `model_path` or `metadata_config_path` | `dataset.json#predict` in the output directory |
+| Extract fitted metadata from a policy model | `operation: export_metadata` | JSON file |
+
+The main field tables describe supervised preparation. The operation-specific
+examples below show which fields to supply for other routes.
 
 ## Usage
 
@@ -8,12 +21,36 @@ The `sequifier preprocess` command transforms raw tabular data (CSV or Parquet) 
 sequifier preprocess configs/preprocess.yaml
 ```
 
+For example, save this as `configs/preprocess.yaml` for a single long series.
+The input CSV must have integer `sequenceId` and `itemPosition` columns and a
+numeric `value`. Use consecutive positions starting at zero. This example holds
+out later positions for validation and test.
+
+```yaml
+preprocessing_data_path: data/events.csv
+selected_columns: [value]
+real_columns: [value]
+split_method: within_sequence
+splits:
+  train: {fraction: 0.8, window_length: 49}
+  validation: {fraction: 0.1, window_length: 49}
+  test: {fraction: 0.1, window_length: 49}
+```
+
+Split order matters. Sequifier fits transforms on the first split by default.
+Use `between_sequence` to measure performance on unseen sequences instead.
+Supply enough distinct sequences or groups to populate every split.
+
 ## CLI Overrides
 
 Values passed on the command line override the YAML before validation.
+Use only settings supported by the selected operation. For example,
+`import_sequences` and `export_metadata` accept `run.project_root` but
+have no seed or worker settings.
 
 | Flag | Overrides / Action |
 | :--- | :--- |
+| `--run` | Merge a YAML mapping into `run`, for example `--run '{execution: {data_loading: {num_workers: 2}}}'` for window preparation. |
 | `--seed` | Integer run seed, or `random` to draw a fresh seed for each new build. Affects `between_sequence` split assignment. |
 | `--preprocessing-data-path` | Overrides `preprocessing_data_path`. For `import_sequences` and `prepare_policy`, replaces the configured source location while preserving feature bindings. A committed sequence manifest supplies its own encoding and episode boundaries. |
 | `--storage` | Select `windows` or `indexed` for supervised preparation. |
@@ -23,7 +60,7 @@ Values passed on the command line override the YAML before validation.
 ## Composable Configuration Files
 
 A preprocessing entry config may set `additional_config_paths` to a list of non-empty strings or `null`. Relative paths
-resolve against the entry config's `project_root`; absolute paths are used
+resolve against the entry config's `run.project_root`; absolute paths are used
 directly. Fragments are direct only and cannot include further fragments. They
 may share nested containers when their child fields are disjoint, but duplicate
 fields are errors. CLI values override the completed file composition.
@@ -36,8 +73,8 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 
 | Field | Type | Mandatory | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `run.project_root` | `str` | **Yes** | - | The root directory of your Sequifier project. Usually `.` |
-| `additional_config_paths` | `list[str]` or `null` | No | `null` | Direct complementary YAML fragments. Relative paths resolve against `project_root`; recursive composition and duplicate fields are rejected. |
+| `run.project_root` | `str` | No | `.` | The root directory of your Sequifier project. Usually `.` |
+| `additional_config_paths` | `list[str]` or `null` | No | `null` | Direct complementary YAML fragments. Relative paths resolve against `run.project_root`; recursive composition and duplicate fields are rejected. |
 | `preprocessing_data_path` | `str` | **Yes** | - | Path to the raw input file or folder. Files in a folder can list the same columns in different orders, including when a sequence spans files. |
 | `static_data_path` | `str` | No | `null` | Separate CSV or Parquet table with exactly one row per `sequenceId`. Preprocessing selects the rows for the source sequences and writes one processed row for each of those IDs. |
 | `static_categorical_columns` | `list[str]` | No | `[]` | Static columns to treat as categorical when their source dtype would not make that intent clear. |
@@ -54,7 +91,7 @@ The configuration is defined in a YAML file (e.g., `preprocess.yaml`). Below are
 >   * If `write_format` is **`pt`** (PyTorch tensors), `merge_output` must be **`false`**.
 >   * If `write_format` is **`parquet`**, `merge_output` can be **`false`** or **`true`**.
 >   * If `write_format` is **`csv`**, `merge_output` must be **`true`**.
-> For distributed training, `merge_output` must be set to **`false`**.
+> These combinations apply to materialized windows. Use `merge_output: false` for distributed training on those windows. Indexed storage writes Parquet shards separately.
 
 Install `sequifier[csv]` to write materialized CSV windows. This extra
 provides the `csvstack` command used to merge worker outputs. Reading CSV
@@ -308,7 +345,7 @@ typed temporal column is rejected. The name `__sequifier_split_value` is
 reserved for preprocessing internals.
 
 To align validation or test predictions exactly to their split positions, configure
-those split indices and the model's prediction view:
+the named splits and the model's prediction view:
 
 ```yaml
 max_target_offset: 1
@@ -336,8 +373,8 @@ preceding rows from the same sequence. Missing history at the sequence start is
 left-padded. The stored windows never read beyond the split end. An aligned
 split requires `target_offset == max_target_offset`. Training and inference must
 use matching `target_offset` and `prediction_length`. Training can sample additional model
-views with `phase learning.window_stride`; aligned inference requires
-`window_stride: null`. Empty splits produce no windows.
+views with `phases.<name>.learning.window_stride`; aligned inference requires
+`input.window_stride: null`. Empty splits produce no windows.
 
 Prediction-aligned inference supports generative and embedding output without
 autoregressive generation. Aligned embeddings are labeled with the target row
@@ -358,7 +395,7 @@ the loss. The same placement rules apply to depth-layout PT output.
 | Field | Type | Mandatory | Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `run.reproducibility.seed` | `int` or `random` | No | `1010` | With `random`, preprocessing records the chosen integer in the run receipt. Reusing an existing dataset preserves its seed and splits. |
-| `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Depth preprocessing supports multi-file CSV and Parquet inputs and uncapped single Parquet files with multiple row groups. |
+| `run.execution.data_loading.num_workers` | `int` | No | Max Cores | Maximum worker processes for eligible preprocessing stages. Use `1` for serial window preparation. A value of `0` falls back to the CPU count for that operation. Depth preprocessing supports multi-file CSV and Parquet inputs and uncapped single Parquet files with multiple row groups. |
 | `batches_per_file` | `int` | No | `1024` | Buffer flush threshold per split. For flat input, counts sequence-window groups in PT and Parquet output (including merged output); a byte limit can flush earlier. For depth input, counts windows in PT output. |
 | `process_by_file` | `bool` | No | `true` | Memory optimization. If `true`, processes one input file at a time. |
 
@@ -617,7 +654,7 @@ reports them as `other`, separate from the reserved token `[other]`.
 
 ## Outputs
 
-After running `preprocess`, the following are generated:
+With `storage: windows`, preprocessing generates the following files. An explicit `output_path` replaces the default dataset directory for both data and metadata.
 
 1.  **Data Files:** Located in `data/[NAME]/` by default, or in the configured `output_path`. Depending on your configuration, these will be merged files such as `[NAME]-split0.parquet` (Training), `[NAME]-split1.parquet` (Validation), etc., or split folders such as `[NAME]-split0/` containing `.pt` or `.parquet` shards.
 2.  **Metadata Config:** Located in `data/[NAME]/metadata.json`. Each unmerged split folder includes its own shard inventory and fitted transforms so inference can validate it independently of the parent directory.
@@ -765,7 +802,7 @@ model_interface: actor
 ```
 
 The operation publishes a manifest and a decisions table. Datasets with static inputs also have a per-sequence metadata table.
-See [policy learning](../policy-learning.md#optional-committed-import) and
+See [policy learning](../policy-learning.md#offline-data) and
 [import-policy-sequences.yaml](../example_inputs/configs/import-policy-sequences.yaml).
 
 ## Indexed sequence output

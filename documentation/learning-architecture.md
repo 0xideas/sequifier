@@ -34,5 +34,4 @@ a collection cutoff does not invent either boundary. Generated sequence partitio
 Phase handoffs publish selected weights before committing progress. Checkpoints
 retain optimizer/sampler/RNG state and validate representation, source, adapter and
 reference identities. Mixed plans use native checkpoints inside an atomic run
-envelope. Existing checkpoint formats, public configuration aliases, standalone
-scaffold templates and portable model formats describe the supported contracts.
+envelope. See `sequifier docs artifacts` for recovery and portable export options.

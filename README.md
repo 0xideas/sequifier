@@ -19,7 +19,7 @@ Scaling across CPUs and GPUs, together with a self-supervised loss, enables the 
 
 ## Why use sequifier?
 
-sequifier provides a *declarative interface* for the model you want, trained on your data. It boils down the architectural decisions you need to make to it's most concise form, and once defined, takes care of the implementation. It manages project state, so that the evolution of a modelling project remains tractable.
+sequifier provides a *declarative interface* for the model you want, trained on your data. It boils down the architectural decisions you need to make to their most concise form, and once defined, takes care of the implementation. It manages project state, so that the evolution of a modelling project remains tractable.
 
 Developing a foundation modelling repo with a general purpose machine learning framework, such as pytorch, jax or keras, is like an artisanal process, where a plethora of technical decisions need to be manually implemented, and unexpected interactions and edge cases warded off. Sequifier is the automation of this process: it translates technical decisions captured in a structured config into a scalable program that implements these decisions. You can focus on the training data, evaluation and architectural choices, instead of being bogged down with implementation details.
 
@@ -47,7 +47,7 @@ sequifier also provides *state management*: As modelling projects evolve, keepin
 
 Language, image and video generation, protein modelling, and general-purpose robotics have large ecosystems of open-source software, supported by the enormous economic value that these domains provide. But many applications of foundation models are smaller, and do not promise trillions in economic value, but are nonetheless worth pursuing. Examples include specialised applications in finance, industrial automation, ecology, health, computer systems, biology and neuroscience, and consumer-facing applications. By standardising onto the general purpose framework that sequifier provides, we can amortise the development cost of model implementations and interpretability and experimentation tooling across many applications. This will lead to better, and better-understood, models across domains.
 
-In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficienctly expressive to give the user full control, and the project state should be transparently available.
+In terms of UX, sequifier tries to translate the *terraform philosophy* to *foundation modelling*: Human-interfacing configuration should be as concise as possible while being sufficiently expressive to give the user full control, and the project state should be transparently available.
 
 <p align="center">
   <img src="./design/sequifier-global.png" alt="Sequifier" width="90%">
@@ -61,13 +61,17 @@ You can of course develop a foundation modelling codebase from scratch with AI. 
 
 ## Getting started
 
+Install with `python -m pip install sequifier` in a Python 3.10+ environment.
+The [CPU quickstart](documentation/workflows.md) generates its own CSV and
+walks through training, prediction and visualization. Read it offline with
+`sequifier docs workflows`.
+
+Run `sequifier docs --help` to list topics, `sequifier docs train` for one
+guide, or `sequifier docs > manual.md` to save the complete installed manual.
+
 ### The 101 tutorial: modelling sleep states
 
 Data science tutorials frequently use the iris or titanic datasets to illustrate the core workflow. We have created a similar tutorial: [modelling transitions in sleep phases using sequifier](https://github.com/0xideas/sequifier-sleep). It is the simplest multivariate use case, with one categorical and one continuous variable, and can be run on almost any machine.
-
-### Finding a reproduction of a model from the literature
-
-We are working on providing close or approximate reproductions for many transformer models from the literature. They are indexed [here](). If it includes models or papers you are familiar with, looking at the relevant configs could be a good place to start.
 
 ### Running a small pilot
 

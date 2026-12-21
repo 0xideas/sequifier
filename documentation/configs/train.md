@@ -2,9 +2,7 @@
 
 Training publishes the selected PT at `run.outputs.model_path`. If best and last come from different updates, the other PT sits beside it with a `-best` or `-last` suffix. Configured ONNX graphs follow the same selection rule in the sibling `<model-stem>.exports` directory. Changing only `run.export` and running the original training config again refreshes the graphs without further training.
 
-
-For trajectory-backed categorical imitation learning, return-conditioned imitation learning, and offline
-IQL and online PPO through the same commands, see [policy learning](../policy-learning.md).
+For imitation learning, IQL, DPO, PPO and GRPO, see [policy learning](../policy-learning.md) or run `sequifier docs policy`.
 
 `sequifier train` trains one shared transformer backbone through one or more
 named model interfaces. An interface is an ingestion module, its generated
@@ -13,6 +11,17 @@ adapter, and a decoder. Phases own batching, learning, trainability and lifecycl
 ```console
 sequifier train configs/train.yaml
 ```
+
+Run `sequifier plan train` to check the default config and prepared inputs.
+For example, preview a one-epoch experiment with the generated `fit` phase.
+
+```bash
+sequifier plan train --model-name pilot --phases '{fit: {budget: {epochs: 1}}}'
+```
+
+Remove `plan` to execute. The YAML mapping updates the named phase and
+preserves its other fields. A list such as `--plan '[fit]'` replaces the
+entire phase order. Choose distinct output paths if the config sets them explicitly.
 
 ## Training precision
 
@@ -23,6 +32,13 @@ phases. See [autocast and matrix precision](../training/resource-controls.md#aut
 
 This example trains a causal model for one epoch on a preprocessed categorical
 column named `event`. The metadata file supplies its vocabulary and split paths.
+For this example, preprocess `data/events.csv` with `categorical_columns: [event]`
+and a `train` split of width at least 129 for 128 inputs and one future item.
+The `sequifier make` example uses a different column (`value`) and width (49).
+
+This first example is a complete training config. Later blocks that show only
+selected fields illustrate edits to a larger config. Keep its `run`, model,
+datasets, phase sources, budgets and losses when applying those edits.
 
 ```yaml
 run:
@@ -75,8 +91,9 @@ plan:
 - train_events
 ```
 
-All configurations use `model.interfaces`, `datasets`, dataset `sources`,
-`policy_bindings` where applicable, and `phases`. A unique interface can be inferred. Every phase names its input views. See the [naming reference](naming.md).
+Define a model or load one with `initialize_from`. Dataset-backed phases
+refer to `dataset.view` in `sources`. An unambiguous interface can be inferred.
+Online policy phases use `collection.environment` instead. See the [naming reference](naming.md).
 
 To condition every model window on features from a separate per-sequence
 table, preprocess with `static_data_path` and configure the interface:
@@ -120,6 +137,12 @@ decoding. Include one extra token in the backbone's `max_context_length`,
 even when using [horizontal groups](#horizontal-feature-groups).
 
 ## Canonical configuration
+
+This CUDA example needs two prepared datasets with matching feature meanings,
+split names and storage formats. Prepare the increment with
+`metadata_config_path: data/events/metadata.json` to reuse the original transforms.
+The two parts share one interface. The `increment_train` view restricts a phase
+to the new part, while `train` and `validation` include both.
 
 ```yaml
 model:
@@ -907,7 +930,7 @@ Evaluation owns `before_phase` and `batch_size`. Supervised phases also accept
 `evaluation.interval_batches` for diagnostic evaluation. For supervised
 phases, an omitted or null evaluation `batch_size` inherits the phase training
 batch size. An explicit positive value overrides it. Model selection
-uses `model_selection.handoff: best | last`; stopping uses
+uses `model_selection.handoff: best | last` (default `last`); stopping uses
 `stopping: {patience: N, min_delta: 0, on_trigger: end_phase | end_plan}`.
 Patience counts scheduled finite observations. In supervised training, initial
 and batch evaluations are diagnostic. They do not select best weights or
@@ -925,7 +948,10 @@ different evaluation-mask seeds and therefore start separate histories. Set
 Policy phases use the same scope settings with their own
 [evaluation compatibility rules](../policy-learning.md#authoring-and-optimization).
 Best handoff, stopping and plateau
-scheduling require an evaluation monitor. See [ownership](ownership.md#phase-settings).
+scheduling require an evaluation monitor. One supervised evaluation source
+automatically monitors its loss with direction `min`. With multiple sources,
+select one explicitly, for example
+`monitor: {source: events.validation, metric: loss, direction: min}`. See [ownership](ownership.md#phase-settings).
 
 For BERT validation, set `phases.<name>.learning.objective.evaluation_mask_seed`
 to an integer from 0 through 4294967295 to choose an independent masking seed.
@@ -957,8 +983,9 @@ feature layout axes and columns. That order determines which inputs the
 saved weights act on.
 
 When the finished model already exists, an ordinary rerun of the same training
-request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to purge
-the outputs owned by that config and start training again. Use
+request stops and prints its path. Run `sequifier train CONFIG_PATH --replace` to replace
+the finished run and start training again. Retained checkpoint history and
+shared backbone revisions survive replacement. Use
 `sequifier plan train CONFIG_PATH --replace` to preview those steps.
 
 An unfinished run resumes the latest compatible checkpoint by default.
@@ -1281,7 +1308,7 @@ leave the last scheduled save or handoff in place when training finishes.
 
 An entry file may declare complementary fragments with
 `additional_config_paths`. Relative paths resolve against the entry file's
-`project_root`. Fragments can contribute disjoint children under containers
+`run.project_root`. Fragments can contribute disjoint children under containers
 such as `run`, `model.interfaces`, and
 `datasets`; duplicate fields are rejected. CLI overrides are
 applied after composition and before metadata resolution.

@@ -118,12 +118,11 @@ See [ownership](ownership.md) for the complete structure and stopping units.
 ## Inference, sources, and seeds
 
 Inference selects a task with `task: forecast`, `task: policy` or
-`task: embedding`. `artifact.paths` takes a list. A policy request selects
-one artifact. `input` describes rows or an indexed view. `output` configures
+`task: embedding`. `artifact.paths` takes a list. Every request selects exactly one artifact. `input` describes rows or an indexed view. `output` configures
 the table. Forecast and policy requests can select `rollout` for a trajectory.
 Use `assertions` for checks against the artifact contract.
 
-Run `run.reproducibility.seed` accepts an integer from 0 through 4294967295 or `random`. Random seeds resolve once to an integer
+`run.reproducibility.seed` accepts an integer from 0 through 4294967295 or `random`. Random seeds resolve once to an integer
 recorded in the effective configuration. `sampler_seed` controls an independent
 search stream. Initialization and hash seeds stay scoped integer declarations.
 `enforce_determinism`, `action_selection`, and `seed` remain independent controls.
@@ -169,8 +168,8 @@ Training parameter paths are exactly the canonical training paths.
 | `xavier_normal` |
 | `std` |
 
-Numeric storage dtypes use canonical `Float32`, `Int64`, etc.; lowercase aliases
-are rejected. Compute dtypes remain PyTorch-style `float32`, `bfloat16`, etc.
+Use `Float32`, `Int64`, etc. for numeric storage. Preprocessing normalizes
+case in `column_data_types`, so `float32` also resolves to `Float32`. Compute dtypes remain PyTorch-style `float32`, `bfloat16`, etc.
 Standard methods such as `zeros`, `ones`, and `constant` remain separate methods,
 even when some parameterizations are mathematically equivalent.
 
@@ -184,8 +183,19 @@ Probability types describe their unchanged mathematics:
 
 ## CLI
 
-CLI flags use the YAML name with hyphens: preprocessing
-`--preprocessing-data-path`, inference `--model-paths`, and
-`--task forecast|policy|embedding`. All short aliases and abbreviated flags are
-removed. `--randomize` becomes `--seed random`. Boolean configuration overrides
+Use `sequifier COMMAND --help` for the supported overrides. Flags use
+hyphens and require the full spelling. Some set nested fields.
+
+| Commands | Flag | YAML field |
+| --- | --- | --- |
+| preprocess, train, infer | `--seed` | `run.reproducibility.seed` |
+| preprocess, train, infer | `--run` | `run` mapping |
+| preprocess | `--preprocessing-data-path` | `preprocessing_data_path` or the operation's source |
+| train | `--model-name` | `run.model_name` |
+| train | `--plan`, `--phases` | `plan` list and `phases` mapping |
+| infer | `--model-paths`, `--model-interface` | `artifact.paths` and `artifact.interface` |
+| infer | `--enforce-determinism` | `run.reproducibility.enforce_determinism` |
+
+Use `--seed random` to request a random seed. Boolean configuration overrides
 take explicit `true` or `false`, including `--enforce-determinism false`.
+Command switches such as `--strict` and `--replace` take no value.

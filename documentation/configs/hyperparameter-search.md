@@ -11,11 +11,37 @@ monitor value and optimization direction by default. See
 sequifier hyperparameter-search configs/hyperparameter-search.yaml
 ```
 
-## Minimal search configuration
+## First search with the generated project
+
+After `sequifier preprocess` in the [CPU quickstart](../workflows.md), save the following as
+`configs/hyperparameter-search.yaml`. The scaffold supplies the base
+`configs/train.yaml`. This search runs one trial for one epoch.
+
+```yaml
+base_config_path: train.yaml
+run: {study_name: pilot}
+method: random
+trials: 1
+parameters:
+  phases:
+    fit:
+      budget: {epochs: 1}
+      batch_size: {$choices: [16, 32]}
+```
+
+Run `sequifier hyperparameter-search`. The single validation source in `fit`
+provides the loss to minimize. With multiple evaluation sources, set an explicit
+monitor. Increase `trials` to 2 to try both batch sizes. The budget counts
+completed or pruned trials across invocations.
+
+## Larger search spaces
 
 Every search starts from a canonical training config named by
 `base_config_path`. The `parameters` tree describes fixed replacements and
-search spaces using the same paths as the training schema.
+search spaces using the same paths as the training schema. The following
+example needs prepared windows wide enough for a context of 128 plus the
+target offset, and a backbone with matching capacity. The scaffold's
+49-item windows are too short.
 
 ```yaml
 base_config_path: train.yaml
@@ -244,7 +270,7 @@ parameters:
 | `run.study_name` | `str` | Yes | - | Study name and generated-run prefix. |
 | `method` | `bayesian`, `random`, or `grid` | No | `bayesian` | Optuna TPE, random, or exhaustive finite-grid sampling. |
 | `trials` | `int` | Except grid | - | Target total number of completed or pruned runs in the persisted study. |
-| `sampler_seed` | `int` or `null` | No | `null` | Sampler seed. Training seeds belong in canonical `parameters`. |
+| `sampler_seed` | `int`, `random` or `null` | No | `null` | Sampler seed. Training uses the base run seed unless overridden in `parameters.run.reproducibility.seed`. |
 | `prune_trials` | `bool` | No | `true` | Enables cooperative pruning. Distributed pruning remains experimental. |
 | `pruning_warmup_epochs` | `int` or `null` | No | `null` | Completed epochs before pruning a supervised or imitation learning objective phase. |
 | `pruning_warmup_batches` | `int` or `null` | No | `null` | Global training steps before pruning a supervised objective phase. |

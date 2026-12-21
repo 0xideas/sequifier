@@ -1,5 +1,25 @@
 # Infer Command Guide
 
+## Start with a trained model
+
+After the CPU example in `sequifier docs workflows`, save this request as
+`configs/infer.yaml`. Run `sequifier plan infer` to preview it and
+`sequifier infer` to write `outputs/predictions/forecast/part-000.csv`.
+
+```yaml
+task: forecast
+artifact: {paths: [models/forecast.pt]}
+input: {split: test}
+```
+
+Each request requires `task`, exactly one path in `artifact.paths`, and an
+`input` mapping. Choose a recorded split, a training route, or a direct path.
+For a fresh CSV, replace the split with `input: {layout: raw, path: data/new.csv}`.
+A raw forward forecast predicts beyond the newest row by default.
+To extract activations from the same PT model and test split, run
+`sequifier infer --task embedding` with the original config. For decisions from
+a policy-bound model use `task: policy` and see the policy section below.
+
 For CPU numeric inference with externally calculated next-step inputs, see
 [local forecast rollouts](../rollout.md). An explicit `rollout` configuration
 selects a single seed window and saves a versioned trajectory through the
@@ -67,7 +87,7 @@ and output part boundaries. Policy sampling derives a stream from the run seed
 and batch index, so changing worker count preserves the draws for a fixed batch
 size and device type. A rollout from a single seed executes sequentially.
 
-## Start here: ONNX
+## Using ONNX
 
 > **GPU ONNX inference requires `onnxruntime-gpu`.** If you set `run.execution.device: cuda`,
 > install a build compatible with your CUDA and cuDNN versions. The CPU-only
@@ -143,7 +163,7 @@ input:
 
 For multi-interface PT, set `artifact.interface` unless the selected training
 route already identifies the interface. Inference rejects ambiguous requests.
-Both formats require a `task` of `forecast`, `policy`, or `embedding`.
+Each ONNX graph supports one task. A PT bundle can support several tasks.
 `run.project_root` defaults to `.`, and `run.execution.batch_size` defaults
 to `1`.
 
@@ -152,7 +172,7 @@ to `1`.
 Sequifier resolves inference configuration in this order:
 
 1. Compose `additional_config_paths`, then apply CLI overrides.
-2. Load the selected interface and its fitted preprocessing metadata from each model.
+2. Load the selected interface and its fitted preprocessing metadata from the selected model.
 3. Resolve the input path or dataset view and validate its recorded metadata when available.
 4. Check authored assertions against the selected model.
 
@@ -161,7 +181,7 @@ type, objective, context, prediction length, interface, or metadata value
 disagrees with its training config or portable artifact, inference stops and names the
 conflicting field and source.
 
-Relative model and data paths resolve under `project_root`.
+Relative model and data paths resolve under `run.project_root`.
 `additional_config_paths` also resolve there; fragments cannot include further
 fragments or define the same field twice.
 
@@ -319,13 +339,18 @@ the same item from different histories.
 
 ## CLI overrides
 
-`--data-path`, `--input-columns`, `--model-paths`, `--output-path`,
-`--seed`, `--dataset`, `--view`, `--model-interface`, `--task`,
-`--enforce-determinism`, and `--action-selection` override YAML values.
-`--output-path` sets `output.path` for tables or `rollout.output.manifest_path`
-for a rollout.
-`--seed random` resolves a fresh integer seed once; the resolved configuration records it.
-`--enforce-determinism true|false` explicitly overrides the YAML boolean.
+| Flag | Effect |
+| --- | --- |
+| `--model-paths PATH`, `--model-interface NAME` | Set `artifact.paths` (one path) and `artifact.interface`. |
+| `--task` | Choose `forecast`, `embedding` or `policy`. Remove any YAML options incompatible with the new task. |
+| `--data-path`, `--input-layout` | Set `input.path` and `input.layout`. A path override clears `input.split`. Use `raw` for fresh observations. |
+| `--input-columns` | Assert the input column list in order. Use `None` to clear the assertion. |
+| `--dataset`, `--view` | Select a dataset and view within `input.training_route`. Supply its `config_path` in YAML. |
+| `--run` | Merge a YAML mapping into `run`, for example `--run '{execution: {batch_size: 32}}'`. |
+| `--action-selection` | Choose `deterministic` or `stochastic` for a policy. |
+| `--output-path` | Set `output.path` for tables or `rollout.output.manifest_path` for a rollout. |
+| `--seed` | Set `run.reproducibility.seed` to an integer or `random`. The resolved configuration records the integer. |
+| `--enforce-determinism` | Set `run.reproducibility.enforce_determinism` to `true` or `false`. |
 
 ## Outputs
 

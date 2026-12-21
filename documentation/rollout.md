@@ -2,12 +2,17 @@
 
 Forecast and policy rollout share trajectory recording but retain distinct adapter
 protocols. Both execute one local episode/fragment, own adapter cleanup, and atomically
-publish the observation table and sequence metadata under `output.manifest_path`.
+publish the observation table and sequence metadata at `rollout.output.manifest_path`. Omit the top-level `output` block.
+A forecast rollout also excludes `generation_steps`. A retry can repeat
+environment interactions even when no manifest was published.
 
 ## Forecast configuration and protocol
 
 Forecast rollout supports CPU, real scalar temporal/static inputs, and one-step
-`causal`/`final_value` models with `target_offset: 1`, using PT or schema-bearing ONNX:
+`causal`/`final_value` models with `target_offset: 1`, using PT or schema-bearing ONNX.
+The example assumes a model with inputs `x` and `disturbance`, a prediction
+for `x`, and a recorded `test` split. Replace `application.adapters:make_environment`
+with an importable factory implementing the protocol below.
 
 ```yaml
 task: forecast

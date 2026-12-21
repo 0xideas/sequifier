@@ -4,6 +4,12 @@ The `sequifier visualize-training` command reads the structured metric files gen
 
 ## Usage
 
+After `sequifier train` in the CPU quickstart, run
+`sequifier visualize-training forecast`. Pass the training model name, even
+if you customized the PT filename. Keep `full` in `run.logging.metric_tables`
+(the default) so the command can read the training history. Use a linear
+scale for metrics that can be zero or negative.
+
 ```console
 # Visualize a single model
 sequifier visualize-training my-model-name

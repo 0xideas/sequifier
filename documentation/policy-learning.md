@@ -6,6 +6,80 @@ Save your policy config as `configs/train-policy.yaml` and run
 [Artifact transfer](supervised-policy-learning.md) covers joint real/categorical
 actions and mixed supervised/policy plans.
 
+## First offline policy on CPU
+
+In a project created with `sequifier make`, save this table as `data/cues.csv`.
+The action on row 1 is the response to the cue on row 0. Leave the first
+action of each new sequence empty. No rewards or simulator are needed for
+imitation learning.
+
+```text
+sequenceId,itemPosition,cue,action
+1,0,-1.0,
+1,1,1.0,left
+1,2,-1.0,right
+2,0,1.0,
+2,1,-1.0,right
+2,2,1.0,left
+```
+
+Save the following as `configs/train-policy.yaml`. This small example trains
+on both demonstrations. For a held-out evaluation, collect more episodes and
+partition them as described under Offline data.
+
+```yaml
+run: {model_name: cue-policy}
+model:
+  execution: {context_length: 4}
+  backbone:
+    architecture:
+      model_dim: 16
+      num_layers: 1
+      attention: {num_heads: 2}
+      feed_forward: {hidden_dim: 32}
+  interfaces:
+    actor:
+      input_columns: [cue]
+      target_columns: [action]
+      ingestion: {type: embedding, output_dim: 16}
+      decoder: {type: linear, prediction_length: 1}
+      categorical_decoder_special_tokens: {action: []}
+policy_bindings:
+  actor:
+    actions:
+      action: {type: categorical, values: [left, right]}
+datasets:
+  demos:
+    sources:
+      recorded: {type: sequence, paths: [data/cues.csv]}
+phases:
+  imitate:
+    algorithm: policy_imitation
+    sources: [{source: demos.recorded}]
+    budget: {epochs: 1}
+plan: [imitate]
+```
+
+Save the prediction request as `configs/infer-policy.yaml`.
+
+```yaml
+task: policy
+artifact: {paths: [models/cue-policy.pt]}
+input: {layout: raw, path: data/cues.csv}
+output: {output_probabilities: true}
+```
+
+```bash
+sequifier train configs/train-policy.yaml
+sequifier infer configs/infer-policy.yaml
+```
+
+Inspect `outputs/predictions/cue-policy/part-000.csv` and
+`outputs/predictions/cue-policy/probabilities/action/part-000.csv`.
+History through position 2 yields a decision for position 3, even though
+the input ends at 2. These predictions illustrate alignment. They use the
+training observations and cannot measure generalization.
+
 ## Authoring and optimization
 
 `policy_bindings` maps interface names to action declarations, including runs

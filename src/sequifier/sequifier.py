@@ -6,7 +6,7 @@ import yaml
 from pydantic import ValidationError
 
 from sequifier.diagnostics import InputError, validation_message
-from sequifier.docs import docs
+from sequifier.docs import GUIDES, docs
 from sequifier.hyperparameter_search import hyperparameter_search
 from sequifier.infer import infer
 from sequifier.make import make
@@ -91,8 +91,8 @@ def setup_parser() -> ArgumentParser:
     parser_docs.add_argument(
         "topic",
         nargs="?",
-        choices=("train", "preprocess", "infer", "policy"),
-        help="Show documentation for one command (default: all documentation)",
+        choices=tuple(GUIDES),
+        help="Show documentation for one topic (default: all documentation)",
     )
     parser_preprocess = subparsers.add_parser(
         "preprocess", help="Run the preprocessing step"
@@ -103,7 +103,7 @@ def setup_parser() -> ArgumentParser:
     )
     parser_infer = subparsers.add_parser("infer", help="Run the inference step")
     parser_hyperparameter_search = subparsers.add_parser(
-        "hyperparameter-search", help="Run hyperparamter search"
+        "hyperparameter-search", help="Run hyperparameter search"
     )
     parser_visualize_training = subparsers.add_parser(
         "visualize-training", help="Visualize training losses"

@@ -1,19 +1,24 @@
 # Training resource controls
 
-The I12 source audit found these missing effects before this change:
+Training resources belong under `run.execution`. The defaults for supervised
+data loading are shown below. In a distributed job each rank gets this budget.
 
-| Configuration | Missing behavior |
-| --- | --- |
-| `run.execution.supervised.data_loading.max_ram_gb` | No runtime consumer or data-loading budget. |
-| `run.execution.supervised.precision.layer_autocast` | Ignored by local and DDP forward/validation; only FSDP applied mixed precision. |
-| `run.execution.supervised.precision.float32_matmul_precision` | Set in the launcher, but lost in spawned training processes. |
-| `run.reproducibility.enforce_determinism` | Requested deterministic algorithms in warning-only mode; false did not undo a previous true setting in the same process. |
+```yaml
+run:
+  execution:
+    device: cpu
+    supervised:
+      data_loading:
+        num_workers: 0
+        load_full_data_to_ram: true
+        max_ram_gb: 16
+```
 
-Device, distribution, FSDP offload, compilation, layer parameter dtypes, worker
-counts, concatenation limits and episode-cache sizes already have consumers on
-their applicable routes. Policy-containing plans reject unsupported resource
-controls. `load_full_data_to_ram` selects eager/lazy **folder** loading; single
-prepared files are eager.
+Use `load_full_data_to_ram: false` to stream prepared folders. Single prepared
+files are eager. Omit `supervised` for policy-only plans. Offline policies use
+`run.execution.offline.episode_cache_size` (default 8). Precision is shared
+under `run.execution.precision` and determinism is controlled separately by
+`run.reproducibility.enforce_determinism`.
 
 ## Data-loading RAM
 

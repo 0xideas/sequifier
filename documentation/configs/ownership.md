@@ -101,10 +101,14 @@ run:
 
 Policy plans publish the portable prediction actor. Inference has its own
 execution settings for device and batch size. Preprocessing workers are set
-under `run.execution.data_loading.num_workers`. Every command accepts
-`run.project_root`.
+under `run.execution.data_loading.num_workers`. The YAML-based commands accept
+`run.project_root`. Visualization, the plan overview and catalog queries use
+`--project-root`.
 
 ## Phase settings
+
+This fragment assumes an existing run, model and `events` dataset with a
+categorical `event` target and train and validation views.
 
 ```yaml
 phases:

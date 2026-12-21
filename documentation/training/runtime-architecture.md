@@ -68,7 +68,8 @@ Resume comparisons use the current layout and payload fields.
 Publication rebuilds a disposable network, preserves the parent's RNG and
 exports with opset 18 and the dynamo exporter. Real-valued ONNX forecast
 outputs retain FP64 for a double-precision decoder, matching PT forecasts.
-Real-valued forecast inputs, categorical scores and embeddings use FP32 in ONNX.
+Real inputs fitted as Float64 use FP64 in ONNX. Other real inputs,
+categorical scores and embeddings use FP32.
 An explicit attention lowering retains attention-weight dropout without altering
 ordinary eager SDPA. Stochastic publication checks retained ONNX Dropout nodes
 against the individually executed module scopes and call counts, including
